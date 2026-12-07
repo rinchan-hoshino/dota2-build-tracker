@@ -1,0 +1,68 @@
+pub mod app;
+pub mod capture;
+pub mod d2d;
+pub mod gsi_server;
+pub mod single_instance;
+pub mod steam;
+pub mod tray;
+pub mod ui;
+pub mod winhttp;
+
+use crate::core::model::{HeroDb, MetaMatrix, UserPrefs};
+use std::path::PathBuf;
+
+/// Embedded baseline OpenDota high-MMR matrix (compiled into single-file .exe).
+pub const EMBEDDED_META_JSON: &[u8] = include_bytes!("../../assets/meta_matrix.json");
+
+pub fn to_wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+pub fn data_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let dir = base.join("DotaBP");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+pub fn prefs_path() -> PathBuf {
+    data_dir().join("prefs.json")
+}
+
+pub fn local_matrix_path() -> PathBuf {
+    data_dir().join("meta_matrix.json")
+}
+
+pub fn load_prefs() -> UserPrefs {
+    let p = prefs_path();
+    std::fs::read(&p)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<UserPrefs>(&b).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_prefs(prefs: &UserPrefs) {
+    let p = prefs_path();
+    if let Ok(json) = serde_json::to_vec_pretty(prefs) {
+        let _ = std::fs::write(p, json);
+    }
+}
+
+pub fn load_hero_db() -> HeroDb {
+    // Prefer refreshed local cache if valid and newer/matching schema
+    if let Ok(bytes) = std::fs::read(local_matrix_path()) {
+        if let Ok(db) = HeroDb::from_json(&bytes) {
+            if db.matrix.heroes.len() >= 100 {
+                return db;
+            }
+        }
+    }
+    HeroDb::from_json(EMBEDDED_META_JSON).expect("embedded meta_matrix.json must be valid")
+}
+
+pub fn save_local_matrix(matrix: &MetaMatrix) -> Result<(), String> {
+    let bytes = serde_json::to_vec(matrix).map_err(|e| e.to_string())?;
+    std::fs::write(local_matrix_path(), bytes).map_err(|e| e.to_string())
+}

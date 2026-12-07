@@ -1,0 +1,21 @@
+<svg
+  width="100"
+  height="100"
+  viewBox="0 0 100 100"
+  xmlns="http://www.w3.org/2000/svg"
+>
+  <!-- Bauhaus geometric split chassis: Radiant teal vs Dire crimson 5v5 draft diagonal -->
+  <path
+    d="M 12 12 L 64 12 L 88 36 L 88 88 L 36 88 L 12 64 Z"
+    fill="#BE123C"
+  />
+  <path
+    d="M 12 12 L 64 12 L 88 36 L 12 64 Z"
+    fill="#0D9488"
+  />
+  <!-- 4n integer-grid pure white pixel matrix: counter-pick vector & dual-side draft anchors (seam-free) -->
+  <path
+    d="M 24 24 H 36 V 36 H 24 Z M 44 24 H 56 V 32 H 44 Z M 32 48 H 68 V 56 H 32 Z M 56 40 H 64 V 48 H 56 Z M 56 56 H 64 V 64 H 56 Z M 64 68 H 76 V 80 H 64 Z M 44 72 H 56 V 80 H 44 Z"
+    fill="#FFFFFF"
+  />
+</svg>
