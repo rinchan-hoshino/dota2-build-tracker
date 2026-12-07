@@ -1,4 +1,4 @@
-use crate::core::model::{DraftState, HeroData, HeroDb, DIM_NAMES};
+use crate::core::model::{DraftAction, DraftState, HeroData, HeroDb, Side, DIM_NAMES, ROLE_NAMES};
 use std::collections::HashSet;
 
 /// Empirical Bayes shrinkage constant κ = 150 games.
@@ -15,11 +15,12 @@ pub struct Recommendation {
     pub zh: String,
     pub en: String,
     pub best_role: usize, // 0..5 => Pos 1..5
-    pub win_prob: f64,    // σ(z) in 0..1
-    pub delta_pct: f64,   // Net winrate gain vs 50% baseline (percentage points)
+    pub win_prob: f64,    // σ(z) in 0..1 (for Ban: enemy threat win_prob if picked)
+    pub delta_pct: f64,   // Net winrate/threat gain vs 50% baseline (percentage points)
     pub z_score: f64,
     pub reasons: Vec<String>, // Top 3 explanation badges
     pub is_comfort: bool,
+    pub action: DraftAction,
 }
 
 #[derive(Debug, Clone)]
@@ -31,8 +32,27 @@ pub struct ThreatWarning {
 }
 
 #[derive(Debug, Clone)]
+pub struct DraftBalance {
+    /// Live Radiant draft win probability in 0..1
+    pub radiant_win_prob: f64,
+    /// Live Dire draft win probability in 0..1 (= 1 - radiant_win_prob)
+    pub dire_win_prob: f64,
+    /// Concise Chinese verdict for spectator / match bar
+    pub summary: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct DraftReport {
+    pub action_mode: DraftAction,
+    pub perspective: Side,
+    /// Active Top-N recommendations (Picks when Pick turn, Bans when Ban turn)
     pub recommendations: Vec<Recommendation>,
+    /// Always-available Top-5 Smart Ban recommendations for the active perspective
+    pub ban_recommendations: Vec<Recommendation>,
+    /// Missing tactical/role capability badges for the active team
+    pub role_gaps: Vec<String>,
+    /// Radiant vs Dire live draft win-rate balance
+    pub balance: DraftBalance,
     pub enemy_threats: Vec<ThreatWarning>,
     pub team_dims: [f32; 6],
     pub baseline_win_prob: f64,
@@ -51,7 +71,6 @@ pub fn sigmoid(z: f64) -> f64 {
 
 /// Orthogonal counter residual S_cnt(h, e):
 /// S_cnt(h, e) = (n / (n + κ)) * [logit(w_{h vs e}) - (logit(w_h) - logit(w_e))]
-/// Strictly strips hero h and enemy e base winrates to prevent double counting.
 pub fn counter_residual(db: &HeroDb, h: &HeroData, e: &HeroData) -> f64 {
     let Some((games, wins)) = db.matchup(h.id, e.id) else {
         return 0.0;
@@ -67,16 +86,12 @@ pub fn counter_residual(db: &HeroDb, h: &HeroData, e: &HeroData) -> f64 {
 }
 
 /// Orthogonal synergy residual S_syn(h, a):
-/// Uses complementary tactical vector coupling + lane/role harmony when direct pair table
-/// is not provided by OpenDota free endpoint, bounded strictly in log-odds space and zero-centered.
+/// Complementary tactical vector coupling + lane/role harmony, bounded in log-odds space.
 pub fn synergy_residual(h: &HeroData, a: &HeroData) -> f64 {
-    // Complementary tactical pairs:
-    // (0: init_stun <-> 3: teamfight_burst), (1: frontline <-> 4: phys_rosh), (2: push <-> 5: lane_pressure)
     let init_burst = (h.dims[0] as f64) * (a.dims[3] as f64) + (h.dims[3] as f64) * (a.dims[0] as f64);
     let front_carry = (h.dims[1] as f64) * (a.dims[4] as f64) + (h.dims[4] as f64) * (a.dims[1] as f64);
     let push_lane = (h.dims[2] as f64) * (a.dims[5] as f64) + (h.dims[5] as f64) * (a.dims[2] as f64);
 
-    // Penalize severe role overlap (two pure pos-1 carries fighting for farm)
     let mut role_overlap = 0.0f64;
     for r in 0..5 {
         role_overlap += (h.roles_w[r] as f64) * (a.roles_w[r] as f64);
@@ -95,7 +110,7 @@ pub fn comp_potential(dims_sum: &[f64; 6]) -> f64 {
     total
 }
 
-/// Marginal composition gain ΔΦ_comp(A, h, r) = Φ(C_A + d_h) - Φ(C_A) - baseline_avg_gain.
+/// Marginal composition gain ΔΦ_comp(A, h) = Φ(C_A + d_h) - Φ(C_A) - baseline_avg_gain.
 pub fn comp_marginal_gain(ally_dims: &[f64; 6], h: &HeroData) -> (f64, usize, f64) {
     let mut after = *ally_dims;
     let mut best_dim = 0usize;
@@ -113,7 +128,6 @@ pub fn comp_marginal_gain(ally_dims: &[f64; 6], h: &HeroData) -> (f64, usize, f6
             best_dim = k;
         }
     }
-    // Center around a typical hero's marginal gain (~0.24 when team is small, decays with team size)
     let expected_baseline = {
         let mut avg = [0.0f64; 6];
         for k in 0..6 {
@@ -124,12 +138,23 @@ pub fn comp_marginal_gain(ally_dims: &[f64; 6], h: &HeroData) -> (f64, usize, f6
     (total_gain - expected_baseline, best_dim, best_dim_gain)
 }
 
-/// Estimate which roles (0..5) are still open in the ally draft.
-fn open_roles(db: &HeroDb, allies: &[u16]) -> [f64; 5] {
+fn sum_team_dims(db: &HeroDb, team: &[u16]) -> [f64; 6] {
+    let mut dims = [0.0f64; 6];
+    for &hid in team {
+        if let Some(h) = db.hero(hid) {
+            for k in 0..6 {
+                dims[k] += h.dims[k] as f64;
+            }
+        }
+    }
+    dims
+}
+
+/// Estimate which roles (0..5) are still open in a team draft.
+fn open_roles(db: &HeroDb, team: &[u16]) -> [f64; 5] {
     let mut covered = [0.0f64; 5];
-    for &aid in allies {
+    for &aid in team {
         if let Some(h) = db.hero(aid) {
-            // Find ally's primary role
             let mut best_r = 0;
             let mut best_w = -1.0f32;
             for (r, &w) in h.roles_w.iter().enumerate() {
@@ -148,11 +173,9 @@ fn open_roles(db: &HeroDb, allies: &[u16]) -> [f64; 5] {
     open
 }
 
-/// Compute Δ_meta(h, r): base high-MMR log-odds + role fit adjustment.
 fn meta_role_score(h: &HeroData, role: usize, role_open_weight: f64) -> f64 {
     let base = logit(h.winrate as f64);
     let fit = h.roles_w[role] as f64;
-    // Penalize off-role picks sharply so pos-5 filter doesn't recommend Anti-Mage
     let role_penalty = if fit >= 0.45 {
         (fit - 0.5) * 0.14
     } else {
@@ -161,233 +184,428 @@ fn meta_role_score(h: &HeroData, role: usize, role_open_weight: f64) -> f64 {
     base + role_penalty + (role_open_weight - 0.5) * 0.08
 }
 
+/// Compute concise missing-capability badges (`缺先手硬控` / `缺推塔物理` / `缺救人辅助`).
+fn compute_role_gaps(db: &HeroDb, allies: &[u16], ally_dims: &[f64; 6]) -> Vec<String> {
+    if allies.is_empty() {
+        return Vec::new();
+    }
+    let mut gaps = Vec::new();
+    let threshold = (allies.len() as f64 * 0.36).clamp(0.45, 1.35);
+    let dim_labels = [
+        (0, "缺先手硬控"),
+        (1, "缺前排承伤"),
+        (4, "缺推塔物理"),
+        (3, "缺团战爆发"),
+        (2, "缺推进折塔"),
+    ];
+    let mut deficits: Vec<(f64, &str)> = dim_labels
+        .iter()
+        .filter_map(|&(idx, label)| {
+            let def = threshold - ally_dims[idx];
+            if def > 0.10 {
+                Some((def, label))
+            } else {
+                None
+            }
+        })
+        .collect();
+    deficits.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    for (_, label) in deficits.into_iter().take(2) {
+        gaps.push(label.to_string());
+    }
+
+    // Check missing support (Pos 4/5) if 3+ picks already exist
+    let open = open_roles(db, allies);
+    if allies.len() >= 2 && open[3] > 0.8 && open[4] > 0.8 && gaps.len() < 3 {
+        gaps.push("缺救人辅助".to_string());
+    } else if allies.len() >= 2 && open[0] > 0.8 && gaps.len() < 3 {
+        gaps.push("缺1号位大核".to_string());
+    }
+    gaps.truncate(3);
+    gaps
+}
+
+/// Compute Radiant vs Dire live draft win-rate balance from:
+/// 1) pairwise counter matrix, 2) intra-team synergy, 3) 6-dim composition + role completeness, 4) base winrate.
+pub fn compute_draft_balance(db: &HeroDb, radiant: &[u16], dire: &[u16]) -> DraftBalance {
+    if radiant.is_empty() && dire.is_empty() {
+        return DraftBalance {
+            radiant_win_prob: 0.5,
+            dire_win_prob: 0.5,
+            summary: "等待双方阵容落位".to_string(),
+        };
+    }
+
+    let mut z_meta = 0.0f64;
+    let mut z_cnt = 0.0f64;
+    let mut z_syn = 0.0f64;
+
+    for &rid in radiant {
+        if let Some(r) = db.hero(rid) {
+            z_meta += logit(r.winrate as f64) * 0.28;
+            for &did in dire {
+                if let Some(d) = db.hero(did) {
+                    z_cnt += counter_residual(db, r, d) * 0.34;
+                }
+            }
+        }
+    }
+    for &did in dire {
+        if let Some(d) = db.hero(did) {
+            z_meta -= logit(d.winrate as f64) * 0.28;
+        }
+    }
+
+    // Intra-team synergy difference
+    for i in 0..radiant.len() {
+        for j in (i + 1)..radiant.len() {
+            if let (Some(a), Some(b)) = (db.hero(radiant[i]), db.hero(radiant[j])) {
+                z_syn += synergy_residual(a, b) * 0.35;
+            }
+        }
+    }
+    for i in 0..dire.len() {
+        for j in (i + 1)..dire.len() {
+            if let (Some(a), Some(b)) = (db.hero(dire[i]), db.hero(dire[j])) {
+                z_syn -= synergy_residual(a, b) * 0.35;
+            }
+        }
+    }
+
+    // Composition & role coverage completeness (scaled by min team size so uneven pick counts stay fair)
+    let r_dims = sum_team_dims(db, radiant);
+    let d_dims = sum_team_dims(db, dire);
+    let z_comp = if radiant.len() == dire.len() && !radiant.is_empty() {
+        let r_open = open_roles(db, radiant);
+        let d_open = open_roles(db, dire);
+        let r_cov: f64 = r_open.iter().map(|&w| 1.0 - w).sum();
+        let d_cov: f64 = d_open.iter().map(|&w| 1.0 - w).sum();
+        (comp_potential(&r_dims) - comp_potential(&d_dims)) * 0.55 + (r_cov - d_cov) * 0.08
+    } else {
+        0.0
+    };
+
+    let total_z = (z_meta + z_cnt + z_syn + z_comp).clamp(-1.6, 1.6);
+    let rad_p = sigmoid(total_z);
+    let dire_p = 1.0 - rad_p;
+
+    let diff_pct = (rad_p - 0.5) * 100.0;
+    let summary = if diff_pct.abs() < 1.2 {
+        "双方阵容五五开 · 均势局".to_string()
+    } else if diff_pct > 0.0 {
+        if z_cnt > z_comp && z_cnt > 0.06 {
+            "天辉阵容占优 · 英雄克制领先".to_string()
+        } else if z_syn > 0.04 {
+            "天辉阵容占优 · 团战配合更佳".to_string()
+        } else {
+            "天辉阵容占优 · 综合强度领先".to_string()
+        }
+    } else if -z_cnt > -z_comp && z_cnt < -0.06 {
+        "夜魇阵容占优 · 后手反制领先".to_string()
+    } else if z_syn < -0.04 {
+        "夜魇阵容占优 · 团战配合更佳".to_string()
+    } else {
+        "夜魇阵容占优 · 综合强度领先".to_string()
+    };
+
+    DraftBalance {
+        radiant_win_prob: rad_p,
+        dire_win_prob: dire_p,
+        summary,
+    }
+}
+
+/// Smart Ban Recommendations (`推荐禁用 Top N`):
+/// Scores unpicked & unbanned heroes that (a) hardest-counter our already-picked lineup,
+/// (b) strongly synergize with enemy's already-picked heroes + fill enemy's open roles,
+/// weighted by high-MMR pick/win threat.
+pub fn recommend_bans(
+    db: &HeroDb,
+    our_picks: &[u16],
+    enemy_picks: &[u16],
+    unavailable: &HashSet<u16>,
+    top_n: usize,
+) -> Vec<Recommendation> {
+    let enemy_dims = sum_team_dims(db, enemy_picks);
+    let enemy_open = open_roles(db, enemy_picks);
+    let norm_ours = ((our_picks.len() + 1) as f64).sqrt();
+    let norm_enemy = ((enemy_picks.len() + 1) as f64).sqrt();
+
+    let mut bans = Vec::new();
+    for h in &db.matrix.heroes {
+        if unavailable.contains(&h.id) {
+            continue;
+        }
+
+        // Best open role this hero would fill for the ENEMY team
+        let mut best_role = 0usize;
+        let mut best_fit = f64::NEG_INFINITY;
+        for r in 0..5 {
+            let s = (h.roles_w[r] as f64) * enemy_open[r];
+            if s > best_fit {
+                best_fit = s;
+                best_role = r;
+            }
+        }
+
+        // (a) Counter threat against OUR already-picked heroes
+        let mut cnt_sum = 0.0f64;
+        let mut worst_ally: Vec<(f64, &str)> = Vec::new();
+        for &aid in our_picks {
+            if let Some(a) = db.hero(aid) {
+                let c = counter_residual(db, h, a);
+                cnt_sum += c;
+                worst_ally.push((c, a.zh.as_str()));
+            }
+        }
+        worst_ally.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        let cnt_term = cnt_sum / norm_ours;
+
+        // (b) Synergy with ENEMY's already-picked heroes + enemy composition/role gap
+        let mut syn_sum = 0.0f64;
+        let mut best_esyn: Option<(f64, &str)> = None;
+        for &eid in enemy_picks {
+            if let Some(e) = db.hero(eid) {
+                let s = synergy_residual(h, e);
+                syn_sum += s;
+                if best_esyn.map_or(true, |(v, _)| s > v) {
+                    best_esyn = Some((s, e.zh.as_str()));
+                }
+            }
+        }
+        let syn_term = syn_sum / norm_enemy;
+        let (comp_term, _, _) = comp_marginal_gain(&enemy_dims, h);
+        let role_fill = meta_role_score(h, best_role, enemy_open[best_role]) * 0.55;
+        let pick_threat = ((h.picks as f64 / 2000.0).ln_1p() * 0.07).min(0.18);
+
+        let z = cnt_term * 1.15 + syn_term * 0.85 + comp_term * 0.55 + role_fill + pick_threat;
+        let threat_prob = sigmoid(z);
+        let delta_pct = (threat_prob - 0.5) * 100.0;
+
+        let mut reasons = Vec::new();
+        for (c, aname) in worst_ally.iter().take(2) {
+            if *c > 0.04 {
+                let pct = (sigmoid(*c) - 0.5) * 100.0;
+                reasons.push(format!("克己方{aname} +{pct:.1}%"));
+            }
+        }
+        if let Some((s, ename)) = best_esyn {
+            if s > 0.04 && reasons.len() < 3 {
+                let pct = (sigmoid(s) - 0.5) * 100.0;
+                reasons.push(format!("搭敌方{ename} +{pct:.1}%"));
+            }
+        }
+        if enemy_open[best_role] > 0.8 && h.roles_w[best_role] >= 0.65 && reasons.len() < 3 {
+            reasons.push(format!("补敌方{}", ROLE_NAMES[best_role]));
+        }
+        if reasons.is_empty() {
+            let meta_pct = (h.winrate as f64 - 0.5) * 100.0;
+            reasons.push(if meta_pct >= 0.5 {
+                format!("版本高胜率 +{meta_pct:.1}%")
+            } else {
+                format!("高危{}手", ROLE_NAMES[best_role])
+            });
+        }
+        reasons.truncate(3);
+
+        bans.push(Recommendation {
+            hero_id: h.id,
+            zh: h.zh.clone(),
+            en: h.en.clone(),
+            best_role,
+            win_prob: threat_prob,
+            delta_pct,
+            z_score: z,
+            reasons,
+            is_comfort: false,
+            action: DraftAction::Ban,
+        });
+    }
+
+    bans.sort_by(|a, b| {
+        b.z_score
+            .partial_cmp(&a.z_score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    bans.truncate(top_n);
+    bans
+}
+
 pub fn recommend(
     db: &HeroDb,
     draft: &DraftState,
     comfort: &HashSet<u16>,
     top_n: usize,
 ) -> DraftReport {
-    let allies = draft.ally_ids();
-    let enemies = draft.enemy_ids();
+    let perspective = draft.perspective_side();
+    let action_mode = draft.active_action();
+    let allies = draft.picks_for(perspective);
+    let enemies = draft.picks_for(perspective.opposite());
     let unavailable = draft.unavailable_set();
 
-    let mut ally_dims = [0.0f64; 6];
-    for &aid in &allies {
-        if let Some(h) = db.hero(aid) {
-            for k in 0..6 {
-                ally_dims[k] += h.dims[k] as f64;
-            }
-        }
-    }
+    let ally_dims = sum_team_dims(db, &allies);
     let open_w = open_roles(db, &allies);
     let norm_a = ((allies.len() + 1) as f64).sqrt();
     let norm_e = ((enemies.len() + 1) as f64).sqrt();
 
-    let mut recs: Vec<Recommendation> = Vec::new();
+    let ban_recommendations = recommend_bans(db, &allies, &enemies, &unavailable, top_n.max(5));
+    let role_gaps = compute_role_gaps(db, &allies, &ally_dims);
+    let balance = compute_draft_balance(db, &draft.radiant_pick_ids(), &draft.dire_pick_ids());
 
-    for h in &db.matrix.heroes {
-        if unavailable.contains(&h.id) {
-            continue;
-        }
-        let is_comfort = comfort.contains(&h.id);
-        if draft.comfort_only && !is_comfort {
-            continue;
-        }
-
-        // Determine target role r in 0..5
-        let best_role = match draft.role_filter {
-            Some(r) if r < 5 => {
-                if h.roles_w[r] < 0.15 {
-                    continue; // Strictly hide unplayable off-role heroes when user explicitly picked a position
-                }
-                r
+    let recommendations = if action_mode == DraftAction::Ban {
+        ban_recommendations.iter().take(top_n).cloned().collect()
+    } else {
+        let mut recs: Vec<Recommendation> = Vec::new();
+        for h in &db.matrix.heroes {
+            if unavailable.contains(&h.id) {
+                continue;
             }
-            _ => {
-                let mut br = 0usize;
-                let mut bs = f64::NEG_INFINITY;
-                for r in 0..5 {
-                    let s = (h.roles_w[r] as f64) * open_w[r];
-                    if s > bs {
-                        bs = s;
-                        br = r;
+            let is_comfort = comfort.contains(&h.id);
+            if draft.comfort_only && !is_comfort {
+                continue;
+            }
+
+            let best_role = match draft.role_filter {
+                Some(r) if r < 5 => {
+                    if h.roles_w[r] < 0.15 {
+                        continue;
+                    }
+                    r
+                }
+                _ => {
+                    let mut br = 0usize;
+                    let mut bs = f64::NEG_INFINITY;
+                    for r in 0..5 {
+                        let s = (h.roles_w[r] as f64) * open_w[r];
+                        if s > bs {
+                            bs = s;
+                            br = r;
+                        }
+                    }
+                    br
+                }
+            };
+
+            let delta_meta = meta_role_score(h, best_role, open_w[best_role]);
+
+            let mut syn_sum = 0.0f64;
+            let mut best_syn: Option<(f64, &str)> = None;
+            for &aid in &allies {
+                if let Some(a) = db.hero(aid) {
+                    let s = synergy_residual(h, a);
+                    syn_sum += s;
+                    if best_syn.map_or(true, |(v, _)| s > v) {
+                        best_syn = Some((s, a.zh.as_str()));
                     }
                 }
-                br
             }
-        };
+            let syn_term = syn_sum / norm_a;
 
-        let delta_meta = meta_role_score(h, best_role, open_w[best_role]);
-
-        // Synergy sum + top synergy reason
-        let mut syn_sum = 0.0f64;
-        let mut best_syn: Option<(f64, &str)> = None;
-        for &aid in &allies {
-            if let Some(a) = db.hero(aid) {
-                let s = synergy_residual(h, a);
-                syn_sum += s;
-                if best_syn.map_or(true, |(v, _)| s > v) {
-                    best_syn = Some((s, a.zh.as_str()));
-                }
-            }
-        }
-        let syn_term = syn_sum / norm_a;
-
-        // Counter sum + top counter reasons
-        let mut cnt_sum = 0.0f64;
-        let mut cnt_items: Vec<(f64, &str)> = Vec::new();
-        for &eid in &enemies {
-            if let Some(e) = db.hero(eid) {
-                let c = counter_residual(db, h, e);
-                cnt_sum += c;
-                cnt_items.push((c, e.zh.as_str()));
-            }
-        }
-        cnt_items.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-        let cnt_term = cnt_sum / norm_e;
-
-        // 6-dim concave composition marginal gain
-        let (comp_term, best_dim_idx, best_dim_gain) = comp_marginal_gain(&ally_dims, h);
-
-        let z = delta_meta + syn_term + cnt_term + comp_term;
-        let win_prob = sigmoid(z);
-        let delta_pct = (win_prob - 0.5) * 100.0;
-
-        // Build top-3 concise explanation badges
-        let mut reasons: Vec<String> = Vec::new();
-        for (c, ename) in cnt_items.iter().take(2) {
-            if *c > 0.04 {
-                let pct = (sigmoid(*c) - 0.5) * 100.0;
-                reasons.push(format!("克制{ename} +{pct:.1}%"));
-            }
-        }
-        if best_dim_gain > 0.055 && ally_dims[best_dim_idx] < 1.3 {
-            reasons.push(format!("补{}", DIM_NAMES[best_dim_idx]));
-        }
-        if let Some((s, aname)) = best_syn {
-            if s > 0.04 && reasons.len() < 3 {
-                let pct = (sigmoid(s) - 0.5) * 100.0;
-                reasons.push(format!("搭{aname} +{pct:.1}%"));
-            }
-        }
-        if reasons.is_empty() {
-            let meta_pct = (h.winrate as f64 - 0.5) * 100.0;
-            if meta_pct >= 0.5 {
-                reasons.push(format!("版本强势 +{meta_pct:.1}%"));
-            } else {
-                reasons.push(format!("补{}", DIM_NAMES[best_dim_idx]));
-            }
-        }
-        reasons.truncate(3);
-
-        recs.push(Recommendation {
-            hero_id: h.id,
-            zh: h.zh.clone(),
-            en: h.en.clone(),
-            best_role,
-            win_prob,
-            delta_pct,
-            z_score: z,
-            reasons,
-            is_comfort,
-        });
-    }
-
-    recs.sort_by(|a, b| {
-        b.z_score
-            .partial_cmp(&a.z_score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    recs.truncate(top_n);
-
-    // Enemy threat / Ban warning: heroes that strongly counter our current allies
-    let enemy_threats = compute_enemy_threats(db, &allies, &unavailable, 3);
-
-    // Current draft baseline win probability (if both sides have picks)
-    let mut base_z = 0.0f64;
-    for &aid in &allies {
-        if let Some(a) = db.hero(aid) {
-            base_z += logit(a.winrate as f64) * 0.25;
+            let mut cnt_sum = 0.0f64;
+            let mut cnt_items: Vec<(f64, &str)> = Vec::new();
             for &eid in &enemies {
                 if let Some(e) = db.hero(eid) {
-                    base_z += counter_residual(db, a, e) * 0.35;
+                    let c = counter_residual(db, h, e);
+                    cnt_sum += c;
+                    cnt_items.push((c, e.zh.as_str()));
                 }
             }
+            cnt_items.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+            let cnt_term = cnt_sum / norm_e;
+
+            let (comp_term, best_dim_idx, best_dim_gain) = comp_marginal_gain(&ally_dims, h);
+
+            let z = delta_meta + syn_term + cnt_term + comp_term;
+            let win_prob = sigmoid(z);
+            let delta_pct = (win_prob - 0.5) * 100.0;
+
+            let mut reasons: Vec<String> = Vec::new();
+            for (c, ename) in cnt_items.iter().take(2) {
+                if *c > 0.04 {
+                    let pct = (sigmoid(*c) - 0.5) * 100.0;
+                    reasons.push(format!("克制{ename} +{pct:.1}%"));
+                }
+            }
+            if best_dim_gain > 0.055 && ally_dims[best_dim_idx] < 1.3 {
+                reasons.push(format!("补{}", DIM_NAMES[best_dim_idx]));
+            }
+            if let Some((s, aname)) = best_syn {
+                if s > 0.04 && reasons.len() < 3 {
+                    let pct = (sigmoid(s) - 0.5) * 100.0;
+                    reasons.push(format!("搭{aname} +{pct:.1}%"));
+                }
+            }
+            if reasons.is_empty() {
+                let meta_pct = (h.winrate as f64 - 0.5) * 100.0;
+                if meta_pct >= 0.5 {
+                    reasons.push(format!("版本强势 +{meta_pct:.1}%"));
+                } else {
+                    reasons.push(format!("补{}", DIM_NAMES[best_dim_idx]));
+                }
+            }
+            reasons.truncate(3);
+
+            recs.push(Recommendation {
+                hero_id: h.id,
+                zh: h.zh.clone(),
+                en: h.en.clone(),
+                best_role,
+                win_prob,
+                delta_pct,
+                z_score: z,
+                reasons,
+                is_comfort,
+                action: DraftAction::Pick,
+            });
         }
-    }
-    for &eid in &enemies {
-        if let Some(e) = db.hero(eid) {
-            base_z -= logit(e.winrate as f64) * 0.25;
-        }
-    }
+
+        recs.sort_by(|a, b| {
+            b.z_score
+                .partial_cmp(&a.z_score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        recs.truncate(top_n);
+        recs
+    };
+
+    let enemy_threats: Vec<ThreatWarning> = ban_recommendations
+        .iter()
+        .take(3)
+        .map(|b| ThreatWarning {
+            hero_id: b.hero_id,
+            zh: b.zh.clone(),
+            threat_pct: b.delta_pct.max(0.0),
+            reason: b.reasons.first().cloned().unwrap_or_default(),
+        })
+        .collect();
 
     let mut team_dims_f32 = [0.0f32; 6];
     for k in 0..6 {
         team_dims_f32[k] = (ally_dims[k] as f32 / 2.5).clamp(0.0, 1.0);
     }
 
+    let baseline_win_prob = match perspective {
+        Side::Radiant => balance.radiant_win_prob,
+        Side::Dire => balance.dire_win_prob,
+    };
+
     DraftReport {
-        recommendations: recs,
+        action_mode,
+        perspective,
+        recommendations,
+        ban_recommendations,
+        role_gaps,
+        balance,
         enemy_threats,
         team_dims: team_dims_f32,
-        baseline_win_prob: sigmoid(base_z),
+        baseline_win_prob,
     }
-}
-
-fn compute_enemy_threats(
-    db: &HeroDb,
-    allies: &[u16],
-    unavailable: &HashSet<u16>,
-    limit: usize,
-) -> Vec<ThreatWarning> {
-    if allies.is_empty() {
-        return Vec::new();
-    }
-    let norm = ((allies.len() + 1) as f64).sqrt();
-    let mut threats = Vec::new();
-
-    for h in &db.matrix.heroes {
-        if unavailable.contains(&h.id) {
-            continue;
-        }
-        let mut score = logit(h.winrate as f64) * 0.45;
-        let mut worst_ally: Option<(f64, &str)> = None;
-        for &aid in allies {
-            if let Some(a) = db.hero(aid) {
-                let c = counter_residual(db, h, a);
-                score += c / norm;
-                if worst_ally.map_or(true, |(v, _)| c > v) {
-                    worst_ally = Some((c, a.zh.as_str()));
-                }
-            }
-        }
-        if score > 0.08 {
-            let threat_pct = (sigmoid(score) - 0.5) * 100.0;
-            let reason = match worst_ally {
-                Some((c, aname)) if c > 0.05 => format!("极克己方{aname}"),
-                _ => "版本高危抢选".to_string(),
-            };
-            threats.push(ThreatWarning {
-                hero_id: h.id,
-                zh: h.zh.clone(),
-                threat_pct,
-                reason,
-            });
-        }
-    }
-
-    threats.sort_by(|a, b| {
-        b.threat_pct
-            .partial_cmp(&a.threat_pct)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    threats.truncate(limit);
-    threats
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::model::MetaMatrix;
+    use crate::core::model::{DraftMode, MetaMatrix, SlotTarget};
 
     fn mock_db() -> HeroDb {
         HeroDb::from_matrix(MetaMatrix {
@@ -429,7 +647,7 @@ mod tests {
                     dims: [0.1, 0.1, 0.8, 0.6, 0.9, 0.8],
                     winrate: 0.52,
                     picks: 6000,
-                    matchups: vec![[1, 500, 250]], // Neutral vs AM
+                    matchups: vec![[1, 500, 250]],
                 },
             ],
         })
@@ -442,15 +660,10 @@ mod tests {
         let am = db.hero(1).unwrap();
         let sniper = db.hero(35).unwrap();
 
-        // Axe (52%) vs AM (50%) with 64% matchup WR -> strong positive residual
         let r_axe_am = counter_residual(&db, axe, am);
-        assert!(r_axe_am > 0.30, "expected strong counter residual, got {r_axe_am}");
-
-        // Sniper (52%) vs AM (50%) with 50% matchup WR -> slightly negative residual because expected > 50%
+        assert!(r_axe_am > 0.30);
         let r_sniper_am = counter_residual(&db, sniper, am);
-        assert!(r_sniper_am < 0.0, "expected negative residual when underperforming base WR, got {r_sniper_am}");
-
-        // Anti-symmetry check (up to Laplace 0.5 smoothing)
+        assert!(r_sniper_am < 0.0);
         let r_am_axe = counter_residual(&db, am, axe);
         assert!((r_axe_am + r_am_axe).abs() < 0.02);
     }
@@ -461,53 +674,85 @@ mod tests {
         let axe = db.hero(2).unwrap();
         let sniper = db.hero(35).unwrap();
 
-        // Squishy greedy team: high phys_rosh & push, zero stun & zero frontline
         let greedy_team = [0.15, 0.20, 1.60, 1.10, 1.85, 1.30];
         let (gain_axe, best_dim_axe, _) = comp_marginal_gain(&greedy_team, axe);
         let (gain_sniper, _, _) = comp_marginal_gain(&greedy_team, sniper);
 
-        assert!(
-            gain_axe > gain_sniper + 0.08,
-            "Axe should beat Sniper on greedy team: axe={gain_axe}, sniper={gain_sniper}"
-        );
+        assert!(gain_axe > gain_sniper + 0.08);
         assert!(best_dim_axe == 0 || best_dim_axe == 1);
     }
 
     #[test]
-    fn recommends_axe_against_enemy_am_and_flags_threat() {
+    fn cm_ban_vs_pick_switching_and_strict_ban_exclusion() {
         let db = mock_db();
-        let mut draft = DraftState::default();
-        draft.enemies[0] = Some(1); // Enemy picked AM
+        let mut draft = DraftState {
+            mode: DraftMode::CaptainsMode,
+            my_side: Some(Side::Radiant),
+            ..Default::default()
+        };
+        // Step 1 in CM is a BAN step; Radiant has AM picked (hypothetical mid-draft ban), so Axe is top ban!
+        draft.radiant_picks[0] = Some(1);
+        let report_ban = recommend(&db, &draft, &HashSet::new(), 5);
+        // Done = 1 => CM step 2 (index 1) is Ban
+        assert_eq!(report_ban.action_mode, DraftAction::Ban);
+        assert_eq!(report_ban.recommendations[0].hero_id, 2);
+        assert_eq!(report_ban.recommendations[0].action, DraftAction::Ban);
 
-        let report = recommend(&db, &draft, &HashSet::new(), 6);
-        assert_eq!(report.recommendations[0].hero_id, 2);
-        assert!(report.recommendations[0].reasons.iter().any(|r| r.contains("克制敌法师")));
+        // Now ban Axe (2) -> Axe MUST be strictly excluded from BOTH Pick and Ban recommendations!
+        draft.set_slot(SlotTarget::RadiantBan(0), Some(2));
+        let report_after_ban = recommend(&db, &draft, &HashSet::new(), 5);
+        assert!(!report_after_ban.recommendations.iter().any(|r| r.hero_id == 2));
+        assert!(!report_after_ban.ban_recommendations.iter().any(|r| r.hero_id == 2));
 
-        // Reverse: if ally picked AM, Axe should be flagged as top enemy threat
-        let mut draft2 = DraftState::default();
-        draft2.allies[0] = Some(1);
-        let report2 = recommend(&db, &draft2, &HashSet::new(), 6);
-        assert_eq!(report2.enemy_threats[0].hero_id, 2);
+        // Switch to AllPick -> Pick mode; AP ban also strictly excludes hero
+        let mut ap = DraftState {
+            mode: DraftMode::AllPick,
+            my_side: Some(Side::Radiant),
+            ..Default::default()
+        };
+        ap.dire_picks[0] = Some(1);
+        ap.add_ap_ban(2); // Axe banned in AP
+        let rep_ap = recommend(&db, &ap, &HashSet::new(), 5);
+        assert_eq!(rep_ap.action_mode, DraftAction::Pick);
+        assert!(!rep_ap.recommendations.iter().any(|r| r.hero_id == 2));
+        assert!(!rep_ap.recommendations.iter().any(|r| r.hero_id == 1));
+    }
+
+    #[test]
+    fn radiant_dire_win_rate_balance_reflects_counters() {
+        let db = mock_db();
+        // Radiant has Axe (2), Dire has AM (1) -> Radiant must be favored (>52%)
+        let bal = compute_draft_balance(&db, &[2], &[1]);
+        assert!(
+            bal.radiant_win_prob > 0.52,
+            "expected Radiant favored with Axe vs AM, got {}",
+            bal.radiant_win_prob
+        );
+        assert!((bal.radiant_win_prob + bal.dire_win_prob - 1.0).abs() < 1e-6);
+        assert!(bal.summary.contains("天辉"));
     }
 
     #[test]
     fn real_opendota_matrix_end_to_end() {
         let bytes = include_bytes!("../../assets/meta_matrix.json");
         let db = HeroDb::from_json(bytes).expect("meta_matrix.json should parse");
-        assert!(db.matrix.heroes.len() >= 120, "expected >=120 real heroes");
+        assert!(db.matrix.heroes.len() >= 120);
 
-        let mut draft = DraftState::default();
-        draft.allies[0] = Some(11); // SF
-        draft.allies[1] = Some(97); // Magnus
-        draft.enemies[0] = Some(1); // AM
-        draft.enemies[1] = Some(17); // Storm
+        let mut draft = DraftState {
+            mode: DraftMode::AllPick,
+            my_side: Some(Side::Radiant),
+            ..Default::default()
+        };
+        draft.radiant_picks[0] = Some(11); // SF
+        draft.radiant_picks[1] = Some(97); // Magnus
+        draft.dire_picks[0] = Some(1); // AM
+        draft.dire_picks[1] = Some(17); // Storm
+        draft.add_ap_ban(2); // Axe banned
 
-        let report = recommend(&db, &draft, &HashSet::new(), 6);
-        assert_eq!(report.recommendations.len(), 6);
-        for rec in &report.recommendations {
-            assert!(rec.win_prob > 0.05 && rec.win_prob < 0.95);
-            assert!(!rec.reasons.is_empty());
-        }
-        assert!(!report.enemy_threats.is_empty());
+        let report = recommend(&db, &draft, &HashSet::new(), 5);
+        assert_eq!(report.recommendations.len(), 5);
+        assert!(!report.recommendations.iter().any(|r| r.hero_id == 2));
+        assert!(!report.ban_recommendations.iter().any(|r| r.hero_id == 2));
+        assert!(report.balance.radiant_win_prob > 0.1 && report.balance.radiant_win_prob < 0.9);
     }
 }

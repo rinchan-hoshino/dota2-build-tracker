@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
@@ -22,26 +23,30 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW,
     SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW,
     CS_VREDRAW, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, IDI_APPLICATION,
-    MSG, SM_CXSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SW_HIDE, SW_SHOW, WM_APP, WM_CHAR, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_HOTKEY,
-    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETICON, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    MSG, SM_CXSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WM_APP, WM_CHAR, WM_COMMAND, WM_DESTROY, WM_DPICHANGED,
+    WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETICON, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::core::engine::{recommend, DraftReport};
-use crate::core::gsi::{GamePhase, GsiSnapshot};
+use crate::core::gsi::{apply_gsi_snapshot, parse_gsi_payload, GamePhase, GsiSnapshot};
 use crate::core::hotkey::HotkeySpec;
-use crate::core::model::{DraftState, HeroDb, MetaMatrix, Side, SlotTarget, UserPrefs};
+use crate::core::model::{
+    DraftAction, DraftMode, DraftState, HeroDb, MetaMatrix, Side, SlotTarget, SyncSource, UserPrefs,
+};
 use crate::core::search::{search_heroes, SearchHit};
-use crate::platform::capture::{spawn_vision_scanner, write_bmp24, VisionUpdate, WM_APP_VISION_UPDATE};
+use crate::platform::capture::{
+    spawn_vision_scanner, write_bmp24, VisionUpdate, WM_APP_VISION_UPDATE,
+};
 use crate::platform::d2d::{point_in_rect, DCompTarget, GraphicsEngine};
 use crate::platform::gsi_server::{spawn_gsi_server, WM_APP_GSI_UPDATE};
 use crate::platform::single_instance::{SingleInstanceGuard, MAIN_CLASS_NAME, WM_APP_ACTIVATE};
 use crate::platform::steam::{discover_and_setup_steam, SteamDiscovery};
 use crate::platform::tray::{
-    TrayIcon, CMD_TRAY_CLEAR_DRAFT, CMD_TRAY_QUIT, CMD_TRAY_REFRESH_META, CMD_TRAY_TOGGLE_COLLAPSE,
-    CMD_TRAY_TOGGLE_SHOW, WM_APP_TRAY,
+    TrayIcon, CMD_TRAY_CLEAR_DRAFT, CMD_TRAY_QUIT, CMD_TRAY_REFRESH_META,
+    CMD_TRAY_TOGGLE_COLLAPSE, CMD_TRAY_TOGGLE_SHOW, WM_APP_TRAY,
 };
 use crate::platform::ui::{
     render_ui, UiHitMap, UiRenderState, COLLAPSED_H, COLLAPSED_W, EXPANDED_H, EXPANDED_W,
@@ -75,6 +80,7 @@ struct AppState {
     steam: SteamDiscovery,
     gsi_rx: Receiver<GsiSnapshot>,
     vision_rx: Receiver<VisionUpdate>,
+    hero_selection_flag: Arc<AtomicBool>,
     meta_rx: Receiver<Result<MetaMatrix, String>>,
     meta_tx: mpsc::Sender<Result<MetaMatrix, String>>,
     gsi_connected: bool,
@@ -90,7 +96,7 @@ thread_local! {
 
 impl AppState {
     fn recompute(&mut self) {
-        self.report = recommend(&self.db, &self.draft, &self.prefs.comfort_heroes, 6);
+        self.report = recommend(&self.db, &self.draft, &self.prefs.comfort_heroes, 5);
         if self.search_active {
             let ex = self.draft.unavailable_set();
             self.search_hits = search_heroes(&self.db, &self.search_query, &ex, 5);
@@ -165,26 +171,46 @@ impl AppState {
         self.target.end_frame(&self.gfx);
     }
 
-    fn next_open_slot(&self) -> SlotTarget {
-        for i in 0..5 {
-            if self.draft.allies[i].is_none() {
-                return SlotTarget::Ally(i);
-            }
+    fn next_open_slot_for_action(&self) -> SlotTarget {
+        let side = self.draft.perspective_side();
+        match (self.draft.active_action(), side) {
+            (DraftAction::Ban, Side::Radiant) => self
+                .draft
+                .radiant_bans
+                .iter()
+                .position(|x| x.is_none())
+                .map(SlotTarget::RadiantBan)
+                .unwrap_or(SlotTarget::RadiantBan(0)),
+            (DraftAction::Ban, Side::Dire) => self
+                .draft
+                .dire_bans
+                .iter()
+                .position(|x| x.is_none())
+                .map(SlotTarget::DireBan)
+                .unwrap_or(SlotTarget::DireBan(0)),
+            (DraftAction::Pick, Side::Radiant) => self
+                .draft
+                .radiant_picks
+                .iter()
+                .position(|x| x.is_none())
+                .map(SlotTarget::RadiantPick)
+                .unwrap_or(SlotTarget::RadiantPick(0)),
+            (DraftAction::Pick, Side::Dire) => self
+                .draft
+                .dire_picks
+                .iter()
+                .position(|x| x.is_none())
+                .map(SlotTarget::DirePick)
+                .unwrap_or(SlotTarget::DirePick(0)),
         }
-        for i in 0..5 {
-            if self.draft.enemies[i].is_none() {
-                return SlotTarget::Enemy(i);
-            }
-        }
-        SlotTarget::Ally(0)
     }
 
-    fn activate_search(&mut self, slot: Option<SlotTarget>) {
+    fn open_slot_popover(&mut self, slot: SlotTarget) {
         if self.prefs.collapsed {
             self.prefs.collapsed = false;
             self.apply_window_size();
         }
-        self.active_slot = Some(slot.unwrap_or_else(|| self.next_open_slot()));
+        self.active_slot = Some(slot);
         self.search_active = true;
         self.search_query.clear();
         self.ime_comp.clear();
@@ -199,21 +225,27 @@ impl AppState {
         self.render();
     }
 
-    fn commit_hero(&mut self, hero_id: u16) {
-        let target = self.active_slot.unwrap_or_else(|| self.next_open_slot());
-        self.draft.set_slot(target, Some(hero_id));
-        self.search_query.clear();
-        self.ime_comp.clear();
+    fn close_popover(&mut self) {
         self.search_active = false;
         self.active_slot = None;
+        self.search_query.clear();
+        self.ime_comp.clear();
+        self.search_hits.clear();
+    }
+
+    fn commit_hero(&mut self, hero_id: u16) {
+        let target = self
+            .active_slot
+            .unwrap_or_else(|| self.next_open_slot_for_action());
+        self.draft.set_slot(target, Some(hero_id));
+        self.close_popover();
         self.recompute();
         self.render();
     }
 
     fn toggle_collapse(&mut self) {
         self.prefs.collapsed = !self.prefs.collapsed;
-        self.search_active = false;
-        self.active_slot = None;
+        self.close_popover();
         self.apply_window_size();
         save_prefs(&self.prefs);
         self.render();
@@ -221,6 +253,9 @@ impl AppState {
 
     fn toggle_visible(&mut self) {
         self.visible = !self.visible;
+        if !self.visible {
+            self.close_popover();
+        }
         unsafe {
             let _ = ShowWindow(self.hwnd, if self.visible { SW_SHOW } else { SW_HIDE });
             if self.visible {
@@ -257,20 +292,14 @@ impl AppState {
             self.gsi_connected = true;
             let prev_phase = self.gsi_phase;
             self.gsi_phase = snap.phase;
-            if let Some(side) = snap.my_side {
-                self.draft.my_side = Some(side);
-            }
-            if let Some(hid) = snap.my_hero_id {
-                if !self.draft.allies.contains(&Some(hid)) {
-                    if let Some(empty_idx) = self.draft.allies.iter().position(|x| x.is_none()) {
-                        self.draft.set_slot(SlotTarget::Ally(empty_idx), Some(hid));
-                    }
-                }
-            }
+            let in_hero_sel = matches!(snap.phase, GamePhase::HeroSelection | GamePhase::StrategyTime);
+            self.hero_selection_flag
+                .store(in_hero_sel && !snap.is_spectator, Ordering::Relaxed);
+
+            apply_gsi_snapshot(&mut self.draft, &snap);
+
             // Auto expand during hero selection / strategy; auto collapse when game starts
-            if matches!(snap.phase, GamePhase::HeroSelection | GamePhase::StrategyTime)
-                && !matches!(prev_phase, GamePhase::HeroSelection | GamePhase::StrategyTime)
-            {
+            if in_hero_sel && !matches!(prev_phase, GamePhase::HeroSelection | GamePhase::StrategyTime) {
                 if self.prefs.collapsed {
                     self.prefs.collapsed = false;
                     self.apply_window_size();
@@ -293,27 +322,24 @@ impl AppState {
     fn handle_vision(&mut self) {
         while let Ok(upd) = self.vision_rx.try_recv() {
             self.dota_found = upd.dota_window_found;
-            let any_hit = upd.slots.iter().any(|s| s.is_some());
+            // Never overwrite full spectator GSI data with vision
+            if self.draft.sync_source == SyncSource::GsiSpectator {
+                continue;
+            }
+            let any_hit = upd.picks.iter().any(|s| s.is_some()) || !upd.bans.is_empty();
             self.vision_active = upd.dota_window_found && any_hit;
             if any_hit {
-                let my_radiant = self.draft.my_side != Some(Side::Dire);
+                self.draft.sync_source = SyncSource::VisionAuto;
                 for i in 0..5 {
-                    if let Some(hid) = upd.slots[i] {
-                        let target = if my_radiant {
-                            SlotTarget::Ally(i)
-                        } else {
-                            SlotTarget::Enemy(i)
-                        };
-                        self.draft.set_slot(target, Some(hid));
+                    if let Some(hid) = upd.picks[i] {
+                        self.draft.set_slot(SlotTarget::RadiantPick(i), Some(hid));
                     }
-                    if let Some(hid) = upd.slots[5 + i] {
-                        let target = if my_radiant {
-                            SlotTarget::Enemy(i)
-                        } else {
-                            SlotTarget::Ally(i)
-                        };
-                        self.draft.set_slot(target, Some(hid));
+                    if let Some(hid) = upd.picks[5 + i] {
+                        self.draft.set_slot(SlotTarget::DirePick(i), Some(hid));
                     }
+                }
+                for &bid in &upd.bans {
+                    self.draft.add_ap_ban(bid);
                 }
                 self.recompute();
             }
@@ -405,13 +431,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     if let Some(app) = cell.borrow_mut().as_mut() {
                         if !app.visible {
                             app.toggle_visible();
-                            app.activate_search(None);
                         } else if app.prefs.collapsed {
-                            app.activate_search(None);
-                        } else if !app.search_active {
-                            app.activate_search(None);
+                            app.toggle_collapse();
                         } else {
-                            app.search_active = false;
                             app.toggle_visible();
                         }
                     }
@@ -461,6 +483,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         CMD_TRAY_REFRESH_META => app.trigger_meta_refresh(),
                         CMD_TRAY_CLEAR_DRAFT => {
                             app.draft.clear();
+                            app.close_popover();
                             app.recompute();
                             app.render();
                         }
@@ -556,8 +579,34 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     if app.prefs.collapsed {
                         return;
                     }
+
+                    // Inline override popover hit or click-outside close
+                    if app.search_active {
+                        for &(r, hid) in &h.search_hits {
+                            if point_in_rect(dx, dy, r) {
+                                app.commit_hero(hid);
+                                return;
+                            }
+                        }
+                        if point_in_rect(dx, dy, h.popover_rect) {
+                            return;
+                        }
+                        app.close_popover();
+                        app.render();
+                        return;
+                    }
+
                     if point_in_rect(dx, dy, h.btn_close) {
                         app.toggle_visible();
+                        return;
+                    }
+                    if point_in_rect(dx, dy, h.btn_mode) {
+                        app.draft.mode = match app.draft.mode {
+                            DraftMode::AllPick => DraftMode::CaptainsMode,
+                            DraftMode::CaptainsMode => DraftMode::AllPick,
+                        };
+                        app.recompute();
+                        app.render();
                         return;
                     }
                     if point_in_rect(dx, dy, h.btn_pin) {
@@ -569,41 +618,45 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                     if point_in_rect(dx, dy, h.btn_clear) {
                         app.draft.clear();
-                        app.search_active = false;
-                        app.active_slot = None;
+                        app.close_popover();
                         app.recompute();
                         app.render();
                         return;
                     }
-                    // Search dropdown hit
-                    if app.search_active {
-                        for &(r, hid) in &h.search_hits {
-                            if point_in_rect(dx, dy, r) {
-                                app.commit_hero(hid);
-                                return;
-                            }
-                        }
-                    }
-                    // Ally / enemy slot clicks
-                    for i in 0..5 {
-                        if point_in_rect(dx, dy, h.ally_slots[i]) {
-                            app.activate_search(Some(SlotTarget::Ally(i)));
-                            return;
-                        }
-                        if point_in_rect(dx, dy, h.enemy_slots[i]) {
-                            app.activate_search(Some(SlotTarget::Enemy(i)));
-                            return;
-                        }
-                    }
-                    if point_in_rect(dx, dy, h.search_box) {
-                        app.activate_search(app.active_slot);
+                    if point_in_rect(dx, dy, h.btn_switch_side) {
+                        let next = app.draft.perspective_side().opposite();
+                        app.draft.spectator_perspective = Some(next);
+                        app.recompute();
+                        app.render();
                         return;
                     }
-                    // Role tabs
+
+                    // Click-to-override on any Pick or Ban slot
+                    for i in 0..5 {
+                        if point_in_rect(dx, dy, h.radiant_picks[i]) {
+                            app.open_slot_popover(SlotTarget::RadiantPick(i));
+                            return;
+                        }
+                        if point_in_rect(dx, dy, h.dire_picks[i]) {
+                            app.open_slot_popover(SlotTarget::DirePick(i));
+                            return;
+                        }
+                    }
+                    for i in 0..7 {
+                        if point_in_rect(dx, dy, h.radiant_bans[i]) {
+                            app.open_slot_popover(SlotTarget::RadiantBan(i));
+                            return;
+                        }
+                        if point_in_rect(dx, dy, h.dire_bans[i]) {
+                            app.open_slot_popover(SlotTarget::DireBan(i));
+                            return;
+                        }
+                    }
+
+                    // Role tabs (in Pick mode)
                     for i in 0..6 {
                         if point_in_rect(dx, dy, h.role_tabs[i]) {
                             app.draft.role_filter = if i == 0 { None } else { Some(i - 1) };
-                            app.search_active = false;
                             app.recompute();
                             app.render();
                             return;
@@ -619,9 +672,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         app.trigger_meta_refresh();
                         return;
                     }
-                    // Recommendation rows (star toggle or quick pick into ally slot)
+
+                    // Recommendation rows (star toggle or quick apply)
                     for &(rr, star_r, hid) in &h.rec_rows {
-                        if point_in_rect(dx, dy, star_r) {
+                        if app.report.action_mode == DraftAction::Pick && point_in_rect(dx, dy, star_r) {
                             if !app.prefs.comfort_heroes.remove(&hid) {
                                 app.prefs.comfort_heroes.insert(hid);
                             }
@@ -631,18 +685,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             return;
                         }
                         if point_in_rect(dx, dy, rr) {
-                            let target = app.active_slot.unwrap_or_else(|| app.next_open_slot());
+                            let target = app.next_open_slot_for_action();
                             app.draft.set_slot(target, Some(hid));
-                            app.search_active = false;
-                            app.active_slot = None;
                             app.recompute();
                             app.render();
                             return;
                         }
-                    }
-                    if app.search_active {
-                        app.search_active = false;
-                        app.render();
                     }
                 }
             });
@@ -666,14 +714,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if let Some(app) = cell.borrow_mut().as_mut() {
                     let h = app.hits.clone();
                     for i in 0..5 {
-                        if point_in_rect(dx, dy, h.ally_slots[i]) {
-                            app.draft.set_slot(SlotTarget::Ally(i), None);
+                        if point_in_rect(dx, dy, h.radiant_picks[i]) {
+                            app.draft.set_slot(SlotTarget::RadiantPick(i), None);
                             app.recompute();
                             app.render();
                             return;
                         }
-                        if point_in_rect(dx, dy, h.enemy_slots[i]) {
-                            app.draft.set_slot(SlotTarget::Enemy(i), None);
+                        if point_in_rect(dx, dy, h.dire_picks[i]) {
+                            app.draft.set_slot(SlotTarget::DirePick(i), None);
+                            app.recompute();
+                            app.render();
+                            return;
+                        }
+                    }
+                    for i in 0..7 {
+                        if point_in_rect(dx, dy, h.radiant_bans[i]) {
+                            app.draft.set_slot(SlotTarget::RadiantBan(i), None);
+                            app.recompute();
+                            app.render();
+                            return;
+                        }
+                        if point_in_rect(dx, dy, h.dire_bans[i]) {
+                            app.draft.set_slot(SlotTarget::DireBan(i), None);
                             app.recompute();
                             app.render();
                             return;
@@ -691,9 +753,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         return;
                     }
                     if vk == VK_ESCAPE.0 {
-                        app.search_active = false;
-                        app.search_query.clear();
-                        app.ime_comp.clear();
+                        app.close_popover();
                         app.render();
                     } else if vk == VK_RETURN.0 {
                         if let Some(hit) = app.search_hits.get(app.selected_hit_idx) {
@@ -723,13 +783,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let ch = char::from_u32(wparam.0 as u32);
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
-                    if let Some(c) = ch {
-                        if !c.is_control() {
-                            if !app.search_active && !app.prefs.collapsed {
-                                app.search_active = true;
-                                app.active_slot = Some(app.next_open_slot());
-                            }
-                            if app.search_active {
+                    if app.search_active {
+                        if let Some(c) = ch {
+                            if !c.is_control() {
                                 app.search_query.push(c);
                                 app.recompute();
                                 app.render();
@@ -743,6 +799,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_IME_COMPOSITION => {
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
+                    if !app.search_active {
+                        return;
+                    }
                     app.update_ime_pos();
                     if let Some(res) = read_ime_str(hwnd, lparam, true) {
                         app.ime_comp.clear();
@@ -866,7 +925,7 @@ pub fn run_app() -> Result<(), String> {
     let steam = discover_and_setup_steam();
 
     let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1280);
-    let init_x = prefs.window_x.unwrap_or(screen_w - 460);
+    let init_x = prefs.window_x.unwrap_or(screen_w - 480);
     let init_y = prefs.window_y.unwrap_or(90);
     let (w_dip, h_dip) = if prefs.collapsed {
         (COLLAPSED_W, COLLAPSED_H)
@@ -876,7 +935,6 @@ pub fn run_app() -> Result<(), String> {
     let (hwnd, target) = create_main_window(&gfx, init_x, init_y, w_dip, h_dip, prefs.pinned_topmost)?;
     let tray = Some(TrayIcon::new(hwnd));
 
-    // Register global hotkey Alt+B
     if let Ok(spec) = HotkeySpec::parse(&prefs.hotkey) {
         unsafe {
             let _ = RegisterHotKey(hwnd, HOTKEY_ID, HOT_KEY_MODIFIERS(spec.modifier_flags()), spec.vk);
@@ -886,12 +944,18 @@ pub fn run_app() -> Result<(), String> {
     let (gsi_tx, gsi_rx) = mpsc::channel();
     spawn_gsi_server(hwnd.0 as isize, db.clone(), gsi_tx);
 
+    let hero_selection_flag = Arc::new(AtomicBool::new(false));
     let (vis_tx, vision_rx) = mpsc::channel();
-    spawn_vision_scanner(hwnd.0 as isize, Arc::new(Vec::new()), vis_tx);
+    spawn_vision_scanner(
+        hwnd.0 as isize,
+        Arc::new(Vec::new()),
+        hero_selection_flag.clone(),
+        vis_tx,
+    );
 
     let (meta_tx, meta_rx) = mpsc::channel();
     let draft = DraftState::default();
-    let report = recommend(&db, &draft, &prefs.comfort_heroes, 6);
+    let report = recommend(&db, &draft, &prefs.comfort_heroes, 5);
 
     let mut state = AppState {
         gfx,
@@ -916,6 +980,7 @@ pub fn run_app() -> Result<(), String> {
         steam,
         gsi_rx,
         vision_rx,
+        hero_selection_flag,
         meta_rx,
         meta_tx,
         gsi_connected: false,
@@ -945,13 +1010,10 @@ pub fn run_app() -> Result<(), String> {
     Ok(())
 }
 
-/// Real-hardware verification & dual-state screenshot capture mode:
-/// 1. Validates Steam/Dota 2 auto-discovery & local VPK inspection and writes `report.json`
-/// 2. Renders real Direct2D/DirectComposition live window in:
-///    - Expanded 3v3 mid-draft state (`expanded_3v3.bmp`)
-///    - Expanded + active pinyin search dropdown (`expanded_search.bmp`)
-///    - Collapsed mini pill state (`collapsed_pill.bmp`)
-/// 3. Immediately exits cleanly leaving zero background processes.
+/// Real-hardware verification & 3-state Direct2D screenshot capture mode:
+/// (A) `cm_spectator_ban.bmp`: Spectator / Captain's Mode Mid-Draft Auto-Sync (fed via real GSI JSON)
+/// (B) `ap_player_vision.bmp`: Ranked All Pick Player Auto-Vision Mode (picks + AP bans excluded)
+/// (C) `collapsed_pill.bmp`: Mini Collapsed Win-Rate Pill (`天辉 XX% · 推荐禁用: ...`)
 fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
     let _ = std::fs::create_dir_all(out_dir);
     unsafe {
@@ -961,7 +1023,6 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
     let steam = discover_and_setup_steam();
     let db = load_hero_db();
 
-    // Write structured self-check report
     let report_json = serde_json::json!({
         "heroes_loaded": db.matrix.heroes.len(),
         "source": db.matrix.source,
@@ -982,32 +1043,45 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
     let gfx = GraphicsEngine::new_offscreen()?;
     let dpi = 144.0f32; // Crisp 150% HiDPI render
 
-    // Build realistic 3v3 mid-draft scenario:
-    // Allies (Radiant): Shadow Fiend (11), Magnus (97), Crystal Maiden (5)
-    // Enemies (Dire): Anti-Mage (1), Storm Spirit (17), Witch Doctor (30)
-    let mut draft = DraftState {
-        my_side: Some(Side::Radiant),
-        ..Default::default()
-    };
-    draft.set_slot(SlotTarget::Ally(0), Some(11));
-    draft.set_slot(SlotTarget::Ally(1), Some(97));
-    draft.set_slot(SlotTarget::Ally(2), Some(5));
-    draft.set_slot(SlotTarget::Enemy(0), Some(1));
-    draft.set_slot(SlotTarget::Enemy(1), Some(17));
-    draft.set_slot(SlotTarget::Enemy(2), Some(30));
+    // (A) Spectator / Captain's Mode Mid-Draft Auto-Sync via real Valve GSI JSON payload
+    // 15 completed actions (5 Radiant bans + 4 Dire bans + 3 Radiant picks + 3 Dire picks) -> Step 16 Dire Ban!
+    let cm_gsi_json = br#"{
+        "map": { "game_state": "DOTA_GAMERULES_STATE_HERO_SELECTION" },
+        "draft": {
+            "activeteam": 3,
+            "pick": false,
+            "activeteam_time_remaining": 24,
+            "team2": {
+                "pick0_id": 11,
+                "pick1_id": 97,
+                "pick2_id": 5,
+                "ban0_id": 2,
+                "ban1_id": 14,
+                "ban2_id": 22,
+                "ban3_id": 44,
+                "ban4_id": 74
+            },
+            "team3": {
+                "pick0_id": 1,
+                "pick1_id": 17,
+                "pick2_id": 30,
+                "ban0_id": 29,
+                "ban1_id": 35,
+                "ban2_id": 54,
+                "ban3_id": 86
+            }
+        }
+    }"#;
+    let cm_snap = parse_gsi_payload(cm_gsi_json, &db)?;
+    let mut cm_draft = DraftState::default();
+    apply_gsi_snapshot(&mut cm_draft, &cm_snap);
+    let cm_report = recommend(&db, &cm_draft, &std::collections::HashSet::new(), 5);
 
-    let mut comfort = std::collections::HashSet::new();
-    comfort.insert(2); // Axe
-    comfort.insert(29); // Tidehunter
-    comfort.insert(129); // Mars
-    let draft_report = recommend(&db, &draft, &comfort, 6);
-
-    // Frame 1: Default expanded 3v3 BP state
     {
         let st = UiRenderState {
             db: &db,
-            draft: &draft,
-            report: &draft_report,
+            draft: &cm_draft,
+            report: &cm_report,
             collapsed: false,
             pinned_topmost: true,
             active_slot: None,
@@ -1018,38 +1092,59 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             selected_hit_idx: 0,
             gsi_connected: true,
             gsi_phase: GamePhase::HeroSelection,
-            has_gsi_launch_opt: steam.has_launch_option,
+            has_gsi_launch_opt: true,
             dota_found: steam.dota_path.is_some(),
-            vision_active: true,
+            vision_active: false,
             status_toast: None,
             hover_pos: None,
         };
         let (w, h, rgb) = gfx.render_offscreen_rgb24(EXPANDED_W, EXPANDED_H, dpi, |dc| {
             let _ = render_ui(dc, &gfx, &st);
         })?;
-        write_bmp24(&out_dir.join("expanded_3v3.bmp"), w, h, &rgb)?;
+        write_bmp24(&out_dir.join("cm_spectator_ban.bmp"), w, h, &rgb)?;
     }
 
-    // Frame 2: Pinyin search box active ("kael")
+    // (B) Ranked All Pick Player Auto-Vision Mode
+    let mut ap_draft = DraftState {
+        mode: DraftMode::AllPick,
+        sync_source: SyncSource::VisionAuto,
+        my_side: Some(Side::Radiant),
+        ..Default::default()
+    };
+    ap_draft.set_slot(SlotTarget::RadiantPick(0), Some(11)); // SF
+    ap_draft.set_slot(SlotTarget::RadiantPick(1), Some(35)); // Sniper
+    ap_draft.set_slot(SlotTarget::RadiantPick(2), Some(5));  // CM
+    ap_draft.set_slot(SlotTarget::DirePick(0), Some(1));     // AM
+    ap_draft.set_slot(SlotTarget::DirePick(1), Some(17));    // Storm
+    ap_draft.set_slot(SlotTarget::DirePick(2), Some(30));    // WD
+    // Auto-detected AP pre-game bans
+    for bid in [2u16, 14, 74, 44, 13, 129] {
+        ap_draft.add_ap_ban(bid);
+    }
+
+    let mut comfort = std::collections::HashSet::new();
+    comfort.insert(29); // Tidehunter
+    comfort.insert(97); // Magnus
+    comfort.insert(28); // Slardar
+    let ap_report = recommend(&db, &ap_draft, &comfort, 5);
+
     {
-        let ex = draft.unavailable_set();
-        let hits = search_heroes(&db, "kael", &ex, 5);
         let st = UiRenderState {
             db: &db,
-            draft: &draft,
-            report: &draft_report,
+            draft: &ap_draft,
+            report: &ap_report,
             collapsed: false,
             pinned_topmost: true,
-            active_slot: Some(SlotTarget::Ally(3)),
-            search_active: true,
-            search_query: "kael",
+            active_slot: None,
+            search_active: false,
+            search_query: "",
             ime_comp: "",
-            search_hits: &hits,
+            search_hits: &[],
             selected_hit_idx: 0,
             gsi_connected: true,
             gsi_phase: GamePhase::HeroSelection,
-            has_gsi_launch_opt: steam.has_launch_option,
-            dota_found: steam.dota_path.is_some(),
+            has_gsi_launch_opt: true,
+            dota_found: true,
             vision_active: true,
             status_toast: None,
             hover_pos: None,
@@ -1057,15 +1152,15 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
         let (w, h, rgb) = gfx.render_offscreen_rgb24(EXPANDED_W, EXPANDED_H, dpi, |dc| {
             let _ = render_ui(dc, &gfx, &st);
         })?;
-        write_bmp24(&out_dir.join("expanded_search.bmp"), w, h, &rgb)?;
+        write_bmp24(&out_dir.join("ap_player_vision.bmp"), w, h, &rgb)?;
     }
 
-    // Frame 3: Collapsed mini capsule state
+    // (C) Mini Collapsed Win-Rate Pill (`天辉 XX% · 推荐禁用: ...`)
     {
         let st = UiRenderState {
             db: &db,
-            draft: &draft,
-            report: &draft_report,
+            draft: &cm_draft,
+            report: &cm_report,
             collapsed: true,
             pinned_topmost: true,
             active_slot: None,
@@ -1076,9 +1171,9 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             selected_hit_idx: 0,
             gsi_connected: true,
             gsi_phase: GamePhase::HeroSelection,
-            has_gsi_launch_opt: steam.has_launch_option,
-            dota_found: steam.dota_path.is_some(),
-            vision_active: true,
+            has_gsi_launch_opt: true,
+            dota_found: true,
+            vision_active: false,
             status_toast: None,
             hover_pos: None,
         };

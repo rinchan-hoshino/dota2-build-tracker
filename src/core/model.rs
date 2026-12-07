@@ -108,75 +108,342 @@ pub enum Side {
     Dire,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SlotTarget {
-    Ally(usize),  // 0..5
-    Enemy(usize), // 0..5
+impl Side {
+    pub fn opposite(self) -> Self {
+        match self {
+            Side::Radiant => Side::Dire,
+            Side::Dire => Side::Radiant,
+        }
+    }
+
+    pub fn zh(self) -> &'static str {
+        match self {
+            Side::Radiant => "天辉",
+            Side::Dire => "夜魇",
+        }
+    }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DraftMode {
+    #[default]
+    AllPick,
+    CaptainsMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DraftAction {
+    #[default]
+    Pick,
+    Ban,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SyncSource {
+    #[default]
+    Waiting,
+    GsiSpectator,
+    GsiPlayer,
+    VisionAuto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CmStep {
+    /// 1-based step index (1..=24)
+    pub step: u8,
+    /// Phase number (1..=3)
+    pub phase: u8,
+    /// true = First Pick team, false = Second Pick team
+    pub is_first_pick: bool,
+    pub action: DraftAction,
+}
+
+/// Official Valve Dota 2 Patch 7.34+ / 7.36 / 7.37 Captain's Mode 24-step sequence:
+/// - Phase 1 Bans (7 steps): First=3, Second=4 -> F-S-S-F-S-S-F
+/// - Phase 1 Picks (2 steps): First=1, Second=1 -> F-S
+/// - Phase 2 Bans (3 steps): First=2, Second=1 -> F-F-S
+/// - Phase 2 Picks (6 steps): First=3, Second=3 -> S-F-F-S-S-F
+/// - Phase 3 Bans (4 steps): First=2, Second=2 -> F-S-S-F
+/// - Phase 3 Picks (2 steps): First=1, Second=1 -> F-S
+/// Total = 14 Bans (7 per team) + 10 Picks (5 per team) = 24 steps.
+pub const CM_SEQUENCE_24: [CmStep; 24] = [
+    // Phase 1 Bans (1..=7): F-S-S-F-S-S-F
+    CmStep { step: 1, phase: 1, is_first_pick: true, action: DraftAction::Ban },
+    CmStep { step: 2, phase: 1, is_first_pick: false, action: DraftAction::Ban },
+    CmStep { step: 3, phase: 1, is_first_pick: false, action: DraftAction::Ban },
+    CmStep { step: 4, phase: 1, is_first_pick: true, action: DraftAction::Ban },
+    CmStep { step: 5, phase: 1, is_first_pick: false, action: DraftAction::Ban },
+    CmStep { step: 6, phase: 1, is_first_pick: false, action: DraftAction::Ban },
+    CmStep { step: 7, phase: 1, is_first_pick: true, action: DraftAction::Ban },
+    // Phase 1 Picks (8..=9): F-S
+    CmStep { step: 8, phase: 1, is_first_pick: true, action: DraftAction::Pick },
+    CmStep { step: 9, phase: 1, is_first_pick: false, action: DraftAction::Pick },
+    // Phase 2 Bans (10..=12): F-F-S
+    CmStep { step: 10, phase: 2, is_first_pick: true, action: DraftAction::Ban },
+    CmStep { step: 11, phase: 2, is_first_pick: true, action: DraftAction::Ban },
+    CmStep { step: 12, phase: 2, is_first_pick: false, action: DraftAction::Ban },
+    // Phase 2 Picks (13..=18): S-F-F-S-S-F
+    CmStep { step: 13, phase: 2, is_first_pick: false, action: DraftAction::Pick },
+    CmStep { step: 14, phase: 2, is_first_pick: true, action: DraftAction::Pick },
+    CmStep { step: 15, phase: 2, is_first_pick: true, action: DraftAction::Pick },
+    CmStep { step: 16, phase: 2, is_first_pick: false, action: DraftAction::Pick },
+    CmStep { step: 17, phase: 2, is_first_pick: false, action: DraftAction::Pick },
+    CmStep { step: 18, phase: 2, is_first_pick: true, action: DraftAction::Pick },
+    // Phase 3 Bans (19..=22): F-S-S-F
+    CmStep { step: 19, phase: 3, is_first_pick: true, action: DraftAction::Ban },
+    CmStep { step: 20, phase: 3, is_first_pick: false, action: DraftAction::Ban },
+    CmStep { step: 21, phase: 3, is_first_pick: false, action: DraftAction::Ban },
+    CmStep { step: 22, phase: 3, is_first_pick: true, action: DraftAction::Ban },
+    // Phase 3 Picks (23..=24): F-S
+    CmStep { step: 23, phase: 3, is_first_pick: true, action: DraftAction::Pick },
+    CmStep { step: 24, phase: 3, is_first_pick: false, action: DraftAction::Pick },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveTurn {
+    pub side: Side,
+    pub action: DraftAction,
+    /// 1-based CM step number (1..=24) when in Captain's Mode
+    pub step_num: Option<u8>,
+    /// Active team remaining seconds from GSI when available
+    pub time_remaining: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotTarget {
+    RadiantPick(usize), // 0..5
+    DirePick(usize),    // 0..5
+    RadiantBan(usize),  // 0..7
+    DireBan(usize),     // 0..7
+}
+
+#[derive(Debug, Clone)]
 pub struct DraftState {
+    pub mode: DraftMode,
+    pub sync_source: SyncSource,
+    /// Player's own side when playing; None when spectating / watching DotaTV
     pub my_side: Option<Side>,
-    /// 5 ally hero slots (0..5)
-    pub allies: [Option<u16>; 5],
-    /// 5 enemy hero slots (0..5)
-    pub enemies: [Option<u16>; 5],
-    /// Banned hero IDs
-    pub bans: Vec<u16>,
+    /// Which team has First Pick in Captain's Mode (default Radiant)
+    pub first_pick_side: Side,
+    /// Optional manual perspective override in Spectator mode
+    pub spectator_perspective: Option<Side>,
+    /// 5 Radiant hero pick slots (0..5)
+    pub radiant_picks: [Option<u16>; 5],
+    /// 5 Dire hero pick slots (0..5)
+    pub dire_picks: [Option<u16>; 5],
+    /// Up to 7 Radiant ban slots (CM team2 bans or AP banned strip left half)
+    pub radiant_bans: [Option<u16>; 7],
+    /// Up to 7 Dire ban slots (CM team3 bans or AP banned strip right half)
+    pub dire_bans: [Option<u16>; 7],
+    /// Additional All Pick pre-game bans (overflow or non-sided bans)
+    pub extra_bans: Vec<u16>,
+    /// Live turn state pushed directly from Valve GSI `draft` block
+    pub gsi_turn: Option<ActiveTurn>,
     /// Optional target role filter: None = Auto best open role, Some(0..5) = Pos 1..5
     pub role_filter: Option<usize>,
     /// Filter only locally starred comfort heroes
     pub comfort_only: bool,
 }
 
+impl Default for DraftState {
+    fn default() -> Self {
+        Self {
+            mode: DraftMode::AllPick,
+            sync_source: SyncSource::Waiting,
+            my_side: None,
+            first_pick_side: Side::Radiant,
+            spectator_perspective: None,
+            radiant_picks: [None; 5],
+            dire_picks: [None; 5],
+            radiant_bans: [None; 7],
+            dire_bans: [None; 7],
+            extra_bans: Vec::new(),
+            gsi_turn: None,
+            role_filter: None,
+            comfort_only: false,
+        }
+    }
+}
+
 impl DraftState {
+    pub fn radiant_pick_ids(&self) -> Vec<u16> {
+        self.radiant_picks.iter().flatten().copied().collect()
+    }
+
+    pub fn dire_pick_ids(&self) -> Vec<u16> {
+        self.dire_picks.iter().flatten().copied().collect()
+    }
+
+    pub fn radiant_ban_ids(&self) -> Vec<u16> {
+        self.radiant_bans.iter().flatten().copied().collect()
+    }
+
+    pub fn dire_ban_ids(&self) -> Vec<u16> {
+        self.dire_bans.iter().flatten().copied().collect()
+    }
+
+    pub fn total_picks_and_bans(&self) -> usize {
+        self.radiant_picks.iter().flatten().count()
+            + self.dire_picks.iter().flatten().count()
+            + self.radiant_bans.iter().flatten().count()
+            + self.dire_bans.iter().flatten().count()
+    }
+
+    /// Current active turn: driven directly by Valve GSI when present,
+    /// otherwise inferred from Valve's 24-step CM sequence when in Captain's Mode.
+    pub fn current_turn(&self) -> Option<ActiveTurn> {
+        if let Some(turn) = self.gsi_turn {
+            return Some(turn);
+        }
+        if self.mode == DraftMode::CaptainsMode {
+            let done = self.total_picks_and_bans();
+            if done < CM_SEQUENCE_24.len() {
+                let s = CM_SEQUENCE_24[done];
+                let side = if s.is_first_pick {
+                    self.first_pick_side
+                } else {
+                    self.first_pick_side.opposite()
+                };
+                return Some(ActiveTurn {
+                    side,
+                    action: s.action,
+                    step_num: Some(s.step),
+                    time_remaining: None,
+                });
+            }
+        }
+        None
+    }
+
+    /// Which side's recommendations to compute:
+    /// - Explicit spectator perspective override if set
+    /// - In Spectator / CM with no `my_side`: active turn side
+    /// - In Player mode: `my_side`
+    /// - Default: Radiant
+    pub fn perspective_side(&self) -> Side {
+        if let Some(p) = self.spectator_perspective {
+            return p;
+        }
+        if let Some(my) = self.my_side {
+            return my;
+        }
+        if let Some(turn) = self.current_turn() {
+            return turn.side;
+        }
+        Side::Radiant
+    }
+
+    /// Active recommendation action (Ban vs Pick).
+    pub fn active_action(&self) -> DraftAction {
+        match self.current_turn() {
+            Some(turn) if self.mode == DraftMode::CaptainsMode => turn.action,
+            Some(turn) if self.gsi_turn.is_some() => turn.action,
+            _ => DraftAction::Pick,
+        }
+    }
+
+    pub fn picks_for(&self, side: Side) -> Vec<u16> {
+        match side {
+            Side::Radiant => self.radiant_pick_ids(),
+            Side::Dire => self.dire_pick_ids(),
+        }
+    }
+
     pub fn ally_ids(&self) -> Vec<u16> {
-        self.allies.iter().flatten().copied().collect()
+        self.picks_for(self.perspective_side())
     }
 
     pub fn enemy_ids(&self) -> Vec<u16> {
-        self.enemies.iter().flatten().copied().collect()
+        self.picks_for(self.perspective_side().opposite())
     }
 
+    /// Strictly excludes ALL picked heroes AND ALL banned heroes (CM + AP).
     pub fn unavailable_set(&self) -> HashSet<u16> {
         let mut s = HashSet::new();
-        for id in self.allies.iter().flatten() {
+        for id in self.radiant_picks.iter().flatten() {
             s.insert(*id);
         }
-        for id in self.enemies.iter().flatten() {
+        for id in self.dire_picks.iter().flatten() {
             s.insert(*id);
         }
-        for &id in &self.bans {
+        for id in self.radiant_bans.iter().flatten() {
+            s.insert(*id);
+        }
+        for id in self.dire_bans.iter().flatten() {
+            s.insert(*id);
+        }
+        for &id in &self.extra_bans {
             s.insert(id);
         }
         s
     }
 
     pub fn set_slot(&mut self, target: SlotTarget, hero_id: Option<u16>) {
-        // Prevent duplicate hero across any slot
+        // Prevent duplicate hero across any pick or ban slot
         if let Some(hid) = hero_id {
-            for slot in &mut self.allies {
+            for slot in &mut self.radiant_picks {
                 if *slot == Some(hid) {
                     *slot = None;
                 }
             }
-            for slot in &mut self.enemies {
+            for slot in &mut self.dire_picks {
                 if *slot == Some(hid) {
                     *slot = None;
                 }
             }
+            for slot in &mut self.radiant_bans {
+                if *slot == Some(hid) {
+                    *slot = None;
+                }
+            }
+            for slot in &mut self.dire_bans {
+                if *slot == Some(hid) {
+                    *slot = None;
+                }
+            }
+            self.extra_bans.retain(|&x| x != hid);
         }
         match target {
-            SlotTarget::Ally(i) if i < 5 => self.allies[i] = hero_id,
-            SlotTarget::Enemy(i) if i < 5 => self.enemies[i] = hero_id,
+            SlotTarget::RadiantPick(i) if i < 5 => self.radiant_picks[i] = hero_id,
+            SlotTarget::DirePick(i) if i < 5 => self.dire_picks[i] = hero_id,
+            SlotTarget::RadiantBan(i) if i < 7 => self.radiant_bans[i] = hero_id,
+            SlotTarget::DireBan(i) if i < 7 => self.dire_bans[i] = hero_id,
             _ => {}
         }
     }
 
+    /// Add an All Pick banned hero into the first free ban slot (alternating Radiant/Dire ban strips for visual balance).
+    pub fn add_ap_ban(&mut self, hero_id: u16) {
+        if self.unavailable_set().contains(&hero_id) {
+            return;
+        }
+        let rad_cnt = self.radiant_bans.iter().flatten().count();
+        let dire_cnt = self.dire_bans.iter().flatten().count();
+        if rad_cnt <= dire_cnt {
+            if let Some(i) = self.radiant_bans.iter().position(|x| x.is_none()) {
+                self.radiant_bans[i] = Some(hero_id);
+                return;
+            }
+        }
+        if let Some(i) = self.dire_bans.iter().position(|x| x.is_none()) {
+            self.dire_bans[i] = Some(hero_id);
+            return;
+        }
+        if let Some(i) = self.radiant_bans.iter().position(|x| x.is_none()) {
+            self.radiant_bans[i] = Some(hero_id);
+            return;
+        }
+        self.extra_bans.push(hero_id);
+    }
+
     pub fn clear(&mut self) {
-        self.allies = [None; 5];
-        self.enemies = [None; 5];
-        self.bans.clear();
+        self.radiant_picks = [None; 5];
+        self.dire_picks = [None; 5];
+        self.radiant_bans = [None; 7];
+        self.dire_bans = [None; 7];
+        self.extra_bans.clear();
+        self.gsi_turn = None;
+        self.spectator_perspective = None;
     }
 }
 
@@ -200,5 +467,51 @@ impl Default for UserPrefs {
             collapsed: false,
             hotkey: "Alt+B".to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cm_sequence_matches_valve_734_24_steps() {
+        assert_eq!(CM_SEQUENCE_24.len(), 24);
+        let first_bans = CM_SEQUENCE_24
+            .iter()
+            .filter(|s| s.is_first_pick && s.action == DraftAction::Ban)
+            .count();
+        let second_bans = CM_SEQUENCE_24
+            .iter()
+            .filter(|s| !s.is_first_pick && s.action == DraftAction::Ban)
+            .count();
+        let first_picks = CM_SEQUENCE_24
+            .iter()
+            .filter(|s| s.is_first_pick && s.action == DraftAction::Pick)
+            .count();
+        let second_picks = CM_SEQUENCE_24
+            .iter()
+            .filter(|s| !s.is_first_pick && s.action == DraftAction::Pick)
+            .count();
+        assert_eq!(first_bans, 7);
+        assert_eq!(second_bans, 7);
+        assert_eq!(first_picks, 5);
+        assert_eq!(second_picks, 5);
+        // Phase 1 bans: 7 steps (F-S-S-F-S-S-F)
+        assert_eq!(
+            CM_SEQUENCE_24[0..7]
+                .iter()
+                .map(|s| (s.is_first_pick, s.action))
+                .collect::<Vec<_>>(),
+            vec![
+                (true, DraftAction::Ban),
+                (false, DraftAction::Ban),
+                (false, DraftAction::Ban),
+                (true, DraftAction::Ban),
+                (false, DraftAction::Ban),
+                (false, DraftAction::Ban),
+                (true, DraftAction::Ban),
+            ]
+        );
     }
 }

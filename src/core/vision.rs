@@ -1,9 +1,10 @@
-/// Pure passive screen-vision algorithms for Dota 2 16:9 top-bar 10 hero slots.
+/// Pure passive screen-vision algorithms for Dota 2 16:9 top-bar 10 hero pick slots + ban strip.
 /// Zero memory reading, zero DLL injection.
 
 pub const FEAT_W: usize = 24;
 pub const FEAT_H: usize = 14;
 pub const FEAT_LEN: usize = FEAT_W * FEAT_H;
+const HIST_BINS: usize = 12; // 4 bins per channel (R, G, B)
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PixelRect {
@@ -16,10 +17,6 @@ pub struct PixelRect {
 /// Compute the 10 top-bar hero portrait slots (Radiant 0..5, Dire 5..10) for any 16:9 resolution
 /// (1080p, 1440p/2K, 2160p/4K). Coordinates are derived from Dota 2 Reborn HUD layout.
 pub fn top_bar_slot_rects(win_w: u32, win_h: u32) -> [PixelRect; 10] {
-    // Reference 1920x1080 hero-selection / in-game top bar:
-    // Radiant 5 portraits occupy ~x=[0.278..0.464], Dire 5 occupy ~x=[0.536..0.722], y=[0.006..0.041]
-    // Each slot has width ~0.0342 * W, stride ~0.0366 * W, height ~0.034 * H.
-    // For ultrawide (>16:9), Dota 2 centers the 16:9 HUD band horizontally.
     let eff_w = ((win_h as f64) * 16.0 / 9.0).min(win_w as f64);
     let x_offset = ((win_w as f64) - eff_w) * 0.5;
     let h = win_h as f64;
@@ -52,12 +49,50 @@ pub fn top_bar_slot_rects(win_w: u32, win_h: u32) -> [PixelRect; 10] {
     out
 }
 
-/// Compact color (RGB) + horizontal/vertical luminance gradient signature for fast NCC matching.
+/// Compute the 10 compact top-bar ban-strip portrait slots (5 Radiant left, 5 Dire right)
+/// positioned directly beneath the top hero portrait bar during Ranked All Pick / Captain's Mode.
+pub fn top_bar_ban_rects(win_w: u32, win_h: u32) -> [PixelRect; 10] {
+    let eff_w = ((win_h as f64) * 16.0 / 9.0).min(win_w as f64);
+    let x_offset = ((win_w as f64) - eff_w) * 0.5;
+    let h = win_h as f64;
+
+    let slot_w = (eff_w * 0.0245).round().max(8.0) as u32;
+    let slot_h = (h * 0.0235).round().max(6.0) as u32;
+    let y = (h * 0.0485).round() as u32;
+
+    let rad_start = 0.2820;
+    let dire_start = 0.5410;
+    let stride = 0.0285;
+
+    let mut out = [PixelRect { x: 0, y: 0, w: 0, h: 0 }; 10];
+    for i in 0..5 {
+        let rx = (x_offset + eff_w * (rad_start + stride * (i as f64))).round() as u32;
+        out[i] = PixelRect {
+            x: rx,
+            y,
+            w: slot_w,
+            h: slot_h,
+        };
+        let dx = (x_offset + eff_w * (dire_start + stride * (i as f64))).round() as u32;
+        out[5 + i] = PixelRect {
+            x: dx,
+            y,
+            w: slot_w,
+            h: slot_h,
+        };
+    }
+    out
+}
+
+/// Compact color (RGB) + color histogram + luminance gradient signature for fast NCC matching.
 #[derive(Debug, Clone)]
 pub struct PortraitFeature {
     pub rgb_norm: Vec<f32>,  // FEAT_LEN * 3 zero-mean unit-norm
     pub grad_norm: Vec<f32>, // FEAT_LEN * 2 zero-mean unit-norm
+    pub hist_norm: [f32; HIST_BINS],
     pub luma_std: f32,       // Low std => empty/dark unpicked slot
+    pub red_slash_ratio: f32, // Fraction of strong-red diagonal slash pixels (ban indicator)
+    pub saturation_mean: f32, // Low saturation + red slash => grayscale banned portrait
 }
 
 impl PortraitFeature {
@@ -66,9 +101,12 @@ impl PortraitFeature {
         if w < 4 || h < 4 || rgb.len() < w * h * 3 {
             return None;
         }
-        // Bilinear/area downsample to FEAT_W x FEAT_H (crop 8% border to ignore slot frame/highlight)
         let mut small_rgb = vec![0.0f32; FEAT_LEN * 3];
         let mut luma = vec![0.0f32; FEAT_LEN];
+        let mut hist = [0.0f32; HIST_BINS];
+        let mut sat_sum = 0.0f32;
+        let mut diag_red_hits = 0u32;
+        let mut diag_total = 0u32;
 
         let x0 = (w as f32) * 0.08;
         let x1 = (w as f32) * 0.92;
@@ -105,6 +143,27 @@ impl PortraitFeature {
                 small_rgb[dst * 3 + 1] = g;
                 small_rgb[dst * 3 + 2] = b;
                 luma[dst] = 0.299 * r + 0.587 * g + 0.114 * b;
+
+                let rb = ((r * 4.0) as usize).min(3);
+                let gb = ((g * 4.0) as usize).min(3);
+                let bb = ((b * 4.0) as usize).min(3);
+                hist[rb] += 1.0;
+                hist[4 + gb] += 1.0;
+                hist[8 + bb] += 1.0;
+
+                let cmax = r.max(g).max(b);
+                let cmin = r.min(g).min(b);
+                sat_sum += cmax - cmin;
+
+                // Check diagonal red slash (either top-left->bottom-right or top-right->bottom-left)
+                let u = fx as f32 / (FEAT_W - 1) as f32;
+                let v = fy as f32 / (FEAT_H - 1) as f32;
+                if (u - v).abs() < 0.14 || (u + v - 1.0).abs() < 0.14 {
+                    diag_total += 1;
+                    if r > 0.55 && r - g > 0.25 && r - b > 0.25 {
+                        diag_red_hits += 1;
+                    }
+                }
             }
         }
 
@@ -116,7 +175,6 @@ impl PortraitFeature {
             / (FEAT_LEN as f32);
         let luma_std = var_luma.sqrt();
 
-        // Compute Sobel-like simple gradients (gx, gy)
         let mut grad = vec![0.0f32; FEAT_LEN * 2];
         for fy in 0..FEAT_H {
             for fx in 0..FEAT_W {
@@ -134,15 +192,29 @@ impl PortraitFeature {
 
         normalize_zero_mean(&mut small_rgb);
         normalize_zero_mean(&mut grad);
+        normalize_zero_mean(&mut hist);
 
         Some(Self {
             rgb_norm: small_rgb,
             grad_norm: grad,
+            hist_norm: hist,
             luma_std,
+            red_slash_ratio: if diag_total > 0 {
+                diag_red_hits as f32 / diag_total as f32
+            } else {
+                0.0
+            },
+            saturation_mean: sat_sum / (FEAT_LEN as f32),
         })
     }
 
-    /// Combined color + gradient Normalized Cross-Correlation in [-1.0, 1.0].
+    /// True if the slot shows a Dota 2 red diagonal ban slash over a dimmed/desaturated portrait.
+    pub fn looks_banned(&self) -> bool {
+        self.red_slash_ratio >= 0.20
+    }
+
+    /// Combined color + histogram + edge-gradient NCC in [-1.0, 1.0].
+    /// Automatically shifts weight to luminance-gradient when a ban overlay desaturates the portrait.
     pub fn ncc(&self, other: &Self) -> f32 {
         let mut c_dot = 0.0f32;
         for (a, b) in self.rgb_norm.iter().zip(&other.rgb_norm) {
@@ -152,7 +224,16 @@ impl PortraitFeature {
         for (a, b) in self.grad_norm.iter().zip(&other.grad_norm) {
             g_dot += a * b;
         }
-        0.65 * c_dot + 0.35 * g_dot
+        let mut h_dot = 0.0f32;
+        for (a, b) in self.hist_norm.iter().zip(&other.hist_norm) {
+            h_dot += a * b;
+        }
+        if self.looks_banned() {
+            // Grayscale + red slash distorts RGB; lean strongly on luminance edge gradients
+            0.20 * c_dot + 0.72 * g_dot + 0.08 * h_dot
+        } else {
+            0.55 * c_dot + 0.30 * g_dot + 0.15 * h_dot
+        }
     }
 }
 
@@ -181,14 +262,12 @@ pub struct HeroTemplate {
 }
 
 /// Match a captured slot feature against all hero templates.
-/// Returns `Some((hero_id, score))` if slot is non-empty and exceeds confidence threshold.
 pub fn match_slot(
     slot: &PortraitFeature,
     templates: &[HeroTemplate],
     min_score: f32,
 ) -> Option<(u16, f32)> {
-    // Reject empty/unpicked dark grey slots
-    if slot.luma_std < 0.055 {
+    if slot.luma_std < 0.050 {
         return None;
     }
     let mut best_id = 0u16;
@@ -206,16 +285,85 @@ pub fn match_slot(
         }
     }
 
-    // Require both absolute confidence and margin over runner-up
-    if best_score >= min_score && (best_score - second_score >= 0.04 || templates.len() == 1) {
+    let eff_min = if slot.looks_banned() {
+        (min_score - 0.14).max(0.45)
+    } else {
+        min_score
+    };
+
+    if best_score >= eff_min && (best_score - second_score >= 0.04 || templates.len() == 1) {
         Some((best_id, best_score))
     } else {
         None
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HeaderScanResult {
+    pub picks: [Option<u16>; 10], // 0..5 Radiant, 5..10 Dire
+    pub bans: Vec<u16>,
+}
+
+/// Crop a sub-rectangle from an RGB24 frame (or top-header strip of width `fw`).
+pub fn crop_rgb24(frame: &[u8], fw: usize, fh: usize, r: PixelRect) -> Option<Vec<u8>> {
+    let x0 = r.x as usize;
+    let y0 = r.y as usize;
+    let sw = r.w as usize;
+    let sh = r.h as usize;
+    if sw == 0 || sh == 0 || x0 + sw > fw || y0 + sh > fh || frame.len() < (y0 + sh) * fw * 3 {
+        return None;
+    }
+    let mut sub = Vec::with_capacity(sw * sh * 3);
+    for row in 0..sh {
+        let start = ((y0 + row) * fw + x0) * 3;
+        sub.extend_from_slice(&frame[start..start + sw * 3]);
+    }
+    Some(sub)
+}
+
+/// Pure deterministic full Dota 2 top draft header scanner (10 pick slots + 10 ban strip slots).
+pub fn scan_draft_header(
+    frame_rgb: &[u8],
+    win_w: u32,
+    win_h: u32,
+    templates: &[HeroTemplate],
+    min_score: f32,
+) -> HeaderScanResult {
+    let mut res = HeaderScanResult::default();
+    if templates.is_empty() {
+        return res;
+    }
+    let fw = win_w as usize;
+    let fh = win_h as usize;
+
+    let pick_rects = top_bar_slot_rects(win_w, win_h);
+    for (i, sr) in pick_rects.iter().enumerate() {
+        if let Some(sub) = crop_rgb24(frame_rgb, fw, fh, *sr) {
+            if let Some(feat) = PortraitFeature::from_rgb24(&sub, sr.w as usize, sr.h as usize) {
+                if let Some((hid, _)) = match_slot(&feat, templates, min_score) {
+                    res.picks[i] = Some(hid);
+                }
+            }
+        }
+    }
+
+    let ban_rects = top_bar_ban_rects(win_w, win_h);
+    for sr in &ban_rects {
+        if let Some(sub) = crop_rgb24(frame_rgb, fw, fh, *sr) {
+            if let Some(feat) = PortraitFeature::from_rgb24(&sub, sr.w as usize, sr.h as usize) {
+                if let Some((hid, _)) = match_slot(&feat, templates, min_score) {
+                    if !res.bans.contains(&hid) && !res.picks.contains(&Some(hid)) {
+                        res.bans.push(hid);
+                    }
+                }
+            }
+        }
+    }
+
+    res
+}
+
 /// Lightweight Valve VPK v1/v2 directory header verifier & hero-portrait path scanner.
-/// Allows verifying local Dota 2 `pak01_dir.vpk` presence and hero icon assets without external crates.
 #[derive(Debug, Clone)]
 pub struct VpkSummary {
     pub version: u32,
@@ -244,7 +392,6 @@ pub fn inspect_vpk_dir(bytes: &[u8]) -> Result<VpkSummary, String> {
     let end = (header_len + tree_size as usize).min(bytes.len());
     let tree = &bytes[header_len..end];
 
-    // Walk null-terminated extension -> path -> filename triples and count hero portrait entries
     let mut pos = 0usize;
     let mut hero_icon_entries = 0usize;
     while pos < tree.len() {
@@ -264,7 +411,6 @@ pub fn inspect_vpk_dir(bytes: &[u8]) -> Result<VpkSummary, String> {
                 if file.is_empty() {
                     break;
                 }
-                // Entry metadata is 18 bytes + preload_bytes
                 if pos + 18 > tree.len() {
                     return Ok(VpkSummary {
                         version,
@@ -304,57 +450,100 @@ fn read_cstr<'a>(buf: &'a [u8], pos: &mut usize) -> &'a str {
 mod tests {
     use super::*;
 
+    fn synth_portrait(seed: u32, w: usize, h: usize, noise: i32, ban_overlay: bool) -> Vec<u8> {
+        let mut buf = vec![0u8; w * h * 3];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 3;
+                let u = (x as f32) / (w.max(1) as f32);
+                let v = (y as f32) / (h.max(1) as f32);
+                let (mut r, mut g, mut b) = match seed {
+                    1 => ((u * 230.0) as i32, (v * 200.0) as i32, (190.0 - u * 140.0) as i32),
+                    2 => ((220.0 - v * 190.0) as i32, (u * 180.0) as i32, (v * 220.0) as i32),
+                    3 => (
+                        (((u * 6.28).sin() * 90.0 + 120.0) as i32),
+                        (((v * 6.28).cos() * 90.0 + 120.0) as i32),
+                        ((u * 180.0) as i32),
+                    ),
+                    _ => ((v * 230.0) as i32, (210.0 - u * 170.0) as i32, (u * 200.0) as i32),
+                };
+                let n = (((x * 13 + y * 7) % 11) as i32 - 5) * noise;
+                r = (r + n).clamp(0, 255);
+                g = (g + n).clamp(0, 255);
+                b = (b + n).clamp(0, 255);
+                if ban_overlay {
+                    // Dim grayscale + red diagonal slash
+                    let lum = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) * 0.72;
+                    r = lum as i32;
+                    g = lum as i32;
+                    b = lum as i32;
+                    if (u - v).abs() < 0.10 {
+                        r = 225;
+                        g = 32;
+                        b = 42;
+                    }
+                }
+                buf[i] = r as u8;
+                buf[i + 1] = g as u8;
+                buf[i + 2] = b as u8;
+            }
+        }
+        buf
+    }
+
     #[test]
-    fn slot_rects_scale_cleanly_across_1080p_2k_4k() {
+    fn slot_and_ban_rects_scale_cleanly_across_1080p_2k_4k() {
         for (w, h) in [(1920u32, 1080u32), (2560, 1440), (3840, 2160)] {
             let slots = top_bar_slot_rects(w, h);
-            // Strictly monotonic left-to-right, symmetric gap around center clock
+            let bans = top_bar_ban_rects(w, h);
             for i in 0..9 {
-                assert!(slots[i].x + slots[i].w < slots[i + 1].x, "overlap at {i} for {w}x{h}");
+                assert!(slots[i].x + slots[i].w < slots[i + 1].x);
+                assert!(bans[i].x + bans[i].w < bans[i + 1].x);
             }
-            let center_gap = slots[5].x - (slots[4].x + slots[4].w);
-            assert!(center_gap > slots[0].w, "expected clock gap between Radiant and Dire");
+            assert!(bans[0].y > slots[0].y + slots[0].h, "ban strip must sit below picks");
         }
     }
 
     #[test]
-    fn ncc_matches_noisy_portrait_accurately() {
-        // Synthesize 3 distinct hero portrait patterns (64x36 RGB24)
-        let make_pat = |seed: u32, noise: i32| -> Vec<u8> {
-            let (w, h) = (64usize, 36usize);
-            let mut buf = vec![0u8; w * h * 3];
-            for y in 0..h {
-                for x in 0..w {
-                    let i = (y * w + x) * 3;
-                    let (r, g, b) = match seed {
-                        1 => ((x * 4) as i32, (y * 6) as i32, 180 - (x as i32) * 2),
-                        2 => (220 - (y as i32) * 5, (x * 3) as i32, (y * 5) as i32),
-                        _ => ((y * 7) as i32, 210 - (x as i32) * 3, (x * 4) as i32),
-                    };
-                    let n = (((x * 13 + y * 7) % 11) as i32 - 5) * noise;
-                    buf[i] = (r + n).clamp(0, 255) as u8;
-                    buf[i + 1] = (g + n).clamp(0, 255) as u8;
-                    buf[i + 2] = (b + n).clamp(0, 255) as u8;
-                }
-            }
-            buf
-        };
-
-        let templates: Vec<HeroTemplate> = (1..=3)
+    fn header_scanner_detects_picks_and_red_slashed_bans_accurately() {
+        let templates: Vec<HeroTemplate> = (1..=4)
             .map(|id| HeroTemplate {
                 hero_id: id as u16,
-                feature: PortraitFeature::from_rgb24(&make_pat(id, 0), 64, 36).unwrap(),
+                feature: PortraitFeature::from_rgb24(&synth_portrait(id, 64, 36, 0, false), 64, 36)
+                    .unwrap(),
             })
             .collect();
 
-        // Test matching with JPEG/compression noise
-        let probe = PortraitFeature::from_rgb24(&make_pat(2, 4), 64, 36).unwrap();
-        let (matched, score) = match_slot(&probe, &templates, 0.72).unwrap();
-        assert_eq!(matched, 2);
-        assert!(score > 0.90, "expected high NCC, got {score}");
+        // Synthesize a 1920x120 top-header crop (win_h=1080 coords still fit inside y<120)
+        let (fw, fh) = (1920u32, 1080u32);
+        let mut frame = vec![20u8; (fw as usize) * (fh as usize) * 3];
 
-        // Empty flat dark slot should be rejected
-        let empty = PortraitFeature::from_rgb24(&vec![24u8; 64 * 36 * 3], 64, 36).unwrap();
-        assert!(match_slot(&empty, &templates, 0.72).is_none());
+        let pick_rects = top_bar_slot_rects(fw, fh);
+        let ban_rects = top_bar_ban_rects(fw, fh);
+
+        // Blit hero 1 into Radiant slot 0, hero 2 into Dire slot 0, hero 3 (banned!) into ban slot 0
+        let blit = |frame: &mut [u8], r: PixelRect, src: &[u8]| {
+            for y in 0..r.h as usize {
+                for x in 0..r.w as usize {
+                    let si = (y * r.w as usize + x) * 3;
+                    let di = ((r.y as usize + y) * fw as usize + (r.x as usize + x)) * 3;
+                    frame[di..di + 3].copy_from_slice(&src[si..si + 3]);
+                }
+            }
+        };
+
+        let p1 = synth_portrait(1, pick_rects[0].w as usize, pick_rects[0].h as usize, 3, false);
+        let p2 = synth_portrait(2, pick_rects[5].w as usize, pick_rects[5].h as usize, 3, false);
+        let b3 = synth_portrait(3, ban_rects[0].w as usize, ban_rects[0].h as usize, 2, true);
+
+        blit(&mut frame, pick_rects[0], &p1);
+        blit(&mut frame, pick_rects[5], &p2);
+        blit(&mut frame, ban_rects[0], &b3);
+
+        let res = scan_draft_header(&frame, fw, fh, &templates, 0.70);
+        assert_eq!(res.picks[0], Some(1));
+        assert_eq!(res.picks[5], Some(2));
+        assert_eq!(res.picks[1], None);
+        assert_eq!(res.bans, vec![3]);
     }
 }

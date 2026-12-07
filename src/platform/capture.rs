@@ -1,6 +1,9 @@
-use crate::core::vision::{match_slot, top_bar_slot_rects, HeroTemplate, PortraitFeature};
+use crate::core::vision::{
+    scan_draft_header, top_bar_ban_rects, top_bar_slot_rects, HeroTemplate,
+};
 use crate::platform::to_wide_null;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,7 +23,8 @@ pub const WM_APP_VISION_UPDATE: u32 = WM_APP + 111;
 #[derive(Debug, Clone)]
 pub struct VisionUpdate {
     pub dota_window_found: bool,
-    pub slots: [Option<u16>; 10], // 0..5 Radiant, 5..10 Dire
+    pub picks: [Option<u16>; 10], // 0..5 Radiant, 5..10 Dire
+    pub bans: Vec<u16>,
 }
 
 /// Pure passive GDI screen capture of a screen rectangle into tightly packed RGB24.
@@ -99,7 +103,6 @@ pub fn capture_screen_rgb24(x: i32, y: i32, w: u32, h: u32) -> Option<Vec<u8>> {
 }
 
 /// Capture an entire window rectangle from the DWM desktop composition into a 24-bit BMP file.
-/// Used for clean headless/live verification screenshots.
 pub fn save_window_bmp(hwnd: HWND, out_path: &Path) -> Result<(), String> {
     let mut r = RECT::default();
     unsafe {
@@ -151,25 +154,37 @@ pub fn write_bmp24(path: &Path, w: u32, h: u32, rgb: &[u8]) -> Result<(), String
     std::fs::write(path, out).map_err(|e| format!("write bmp failed: {e}"))
 }
 
-/// Passive background scanner that locates a running Dota 2 window and scans its 10 top-bar slots.
+/// Passive background scanner that locates a running Dota 2 window and scans its top draft header
+/// (10 pick portrait slots + 10 ban strip slots) at ~2 Hz during Hero Selection (zero memory read).
 pub fn spawn_vision_scanner(
     hwnd_raw: isize,
     templates: Arc<Vec<HeroTemplate>>,
+    hero_selection_active: Arc<AtomicBool>,
     tx: Sender<VisionUpdate>,
 ) {
     std::thread::spawn(move || {
         let title_w = to_wide_null("Dota 2");
         let mut last_found = false;
-        let mut last_slots = [None; 10];
+        let mut last_picks = [None; 10];
+        let mut last_bans: Vec<u16> = Vec::new();
         loop {
-            std::thread::sleep(Duration::from_millis(1500));
+            let interval_ms = if hero_selection_active.load(Ordering::Relaxed) {
+                500 // ~2 Hz during active hero selection
+            } else {
+                1500
+            };
+            std::thread::sleep(Duration::from_millis(interval_ms));
+
             let dota_hwnd = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title_w.as_ptr())).ok() };
             let Some(dh) = dota_hwnd.filter(|h| !h.0.is_null()) else {
                 if last_found {
                     last_found = false;
+                    last_picks = [None; 10];
+                    last_bans.clear();
                     let _ = tx.send(VisionUpdate {
                         dota_window_found: false,
-                        slots: [None; 10],
+                        picks: [None; 10],
+                        bans: Vec::new(),
                     });
                     unsafe {
                         let _ = PostMessageW(
@@ -199,47 +214,38 @@ pub fn spawn_vision_scanner(
                 let _ = ClientToScreen(dh, &mut origin);
             }
 
-            let mut detected = [None; 10];
+            let mut detected_picks = [None; 10];
+            let mut detected_bans = Vec::new();
+
             if !templates.is_empty() {
-                let rects = top_bar_slot_rects(cw, ch);
-                // Capture single horizontal band covering all 10 top-bar slots in one BitBlt
-                let band_x = rects[0].x;
-                let band_y = rects[0].y;
-                let band_r = rects[9].x + rects[9].w;
-                let band_h = rects[0].h;
-                let band_w = band_r.saturating_sub(band_x);
-                if let Some(band_rgb) = capture_screen_rgb24(
-                    origin.x + band_x as i32,
-                    origin.y + band_y as i32,
-                    band_w,
-                    band_h,
-                ) {
-                    for (i, sr) in rects.iter().enumerate() {
-                        let rx = (sr.x - band_x) as usize;
-                        let sw = sr.w as usize;
-                        let sh = sr.h as usize;
-                        let mut sub = Vec::with_capacity(sw * sh * 3);
-                        for row in 0..sh {
-                            let start = (row * (band_w as usize) + rx) * 3;
-                            if start + sw * 3 <= band_rgb.len() {
-                                sub.extend_from_slice(&band_rgb[start..start + sw * 3]);
-                            }
-                        }
-                        if let Some(feat) = PortraitFeature::from_rgb24(&sub, sw, sh) {
-                            if let Some((hid, _score)) = match_slot(&feat, &templates, 0.72) {
-                                detected[i] = Some(hid);
-                            }
-                        }
+                // Capture only the top draft header strip (y = 0..ban_bottom) in one lightweight BitBlt
+                let pick_rects = top_bar_slot_rects(cw, ch);
+                let ban_rects = top_bar_ban_rects(cw, ch);
+                let header_h = (ban_rects[0].y + ban_rects[0].h + 4).min(ch);
+                let _ = pick_rects;
+                if let Some(header_rgb) =
+                    capture_screen_rgb24(origin.x, origin.y, cw, header_h)
+                {
+                    // Pass header_rgb with full cw x ch geometry (all slot/ban rects lie within y < header_h)
+                    let padded = header_rgb;
+                    let needed = (cw as usize) * (header_h as usize) * 3;
+                    if padded.len() == needed {
+                        // Scan pick & ban rects directly against the captured header strip
+                        let scan = scan_draft_header(&padded, cw, ch, &templates, 0.72);
+                        detected_picks = scan.picks;
+                        detected_bans = scan.bans;
                     }
                 }
             }
 
-            if !last_found || detected != last_slots {
+            if !last_found || detected_picks != last_picks || detected_bans != last_bans {
                 last_found = true;
-                last_slots = detected;
+                last_picks = detected_picks;
+                last_bans = detected_bans.clone();
                 let _ = tx.send(VisionUpdate {
                     dota_window_found: true,
-                    slots: detected,
+                    picks: detected_picks,
+                    bans: detected_bans,
                 });
                 unsafe {
                     let _ = PostMessageW(
