@@ -841,7 +841,7 @@ fn create_main_window(
     pinned: bool,
 ) -> Result<(HWND, DCompTarget), String> {
     let class_w = to_wide_null(MAIN_CLASS_NAME);
-    let title_w = to_wide_null("DotaBP");
+    let title_w = to_wide_null("Fulcrum");
     unsafe {
         let hinst = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
         let hicon = LoadIconW(hinst, PCWSTR(1usize as *const u16))

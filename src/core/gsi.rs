@@ -4,7 +4,8 @@ use crate::core::model::{
 use serde_json::Value;
 
 pub const GSI_PORT: u16 = 43895;
-pub const GSI_CFG_FILENAME: &str = "gamestate_integration_dotabp.cfg";
+pub const GSI_CFG_FILENAME: &str = "gamestate_integration_fulcrum.cfg";
+pub const LEGACY_GSI_CFG_FILENAME: &str = "gamestate_integration_dotabp.cfg";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GamePhase {
@@ -54,7 +55,7 @@ pub struct GsiSnapshot {
 
 pub fn generate_gsi_cfg(port: u16) -> String {
     format!(
-        r#""DotaBP Real-Time Draft Assistant"
+        r#""Fulcrum Real-Time Draft Assistant"
 {{
     "uri"           "http://127.0.0.1:{port}/gsi"
     "timeout"       "5.0"

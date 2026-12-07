@@ -152,7 +152,7 @@ def fetch_json(url: str, retries: int = 5):
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "DotaBP-MatrixBuilder/0.1 (+https://github.com/dotabp)",
+            "User-Agent": "Fulcrum-MatrixBuilder/0.1 (+https://github.com/fulcrum)",
             "Accept": "application/json",
         },
     )

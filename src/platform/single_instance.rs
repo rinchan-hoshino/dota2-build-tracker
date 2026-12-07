@@ -7,7 +7,7 @@ use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_APP}
 
 use crate::platform::to_wide_null;
 
-pub const MAIN_CLASS_NAME: &str = "RinChan.DotaBP.MainWindow";
+pub const MAIN_CLASS_NAME: &str = "RinChan.Fulcrum.MainWindow";
 pub const WM_APP_ACTIVATE: u32 = WM_APP + 101;
 
 pub struct SingleInstanceGuard {
@@ -16,7 +16,7 @@ pub struct SingleInstanceGuard {
 
 impl SingleInstanceGuard {
     pub fn acquire() -> Option<Self> {
-        let mutex_name = to_wide_null("Local\\RinChan_DotaBP_SingleInstance_v1");
+        let mutex_name = to_wide_null("Local\\Fulcrum_Dota2DraftAssistant_SingleInstance");
         unsafe {
             let handle = CreateMutexW(None, false, PCWSTR(mutex_name.as_ptr())).ok()?;
             if GetLastError() == ERROR_ALREADY_EXISTS {

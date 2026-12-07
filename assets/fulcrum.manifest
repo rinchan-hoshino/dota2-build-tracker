@@ -3,10 +3,10 @@
   <assemblyIdentity
     version="0.1.0.0"
     processorArchitecture="*"
-    name="RinChan.DotaBP"
+    name="RinChan.Fulcrum"
     type="win32"
   />
-  <description>DotaBP — Native Direct2D Dota 2 Real-Time Draft Assistant</description>
+  <description>Fulcrum — Native Direct2D Dota 2 Real-Time Draft Assistant</description>
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
     <windowsSettings>
       <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>

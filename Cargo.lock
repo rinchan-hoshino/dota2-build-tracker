@@ -19,17 +19,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
-name = "dotabp"
-version = "0.1.0"
-dependencies = [
- "embed-resource",
- "serde",
- "serde_json",
- "windows",
- "windows-core",
-]
-
-[[package]]
 name = "embed-resource"
 version = "3.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -54,6 +43,17 @@ name = "find-msvc-tools"
 version = "0.1.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
+
+[[package]]
+name = "fulcrum"
+version = "0.1.0"
+dependencies = [
+ "embed-resource",
+ "serde",
+ "serde_json",
+ "windows",
+ "windows-core",
+]
 
 [[package]]
 name = "hashbrown"

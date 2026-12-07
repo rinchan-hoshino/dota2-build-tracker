@@ -1,21 +1,21 @@
 [package]
-name = "dotabp"
+name = "fulcrum"
 version = "0.1.0"
 edition = "2021"
-description = "DotaBP — Zero-login native Direct2D Dota 2 real-time BP draft assistant"
+description = "Fulcrum — Zero-login native Direct2D Dota 2 real-time BP draft assistant"
 license = "MIT"
 
 [package.metadata.icon]
 svg = "assets/icon.svg"
 png = "assets/icon.png"
-ico = "assets/dotabp.ico"
+ico = "assets/fulcrum.ico"
 
 [[bin]]
-name = "dotabp"
+name = "fulcrum"
 path = "src/main.rs"
 
 [lib]
-name = "dotabp"
+name = "fulcrum"
 path = "src/lib.rs"
 
 [dependencies]

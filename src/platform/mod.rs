@@ -22,8 +22,25 @@ pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    let dir = base.join("DotaBP");
+    let dir = base.join("Fulcrum");
     let _ = std::fs::create_dir_all(&dir);
+
+    // One-time migration from legacy %LOCALAPPDATA%\DotaBP if present
+    let legacy = base.join("DotaBP");
+    if legacy.is_dir() {
+        for fname in ["meta_matrix.json", "prefs.json"] {
+            let src = legacy.join(fname);
+            let dst = dir.join(fname);
+            if src.is_file() && !dst.exists() {
+                let _ = std::fs::rename(&src, &dst).or_else(|_| {
+                    std::fs::copy(&src, &dst).and_then(|_| std::fs::remove_file(&src))
+                });
+            } else if src.is_file() {
+                let _ = std::fs::remove_file(&src);
+            }
+        }
+        let _ = std::fs::remove_dir(&legacy);
+    }
     dir
 }
 

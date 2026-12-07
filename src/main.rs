@@ -3,14 +3,14 @@
 fn main() {
     #[cfg(windows)]
     {
-        if let Err(e) = dotabp::platform::app::run_app() {
-            eprintln!("DotaBP error: {e}");
+        if let Err(e) = fulcrum::platform::app::run_app() {
+            eprintln!("Fulcrum error: {e}");
             std::process::exit(1);
         }
     }
 
     #[cfg(not(windows))]
     {
-        println!("DotaBP desktop UI targets Windows (Direct2D/DirectWrite). Run `cargo test` to verify core engine on macOS/Linux.");
+        println!("Fulcrum desktop UI targets Windows (Direct2D/DirectWrite). Run `cargo test` to verify core engine on macOS/Linux.");
     }
 }

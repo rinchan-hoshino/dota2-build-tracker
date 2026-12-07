@@ -1,5 +1,6 @@
 use crate::core::gsi::{
     generate_gsi_cfg, has_gsi_launch_option, parse_library_folders_vdf, GSI_CFG_FILENAME, GSI_PORT,
+    LEGACY_GSI_CFG_FILENAME,
 };
 use crate::core::vision::{inspect_vpk_dir, VpkSummary};
 use crate::platform::to_wide_null;
@@ -107,7 +108,8 @@ pub fn discover_and_setup_steam() -> SteamDiscovery {
         }
     }
 
-    // Ensure gamestate_integration_dotabp.cfg is installed (never touches localconfig.vdf!)
+    // Ensure gamestate_integration_fulcrum.cfg is installed (never touches localconfig.vdf!)
+    // Also remove legacy gamestate_integration_dotabp.cfg if present so Dota 2 never double-POSTs.
     if let Some(ref dota) = out.dota_path {
         let gsi_dir = dota
             .join("game")
@@ -115,6 +117,10 @@ pub fn discover_and_setup_steam() -> SteamDiscovery {
             .join("cfg")
             .join("gamestate_integration");
         let _ = std::fs::create_dir_all(&gsi_dir);
+        let legacy_cfg = gsi_dir.join(LEGACY_GSI_CFG_FILENAME);
+        if legacy_cfg.exists() {
+            let _ = std::fs::remove_file(&legacy_cfg);
+        }
         let cfg_path = gsi_dir.join(GSI_CFG_FILENAME);
         let desired = generate_gsi_cfg(GSI_PORT);
         let needs_write = std::fs::read_to_string(&cfg_path)

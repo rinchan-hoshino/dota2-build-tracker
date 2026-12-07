@@ -46,7 +46,7 @@ pub fn http_get(url: &str, timeout_ms: i32) -> Result<HttpResponse, String> {
         None => (authority.to_string(), if is_secure { 443 } else { 80 }),
     };
 
-    let ua = to_wide_null("DotaBP/0.1.0");
+    let ua = to_wide_null("Fulcrum/0.1.0");
     let host_w = to_wide_null(&host);
     let method_w = to_wide_null("GET");
     let path_w = to_wide_null(&path_and_query);

@@ -303,12 +303,15 @@ fn render_expanded(
     fill_rect(dc, rect(1.0, 1.0, EXPANDED_W - 2.0, 33.0), BG_SURFACE);
     draw_line(dc, 1.0, 34.0, EXPANDED_W - 1.0, 34.0, BORDER_SUBTLE, 1.0);
 
-    // Bauhaus dual-side logo
-    fill_rect(dc, rect(pad, 10.0, 6.0, 14.0), RADIANT);
-    fill_rect(dc, rect(pad + 6.0, 10.0, 6.0, 14.0), DIRE);
-    fill_rect(dc, rect(pad + 4.0, 15.0, 4.0, 4.0), TEXT_PRIMARY);
+    // Bauhaus Fulcrum mini emblem (Radiant teal + Dire crimson + obsidian base + tilted lever)
+    fill_rect(dc, rect(pad, 10.0, 12.0, 14.0), DIRE);
+    fill_rect(dc, rect(pad, 10.0, 12.0, 7.0), RADIANT);
+    fill_rect(dc, rect(pad + 3.0, 19.0, 6.0, 5.0), BG_BASE);
+    fill_rect(dc, rect(pad + 2.0, 16.0, 4.0, 2.0), TEXT_PRIMARY);
+    fill_rect(dc, rect(pad + 6.0, 14.0, 4.0, 2.0), TEXT_PRIMARY);
+    fill_rect(dc, rect(pad + 4.0, 19.0, 4.0, 3.0), TEXT_PRIMARY);
 
-    draw_text_simple(dc, gfx, "DotaBP", &f_title, rect(pad + 18.0, 1.0, 56.0, 33.0), TEXT_PRIMARY);
+    draw_text_simple(dc, gfx, "Fulcrum", &f_title, rect(pad + 18.0, 1.0, 62.0, 33.0), TEXT_PRIMARY);
 
     // Auto-sync live status pill
     let (sync_label, sync_dot, sync_fg, sync_bg) = match st.draft.sync_source {
@@ -318,7 +321,7 @@ fn render_expanded(
         SyncSource::Waiting => ("等待选人阶段...", TEXT_MUTED, TEXT_SECONDARY, BG_ELEVATED),
     };
     let pill_w = 152.0f32;
-    let sync_r = rect(pad + 76.0, 7.0, pill_w, 20.0);
+    let sync_r = rect(pad + 82.0, 7.0, pill_w, 20.0);
     fill_round_rect(dc, sync_r, 10.0, sync_bg);
     fill_round_rect(dc, rect(sync_r.left + 7.0, sync_r.top + 7.0, 6.0, 6.0), 3.0, sync_dot);
     draw_text_simple(

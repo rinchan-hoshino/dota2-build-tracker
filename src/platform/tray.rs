@@ -43,7 +43,7 @@ impl TrayIcon {
             hIcon: icon,
             ..Default::default()
         };
-        let tip = to_wide_null("DotaBP · Dota 2 实时选人助手");
+        let tip = to_wide_null("Fulcrum — Dota 2 自动跟盘支点");
         let n = tip.len().min(nid.szTip.len());
         nid.szTip[..n].copy_from_slice(&tip[..n]);
 
@@ -68,7 +68,7 @@ impl TrayIcon {
             });
             let s_refresh = to_wide_null("后台刷新 OpenDota 高分局数据");
             let s_clear = to_wide_null("清空本局 BP");
-            let s_quit = to_wide_null("退出 DotaBP");
+            let s_quit = to_wide_null("退出 Fulcrum");
 
             let _ = AppendMenuW(menu, MF_STRING, CMD_TRAY_TOGGLE_SHOW, PCWSTR(s_show.as_ptr()));
             let _ = AppendMenuW(
