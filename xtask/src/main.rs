@@ -57,20 +57,32 @@ fn main() {
 }
 
 /// Bake 256px `assets/icon.png` and multi-resolution `assets/fulcrum.ico` (256/64/48/32/16px)
-/// from a transparent square PNG source.
+/// from a transparent square PNG source, with targeted small-size sharpening and contrast lift
+/// for 32px/16px Windows taskbar & system tray crispness.
 fn cmd_build_icon(args: &[String]) -> Result<(), String> {
     let root = repo_root();
     let assets = root.join("assets");
     let mut input_path = assets.join("icon_source.png");
+    let mut verify_out: Option<PathBuf> = None;
 
     let mut i = 0;
     while i < args.len() {
-        if args[i] == "--input" {
-            if let Some(p) = args.get(i + 1) {
-                input_path = PathBuf::from(p);
-                i += 2;
-                continue;
+        match args[i].as_str() {
+            "--input" => {
+                if let Some(p) = args.get(i + 1) {
+                    input_path = PathBuf::from(p);
+                    i += 2;
+                    continue;
+                }
             }
+            "--verify" => {
+                if let Some(p) = args.get(i + 1) {
+                    verify_out = Some(PathBuf::from(p));
+                    i += 2;
+                    continue;
+                }
+            }
+            _ => {}
         }
         i += 1;
     }
@@ -86,12 +98,13 @@ fn cmd_build_icon(args: &[String]) -> Result<(), String> {
         .map_err(|e| format!("Failed to open icon source {}: {e}", input_path.display()))?;
     let rgba_src = src.to_rgba8();
     let (sw, sh) = rgba_src.dimensions();
-    // Center-crop to square if slightly non-square
     let side = sw.min(sh);
     let square = DynamicImage::ImageRgba8(
         image::imageops::crop_imm(&rgba_src, (sw - side) / 2, (sh - side) / 2, side, side)
             .to_image(),
     );
+    // Tightly crop transparent margins for small sizes (16/32px) so every pixel counts in tray
+    let tight_square = crop_opaque_square(&rgba_src);
 
     fs::create_dir_all(&assets).map_err(|e| e.to_string())?;
 
@@ -106,7 +119,18 @@ fn cmd_build_icon(args: &[String]) -> Result<(), String> {
     let sizes = [256u32, 64, 48, 32, 16];
     let mut icon_dir = ico::IconDir::new(ico::ResourceType::Icon);
     for sz in sizes {
-        let resized = square.resize_exact(sz, sz, FilterType::Lanczos3).to_rgba8();
+        let mut resized = if sz <= 32 {
+            tight_square
+                .resize_exact(sz, sz, FilterType::Lanczos3)
+                .to_rgba8()
+        } else {
+            square
+                .resize_exact(sz, sz, FilterType::Lanczos3)
+                .to_rgba8()
+        };
+        if sz <= 32 {
+            enhance_small_icon(&mut resized, sz);
+        }
         let icon_img = ico::IconImage::from_rgba_data(sz, sz, resized.into_raw());
         let entry = if sz >= 256 {
             ico::IconDirEntry::encode_as_png(&icon_img)
@@ -133,6 +157,217 @@ fn cmd_build_icon(args: &[String]) -> Result<(), String> {
         out_ico.display(),
         ico_kb,
         sizes
+    );
+
+    if let Some(vpath) = verify_out {
+        render_ico_verification_sheet(&out_ico, &vpath)?;
+    }
+    Ok(())
+}
+
+fn crop_opaque_square(img: &RgbaImage) -> DynamicImage {
+    let (w, h) = img.dimensions();
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (w, h, 0u32, 0u32);
+    for y in 0..h {
+        for x in 0..w {
+            if img.get_pixel(x, y)[3] > 24 {
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    if min_x >= max_x || min_y >= max_y {
+        return DynamicImage::ImageRgba8(img.clone());
+    }
+    let bw = max_x - min_x + 1;
+    let bh = max_y - min_y + 1;
+    let side = bw.max(bh).min(w).min(h);
+    let cx = (min_x + max_x) / 2;
+    let cy = (min_y + max_y) / 2;
+    let x0 = cx.saturating_sub(side / 2).min(w - side);
+    let y0 = cy.saturating_sub(side / 2).min(h - side);
+    DynamicImage::ImageRgba8(image::imageops::crop_imm(img, x0, y0, side, side).to_image())
+}
+
+/// Sharpen and boost Radiant/Dire faction & central bronze diamond clarity for 16px/32px tray icons.
+fn enhance_small_icon(img: &mut RgbaImage, sz: u32) {
+    let (w, h) = img.dimensions();
+    let orig = img.clone();
+    let sharp = if sz <= 16 { 0.55f32 } else { 0.35f32 };
+    let sat_boost = if sz <= 16 { 1.48f32 } else { 1.24f32 };
+    let gamma = if sz <= 16 { 0.86f32 } else { 0.93f32 };
+    let contrast = if sz <= 16 { 1.16f32 } else { 1.08f32 };
+
+    let wf = w as f32;
+    let hf = h as f32;
+
+    for y in 0..h {
+        for x in 0..w {
+            let p = orig.get_pixel(x, y);
+            let mut a = p[3];
+            if a == 0 {
+                continue;
+            }
+
+            // 3x3 gentle unsharp mask on RGB
+            let mut sum = [0.0f32; 3];
+            let mut cnt = 0.0f32;
+            for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let nx = (x as i32 + dx).clamp(0, w as i32 - 1) as u32;
+                    let ny = (y as i32 + dy).clamp(0, h as i32 - 1) as u32;
+                    let np = orig.get_pixel(nx, ny);
+                    if np[3] > 20 {
+                        let wt = if dx == 0 && dy == 0 { 0.0 } else { 1.0 };
+                        sum[0] += np[0] as f32 * wt;
+                        sum[1] += np[1] as f32 * wt;
+                        sum[2] += np[2] as f32 * wt;
+                        cnt += wt;
+                    }
+                }
+            }
+
+            let mut rgb = [p[0] as f32, p[1] as f32, p[2] as f32];
+            if cnt > 0.0 {
+                for c in 0..3 {
+                    let blur = sum[c] / cnt;
+                    rgb[c] = (rgb[c] + (rgb[c] - blur) * sharp).clamp(0.0, 255.0);
+                }
+            }
+
+            // Normalize 0..1, lift dark stone shadows, boost contrast & faction saturation
+            let mut r = (rgb[0] / 255.0).powf(gamma);
+            let mut g = (rgb[1] / 255.0).powf(gamma);
+            let mut b = (rgb[2] / 255.0).powf(gamma);
+
+            let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+            r = (luma + (r - luma) * sat_boost).clamp(0.0, 1.0);
+            g = (luma + (g - luma) * sat_boost).clamp(0.0, 1.0);
+            b = (luma + (b - luma) * sat_boost).clamp(0.0, 1.0);
+
+            // Targeted boost for Radiant emerald (upper-left), Dire crimson (lower-right),
+            // and central bronze diamond so 16px never muddies to gray
+            let nx = (x as f32 + 0.5) / wf - 0.5;
+            let ny = (y as f32 + 0.5) / hf - 0.5;
+            let manhattan = nx.abs() + ny.abs();
+            let in_center_diamond = manhattan < 0.24;
+            let on_diag = (nx + ny).abs() < 0.08 && nx.abs() < 0.36 && ny.abs() < 0.36;
+
+            if in_center_diamond || on_diag {
+                let lift = if sz <= 16 { 1.18 } else { 1.10 };
+                r = (r * lift).min(1.0);
+                g = (g * (lift * 0.96)).min(1.0);
+                b = (b * (lift * 0.88)).min(1.0);
+            } else if nx.abs() < 0.38 && ny.abs() < 0.38 {
+                if nx + ny < -0.04 && g >= r * 0.92 {
+                    // Radiant emerald quadrant
+                    g = (g * if sz <= 16 { 1.24 } else { 1.12 }).min(1.0);
+                    b = (b * 1.05).min(1.0);
+                } else if nx + ny > 0.04 && r >= g {
+                    // Dire crimson volcanic quadrant
+                    r = (r * if sz <= 16 { 1.32 } else { 1.15 }).min(1.0);
+                    g *= 0.90;
+                    b *= 0.88;
+                }
+            }
+
+            r = ((r - 0.5) * contrast + 0.5).clamp(0.0, 1.0);
+            g = ((g - 0.5) * contrast + 0.5).clamp(0.0, 1.0);
+            b = ((b - 0.5) * contrast + 0.5).clamp(0.0, 1.0);
+
+            if sz <= 16 {
+                a = if a < 45 {
+                    0
+                } else if a > 195 {
+                    255
+                } else {
+                    a
+                };
+            }
+
+            img.put_pixel(
+                x,
+                y,
+                Rgba([
+                    (r * 255.0).round() as u8,
+                    (g * 255.0).round() as u8,
+                    (b * 255.0).round() as u8,
+                    a,
+                ]),
+            );
+        }
+    }
+}
+
+/// Decode the actual baked `.ico` file and compose a dark/light verification sheet
+/// showing 256 / 64 / 32 / 16px at 1:1 plus 4x nearest-neighbor zoomed 32px & 16px previews.
+fn render_ico_verification_sheet(ico_path: &Path, out_path: &Path) -> Result<(), String> {
+    let mut f = File::open(ico_path).map_err(|e| e.to_string())?;
+    let icon_dir = ico::IconDir::read(&mut f).map_err(|e| format!("read ICO failed: {e}"))?;
+
+    let target_sizes = [256u32, 64, 32, 16];
+    let mut frames: Vec<(u32, RgbaImage)> = Vec::new();
+    for sz in target_sizes {
+        let entry = icon_dir
+            .entries()
+            .iter()
+            .find(|e| e.width() == sz && e.height() == sz)
+            .ok_or_else(|| format!("ICO missing {sz}x{sz} frame"))?;
+        let decoded = entry
+            .decode()
+            .map_err(|e| format!("ICO decode {sz}px failed: {e}"))?;
+        let img = RgbaImage::from_raw(sz, sz, decoded.rgba_data().to_vec())
+            .ok_or_else(|| format!("Invalid RGBA buffer for {sz}px"))?;
+        frames.push((sz, img));
+    }
+
+    let pad = 32u32;
+    let gap = 32u32;
+    let row_h = 304u32;
+    // Row layout: 256, 64, 32, 16, [gap], 32@4x (128), 16@4x (64)
+    let row_w = pad * 2 + 256 + gap + 64 + gap + 32 + gap + 16 + gap + 128 + gap + 64;
+    let mut sheet = RgbaImage::from_pixel(row_w, row_h * 2, Rgba([0, 0, 0, 255]));
+
+    let bgs = [Rgba([28, 30, 34, 255]), Rgba([238, 241, 245, 255])];
+    for (row_idx, bg) in bgs.iter().enumerate() {
+        let y0 = (row_idx as u32) * row_h;
+        for y in y0..(y0 + row_h) {
+            for x in 0..row_w {
+                sheet.put_pixel(x, y, *bg);
+            }
+        }
+        let mut x = pad;
+        for (sz, img) in &frames {
+            let iy = y0 + (row_h - *sz) / 2;
+            image::imageops::overlay(&mut sheet, img, x as i64, iy as i64);
+            x += *sz + gap;
+        }
+        // 4x nearest-neighbor zoom of 32px & 16px for ruthless pixel-level audit
+        for &(sz, zoom) in &[(32u32, 4u32), (16u32, 4u32)] {
+            if let Some((_, img)) = frames.iter().find(|(s, _)| *s == sz) {
+                let z = DynamicImage::ImageRgba8(img.clone())
+                    .resize_exact(sz * zoom, sz * zoom, FilterType::Nearest)
+                    .to_rgba8();
+                let iy = y0 + (row_h - z.height()) / 2;
+                image::imageops::overlay(&mut sheet, &z, x as i64, iy as i64);
+                x += z.width() + gap;
+            }
+        }
+    }
+
+    if let Some(parent) = out_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    DynamicImage::ImageRgba8(sheet)
+        .save_with_format(out_path, ImageFormat::Png)
+        .map_err(|e| format!("Failed to write {}: {e}", out_path.display()))?;
+    println!(
+        "Wrote ICO verification sheet -> {} ({}x{})",
+        out_path.display(),
+        row_w,
+        row_h * 2
     );
     Ok(())
 }
