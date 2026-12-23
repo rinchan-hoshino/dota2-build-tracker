@@ -368,7 +368,7 @@ pub fn recommend_bans(
             if let Some(e) = db.hero(eid) {
                 let s = synergy_residual(h, e);
                 syn_sum += s;
-                if best_esyn.map_or(true, |(v, _)| s > v) {
+                if best_esyn.is_none_or(|(v, _)| s > v) {
                     best_esyn = Some((s, e.zh.as_str()));
                 }
             }
@@ -494,7 +494,7 @@ pub fn recommend(
                 if let Some(a) = db.hero(aid) {
                     let s = synergy_residual(h, a);
                     syn_sum += s;
-                    if best_syn.map_or(true, |(v, _)| s > v) {
+                    if best_syn.is_none_or(|(v, _)| s > v) {
                         best_syn = Some((s, a.zh.as_str()));
                     }
                 }

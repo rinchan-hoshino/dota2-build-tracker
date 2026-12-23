@@ -1,3 +1,4 @@
+pub mod atlas;
 pub mod engine;
 pub mod gsi;
 pub mod hotkey;

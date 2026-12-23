@@ -1,5 +1,5 @@
-/// Pure passive screen-vision algorithms for Dota 2 16:9 top-bar 10 hero pick slots + ban strip.
-/// Zero memory reading, zero DLL injection.
+//! Pure passive screen-vision algorithms for Dota 2 16:9 top-bar 10 hero pick slots + ban strip.
+//! Zero memory reading, zero DLL injection.
 
 pub const FEAT_W: usize = 24;
 pub const FEAT_H: usize = 14;
@@ -461,8 +461,8 @@ mod tests {
                     1 => ((u * 230.0) as i32, (v * 200.0) as i32, (190.0 - u * 140.0) as i32),
                     2 => ((220.0 - v * 190.0) as i32, (u * 180.0) as i32, (v * 220.0) as i32),
                     3 => (
-                        (((u * 6.28).sin() * 90.0 + 120.0) as i32),
-                        (((v * 6.28).cos() * 90.0 + 120.0) as i32),
+                        (((u * std::f32::consts::TAU).sin() * 90.0 + 120.0) as i32),
+                        (((v * std::f32::consts::TAU).cos() * 90.0 + 120.0) as i32),
                         ((u * 180.0) as i32),
                     ),
                     _ => ((v * 230.0) as i32, (210.0 - u * 170.0) as i32, (u * 200.0) as i32),

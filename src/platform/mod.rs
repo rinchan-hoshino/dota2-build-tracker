@@ -14,6 +14,9 @@ use std::path::PathBuf;
 /// Embedded baseline OpenDota high-MMR matrix (compiled into single-file .exe).
 pub const EMBEDDED_META_JSON: &[u8] = include_bytes!("../../assets/meta_matrix.json");
 
+/// Embedded offline 16:9 Valve/Steam hero portrait atlas (`FPA1` binary format, ~2-3 MB).
+pub const EMBEDDED_PORTRAIT_ATLAS: &[u8] = include_bytes!("../../assets/hero_portraits.bin");
+
 pub fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }

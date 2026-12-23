@@ -37,9 +37,7 @@ use crate::core::model::{
     DraftAction, DraftMode, DraftState, HeroDb, MetaMatrix, Side, SlotTarget, SyncSource, UserPrefs,
 };
 use crate::core::search::{search_heroes, SearchHit};
-use crate::platform::capture::{
-    spawn_vision_scanner, write_bmp24, VisionUpdate, WM_APP_VISION_UPDATE,
-};
+use crate::platform::capture::{spawn_vision_scanner, VisionUpdate, WM_APP_VISION_UPDATE};
 use crate::platform::d2d::{point_in_rect, DCompTarget, GraphicsEngine};
 use crate::platform::gsi_server::{spawn_gsi_server, WM_APP_GSI_UPDATE};
 use crate::platform::single_instance::{SingleInstanceGuard, MAIN_CLASS_NAME, WM_APP_ACTIVATE};
@@ -1010,10 +1008,10 @@ pub fn run_app() -> Result<(), String> {
     Ok(())
 }
 
-/// Real-hardware verification & 3-state Direct2D screenshot capture mode:
-/// (A) `cm_spectator_ban.bmp`: Spectator / Captain's Mode Mid-Draft Auto-Sync (fed via real GSI JSON)
-/// (B) `ap_player_vision.bmp`: Ranked All Pick Player Auto-Vision Mode (picks + AP bans excluded)
-/// (C) `collapsed_pill.bmp`: Mini Collapsed Win-Rate Pill (`天辉 XX% · 推荐禁用: ...`)
+/// Real-hardware verification & 3-state Direct2D + WIC PNG offscreen capture mode:
+/// (A) `cm_spectator_ban.png`: Spectator / Captain's Mode Mid-Draft Auto-Sync (fed via real GSI JSON)
+/// (B) `ap_player_vision.png`: Ranked All Pick Player Auto-Vision Mode (picks + AP bans excluded)
+/// (C) `collapsed_pill.png`: Mini Collapsed Win-Rate Pill (`天辉 XX%` + Top 2 Hero Mini Portraits)
 fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
     let _ = std::fs::create_dir_all(out_dir);
     unsafe {
@@ -1022,9 +1020,11 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
 
     let steam = discover_and_setup_steam();
     let db = load_hero_db();
+    let gfx = GraphicsEngine::new_offscreen()?;
 
     let report_json = serde_json::json!({
         "heroes_loaded": db.matrix.heroes.len(),
+        "portrait_atlas_heroes": gfx.atlas_hero_count(),
         "source": db.matrix.source,
         "updated_at": db.matrix.updated_at,
         "steam_path": steam.steam_path.as_ref().map(|p| p.to_string_lossy().to_string()),
@@ -1040,7 +1040,6 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
         serde_json::to_string_pretty(&report_json).unwrap_or_default(),
     );
 
-    let gfx = GraphicsEngine::new_offscreen()?;
     let dpi = 144.0f32; // Crisp 150% HiDPI render
 
     // (A) Spectator / Captain's Mode Mid-Draft Auto-Sync via real Valve GSI JSON payload
@@ -1098,10 +1097,9 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             status_toast: None,
             hover_pos: None,
         };
-        let (w, h, rgb) = gfx.render_offscreen_rgb24(EXPANDED_W, EXPANDED_H, dpi, |dc| {
+        gfx.render_offscreen_png(&out_dir.join("cm_spectator_ban.png"), EXPANDED_W, EXPANDED_H, dpi, |dc| {
             let _ = render_ui(dc, &gfx, &st);
         })?;
-        write_bmp24(&out_dir.join("cm_spectator_ban.bmp"), w, h, &rgb)?;
     }
 
     // (B) Ranked All Pick Player Auto-Vision Mode
@@ -1149,13 +1147,12 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             status_toast: None,
             hover_pos: None,
         };
-        let (w, h, rgb) = gfx.render_offscreen_rgb24(EXPANDED_W, EXPANDED_H, dpi, |dc| {
+        gfx.render_offscreen_png(&out_dir.join("ap_player_vision.png"), EXPANDED_W, EXPANDED_H, dpi, |dc| {
             let _ = render_ui(dc, &gfx, &st);
         })?;
-        write_bmp24(&out_dir.join("ap_player_vision.bmp"), w, h, &rgb)?;
     }
 
-    // (C) Mini Collapsed Win-Rate Pill (`天辉 XX% · 推荐禁用: ...`)
+    // (C) Mini Collapsed Win-Rate Pill (`天辉 XX%` + Top 2 Hero Mini Portraits)
     {
         let st = UiRenderState {
             db: &db,
@@ -1177,10 +1174,9 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             status_toast: None,
             hover_pos: None,
         };
-        let (w, h, rgb) = gfx.render_offscreen_rgb24(COLLAPSED_W, COLLAPSED_H, dpi, |dc| {
+        gfx.render_offscreen_png(&out_dir.join("collapsed_pill.png"), COLLAPSED_W, COLLAPSED_H, dpi, |dc| {
             let _ = render_ui(dc, &gfx, &st);
         })?;
-        write_bmp24(&out_dir.join("collapsed_pill.bmp"), w, h, &rgb)?;
     }
 
     Ok(())

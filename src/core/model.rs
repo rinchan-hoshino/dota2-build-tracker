@@ -165,6 +165,7 @@ pub struct CmStep {
 /// - Phase 2 Picks (6 steps): First=3, Second=3 -> S-F-F-S-S-F
 /// - Phase 3 Bans (4 steps): First=2, Second=2 -> F-S-S-F
 /// - Phase 3 Picks (2 steps): First=1, Second=1 -> F-S
+///
 /// Total = 14 Bans (7 per team) + 10 Picks (5 per team) = 24 steps.
 pub const CM_SEQUENCE_24: [CmStep; 24] = [
     // Phase 1 Bans (1..=7): F-S-S-F-S-S-F

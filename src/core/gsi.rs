@@ -191,22 +191,22 @@ pub fn parse_gsi_payload(json_bytes: &[u8], db: &HeroDb) -> Result<GsiSnapshot, 
         let mut radiant_picks = [None; 5];
         let mut radiant_bans = [None; 7];
         if let Some(t2) = d.get("team2") {
-            for i in 0..5 {
-                radiant_picks[i] = parse_hero_from_team_obj(t2, "pick", i, db);
+            for (i, slot) in radiant_picks.iter_mut().enumerate() {
+                *slot = parse_hero_from_team_obj(t2, "pick", i, db);
             }
-            for i in 0..7 {
-                radiant_bans[i] = parse_hero_from_team_obj(t2, "ban", i, db);
+            for (i, slot) in radiant_bans.iter_mut().enumerate() {
+                *slot = parse_hero_from_team_obj(t2, "ban", i, db);
             }
         }
 
         let mut dire_picks = [None; 5];
         let mut dire_bans = [None; 7];
         if let Some(t3) = d.get("team3") {
-            for i in 0..5 {
-                dire_picks[i] = parse_hero_from_team_obj(t3, "pick", i, db);
+            for (i, slot) in dire_picks.iter_mut().enumerate() {
+                *slot = parse_hero_from_team_obj(t3, "pick", i, db);
             }
-            for i in 0..7 {
-                dire_bans[i] = parse_hero_from_team_obj(t3, "ban", i, db);
+            for (i, slot) in dire_bans.iter_mut().enumerate() {
+                *slot = parse_hero_from_team_obj(t3, "ban", i, db);
             }
         }
 

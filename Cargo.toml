@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "xtask"]
+resolver = "2"
+
 [package]
 name = "fulcrum"
 version = "0.1.0"
@@ -6,7 +10,6 @@ description = "Fulcrum — Zero-login native Direct2D Dota 2 real-time BP draft 
 license = "MIT"
 
 [package.metadata.icon]
-svg = "assets/icon.svg"
 png = "assets/icon.png"
 ico = "assets/fulcrum.ico"
 
@@ -37,10 +40,13 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
+    "Win32_Graphics_Imaging_D2D",
     "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
     "Win32_System_Threading",

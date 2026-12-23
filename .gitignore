@@ -1,4 +1,4 @@
 /target
-/tools/.opendota_cache
+/dist
 **/*.rs.bk
 .DS_Store
