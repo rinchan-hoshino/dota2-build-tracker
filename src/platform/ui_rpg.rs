@@ -354,8 +354,8 @@ fn render_shop_strip(
     };
 
     // Header bar
-    draw_text_simple(dc, gfx, "FULCRUM", &f_bold, rect(pad, 2.0, 56.0, 20.0), TEXT_IVORY);
-    let mode_r = rect(pad + 58.0, 4.0, 32.0, 16.0);
+    draw_text_simple(dc, gfx, "FULCRUM", &f_bold, rect(pad, 2.0, 64.0, 20.0), TEXT_IVORY);
+    let mode_r = rect(pad + 66.0, 4.0, 32.0, 16.0);
     fill_chamfer_rect(dc, gfx, mode_r, 2.0, BRONZE_WELL);
     stroke_chamfer_rect(dc, gfx, mode_r, 2.0, BRONZE_GOLD, 0.7);
     draw_text_simple(dc, gfx, "狂欢", &f_micro, mode_r, BRONZE_GOLD);
@@ -641,11 +641,11 @@ fn render_expanded_panel(
     fill_chamfer_rect(dc, gfx, emb, 3.0, BG_OBSIDIAN);
     stroke_chamfer_rect(dc, gfx, emb, 3.0, BRONZE_GOLD, 1.0);
     fill_diamond(dc, gfx, pad + 7.0, 17.0, 3.2, BRONZE_GOLD);
-    draw_text_simple(dc, gfx, "FULCRUM", &f_brand, rect(pad + 19.0, 2.0, 62.0, 32.0), TEXT_IVORY);
+    draw_text_simple(dc, gfx, "FULCRUM", &f_brand, rect(pad + 18.0, 2.0, 74.0, 32.0), TEXT_IVORY);
 
     // Dual-mode toggle: BP | 狂欢
-    hits.btn_app_bp = rect(pad + 82.0, 8.0, 25.0, 19.0);
-    hits.btn_app_rpg = rect(pad + 107.0, 8.0, 33.0, 19.0);
+    hits.btn_app_bp = rect(pad + 94.0, 8.0, 25.0, 19.0);
+    hits.btn_app_rpg = rect(pad + 119.0, 8.0, 33.0, 19.0);
     fill_chamfer_rect(
         dc,
         gfx,
@@ -665,7 +665,7 @@ fn render_expanded_panel(
     draw_text_simple(dc, gfx, "狂欢", &f_micro, hits.btn_app_rpg, BRONZE_GOLD);
 
     // Live status pill
-    let sync_r = rect(pad + 146.0, 8.0, 74.0, 19.0);
+    let sync_r = rect(pad + 158.0, 8.0, 76.0, 19.0);
     fill_chamfer_rect(
         dc,
         gfx,
@@ -1084,14 +1084,25 @@ fn render_tab_build_route(
         .active_archetype_id()
         .and_then(|id| st.catalog.archetype(id));
 
-    let skill_bar_h = 84.0f32;
-    let items_limit_y = bottom - skill_bar_h - 8.0;
+    let skill_bar_h = 86.0f32;
+    let sk_y = bottom - skill_bar_h - 2.0;
+    let items_limit_y = sk_y - 10.0;
 
     if let Some(arch) = active_arch {
         let mut owned = RpgCatalogDb::owned_multiset(&st.tracker.owned_items);
-        let mut y = top + 20.0;
+        let cards_start_y = top + 20.0;
+        let card_count = arch.target_items.len().min(4);
+        let card_h = 66.0f32;
+        let card_gap = if card_count > 1 {
+            let avail = items_limit_y - cards_start_y;
+            ((avail - card_h * (card_count as f32)) / ((card_count - 1) as f32)).clamp(6.0, 11.0)
+        } else {
+            8.0
+        };
+
+        let mut y = cards_start_y;
         for tid in arch.target_items.iter().take(4) {
-            if y + 66.0 > items_limit_y {
+            if y + card_h > items_limit_y + 1.0 {
                 break;
             }
             let prog = st.catalog.compute_recipe_progress(tid, &mut owned);
@@ -1100,7 +1111,7 @@ fn render_tab_build_route(
             let is_antique = item_def.map(|d| d.is_antique).unwrap_or(false);
             let short_tag = item_def.map(|d| d.short_tag.as_str()).unwrap_or("核心配件");
 
-            let card_r = rect(pad, y, inner_w, 62.0);
+            let card_r = rect(pad, y, inner_w, card_h);
             let is_ready = !prog.owned_target && prog.remaining_gold == 0;
             fill_chamfer_rect(
                 dc,
@@ -1129,7 +1140,7 @@ fn render_tab_build_route(
             );
 
             // Item icon
-            let ir = rect(pad + 8.0, y + 7.0, 32.0, 24.0);
+            let ir = rect(pad + 8.0, y + 8.0, 32.0, 24.0);
             let drew_icon = item_def
                 .map(|d| draw_rpg_icon(dc, gfx, d.icon_id, ir))
                 .unwrap_or(false);
@@ -1144,17 +1155,17 @@ fn render_tab_build_route(
                 gfx,
                 truncate_chars(zh_name, 8).as_str(),
                 f_title,
-                rect(pad + 46.0, y + 6.0, 120.0, 22.0),
+                rect(pad + 46.0, y + 7.0, 120.0, 22.0),
                 TEXT_IVORY,
             );
             let tag_x = pad + 156.0;
             if is_antique {
-                let ant_r = rect(tag_x, y + 9.0, 34.0, 16.0);
+                let ant_r = rect(tag_x, y + 10.0, 34.0, 16.0);
                 fill_chamfer_rect(dc, gfx, ant_r, 2.0, BRONZE_WELL);
                 stroke_chamfer_rect(dc, gfx, ant_r, 2.0, BRONZE_GOLD, 0.7);
                 draw_text_simple(dc, gfx, "古董", f_micro, ant_r, BRONZE_GOLD);
             }
-            let st_r = rect(if is_antique { tag_x + 38.0 } else { tag_x }, y + 9.0, 62.0, 16.0);
+            let st_r = rect(if is_antique { tag_x + 38.0 } else { tag_x }, y + 10.0, 62.0, 16.0);
             fill_chamfer_rect(dc, gfx, st_r, 2.0, BG_SLATE_2);
             draw_text_simple(dc, gfx, short_tag, f_micro, st_r, TEXT_ASH);
 
@@ -1174,53 +1185,76 @@ fn render_tab_build_route(
                 gfx,
                 &status_txt,
                 f_right_bold,
-                rect(EXPANDED_W - pad - 104.0, y + 6.0, 96.0, 22.0),
+                rect(EXPANDED_W - pad - 104.0, y + 7.0, 96.0, 22.0),
                 status_col,
             );
 
-            // Recipe component pills row
-            let mut px = pad + 8.0;
-            let py = y + 36.0;
-            let mut pills_drawn = 0usize;
+            // Recipe component pills row: dynamically distribute full row width across N (1..=4) pills
+            let mut pills: Vec<(bool, String, u32)> = Vec::with_capacity(4);
             for oc in &prog.owned_components {
-                if pills_drawn >= 4 || px > EXPANDED_W - pad - 80.0 {
+                if pills.len() >= 4 {
                     break;
                 }
                 let cname = st
                     .catalog
                     .item(oc)
-                    .map(|d| truncate_chars(&d.zh_name, 5))
+                    .map(|d| d.zh_name.clone())
                     .unwrap_or_else(|| "配件".into());
-                let pr = rect(px, py, 94.0, 19.0);
-                fill_chamfer_rect(dc, gfx, pr, 2.0, RADIANT_WELL);
-                stroke_chamfer_rect(dc, gfx, pr, 2.0, RADIANT, 0.7);
-                draw_text_simple(dc, gfx, &format!("✓ {cname}"), f_micro, pr, WIN_POS);
-                px += 98.0;
-                pills_drawn += 1;
+                pills.push((true, cname, 0));
             }
             for mc in &prog.missing_components {
-                if pills_drawn >= 4 || px > EXPANDED_W - pad - 80.0 {
+                if pills.len() >= 4 {
                     break;
                 }
                 let (cname, ccost) = st
                     .catalog
                     .item(mc)
-                    .map(|d| (truncate_chars(&d.zh_name, 4), d.cost))
+                    .map(|d| (d.zh_name.clone(), d.cost))
                     .unwrap_or_else(|| ("配件".into(), 0));
-                let pr = rect(px, py, 102.0, 19.0);
-                fill_chamfer_rect(dc, gfx, pr, 2.0, BG_EMPTY_SLOT);
-                stroke_chamfer_rect(dc, gfx, pr, 2.0, BRONZE_DARK, 0.7);
-                let txt = if ccost > 0 {
-                    format!("{cname} {ccost}")
-                } else {
-                    cname
-                };
-                draw_text_simple(dc, gfx, &txt, f_micro, pr, TEXT_ASH);
-                px += 106.0;
-                pills_drawn += 1;
+                pills.push((false, cname, ccost));
             }
-            if pills_drawn == 0 && !prog.owned_target {
-                let pr = rect(px, py, 110.0, 19.0);
+
+            let py = y + 38.0;
+            let row_w = inner_w - 16.0;
+            if !pills.is_empty() {
+                let n = pills.len();
+                let gap = 5.0f32;
+                let pill_w = (row_w - gap * ((n - 1) as f32)) / (n as f32);
+                for (p_idx, (is_owned, cname, ccost)) in pills.iter().enumerate() {
+                    let px = pad + 8.0 + (pill_w + gap) * (p_idx as f32);
+                    let pr = rect(px, py, pill_w, 20.0);
+                    let text_r = rect(px + 3.0, py, (pill_w - 6.0).max(20.0), 20.0);
+                    if *is_owned {
+                        // Reserve ~14 DIP for "✓ " prefix; allow >= 6 CJK chars even at N=4
+                        let max_chars = (((pill_w - 20.0) / 9.5).floor() as usize).max(6);
+                        let disp = if cname.chars().count() > max_chars {
+                            truncate_chars(cname, max_chars)
+                        } else {
+                            cname.clone()
+                        };
+                        fill_chamfer_rect(dc, gfx, pr, 2.0, RADIANT_WELL);
+                        stroke_chamfer_rect(dc, gfx, pr, 2.0, RADIANT, 0.7);
+                        draw_text_simple(dc, gfx, &format!("✓ {disp}"), f_micro, text_r, WIN_POS);
+                    } else {
+                        let cost_px = if *ccost > 0 { 30.0 } else { 0.0 };
+                        let max_chars = (((pill_w - 8.0 - cost_px) / 9.5).floor() as usize).max(6);
+                        let disp = if cname.chars().count() > max_chars {
+                            truncate_chars(cname, max_chars)
+                        } else {
+                            cname.clone()
+                        };
+                        fill_chamfer_rect(dc, gfx, pr, 2.0, BG_EMPTY_SLOT);
+                        stroke_chamfer_rect(dc, gfx, pr, 2.0, BRONZE_DARK, 0.7);
+                        let txt = if *ccost > 0 {
+                            format!("{disp} {ccost}")
+                        } else {
+                            disp
+                        };
+                        draw_text_simple(dc, gfx, &txt, f_micro, text_r, TEXT_ASH);
+                    }
+                }
+            } else if !prog.owned_target {
+                let pr = rect(pad + 8.0, py, row_w, 20.0);
                 fill_chamfer_rect(dc, gfx, pr, 2.0, BG_EMPTY_SLOT);
                 stroke_chamfer_rect(dc, gfx, pr, 2.0, BRONZE_DARK, 0.7);
                 draw_text_simple(
@@ -1233,11 +1267,10 @@ fn render_tab_build_route(
                 );
             }
 
-            y += 68.0;
+            y += card_h + card_gap;
         }
 
         // Bottom Skill Order Bar
-        let sk_y = bottom - skill_bar_h;
         let sk_box = rect(pad, sk_y, inner_w, skill_bar_h);
         fill_chamfer_rect(dc, gfx, sk_box, 4.0, BG_SLATE_1);
         stroke_chamfer_rect(dc, gfx, sk_box, 4.0, BRONZE_DARK, 0.9);
@@ -1247,7 +1280,7 @@ fn render_tab_build_route(
             gfx,
             "技能加点顺序",
             f_sm,
-            rect(pad + 8.0, sk_y + 5.0, 110.0, 16.0),
+            rect(pad + 8.0, sk_y + 6.0, 110.0, 16.0),
             TEXT_ASH,
         );
         draw_text_simple(
@@ -1255,7 +1288,7 @@ fn render_tab_build_route(
             gfx,
             &arch.skill_summary,
             f_sm,
-            rect(EXPANDED_W - pad - 150.0, sk_y + 5.0, 142.0, 16.0),
+            rect(EXPANDED_W - pad - 150.0, sk_y + 6.0, 142.0, 16.0),
             BRONZE_GOLD,
         );
 
@@ -1264,7 +1297,7 @@ fn render_tab_build_route(
         let box_w = (inner_w - 28.0) / 4.0;
         for s_idx in 0u8..4 {
             let bx = pad + 8.0 + (box_w + 4.0) * (s_idx as f32);
-            let br = rect(bx, sk_y + 26.0, box_w, 48.0);
+            let br = rect(bx, sk_y + 27.0, box_w, 50.0);
             let is_next = next_slot == Some(s_idx);
             fill_chamfer_rect(
                 dc,
@@ -1286,7 +1319,7 @@ fn render_tab_build_route(
                 gfx,
                 slot_labels[s_idx as usize],
                 f_micro,
-                rect(bx, sk_y + 30.0, box_w, 16.0),
+                rect(bx, sk_y + 31.0, box_w, 16.0),
                 if is_next { BRONZE_GOLD } else { TEXT_IVORY },
             );
             let cur_lvl = st

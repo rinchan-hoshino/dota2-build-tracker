@@ -488,13 +488,13 @@ fn render_expanded(
         gfx,
         "FULCRUM",
         &f_brand,
-        rect(pad + 19.0, 2.0, 62.0, 32.0),
+        rect(pad + 18.0, 2.0, 74.0, 32.0),
         TEXT_IVORY,
     );
 
     // Compact AppMode dual-mode toggle (`BP | 狂欢`)
-    hits.btn_app_bp = rect(pad + 82.0, 8.0, 25.0, 19.0);
-    hits.btn_app_rpg = rect(pad + 107.0, 8.0, 33.0, 19.0);
+    hits.btn_app_bp = rect(pad + 94.0, 8.0, 25.0, 19.0);
+    hits.btn_app_rpg = rect(pad + 119.0, 8.0, 33.0, 19.0);
     fill_chamfer_rect(dc, gfx, hits.btn_app_bp, 2.5, BRONZE_WELL);
     stroke_chamfer_rect(dc, gfx, hits.btn_app_bp, 2.5, BRONZE_GOLD, 0.8);
     draw_text_simple(dc, gfx, "BP", &f_micro, hits.btn_app_bp, BRONZE_GOLD);
@@ -515,8 +515,8 @@ fn render_expanded(
         SyncSource::GsiPlayer => ("GSI 选人直连", WIN_POS, WIN_POS, RADIANT_WELL, RADIANT),
         SyncSource::Waiting => ("等待选人", TEXT_IRON, TEXT_ASH, BG_SLATE_2, BRONZE_DARK),
     };
-    let sync_w = 90.0f32;
-    let sync_r = rect(pad + 145.0, 8.0, sync_w, 19.0);
+    let sync_w = 92.0f32;
+    let sync_r = rect(pad + 158.0, 8.0, sync_w, 19.0);
     fill_chamfer_rect(dc, gfx, sync_r, 3.0, sync_bg);
     stroke_chamfer_rect(dc, gfx, sync_r, 3.0, sync_bdr, 0.8);
     fill_diamond(dc, gfx, sync_r.left + 9.0, sync_r.top + 9.5, 2.8, sync_dot);

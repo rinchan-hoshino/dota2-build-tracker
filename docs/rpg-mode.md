@@ -35,6 +35,6 @@ Fulcrum Mode 2 (`AppMode::RpgGuide`) coexists cleanly alongside Mode 1 (`AppMode
 ## Pure Rust Offline Data Pipeline (`xtask/`)
 
 - `cargo run -p xtask -- fetch-rpg-data [--from-cache <dir>]`: fetches Valve `GameTracking-Dota2` hero lists & VDF `ItemRequirements` recipes (182 parsed) and MIT `umidsodikov/midway-of-madness-plus` datasets, runs mandatory `copy_lint`, and bakes offline `assets/rpg_catalog.json` (31 heroes, 199 items with 130 recipes / 28/28 antiques, 186 souvenirs, 240 affixes, 62 archetypes).
-- `cargo run -p xtask -- build-rpg-icons [--offline]`: packs `assets/rpg_icons.bin` (`FPA1` format, 625 icons: 349 Valve/Steam CDN real icons + 276 forged emblems) embedded into the single-file release executable.
+- `cargo run -p xtask -- build-rpg-icons [--offline]`: packs `assets/rpg_icons.bin` (`FPA1` format, 625 icons: 349 Valve/Steam CDN real icons preserved across offline rebuilds + 276 4x-supersampled anti-aliased forged-iron bronze emblems classified by artifact motif) embedded into the single-file release executable.
 - `cargo run -p xtask -- package`: builds the portable Windows archive `dist/Fulcrum-v*-win64-portable.zip` containing `Fulcrum/fulcrum.exe`, `Fulcrum/README.md`, `Fulcrum/THIRD_PARTY_NOTICES.md`, and `Fulcrum/LICENSE`.
 - Runtime silent refresh (`src/platform/winhttp.rs`) validates `schema_version` and `copy_lint` before atomically caching `%LOCALAPPDATA%\Fulcrum\rpg_catalog.json`, silently falling back to the embedded baseline on failure.
