@@ -1,8 +1,10 @@
+use crate::core::rpg::catalog::RpgCatalogDb;
 use crate::core::rpg::shop_solver::{
     ShopCardObservation, TrioCardKind, TrioCardObservation, ICON_CONFIDENCE_THRESHOLD,
 };
 use crate::core::rpg::vision_layout::{
-    detect_rpg_scene, shop_grid_layout, trio_popup_layout, RpgScreenScene,
+    detect_rpg_scene, match_shop_item_by_title, match_trio_by_title, shop_grid_layout,
+    trio_popup_layout, RpgScreenScene,
 };
 use crate::core::vision::{
     crop_rgb24, scan_draft_header, top_bar_ban_rects, top_bar_slot_rects, HeroTemplate, PixelRect,
@@ -329,6 +331,7 @@ pub struct RpgVisionUpdate {
 /// - Never blocks the main UI thread and strictly uses read-only GDI `BitBlt` + local NCC + offline Windows OCR.
 pub fn spawn_rpg_vision_scanner(
     hwnd_raw: isize,
+    catalog: Arc<RpgCatalogDb>,
     matcher: Arc<RpgIconMatcher>,
     rpg_mode_active: Arc<AtomicBool>,
     rescan_signal: Arc<RpgRescanSignal>,
@@ -455,9 +458,26 @@ pub fn spawn_rpg_vision_scanner(
                     let icon_hits =
                         matcher.scan_shop_icons(&frame_rgb, cw, ch, &layout, ICON_CONFIDENCE_THRESHOLD);
                     let mut cards = Vec::with_capacity(layout.slots.len());
-                    for ((slot_idx, item_id, icon_conf), slot) in
+                    for ((slot_idx, mut item_id, mut icon_conf), slot) in
                         icon_hits.into_iter().zip(layout.slots.iter())
                     {
+                        // Safe OCR title fallback if icon NCC was below threshold
+                        if item_id.is_none() {
+                            if let Some((fb_id, fb_conf)) = crop_rgb24(
+                                &frame_rgb,
+                                cw as usize,
+                                ch as usize,
+                                slot.title_rect,
+                            )
+                            .and_then(|sub| {
+                                ocr.read_text_rgb24(&sub, slot.title_rect.w, slot.title_rect.h)
+                            })
+                            .and_then(|txt| match_shop_item_by_title(&catalog, &txt))
+                            {
+                                item_id = Some(fb_id);
+                                icon_conf = fb_conf;
+                            }
+                        }
                         let (price, price_conf) = crop_rgb24(
                             &frame_rgb,
                             cw as usize,
@@ -485,14 +505,32 @@ pub fn spawn_rpg_vision_scanner(
                     let hits =
                         matcher.scan_trio_icons(&frame_rgb, cw, ch, &layout, ICON_CONFIDENCE_THRESHOLD);
                     let mut cards = Vec::with_capacity(3);
-                    for ((slot_idx, matched, conf), slot) in
+                    for ((slot_idx, matched, mut conf), slot) in
                         hits.into_iter().zip(layout.cards.iter())
                     {
-                        let (kind, id) = match matched {
+                        let (mut kind, mut id) = match matched {
                             Some((RpgIconKind::Affix, id)) => (TrioCardKind::Affix, Some(id)),
                             Some((_, id)) => (TrioCardKind::Souvenir, Some(id)),
                             None => (TrioCardKind::Souvenir, None),
                         };
+                        // Safe OCR title fallback if icon NCC was below threshold
+                        if id.is_none() {
+                            if let Some((fb_kind, fb_id, fb_conf)) = crop_rgb24(
+                                &frame_rgb,
+                                cw as usize,
+                                ch as usize,
+                                slot.title_rect,
+                            )
+                            .and_then(|sub| {
+                                ocr.read_text_rgb24(&sub, slot.title_rect.w, slot.title_rect.h)
+                            })
+                            .and_then(|txt| match_trio_by_title(&catalog, &txt))
+                            {
+                                kind = fb_kind;
+                                id = Some(fb_id);
+                                conf = fb_conf;
+                            }
+                        }
                         cards.push(TrioCardObservation {
                             slot_idx,
                             screen_rect: slot.card_rect,

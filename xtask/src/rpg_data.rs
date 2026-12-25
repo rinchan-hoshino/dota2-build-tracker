@@ -179,6 +179,10 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
                 .and_then(|v| v.as_u64())
                 .or_else(|| row.get("gold_cost").and_then(|v| v.as_u64()))
                 .unwrap_or(if is_antique { 2200 } else { 1200 }) as u32;
+            // Isolate non-purchasable 0-gold special entries from shop item catalog
+            if cost == 0 {
+                continue;
+            }
 
             let mut components: Vec<String> = row
                 .get("recipe")
@@ -295,6 +299,25 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
         );
     }
 
+    // Enforce closed-loop recipe cost invariant: for every composite item, `item.cost >= sum(direct_component.cost)`
+    // (fixes upstream patch drift such as Heart of Tarrasque 4200 vs 4500 component sum).
+    let comp_cost_snapshot: HashMap<String, u32> = items_map
+        .iter()
+        .map(|(k, v)| (k.clone(), v.cost))
+        .collect();
+    for item in items_map.values_mut() {
+        if !item.components.is_empty() {
+            let direct_sum: u32 = item
+                .components
+                .iter()
+                .map(|c| comp_cost_snapshot.get(c).copied().unwrap_or(0))
+                .sum();
+            if direct_sum > item.cost {
+                item.cost = direct_sum;
+            }
+        }
+    }
+
     // 4. Build Heroes & Archetypes (all 31 official Dark Carnival heroes)
     let mut hero_npcs: Vec<String> = if !official_hero_npcs.is_empty() {
         official_hero_npcs
@@ -359,16 +382,50 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
         let (zh_name, default_unlocked, aura_tags, role_dims, short_reason, archs) =
             if let Some(m) = meta {
                 let mut t1: Vec<String> = m.arch1_targets.iter().map(|s| s.to_string()).collect();
-                // Prepend top antique from run_stats if available
-                if let Some((ant, _)) = top_run_items
+                let mut t2: Vec<String> = m.arch2_targets.iter().map(|s| s.to_string()).collect();
+
+                // Collect top winning antiques for this hero from run_stats
+                let top_antiques: Vec<String> = top_run_items
                     .iter()
-                    .find(|(iid, _)| items_map.get(iid).map(|d| d.is_antique).unwrap_or(false))
-                {
-                    if !t1.contains(ant) {
-                        t1.insert(0, ant.clone());
-                    }
+                    .filter(|(iid, _)| items_map.get(iid).map(|d| d.is_antique).unwrap_or(false))
+                    .map(|(iid, _)| iid.clone())
+                    .collect();
+
+                // Role-appropriate fallback antiques when run_stats has < 2 distinct antiques
+                let fallback_ant1 = if m.role_dims[0] >= 0.80 {
+                    "item_dc_arcanists_armor"
+                } else if m.role_dims[3] >= 0.85 {
+                    "item_dc_spell_prism"
+                } else {
+                    "item_dc_penta_edged_sword"
+                };
+                let fallback_ant2 = if m.role_dims[0] >= 0.80 {
+                    "item_dc_giants_ring"
+                } else if m.role_dims[1] >= 0.85 {
+                    "item_dc_timeless_relic"
+                } else {
+                    "item_dc_paladin_sword"
+                };
+
+                // Ensure BOTH primary (t1) and secondary (t2) archetypes prioritize >= 1 antique at index 0
+                let ant1 = top_antiques
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| fallback_ant1.to_string());
+                if items_map.contains_key(&ant1) && !t1.iter().any(|x| items_map.get(x).map(|d| d.is_antique).unwrap_or(false)) {
+                    t1.insert(0, ant1.clone());
                 }
-                let t2: Vec<String> = m.arch2_targets.iter().map(|s| s.to_string()).collect();
+
+                let ant2 = top_antiques
+                    .iter()
+                    .find(|a| *a != &ant1)
+                    .cloned()
+                    .or_else(|| top_antiques.first().cloned())
+                    .unwrap_or_else(|| fallback_ant2.to_string());
+                if items_map.contains_key(&ant2) && !t2.iter().any(|x| items_map.get(x).map(|d| d.is_antique).unwrap_or(false)) {
+                    t2.insert(0, ant2);
+                }
+
                 let key1: Vec<String> = t1.iter().take(2).cloned().collect();
                 let key2: Vec<String> = t2.iter().take(2).cloned().collect();
 
@@ -755,36 +812,66 @@ pub fn cmd_build_rpg_icons(root: &Path, args: &[String]) -> Result<(), String> {
     let mut cdn_hits = 0usize;
     let mut synth_hits = 0usize;
 
-    // 1. Items (standard Dota 2 items try Valve CDN; antiques/custom synthesize forged emblems)
+    // Load affix_id -> target_id (Valve ability name) map from cached affixes.json for real Valve ability icons
+    let mut affix_ability_map: HashMap<String, String> = HashMap::new();
+    let affixes_cache = root.join("target").join("rpg_cache").join("affixes.json");
+    if let Ok(txt) = fs::read_to_string(&affixes_cache) {
+        if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&txt) {
+            for row in arr {
+                if let (Some(id), Some(tid)) = (
+                    row.get("id").and_then(|v| v.as_str()),
+                    row.get("target_id").and_then(|v| v.as_str()),
+                ) {
+                    if !tid.is_empty() {
+                        affix_ability_map.insert(id.to_string(), tid.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    // 1. Items (BOTH standard Dota 2 items AND Dark Carnival antiques try Valve CDN first)
     for it in &catalog.items {
-        let is_standard = it.item_id.starts_with("item_")
-            && !it.item_id.starts_with("item_dark_carnival_")
-            && !it.is_antique;
-        let jpeg = if is_standard {
-            let short = it.item_id.strip_prefix("item_").unwrap_or(&it.item_id);
-            let cache_file = cache_dir.join(format!("{short}.jpg"));
+        let mut candidates: Vec<String> = Vec::new();
+        if let Some(stripped) = it.item_id.strip_prefix("item_dc_") {
+            candidates.push(stripped.to_string());
+        }
+        if let Some(stripped) = it.item_id.strip_prefix("item_") {
+            candidates.push(stripped.to_string());
+            // Tiered items like necronomicon_4 -> fallback to necronomicon_3
+            if stripped == "necronomicon_4" {
+                candidates.push("necronomicon_3".to_string());
+            }
+        }
+
+        let mut fetched: Option<Vec<u8>> = None;
+        for short in &candidates {
+            let cache_file = cache_dir.join(format!("item_{short}.jpg"));
             if let Ok(b) = fs::read(&cache_file) {
-                cdn_hits += 1;
-                b
-            } else if !offline_only {
+                fetched = Some(b);
+                break;
+            }
+            // Also check legacy cache filename `{short}.jpg`
+            let legacy_cache = cache_dir.join(format!("{short}.jpg"));
+            if let Ok(b) = fs::read(&legacy_cache) {
+                fetched = Some(b);
+                break;
+            }
+            if !offline_only {
                 let url = format!(
                     "https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/items/{short}.png"
                 );
-                match fetch_and_encode_item_icon(&agent, &url, quality) {
-                    Ok(b) => {
-                        let _ = fs::write(&cache_file, &b);
-                        cdn_hits += 1;
-                        b
-                    }
-                    Err(_) => {
-                        synth_hits += 1;
-                        synthesize_forged_icon(it.icon_id, 0, quality)?
-                    }
+                if let Ok(b) = fetch_and_encode_item_icon(&agent, &url, quality) {
+                    let _ = fs::write(&cache_file, &b);
+                    fetched = Some(b);
+                    break;
                 }
-            } else {
-                synth_hits += 1;
-                synthesize_forged_icon(it.icon_id, 0, quality)?
             }
+        }
+
+        let jpeg = if let Some(b) = fetched {
+            cdn_hits += 1;
+            b
         } else {
             synth_hits += 1;
             let kind = if it.is_antique { 1 } else { 0 };
@@ -793,16 +880,56 @@ pub fn cmd_build_rpg_icons(root: &Path, args: &[String]) -> Result<(), String> {
         entries.push((it.icon_id, jpeg));
     }
 
-    // 2. Souvenirs (bronze gold diamond emblem)
+    // 2. Souvenirs (try Valve CDN item/ability match if applicable, else unique bronze-gold forged rune)
     for s in &catalog.souvenirs {
-        synth_hits += 1;
-        entries.push((s.icon_id, synthesize_forged_icon(s.icon_id, 2, quality)?));
+        let mut fetched: Option<Vec<u8>> = None;
+        if let Some(short) = s.souvenir_id.strip_prefix("item_dark_carnival_relic_") {
+            let cache_file = cache_dir.join(format!("souv_{short}.jpg"));
+            if let Ok(b) = fs::read(&cache_file) {
+                fetched = Some(b);
+            } else if !offline_only {
+                let url = format!(
+                    "https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/items/{short}.png"
+                );
+                if let Ok(b) = fetch_and_encode_item_icon(&agent, &url, quality) {
+                    let _ = fs::write(&cache_file, &b);
+                    fetched = Some(b);
+                }
+            }
+        }
+        if let Some(b) = fetched {
+            cdn_hits += 1;
+            entries.push((s.icon_id, b));
+        } else {
+            synth_hits += 1;
+            entries.push((s.icon_id, synthesize_forged_icon(s.icon_id, 2, quality)?));
+        }
     }
 
-    // 3. Affixes (slate crimson/bronze rune emblem)
+    // 3. Affixes (fetch real Valve Dota 2 hero ability icons from abilities/{target_id}.png!)
     for a in &catalog.affixes {
-        synth_hits += 1;
-        entries.push((a.icon_id, synthesize_forged_icon(a.icon_id, 3, quality)?));
+        let mut fetched: Option<Vec<u8>> = None;
+        if let Some(ability_id) = affix_ability_map.get(&a.affix_id) {
+            let cache_file = cache_dir.join(format!("abil_{ability_id}.jpg"));
+            if let Ok(b) = fs::read(&cache_file) {
+                fetched = Some(b);
+            } else if !offline_only {
+                let url = format!(
+                    "https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/abilities/{ability_id}.png"
+                );
+                if let Ok(b) = fetch_and_encode_item_icon(&agent, &url, quality) {
+                    let _ = fs::write(&cache_file, &b);
+                    fetched = Some(b);
+                }
+            }
+        }
+        if let Some(b) = fetched {
+            cdn_hits += 1;
+            entries.push((a.icon_id, b));
+        } else {
+            synth_hits += 1;
+            entries.push((a.icon_id, synthesize_forged_icon(a.icon_id, 3, quality)?));
+        }
     }
 
     entries.sort_by_key(|(id, _)| *id);

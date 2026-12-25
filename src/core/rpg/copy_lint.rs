@@ -250,7 +250,7 @@ mod tests {
             &violations[..violations.len().min(10)]
         );
 
-        // P0 Data Quality Lock 1: real recipe trees (antiques + core upgraded items)
+        // P0 Data Quality Lock 1: real recipe trees, closed-loop cost invariant, zero cost==0 items
         let antiques: Vec<_> = db.catalog.items.iter().filter(|i| i.is_antique).collect();
         assert!(antiques.len() >= 25, "expected >= 25 antiques, got {}", antiques.len());
         let antiques_with_comps = antiques.iter().filter(|i| !i.components.is_empty()).count();
@@ -260,6 +260,13 @@ mod tests {
             "all antiques must have real components (got {antiques_with_comps}/{})",
             antiques.len()
         );
+        let antique_tags: HashSet<&str> = antiques.iter().map(|a| a.short_tag.as_str()).collect();
+        assert!(
+            antique_tags.len() >= 10,
+            "expected >= 10 distinct antique short_tags, got {}",
+            antique_tags.len()
+        );
+
         let items_with_comps = db
             .catalog
             .items
@@ -270,16 +277,37 @@ mod tests {
             items_with_comps >= 100,
             "expected >= 100 items with recipe components, got {items_with_comps}"
         );
+        let mut item_names: HashSet<&str> = HashSet::new();
         for it in &db.catalog.items {
+            assert!(it.cost > 0, "non-purchasable 0-gold item {} leaked into catalog", it.item_id);
+            assert!(
+                item_names.insert(it.zh_name.as_str()),
+                "duplicate item zh_name `{}` on {}",
+                it.zh_name,
+                it.item_id
+            );
+            assert!(
+                !it.zh_name.chars().any(|c| c.is_ascii_alphabetic()),
+                "English residue in item zh_name `{}` ({})",
+                it.zh_name,
+                it.item_id
+            );
+            let mut direct_comp_sum = 0u32;
             for comp in &it.components {
-                assert!(
-                    db.item(comp).is_some(),
-                    "item {} references unknown component {}",
-                    it.item_id,
-                    comp
-                );
+                let cdef = db.item(comp).unwrap_or_else(|| {
+                    panic!("item {} references unknown component {}", it.item_id, comp)
+                });
+                direct_comp_sum = direct_comp_sum.saturating_add(cdef.cost);
             }
             if !it.components.is_empty() {
+                assert!(
+                    direct_comp_sum <= it.cost,
+                    "item {} ({}) direct component sum {} exceeds total cost {}",
+                    it.item_id,
+                    it.zh_name,
+                    direct_comp_sum,
+                    it.cost
+                );
                 let leaves = db.expand_leaf_components(&it.item_id);
                 assert!(
                     !leaves.is_empty(),
@@ -287,6 +315,20 @@ mod tests {
                     it.item_id
                 );
             }
+        }
+
+        // All archetypes (primary + secondary) must include >= 1 antique in target_items
+        for arch in &db.catalog.archetypes {
+            let has_antique = arch
+                .target_items
+                .iter()
+                .any(|tid| db.item(tid).map(|d| d.is_antique).unwrap_or(false));
+            assert!(
+                has_antique,
+                "archetype {} ({}) missing antique target",
+                arch.id,
+                arch.zh_name
+            );
         }
 
         // P0 Data Quality Lock 2: diverse souvenir short_tags (>= 8 unique categories, max share < 35%)

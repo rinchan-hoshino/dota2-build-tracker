@@ -913,12 +913,15 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     zip.write_all(&exe_bytes).map_err(|e| e.to_string())?;
 
-    let readme_path = root.join("README.md");
-    if readme_path.is_file() {
-        let readme_bytes = fs::read(&readme_path).map_err(|e| e.to_string())?;
-        zip.start_file("Fulcrum/README.md", opts)
+    for fname in ["README.md", "THIRD_PARTY_NOTICES.md", "LICENSE"] {
+        let fpath = root.join(fname);
+        if !fpath.is_file() {
+            return Err(format!("Required release notice file missing: {}", fpath.display()));
+        }
+        let bytes = fs::read(&fpath).map_err(|e| e.to_string())?;
+        zip.start_file(format!("Fulcrum/{fname}"), opts)
             .map_err(|e| e.to_string())?;
-        zip.write_all(&readme_bytes).map_err(|e| e.to_string())?;
+        zip.write_all(&bytes).map_err(|e| e.to_string())?;
     }
 
     zip.finish().map_err(|e| e.to_string())?;

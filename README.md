@@ -1,43 +1,44 @@
 # Fulcrum
 
-免填 Steam ID、零登录、纯原生 Windows 单文件 Dota 2 实时 BP 战术 HUD（纯 Rust + Direct2D / DirectWrite / WIC）。
+免填 Steam ID、零登录、纯原生 Windows 单文件 Dota 2 双模战术 HUD（纯 Rust + Direct2D / DirectWrite / DirectComposition / WIC），同时支持 **Mode 1 排位 BP 选人助手** 与 **Mode 2 暗黑狂欢 Act II（狂欢中路）局内动态向导**。
 
 ## 核心特性
 
-- **Dota 2 锻铁青铜质感 + 头像优先 HUD**：玄铁深底（`#0B0D10`）、磨砂石板分层与风化青铜金线（`#B89758`）切角框；内置全 127 英雄离线 16:9 高清肖像图集（`assets/hero_portraits.bin`，约 `2.1 MB`，零联网秒开、内存占用 `< 15 MB`），5v5 选人肖像条（悬停显中文名）、7v7 降饱和暗灰斜斩禁选列、Top 5 大头像 + 金属分路角标 + 胜率差值条 + 极短战术短签，以及带 Top 2 迷你头像的折叠胶囊。
-- **开箱即用，零账号绑定**：内置 OpenDota 高分局（Divine + Immortal）全英雄对阵矩阵，支持后台通过 WinHTTP 免 Key 增量刷新最新胜率到本地 `%LOCALAPPDATA%\Fulcrum\meta_matrix.json`。
-- **三维统一对数胜率推荐引擎**：在 Log-odds 空间正交计算版本分路强度、经验贝叶斯收缩（$\kappa=150$）克制残差、阵容协同与六维短板凹饱和收益（先手硬控、前排承伤、推进折塔、团战爆发、物理持续/肉山、线优抗压），在队长模式禁用手自动切换为「推荐禁用 Top 5」。
-- **100% 合规零封号双模感知**：
-  - 自动读取 Steam 注册表与 `libraryfolders.vdf` 发现 Dota 2 目录，自动写入 `gamestate_integration_fulcrum.cfg`（绝不修改 `localconfig.vdf`）。
-  - 兼容 16:9（1080p / 2K / 4K）的纯被动顶栏图像识别（仅 GDI 截屏 + NCC 匹配，不读内存、不注入 DLL）。
-  - 点击任意 5v5 / 7v7 槽位即弹出轻量内联搜索浮层，支持中文、英文、拼音首字母与社区黑话（`df` / `am` / `sf` / `kael` 等）。
+- **双模自动路由 + 手动切换（`BP | 狂欢`）**：
+  - **Mode 1（排位全选 AP / 队长模式 CM）**：内置 127 英雄离线 16:9 肖像图集（`assets/hero_portraits.bin`），三维对数胜率推荐引擎、5v5 选人肖像条、7v7 暗灰斜斩禁选列、自动 Pick / 智能 Ban 切换与顶栏被动识图。
+  - **Mode 2（暗黑狂欢 Act II / 狂欢中路）**：读取 Valve 官方本地 GSI `map.customgamename` 自动切入，实时同步金币、等级、物品栏、背包、储藏处与技能等级；支持开局选人协同推荐（已解锁过滤 + 队友光环去重）、三态迟滞防抖路线锁定（根治中途乱跳）、精确含卷轴差价求解与技能加点高亮。
+- **商店与三选一点击穿透原位标注**：
+  - 独立 DirectComposition 透明点击穿透层（`WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`），永不抢夺 Dota 2 焦点、100% 鼠标点击穿透、战斗期立刻隐藏 0 遮挡。
+  - 商店卡片原位绘制 `合!`、`买 1..3`、`锁 -Xg`、`刷`、`?` 角标，严格遵守当前金币预算；三选一纪念品/强化自动标出唯一 `主推` 青铜切角框；图标模糊或价格未读清时诚实退回 `?`，绝不误导购买。
+- **Dota 2 锻铁青铜视觉统一**：玄铁深底（`#0B0D10`）、磨砂石板与风化青铜金线（`#B89758`）切角框；渐进式披露三形态（`324×40` 折叠胶囊、`252×156` 商店伴随窄条、`460×600` 完整展开面板）。
+- **100% 合规零封号只读边界**：绝不读取游戏进程内存、绝不注入 DLL、绝不模拟键鼠输入；仅使用 Valve 官方本地 HTTP GSI（`127.0.0.1:43895/gsi`）、系统只读 GDI 截屏、本地离线图标匹配与 Windows 原生离线 `Windows.Media.Ocr`。
 
 ## 快捷操作
 
-- `Alt+B`：全局唤起 / 显隐悬浮窗
-- 左键点击 5v5 选人或 7v7 禁选槽位：打开内联覆写搜索浮层；右键点击槽位：清空该槽
-- 点击推荐英雄行：一键填入下一个空槽；点击行首 `★`：切换本地顺手池
-- 拖拽顶栏移动窗口；点击 `顶` 切换置顶锁定；点击 `—` 折叠为迷你胶囊；右键系统托盘可刷新数据或退出
+- `Alt+B`：全局唤起 / 显隐悬浮窗（或展开/收起面板）
+- `Alt+R`：在暗黑狂欢模式下立即触发单次商店/三选一重扫并刷新原位角标
+- 顶栏 `BP | 狂欢`：随时手动切换排位 BP 与暗黑狂欢向导视图
+- 排位模式点击 5v5 / 7v7 槽位：弹出内联搜索覆写浮层（支持中文、英文、拼音首字母）；右键清空槽位
+- 拖拽顶栏移动窗口；点击 `顶` 切换置顶锁定；点击 `▾` / `▴` 折叠或展开迷你胶囊；右键系统托盘可刷新数据或退出
 
 ## 纯 Rust 工具链与构建（零 Python 依赖）
 
 所有资产烘焙、数据更新与绿色便携包打包均收拢在纯 Rust `xtask` 子命令中：
 
 ```bash
-# 1. 更新 OpenDota 高分局对阵矩阵 (遵守 <=53 req/min 限速)
+# 1. 更新 Mode 1 OpenDota 高分局对阵矩阵与 16:9 英雄肖像图集
 cargo run -p xtask -- fetch-meta
-
-# 2. 拉取 Valve 官方 16:9 英雄肖像并烘焙离线紧凑图集 (assets/hero_portraits.bin)
 cargo run -p xtask -- build-portraits
 
-# 3. 从 1024px 透明 PNG 一键烘焙 256px icon.png 与多分辨率 fulcrum.ico (256/64/48/32/16px)
-cargo run -p xtask -- build-icon --input path/to/icon_1024.png
+# 2. 更新 Mode 2 暗黑狂欢离线目录与图标图集（内置 copy_lint 门禁）
+cargo run -p xtask -- fetch-rpg-data
+cargo run -p xtask -- build-rpg-icons
 
-# 4. 编译 Windows Release 并打包 GitHub Releases 绿色便携包
+# 3. 编译 Windows Release 并打包 GitHub Releases 绿色便携包
 cargo xwin build --release --target x86_64-pc-windows-msvc
 cargo run -p xtask -- package
 ```
 
-## 分发方式
+## 许可与分发
 
-Fulcrum 为个人开源/独立工具，全部程序安装包（`Fulcrum-vX.Y.Z-win64-portable.zip`）与版本更新均通过个人 GitHub Releases 分发，运行期增量胜率直接走 OpenDota 公开只读接口。
+Fulcrum 基于 MIT 协议开源（见随包附带的 `LICENSE` 与 `THIRD_PARTY_NOTICES.md`），全部绿色便携包（`Fulcrum-vX.Y.Z-win64-portable.zip`）通过个人 GitHub Releases 分发。

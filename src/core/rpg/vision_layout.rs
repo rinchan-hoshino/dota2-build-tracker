@@ -2,7 +2,8 @@
 //! scene discriminator (Shop / TrioPopup / Combat), and cross-platform OCR price parser
 //! for Fulcrum Mode 2 (Dark Carnival Act II / Midway of Madness).
 
-use crate::core::rpg::shop_solver::ICON_CONFIDENCE_THRESHOLD;
+use crate::core::rpg::catalog::RpgCatalogDb;
+use crate::core::rpg::shop_solver::{TrioCardKind, ICON_CONFIDENCE_THRESHOLD};
 use crate::core::vision::{crop_rgb24, PixelRect, RpgIconMatcher};
 
 /// Shop grid column mode (3-column or 4-column layout).
@@ -31,6 +32,7 @@ pub struct ShopSlotRects {
     pub slot_idx: u8,
     pub card_rect: PixelRect,
     pub icon_rect: PixelRect,
+    pub title_rect: PixelRect,
     pub price_rect: PixelRect,
 }
 
@@ -148,6 +150,19 @@ pub fn shop_grid_layout(win_w: u32, win_h: u32, mode: ShopLayoutMode) -> ShopGri
                 win_w,
                 win_h,
             );
+            // Title sits in the upper-right interior of the card (used for OCR fallback)
+            let title_rect = norm_rect(
+                vx,
+                vy,
+                vw,
+                vh,
+                cx + card_w * 0.37,
+                cy + card_h * 0.16,
+                card_w * 0.56,
+                card_h * 0.22,
+                win_w,
+                win_h,
+            );
             // Price pill sits in the lower-right interior of the card
             let price_rect = norm_rect(
                 vx,
@@ -165,6 +180,7 @@ pub fn shop_grid_layout(win_w: u32, win_h: u32, mode: ShopLayoutMode) -> ShopGri
                 slot_idx,
                 card_rect,
                 icon_rect,
+                title_rect,
                 price_rect,
             });
         }
@@ -383,6 +399,104 @@ pub fn parse_price_text(raw: &str) -> Option<(u32, f32)> {
     Some((value, conf))
 }
 
+fn normalize_title_for_match(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '·' | ':' | '：' | '-' | '_' | '\'' | '’'))
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+/// Safe OCR title fallback for shop items when icon NCC is below threshold (e.g. custom antiques).
+/// Strictly requires an exact or unique `>= 2`-char match against `RpgCatalogDb`; ambiguous or noisy
+/// OCR strings return `None` so the card honestly falls back to `?`.
+pub fn match_shop_item_by_title(db: &RpgCatalogDb, raw_title: &str) -> Option<(String, f32)> {
+    let norm = normalize_title_for_match(raw_title);
+    if norm.chars().count() < 2 {
+        return None;
+    }
+
+    // 1. Exact Chinese name match (highest confidence)
+    for it in &db.catalog.items {
+        if normalize_title_for_match(&it.zh_name) == norm {
+            return Some((it.item_id.clone(), 0.90));
+        }
+    }
+
+    // 2. Exact English item_id stem match (e.g. "Minotaur Horn" -> "item_dc_minotaur_horn")
+    for it in &db.catalog.items {
+        let stem = it
+            .item_id
+            .strip_prefix("item_dc_")
+            .or_else(|| it.item_id.strip_prefix("item_"))
+            .unwrap_or(&it.item_id);
+        if normalize_title_for_match(stem) == norm {
+            return Some((it.item_id.clone(), 0.88));
+        }
+    }
+
+    // 3. Unique substring match (only if >= 3 chars and matches exactly 1 item)
+    if norm.chars().count() >= 3 {
+        let mut hits: Vec<&str> = Vec::new();
+        for it in &db.catalog.items {
+            let zh_norm = normalize_title_for_match(&it.zh_name);
+            if zh_norm.contains(&norm) || (zh_norm.chars().count() >= 3 && norm.contains(&zh_norm)) {
+                hits.push(it.item_id.as_str());
+            }
+        }
+        if hits.len() == 1 {
+            return Some((hits[0].to_string(), 0.82));
+        }
+    }
+
+    None
+}
+
+/// Safe OCR title fallback for 3-pick-1 souvenir/affix cards when icon NCC is below threshold.
+/// Returns `None` on any ambiguous or unclear OCR string.
+pub fn match_trio_by_title(
+    db: &RpgCatalogDb,
+    raw_title: &str,
+) -> Option<(TrioCardKind, String, f32)> {
+    let norm = normalize_title_for_match(raw_title);
+    if norm.chars().count() < 2 {
+        return None;
+    }
+
+    // 1. Exact match on souvenir or affix Chinese name
+    for s in &db.catalog.souvenirs {
+        if normalize_title_for_match(&s.zh_name) == norm {
+            return Some((TrioCardKind::Souvenir, s.souvenir_id.clone(), 0.90));
+        }
+    }
+    for a in &db.catalog.affixes {
+        if normalize_title_for_match(&a.zh_name) == norm {
+            return Some((TrioCardKind::Affix, a.affix_id.clone(), 0.90));
+        }
+    }
+
+    // 2. Unique substring match (>= 3 chars, exactly 1 hit across souvenirs + affixes)
+    if norm.chars().count() >= 3 {
+        let mut hits: Vec<(TrioCardKind, &str)> = Vec::new();
+        for s in &db.catalog.souvenirs {
+            let zn = normalize_title_for_match(&s.zh_name);
+            if zn.contains(&norm) || (zn.chars().count() >= 3 && norm.contains(&zn)) {
+                hits.push((TrioCardKind::Souvenir, s.souvenir_id.as_str()));
+            }
+        }
+        for a in &db.catalog.affixes {
+            let zn = normalize_title_for_match(&a.zh_name);
+            if zn.contains(&norm) || (zn.chars().count() >= 3 && norm.contains(&zn)) {
+                hits.push((TrioCardKind::Affix, a.affix_id.as_str()));
+            }
+        }
+        if hits.len() == 1 {
+            return Some((hits[0].0, hits[0].1.to_string(), 0.82));
+        }
+    }
+
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,9 +540,12 @@ mod tests {
                 for (i, s) in shop.slots.iter().enumerate() {
                     assert!(rect_inside(s.card_rect, w, h));
                     assert!(rect_inside(s.icon_rect, w, h));
+                    assert!(rect_inside(s.title_rect, w, h));
                     assert!(rect_inside(s.price_rect, w, h));
                     assert!(!rects_overlap(s.card_rect, shop.reroll_rect));
                     assert!(!rects_overlap(s.icon_rect, s.price_rect));
+                    assert!(!rects_overlap(s.icon_rect, s.title_rect));
+                    assert!(!rects_overlap(s.title_rect, s.price_rect));
                     for (j, other) in shop.slots.iter().enumerate() {
                         if i != j {
                             assert!(
@@ -631,6 +748,26 @@ mod tests {
             "Price parser accuracy {:.1}% < 98%",
             price_acc * 100.0
         );
+
+        // 4. Title OCR fallback exact/unique match + ambiguous/noisy rejection
+        assert_eq!(
+            match_shop_item_by_title(&db, "恶牛角").map(|(id, _)| id),
+            Some("item_dc_minotaur_horn".to_string())
+        );
+        assert_eq!(
+            match_shop_item_by_title(&db, "Minotaur Horn").map(|(id, _)| id),
+            Some("item_dc_minotaur_horn".to_string())
+        );
+        assert!(match_shop_item_by_title(&db, "???").is_none());
+        assert!(match_shop_item_by_title(&db, "死灵书").is_none()); // ambiguous across tiers 1..3
+        assert_eq!(
+            match_trio_by_title(&db, "银夜战刃").map(|(k, id, _)| (k, id)),
+            Some((
+                TrioCardKind::Souvenir,
+                "item_dark_carnival_relic_moon_glaive".to_string()
+            ))
+        );
+        assert!(match_trio_by_title(&db, "模糊噪声").is_none());
     }
 
     /// G-P1-1: Static zero-ban compliance & zero-Python repository audit.

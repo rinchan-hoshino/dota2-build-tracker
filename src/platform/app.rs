@@ -1378,6 +1378,7 @@ pub fn run_app() -> Result<(), String> {
     ) {
         spawn_rpg_vision_scanner(
             hwnd.0 as isize,
+            rpg_catalog.clone(),
             Arc::new(matcher),
             rpg_mode_flag.clone(),
             rpg_rescan_signal.clone(),

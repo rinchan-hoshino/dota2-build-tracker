@@ -263,27 +263,13 @@ impl RpgCatalogDb {
         let mut owned_components = Vec::new();
         let mut missing_components = Vec::new();
         let mut visiting = HashSet::new();
-        self.match_recipe_node(
+        let remaining_gold = self.match_recipe_node(
             target_item_id,
             available_owned,
             &mut visiting,
             &mut owned_components,
             &mut missing_components,
         );
-
-        let remaining_gold = if missing_components.is_empty() {
-            0
-        } else {
-            let sum_missing: u32 = missing_components
-                .iter()
-                .map(|cid| self.item(cid).map(|i| i.cost).unwrap_or(0))
-                .sum();
-            if sum_missing > 0 {
-                sum_missing
-            } else {
-                total_cost
-            }
-        };
 
         RecipeProgress {
             target_item_id: target_item_id.to_string(),
@@ -295,6 +281,9 @@ impl RpgCatalogDb {
         }
     }
 
+    /// Recursively match owned components and compute exact remaining gold,
+    /// explicitly accounting for each composite node's recipe scroll fee
+    /// (`def.cost.saturating_sub(sum(direct_components.cost))`).
     fn match_recipe_node(
         &self,
         item_id: &str,
@@ -302,15 +291,24 @@ impl RpgCatalogDb {
         visiting: &mut HashSet<String>,
         owned_out: &mut Vec<String>,
         missing_out: &mut Vec<String>,
-    ) {
+    ) -> u32 {
         let Some(def) = self.item(item_id) else {
             missing_out.push(item_id.to_string());
-            return;
+            return 0;
         };
         if def.components.is_empty() || !visiting.insert(item_id.to_string()) {
             missing_out.push(item_id.to_string());
-            return;
+            return def.cost;
         }
+
+        let direct_comp_sum: u32 = def
+            .components
+            .iter()
+            .map(|c| self.item(c).map(|i| i.cost).unwrap_or(0))
+            .sum();
+        let recipe_fee = def.cost.saturating_sub(direct_comp_sum);
+        let mut remaining = recipe_fee;
+
         for comp in &def.components {
             if consume_one(owned, comp) {
                 owned_out.push(comp.clone());
@@ -319,12 +317,20 @@ impl RpgCatalogDb {
                 .map(|c| !c.components.is_empty())
                 .unwrap_or(false)
             {
-                self.match_recipe_node(comp, owned, visiting, owned_out, missing_out);
+                remaining = remaining.saturating_add(self.match_recipe_node(
+                    comp,
+                    owned,
+                    visiting,
+                    owned_out,
+                    missing_out,
+                ));
             } else {
                 missing_out.push(comp.clone());
+                remaining = remaining.saturating_add(self.item(comp).map(|i| i.cost).unwrap_or(0));
             }
         }
         visiting.remove(item_id);
+        remaining
     }
 
     /// Total core target gold for an archetype (used as denominator for sunk-cost ratio).
@@ -455,5 +461,65 @@ mod tests {
         assert_eq!(prog.owned_components.len(), 2);
         assert_eq!(prog.missing_components, vec!["item_star_scroll".to_string()]);
         assert_eq!(prog.remaining_gold, 420);
+    }
+
+    #[test]
+    fn recipe_progress_includes_scroll_recipe_fee_without_underestimation() {
+        let db = RpgCatalogDb::from_catalog(RpgCatalog {
+            schema_version: RPG_CATALOG_SCHEMA_VERSION,
+            game_patch: "7.42a".into(),
+            updated_at: "2026-12-25".into(),
+            attribution: "MIT".into(),
+            reroll_base_cost: 150,
+            heroes: vec![],
+            items: vec![
+                RpgItemDef {
+                    item_id: "item_broadsword".into(),
+                    icon_id: 1,
+                    zh_name: "阔剑".into(),
+                    cost: 1000,
+                    is_antique: false,
+                    components: vec![],
+                    short_tag: "攻击散件".into(),
+                },
+                RpgItemDef {
+                    item_id: "item_chainmail".into(),
+                    icon_id: 2,
+                    zh_name: "锁子甲".into(),
+                    cost: 550,
+                    is_antique: false,
+                    components: vec![],
+                    short_tag: "护甲散件".into(),
+                },
+                RpgItemDef {
+                    item_id: "item_blade_mail".into(),
+                    icon_id: 3,
+                    zh_name: "刃甲".into(),
+                    cost: 2100, // 1000 + 550 + 550 recipe scroll fee
+                    is_antique: false,
+                    components: vec!["item_broadsword".into(), "item_chainmail".into()],
+                    short_tag: "反伤抗打".into(),
+                },
+            ],
+            souvenirs: vec![],
+            affixes: vec![],
+            archetypes: vec![],
+        });
+
+        // Owning nothing => full 2100 gold
+        let mut owned_none = HashMap::new();
+        let p0 = db.compute_recipe_progress("item_blade_mail", &mut owned_none);
+        assert_eq!(p0.remaining_gold, 2100);
+
+        // Owning broadsword (1000) => chainmail (550) + recipe fee (550) = 1100
+        let mut owned_one = RpgCatalogDb::owned_multiset(&["item_broadsword".into()]);
+        let p1 = db.compute_recipe_progress("item_blade_mail", &mut owned_one);
+        assert_eq!(p1.remaining_gold, 1100);
+
+        // Owning both components => recipe scroll fee (550) still accurately accounted for
+        let mut owned_both =
+            RpgCatalogDb::owned_multiset(&["item_broadsword".into(), "item_chainmail".into()]);
+        let p2 = db.compute_recipe_progress("item_blade_mail", &mut owned_both);
+        assert_eq!(p2.remaining_gold, 550);
     }
 }
