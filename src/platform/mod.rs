@@ -2,6 +2,8 @@ pub mod app;
 pub mod capture;
 pub mod d2d;
 pub mod gsi_server;
+pub mod ocr;
+pub mod overlay;
 pub mod single_instance;
 pub mod steam;
 pub mod tray;

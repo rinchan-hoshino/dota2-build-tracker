@@ -286,6 +286,7 @@ dependencies = [
  "serde_json",
  "windows",
  "windows-core",
+ "zune-jpeg",
 ]
 
 [[package]]

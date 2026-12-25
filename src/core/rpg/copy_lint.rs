@@ -250,6 +250,77 @@ mod tests {
             &violations[..violations.len().min(10)]
         );
 
+        // P0 Data Quality Lock 1: real recipe trees (antiques + core upgraded items)
+        let antiques: Vec<_> = db.catalog.items.iter().filter(|i| i.is_antique).collect();
+        assert!(antiques.len() >= 25, "expected >= 25 antiques, got {}", antiques.len());
+        let antiques_with_comps = antiques.iter().filter(|i| !i.components.is_empty()).count();
+        assert_eq!(
+            antiques_with_comps,
+            antiques.len(),
+            "all antiques must have real components (got {antiques_with_comps}/{})",
+            antiques.len()
+        );
+        let items_with_comps = db
+            .catalog
+            .items
+            .iter()
+            .filter(|i| !i.components.is_empty())
+            .count();
+        assert!(
+            items_with_comps >= 100,
+            "expected >= 100 items with recipe components, got {items_with_comps}"
+        );
+        for it in &db.catalog.items {
+            for comp in &it.components {
+                assert!(
+                    db.item(comp).is_some(),
+                    "item {} references unknown component {}",
+                    it.item_id,
+                    comp
+                );
+            }
+            if !it.components.is_empty() {
+                let leaves = db.expand_leaf_components(&it.item_id);
+                assert!(
+                    !leaves.is_empty(),
+                    "recipe tree for {} failed to expand",
+                    it.item_id
+                );
+            }
+        }
+
+        // P0 Data Quality Lock 2: diverse souvenir short_tags (>= 8 unique categories, max share < 35%)
+        let mut tag_counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for s in &db.catalog.souvenirs {
+            *tag_counts.entry(s.short_tag.as_str()).or_insert(0) += 1;
+        }
+        assert!(
+            tag_counts.len() >= 8,
+            "expected >= 8 unique souvenir short_tags, got {}",
+            tag_counts.len()
+        );
+        let max_tag_count = tag_counts.values().copied().max().unwrap_or(0);
+        let max_share = (max_tag_count as f64) / (db.catalog.souvenirs.len().max(1) as f64);
+        assert!(
+            max_share < 0.35,
+            "dominant souvenir short_tag share {:.1}% exceeds 35%",
+            max_share * 100.0
+        );
+
+        // P0 Data Quality Lock 3: affix zh_name duplicate rate < 5% (target 0%)
+        let mut affix_names: HashSet<&str> = HashSet::new();
+        for a in &db.catalog.affixes {
+            affix_names.insert(a.zh_name.as_str());
+        }
+        let dup_count = db.catalog.affixes.len().saturating_sub(affix_names.len());
+        let dup_rate = (dup_count as f64) / (db.catalog.affixes.len().max(1) as f64);
+        assert!(
+            dup_rate < 0.05,
+            "affix zh_name duplicate rate {:.1}% ({dup_count}/{}) exceeds 5%",
+            dup_rate * 100.0,
+            db.catalog.affixes.len()
+        );
+
         let icon_bytes = include_bytes!("../../../assets/rpg_icons.bin");
         let atlas = PortraitAtlas::parse(icon_bytes).expect("baked rpg_icons.bin must parse");
         for it in &db.catalog.items {

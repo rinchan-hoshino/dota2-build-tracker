@@ -1,11 +1,19 @@
-use crate::core::vision::{
-    scan_draft_header, top_bar_ban_rects, top_bar_slot_rects, HeroTemplate,
+use crate::core::rpg::shop_solver::{
+    ShopCardObservation, TrioCardKind, TrioCardObservation, ICON_CONFIDENCE_THRESHOLD,
 };
+use crate::core::rpg::vision_layout::{
+    detect_rpg_scene, shop_grid_layout, trio_popup_layout, RpgScreenScene,
+};
+use crate::core::vision::{
+    crop_rgb24, scan_draft_header, top_bar_ban_rects, top_bar_slot_rects, HeroTemplate, PixelRect,
+    RpgIconKind, RpgIconMatcher,
+};
+use crate::platform::ocr::OfflineOcr;
 use crate::platform::to_wide_null;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
@@ -15,10 +23,11 @@ use windows::Win32::Graphics::Gdi::{
     DIB_RGB_COLORS, SRCCOPY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetClientRect, GetWindowRect, IsIconic, PostMessageW, WM_APP,
+    FindWindowW, GetClientRect, GetForegroundWindow, GetWindowRect, IsIconic, PostMessageW, WM_APP,
 };
 
 pub const WM_APP_VISION_UPDATE: u32 = WM_APP + 111;
+pub const WM_APP_RPG_VISION_UPDATE: u32 = WM_APP + 114;
 
 #[derive(Debug, Clone)]
 pub struct VisionUpdate {
@@ -255,6 +264,263 @@ pub fn spawn_vision_scanner(
                         LPARAM(0),
                     );
                 }
+            }
+        }
+    });
+}
+
+/// Immediate rescan signal woken by `Alt+R` or UI `[重扫]` button.
+pub struct RpgRescanSignal {
+    lock: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl RpgRescanSignal {
+    pub fn new() -> Self {
+        Self {
+            lock: Mutex::new(false),
+            cv: Condvar::new(),
+        }
+    }
+
+    pub fn trigger(&self) {
+        if let Ok(mut guard) = self.lock.lock() {
+            *guard = true;
+            self.cv.notify_one();
+        }
+    }
+
+    fn wait_timeout(&self, dur: Duration) {
+        if let Ok(mut guard) = self.lock.lock() {
+            if *guard {
+                *guard = false;
+                return;
+            }
+            let (mut g, _) = self
+                .cv
+                .wait_timeout(guard, dur)
+                .unwrap_or_else(|e| e.into_inner());
+            *g = false;
+        }
+    }
+}
+
+impl Default for RpgRescanSignal {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RpgVisionUpdate {
+    pub dota_foreground: bool,
+    pub client_origin: (i32, i32),
+    pub client_size: (u32, u32),
+    pub scene: RpgScreenScene,
+    pub shop_cards: Vec<ShopCardObservation>,
+    pub reroll_rect: Option<PixelRect>,
+    pub trio_cards: Vec<TrioCardObservation>,
+}
+
+/// Background Mode 2 passive RPG vision scanner:
+/// - Active only when `rpg_mode_active` is true;
+/// - Throttled to `2 Hz` (500 ms) when Shop/Trio is visible and `0.7 Hz` (~1430 ms) during Combat;
+/// - Immediately wakes on `rescan_signal.trigger()` (`Alt+R`);
+/// - Never blocks the main UI thread and strictly uses read-only GDI `BitBlt` + local NCC + offline Windows OCR.
+pub fn spawn_rpg_vision_scanner(
+    hwnd_raw: isize,
+    matcher: Arc<RpgIconMatcher>,
+    rpg_mode_active: Arc<AtomicBool>,
+    rescan_signal: Arc<RpgRescanSignal>,
+    tx: Sender<RpgVisionUpdate>,
+) {
+    std::thread::spawn(move || {
+        let title_w = to_wide_null("Dota 2");
+        let ocr = OfflineOcr::new();
+        let mut last_scene = RpgScreenScene::Combat;
+        let mut last_fg = false;
+
+        loop {
+            let sleep_ms = match (rpg_mode_active.load(Ordering::Relaxed), last_scene) {
+                (false, _) => 1430,
+                (true, RpgScreenScene::Shop(_) | RpgScreenScene::TrioPopup) => 500, // 2 Hz
+                (true, RpgScreenScene::Combat) => 1430,                             // ~0.7 Hz
+            };
+            rescan_signal.wait_timeout(Duration::from_millis(sleep_ms));
+
+            if !rpg_mode_active.load(Ordering::Relaxed) {
+                if last_fg || last_scene != RpgScreenScene::Combat {
+                    last_fg = false;
+                    last_scene = RpgScreenScene::Combat;
+                    let _ = tx.send(RpgVisionUpdate {
+                        dota_foreground: false,
+                        client_origin: (0, 0),
+                        client_size: (0, 0),
+                        scene: RpgScreenScene::Combat,
+                        shop_cards: Vec::new(),
+                        reroll_rect: None,
+                        trio_cards: Vec::new(),
+                    });
+                    unsafe {
+                        let _ = PostMessageW(
+                            HWND(hwnd_raw as *mut _),
+                            WM_APP_RPG_VISION_UPDATE,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                }
+                continue;
+            }
+
+            let dota_hwnd = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title_w.as_ptr())).ok() };
+            let Some(dh) = dota_hwnd.filter(|h| !h.0.is_null()) else {
+                if last_fg {
+                    last_fg = false;
+                    last_scene = RpgScreenScene::Combat;
+                    let _ = tx.send(RpgVisionUpdate {
+                        dota_foreground: false,
+                        client_origin: (0, 0),
+                        client_size: (0, 0),
+                        scene: RpgScreenScene::Combat,
+                        shop_cards: Vec::new(),
+                        reroll_rect: None,
+                        trio_cards: Vec::new(),
+                    });
+                    unsafe {
+                        let _ = PostMessageW(
+                            HWND(hwnd_raw as *mut _),
+                            WM_APP_RPG_VISION_UPDATE,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                }
+                continue;
+            };
+
+            let fg_hwnd = unsafe { GetForegroundWindow() };
+            let is_fg = fg_hwnd == dh && !unsafe { IsIconic(dh).as_bool() };
+            if !is_fg {
+                if last_fg {
+                    last_fg = false;
+                    last_scene = RpgScreenScene::Combat;
+                    let _ = tx.send(RpgVisionUpdate {
+                        dota_foreground: false,
+                        client_origin: (0, 0),
+                        client_size: (0, 0),
+                        scene: RpgScreenScene::Combat,
+                        shop_cards: Vec::new(),
+                        reroll_rect: None,
+                        trio_cards: Vec::new(),
+                    });
+                    unsafe {
+                        let _ = PostMessageW(
+                            HWND(hwnd_raw as *mut _),
+                            WM_APP_RPG_VISION_UPDATE,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                }
+                continue;
+            }
+
+            let mut cr = RECT::default();
+            if unsafe { GetClientRect(dh, &mut cr) }.is_err() {
+                continue;
+            }
+            let cw = (cr.right - cr.left).max(0) as u32;
+            let ch = (cr.bottom - cr.top).max(0) as u32;
+            if cw < 800 || ch < 450 {
+                continue;
+            }
+            let mut origin = POINT { x: 0, y: 0 };
+            unsafe {
+                let _ = ClientToScreen(dh, &mut origin);
+            }
+
+            let Some(frame_rgb) = capture_screen_rgb24(origin.x, origin.y, cw, ch) else {
+                continue;
+            };
+
+            let scene = detect_rpg_scene(&frame_rgb, cw, ch, &matcher);
+            last_fg = true;
+            last_scene = scene;
+
+            let (shop_cards, reroll_rect, trio_cards) = match scene {
+                RpgScreenScene::Combat => (Vec::new(), None, Vec::new()),
+                RpgScreenScene::Shop(mode) => {
+                    let layout = shop_grid_layout(cw, ch, mode);
+                    let icon_hits =
+                        matcher.scan_shop_icons(&frame_rgb, cw, ch, &layout, ICON_CONFIDENCE_THRESHOLD);
+                    let mut cards = Vec::with_capacity(layout.slots.len());
+                    for ((slot_idx, item_id, icon_conf), slot) in
+                        icon_hits.into_iter().zip(layout.slots.iter())
+                    {
+                        let (price, price_conf) = crop_rgb24(
+                            &frame_rgb,
+                            cw as usize,
+                            ch as usize,
+                            slot.price_rect,
+                        )
+                        .and_then(|sub| {
+                            ocr.read_price_rgb24(&sub, slot.price_rect.w, slot.price_rect.h)
+                        })
+                        .map(|(p, c)| (Some(p), c))
+                        .unwrap_or((None, 0.0));
+                        cards.push(ShopCardObservation {
+                            slot_idx,
+                            screen_rect: slot.card_rect,
+                            item_id,
+                            icon_confidence: icon_conf,
+                            price,
+                            price_confidence: price_conf,
+                        });
+                    }
+                    (cards, Some(layout.reroll_rect), Vec::new())
+                }
+                RpgScreenScene::TrioPopup => {
+                    let layout = trio_popup_layout(cw, ch);
+                    let hits =
+                        matcher.scan_trio_icons(&frame_rgb, cw, ch, &layout, ICON_CONFIDENCE_THRESHOLD);
+                    let mut cards = Vec::with_capacity(3);
+                    for ((slot_idx, matched, conf), slot) in
+                        hits.into_iter().zip(layout.cards.iter())
+                    {
+                        let (kind, id) = match matched {
+                            Some((RpgIconKind::Affix, id)) => (TrioCardKind::Affix, Some(id)),
+                            Some((_, id)) => (TrioCardKind::Souvenir, Some(id)),
+                            None => (TrioCardKind::Souvenir, None),
+                        };
+                        cards.push(TrioCardObservation {
+                            slot_idx,
+                            screen_rect: slot.card_rect,
+                            kind,
+                            id,
+                            confidence: conf,
+                        });
+                    }
+                    (Vec::new(), None, cards)
+                }
+            };
+
+            let _ = tx.send(RpgVisionUpdate {
+                dota_foreground: true,
+                client_origin: (origin.x, origin.y),
+                client_size: (cw, ch),
+                scene,
+                shop_cards,
+                reroll_rect,
+                trio_cards,
+            });
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut _),
+                    WM_APP_RPG_VISION_UPDATE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
             }
         }
     });

@@ -85,17 +85,21 @@ pub fn top_bar_ban_rects(win_w: u32, win_h: u32) -> [PixelRect; 10] {
 }
 
 /// Compact color (RGB) + color histogram + luminance gradient signature for fast NCC matching.
+/// Generalized across Mode 1 (16:9 hero portraits) and Mode 2 (4:3/square RPG item, souvenir, and affix icons).
 #[derive(Debug, Clone)]
-pub struct PortraitFeature {
-    pub rgb_norm: Vec<f32>,  // FEAT_LEN * 3 zero-mean unit-norm
-    pub grad_norm: Vec<f32>, // FEAT_LEN * 2 zero-mean unit-norm
+pub struct IconFeature {
+    pub rgb_norm: Vec<f32>,   // FEAT_LEN * 3 zero-mean unit-norm
+    pub grad_norm: Vec<f32>,  // FEAT_LEN * 2 zero-mean unit-norm
     pub hist_norm: [f32; HIST_BINS],
-    pub luma_std: f32,       // Low std => empty/dark unpicked slot
-    pub red_slash_ratio: f32, // Fraction of strong-red diagonal slash pixels (ban indicator)
+    pub luma_std: f32,        // Low std => empty/dark/blurred slot
+    pub red_slash_ratio: f32, // Fraction of strong-red diagonal slash pixels (Mode 1 ban indicator)
     pub saturation_mean: f32, // Low saturation + red slash => grayscale banned portrait
 }
 
-impl PortraitFeature {
+/// Backward-compatible alias for Mode 1 hero portrait features.
+pub type PortraitFeature = IconFeature;
+
+impl IconFeature {
     /// Extract feature from tightly packed RGB24 buffer of size `w * h * 3`.
     pub fn from_rgb24(rgb: &[u8], w: usize, h: usize) -> Option<Self> {
         if w < 4 || h < 4 || rgb.len() < w * h * 3 {
@@ -234,6 +238,261 @@ impl PortraitFeature {
         } else {
             0.55 * c_dot + 0.30 * g_dot + 0.15 * h_dot
         }
+    }
+
+    /// Language-agnostic icon NCC for Mode 2 RPG shop/trio cards (no ban-slash branch).
+    pub fn icon_ncc(&self, other: &Self) -> f32 {
+        let mut c_dot = 0.0f32;
+        for (a, b) in self.rgb_norm.iter().zip(&other.rgb_norm) {
+            c_dot += a * b;
+        }
+        let mut g_dot = 0.0f32;
+        for (a, b) in self.grad_norm.iter().zip(&other.grad_norm) {
+            g_dot += a * b;
+        }
+        let mut h_dot = 0.0f32;
+        for (a, b) in self.hist_norm.iter().zip(&other.hist_norm) {
+            h_dot += a * b;
+        }
+        0.55 * c_dot + 0.35 * g_dot + 0.10 * h_dot
+    }
+}
+
+/// Kind of RPG icon stored in `RpgIconMatcher`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RpgIconKind {
+    Item,
+    Souvenir,
+    Affix,
+}
+
+#[derive(Debug, Clone)]
+pub struct RpgIconTemplate {
+    pub id: String,
+    pub icon_id: u16,
+    pub kind: RpgIconKind,
+    pub feature: IconFeature,
+}
+
+/// Prebuilt in-memory NCC template matcher for Mode 2 RPG shop items, souvenirs, and affixes.
+/// Built from embedded `assets/rpg_icons.bin` (`FPA1`) + `RpgCatalogDb`.
+#[derive(Debug, Clone)]
+pub struct RpgIconMatcher {
+    pub items: Vec<RpgIconTemplate>,
+    pub souvenirs: Vec<RpgIconTemplate>,
+    pub affixes: Vec<RpgIconTemplate>,
+}
+
+/// Decode a JPEG blob into tightly packed RGB24 bytes `(width, height, rgb24)`.
+pub fn decode_jpeg_rgb24(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
+    use zune_jpeg::zune_core::colorspace::ColorSpace;
+    use zune_jpeg::zune_core::options::DecoderOptions;
+    use zune_jpeg::JpegDecoder;
+
+    let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
+    let mut decoder = JpegDecoder::new_with_options(std::io::Cursor::new(bytes), opts);
+    let pixels = decoder.decode().ok()?;
+    let info = decoder.info()?;
+    let w = info.width as usize;
+    let h = info.height as usize;
+    if w == 0 || h == 0 || pixels.len() < w * h * 3 {
+        return None;
+    }
+    Some((w, h, pixels))
+}
+
+impl RpgIconMatcher {
+    /// Build in-memory feature library from `assets/rpg_icons.bin` and `RpgCatalogDb`.
+    pub fn from_atlas_and_catalog(
+        atlas_bytes: &[u8],
+        db: &crate::core::rpg::catalog::RpgCatalogDb,
+    ) -> Result<Self, String> {
+        let atlas = crate::core::atlas::PortraitAtlas::parse(atlas_bytes)?;
+
+        let mut items = Vec::with_capacity(db.catalog.items.len());
+        for it in &db.catalog.items {
+            if let Some(jpeg) = atlas.get(it.icon_id) {
+                if let Some((w, h, rgb)) = decode_jpeg_rgb24(jpeg) {
+                    if let Some(feature) = IconFeature::from_rgb24(&rgb, w, h) {
+                        items.push(RpgIconTemplate {
+                            id: it.item_id.clone(),
+                            icon_id: it.icon_id,
+                            kind: RpgIconKind::Item,
+                            feature,
+                        });
+                    }
+                }
+            }
+        }
+
+        let mut souvenirs = Vec::with_capacity(db.catalog.souvenirs.len());
+        for s in &db.catalog.souvenirs {
+            if let Some(jpeg) = atlas.get(s.icon_id) {
+                if let Some((w, h, rgb)) = decode_jpeg_rgb24(jpeg) {
+                    if let Some(feature) = IconFeature::from_rgb24(&rgb, w, h) {
+                        souvenirs.push(RpgIconTemplate {
+                            id: s.souvenir_id.clone(),
+                            icon_id: s.icon_id,
+                            kind: RpgIconKind::Souvenir,
+                            feature,
+                        });
+                    }
+                }
+            }
+        }
+
+        let mut affixes = Vec::with_capacity(db.catalog.affixes.len());
+        for a in &db.catalog.affixes {
+            if let Some(jpeg) = atlas.get(a.icon_id) {
+                if let Some((w, h, rgb)) = decode_jpeg_rgb24(jpeg) {
+                    if let Some(feature) = IconFeature::from_rgb24(&rgb, w, h) {
+                        affixes.push(RpgIconTemplate {
+                            id: a.affix_id.clone(),
+                            icon_id: a.icon_id,
+                            kind: RpgIconKind::Affix,
+                            feature,
+                        });
+                    }
+                }
+            }
+        }
+
+        Ok(Self {
+            items,
+            souvenirs,
+            affixes,
+        })
+    }
+
+    pub fn total_templates(&self) -> usize {
+        self.items.len() + self.souvenirs.len() + self.affixes.len()
+    }
+
+    /// Match a captured shop item icon feature against all item templates.
+    /// Honestly returns `None` when luminance variance is too low (occluded/blurred/empty)
+    /// or best NCC score falls below `min_score` (default `0.72`).
+    pub fn match_item_icon(&self, slot: &IconFeature, min_score: f32) -> Option<(&str, f32)> {
+        if slot.luma_std < 0.055 || self.items.is_empty() {
+            return None;
+        }
+        let mut best_idx = 0usize;
+        let mut best_score = f32::NEG_INFINITY;
+        let mut second_score = f32::NEG_INFINITY;
+
+        for (i, t) in self.items.iter().enumerate() {
+            let s = slot.icon_ncc(&t.feature);
+            if s > best_score {
+                second_score = best_score;
+                best_score = s;
+                best_idx = i;
+            } else if s > second_score {
+                second_score = s;
+            }
+        }
+
+        let margin_ok = self.items.len() == 1 || (best_score - second_score) >= 0.025 || best_score >= 0.92;
+        if best_score >= min_score && margin_ok {
+            Some((self.items[best_idx].id.as_str(), best_score))
+        } else {
+            None
+        }
+    }
+
+    /// Match a captured 3-pick-1 souvenir/affix icon feature.
+    /// Honestly returns `None` below `min_score` (default `0.72`) or on low-contrast occlusion.
+    pub fn match_trio_icon(
+        &self,
+        slot: &IconFeature,
+        min_score: f32,
+    ) -> Option<(RpgIconKind, &str, f32)> {
+        if slot.luma_std < 0.055 || (self.souvenirs.is_empty() && self.affixes.is_empty()) {
+            return None;
+        }
+        let mut best: Option<(RpgIconKind, &str, f32)> = None;
+        let mut second_score = f32::NEG_INFINITY;
+
+        for t in self.souvenirs.iter().chain(self.affixes.iter()) {
+            let s = slot.icon_ncc(&t.feature);
+            let cur_best = best.map(|b| b.2).unwrap_or(f32::NEG_INFINITY);
+            if s > cur_best {
+                second_score = cur_best;
+                best = Some((t.kind, t.id.as_str(), s));
+            } else if s > second_score {
+                second_score = s;
+            }
+        }
+
+        if let Some((kind, id, score)) = best {
+            let margin_ok = (score - second_score) >= 0.025 || score >= 0.92;
+            if score >= min_score && margin_ok {
+                return Some((kind, id, score));
+            }
+        }
+        None
+    }
+
+    /// Scan all item icon ROIs in a full RGB24 frame for a given shop grid layout.
+    pub fn scan_shop_icons(
+        &self,
+        frame_rgb: &[u8],
+        win_w: u32,
+        win_h: u32,
+        layout: &crate::core::rpg::vision_layout::ShopGridLayout,
+        min_score: f32,
+    ) -> Vec<(u8, Option<String>, f32)> {
+        let fw = win_w as usize;
+        let fh = win_h as usize;
+        let mut out = Vec::with_capacity(layout.slots.len());
+        for slot in &layout.slots {
+            let mut matched = None;
+            let mut conf = 0.0f32;
+            if let Some(sub) = crop_rgb24(frame_rgb, fw, fh, slot.icon_rect) {
+                if let Some(feat) = IconFeature::from_rgb24(
+                    &sub,
+                    slot.icon_rect.w as usize,
+                    slot.icon_rect.h as usize,
+                ) {
+                    if let Some((id, score)) = self.match_item_icon(&feat, min_score) {
+                        matched = Some(id.to_string());
+                        conf = score;
+                    }
+                }
+            }
+            out.push((slot.slot_idx, matched, conf));
+        }
+        out
+    }
+
+    /// Scan all 3 card icon ROIs in a full RGB24 frame for a 3-pick-1 popup layout.
+    pub fn scan_trio_icons(
+        &self,
+        frame_rgb: &[u8],
+        win_w: u32,
+        win_h: u32,
+        layout: &crate::core::rpg::vision_layout::TrioPopupLayout,
+        min_score: f32,
+    ) -> Vec<(u8, Option<(RpgIconKind, String)>, f32)> {
+        let fw = win_w as usize;
+        let fh = win_h as usize;
+        let mut out = Vec::with_capacity(3);
+        for card in &layout.cards {
+            let mut matched = None;
+            let mut conf = 0.0f32;
+            if let Some(sub) = crop_rgb24(frame_rgb, fw, fh, card.icon_rect) {
+                if let Some(feat) = IconFeature::from_rgb24(
+                    &sub,
+                    card.icon_rect.w as usize,
+                    card.icon_rect.h as usize,
+                ) {
+                    if let Some((kind, id, score)) = self.match_trio_icon(&feat, min_score) {
+                        matched = Some((kind, id.to_string()));
+                        conf = score;
+                    }
+                }
+            }
+            out.push((card.slot_idx, matched, conf));
+        }
+        out
     }
 }
 

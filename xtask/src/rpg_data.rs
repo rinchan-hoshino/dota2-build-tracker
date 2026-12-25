@@ -21,7 +21,10 @@ use image::imageops::FilterType;
 use image::{DynamicImage, Rgba, RgbaImage};
 use serde_json::Value;
 
-use crate::rpg_zh::{lookup_hero_zh, lookup_item_zh, sanitize_short_tag, sanitize_visible_name, RPG_HEROES_ZH};
+use crate::rpg_zh::{
+    classify_affix_short_tag, classify_souvenir_short_tag, format_affix_zh_name, lookup_hero_zh,
+    lookup_item_zh, sanitize_short_tag, sanitize_visible_name, RPG_HEROES_ZH,
+};
 
 const GAMETRACKING_BASE: &str =
     "https://raw.githubusercontent.com/SteamDatabase/GameTracking-Dota2/master";
@@ -54,7 +57,7 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
 
     let offline_only = from_cache.is_some();
 
-    // 1. Fetch SteamDatabase/GameTracking-Dota2 official hero list
+    // 1. Fetch SteamDatabase/GameTracking-Dota2 official hero list & optional VDF item recipes
     let herolist_txt = fetch_cached_text(
         &agent,
         &format!("{GAMETRACKING_BASE}/game/dota_addons/dark_carnival/scripts/npc/herolist.txt"),
@@ -63,6 +66,27 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
     )?;
     let official_hero_npcs = parse_herolist_vdf(&herolist_txt);
     println!("Parsed {} official Dark Carnival heroes from GameTracking-Dota2", official_hero_npcs.len());
+
+    // Best-effort Valve VDF ItemRequirements supplement (npc_items_custom.txt + items.txt)
+    let mut vdf_recipes: HashMap<String, Vec<String>> = HashMap::new();
+    for (rel_path, cache_name) in [
+        ("game/dota_addons/dark_carnival/scripts/npc/npc_items_custom.txt", "npc_items_custom.txt"),
+        ("game/dota/pak01_dir/scripts/npc/items.txt", "items_vdf.txt"),
+    ] {
+        if let Ok(txt) = fetch_cached_text(
+            &agent,
+            &format!("{GAMETRACKING_BASE}/{rel_path}"),
+            &cache_dir.join(cache_name),
+            offline_only,
+        ) {
+            for (k, v) in parse_item_requirements_vdf(&txt) {
+                vdf_recipes.entry(k).or_insert(v);
+            }
+        }
+    }
+    if !vdf_recipes.is_empty() {
+        println!("Parsed {} VDF ItemRequirements recipes from GameTracking-Dota2", vdf_recipes.len());
+    }
 
     // 2. Fetch MIT statistical & localization datasets from umidsodikov/midway-of-madness-plus
     let winrates_v: Value = fetch_cached_json(
@@ -147,6 +171,7 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
             let shop_group = row.get("shop_group").and_then(|v| v.as_str()).unwrap_or("");
             let is_antique = category.eq_ignore_ascii_case("antique")
                 || shop_group.eq_ignore_ascii_case("antique")
+                || shop_group.eq_ignore_ascii_case("antiques")
                 || item_id.contains("antique");
 
             let cost = row
@@ -155,10 +180,17 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
                 .or_else(|| row.get("gold_cost").and_then(|v| v.as_u64()))
                 .unwrap_or(if is_antique { 2200 } else { 1200 }) as u32;
 
-            let components: Vec<String> = row
-                .get("components")
-                .or_else(|| row.get("recipe"))
+            let mut components: Vec<String> = row
+                .get("recipe")
+                .and_then(|r| r.get("variants"))
                 .and_then(|v| v.as_array())
+                .and_then(|vs| vs.first())
+                .and_then(|v0| v0.as_array())
+                .or_else(|| {
+                    row.get("components")
+                        .or_else(|| row.get("recipe"))
+                        .and_then(|v| v.as_array())
+                })
                 .map(|a| {
                     a.iter()
                         .filter_map(|x| x.as_str())
@@ -167,6 +199,11 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
                         .collect()
                 })
                 .unwrap_or_default();
+            if components.is_empty() {
+                if let Some(vdf_comps) = vdf_recipes.get(item_id) {
+                    components = vdf_comps.clone();
+                }
+            }
 
             let (zh_name, short_tag) = if let Some((zh, tag)) = lookup_item_zh(item_id) {
                 (zh.to_string(), tag.to_string())
@@ -207,13 +244,14 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
         }
     }
 
-    // Ensure every curated archetype target item exists in items_map
+    // Ensure every curated archetype target item exists in items_map (and inherits VDF recipe if known)
     for hm in RPG_HEROES_ZH {
         for &tid in hm.arch1_targets.iter().chain(hm.arch2_targets.iter()) {
             if !items_map.contains_key(tid) {
                 let (zh, tag) = lookup_item_zh(tid).unwrap_or(("核心装备", "核心增伤"));
                 let icon_id = next_icon_id;
                 next_icon_id = next_icon_id.saturating_add(1);
+                let components = vdf_recipes.get(tid).cloned().unwrap_or_default();
                 items_map.insert(
                     tid.to_string(),
                     RpgItemDef {
@@ -222,12 +260,39 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
                         zh_name: zh.to_string(),
                         cost: 4200,
                         is_antique: false,
-                        components: vec![],
+                        components,
                         short_tag: tag.to_string(),
                     },
                 );
             }
         }
+    }
+
+    // Ensure every component referenced by any item recipe exists in items_map so recipe trees resolve cleanly
+    let mut missing_comp_ids: Vec<String> = Vec::new();
+    for item in items_map.values() {
+        for comp in &item.components {
+            if !items_map.contains_key(comp) && !missing_comp_ids.contains(comp) {
+                missing_comp_ids.push(comp.clone());
+            }
+        }
+    }
+    for cid in missing_comp_ids {
+        let (zh, tag) = lookup_item_zh(&cid).unwrap_or(("基础配件", "路线配件"));
+        let icon_id = next_icon_id;
+        next_icon_id = next_icon_id.saturating_add(1);
+        items_map.insert(
+            cid.clone(),
+            RpgItemDef {
+                item_id: cid,
+                icon_id,
+                zh_name: zh.to_string(),
+                cost: 900,
+                is_antique: false,
+                components: vec![],
+                short_tag: tag.to_string(),
+            },
+        );
     }
 
     // 4. Build Heroes & Archetypes (all 31 official Dark Carnival heroes)
@@ -388,7 +453,7 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
         });
     }
 
-    // 5. Parse Souvenirs from souvenirs.json (link hero-specific souvenirs to archetypes as route anchors)
+    // 5. Parse Souvenirs from souvenirs.json (real effect-based short_tag + heroes_core/heroes_flex weights)
     let mut souvenirs_out: Vec<SouvenirDef> = Vec::new();
     let mut hero_anchor_souvenirs: HashMap<u16, Vec<String>> = HashMap::new();
     if let Some(arr) = souvenirs_v.as_array() {
@@ -406,33 +471,78 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
                 .or_else(|| row.get("name_en").and_then(|v| v.as_str()))
                 .unwrap_or(sid);
             let zh_name = sanitize_visible_name(raw_zh, "狂欢纪念品");
+            let desc_zh = row.get("description_zh").and_then(|v| v.as_str()).unwrap_or("");
+            let desc_en = row.get("description_en").and_then(|v| v.as_str()).unwrap_or("");
 
-            let hero_npc = row
+            let mut core_hids: Vec<u16> = Vec::new();
+            if let Some(hc) = row.get("heroes_core").and_then(|v| v.as_array()) {
+                for h in hc {
+                    if let Some(npc) = h.as_str() {
+                        if let Some(&hid) = npc_to_id.get(&npc.to_ascii_lowercase()) {
+                            if !core_hids.contains(&hid) {
+                                core_hids.push(hid);
+                            }
+                        }
+                    }
+                }
+            }
+            let mut flex_hids: Vec<u16> = Vec::new();
+            if let Some(hf) = row.get("heroes_flex").and_then(|v| v.as_array()) {
+                for h in hf {
+                    if let Some(npc) = h.as_str() {
+                        if let Some(&hid) = npc_to_id.get(&npc.to_ascii_lowercase()) {
+                            if !core_hids.contains(&hid) && !flex_hids.contains(&hid) {
+                                flex_hids.push(hid);
+                            }
+                        }
+                    }
+                }
+            }
+
+            let explicit_hero_id = row
                 .get("hero")
                 .or_else(|| row.get("target_hero"))
-                .and_then(|v| v.as_str());
-            let hero_id = hero_npc.and_then(|n| npc_to_id.get(&n.to_ascii_lowercase()).copied());
+                .and_then(|v| v.as_str())
+                .and_then(|n| npc_to_id.get(&n.to_ascii_lowercase()).copied());
+            let hero_id = explicit_hero_id.or_else(|| {
+                if core_hids.len() == 1 {
+                    Some(core_hids[0])
+                } else {
+                    None
+                }
+            });
 
             let wr = item_wr_map.get(sid).copied().unwrap_or(0.52);
-            let is_route_anchor = hero_id.is_some() || wr >= 0.54;
+            let is_route_anchor =
+                hero_id.is_some() || (!core_hids.is_empty() && core_hids.len() <= 6) || wr >= 0.54;
             let mut weights = Vec::new();
-            if let Some(hid) = hero_id {
+            for &hid in &core_hids {
                 if let Some(aid) = hero_primary_arch.get(&hid) {
-                    weights.push((aid.clone(), 1.0));
+                    weights.push((aid.clone(), 0.90));
                 }
                 hero_anchor_souvenirs
                     .entry(hid)
                     .or_default()
                     .push(sid.to_string());
             }
+            for &hid in &flex_hids {
+                if let Some(aid) = hero_primary_arch.get(&hid) {
+                    weights.push((aid.clone(), 0.45));
+                }
+            }
+            if let Some(hid) = explicit_hero_id {
+                if !core_hids.contains(&hid) {
+                    if let Some(aid) = hero_primary_arch.get(&hid) {
+                        weights.push((aid.clone(), 1.0));
+                    }
+                    hero_anchor_souvenirs
+                        .entry(hid)
+                        .or_default()
+                        .push(sid.to_string());
+                }
+            }
 
-            let short_tag = if wr >= 0.56 {
-                "核心增伤"
-            } else if hero_id.is_some() {
-                "英雄专属"
-            } else {
-                "保命续航"
-            };
+            let short_tag = classify_souvenir_short_tag(sid, &zh_name, desc_zh, desc_en);
 
             let icon_id = next_icon_id;
             next_icon_id = next_icon_id.saturating_add(1);
@@ -444,7 +554,7 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
                 is_route_anchor,
                 d5_winrate: wr,
                 archetype_weights: weights,
-                short_tag: short_tag.to_string(),
+                short_tag: sanitize_short_tag(short_tag, "综合增益"),
             });
         }
     }
@@ -460,8 +570,9 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
         }
     }
 
-    // 6. Parse high-value Affixes (cap to clean compact set so catalog stays 180-350 KB)
+    // 6. Parse high-value Affixes with unambiguous Chinese suffixes (0 duplicate zh_name)
     let mut affixes_out: Vec<AffixDef> = Vec::new();
+    let mut used_affix_names: HashSet<String> = HashSet::new();
     if let Some(arr) = affixes_v.as_array() {
         for row in arr.iter().take(240) {
             let Some(aid) = row.get("id").and_then(|v| v.as_str()) else {
@@ -481,7 +592,48 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
                 })
                 .or_else(|| row.get("target_name_en").and_then(|v| v.as_str()))
                 .unwrap_or("技能强化");
-            let zh_name = sanitize_visible_name(raw_name, "技能强化");
+
+            let stat0 = row
+                .get("stats")
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first());
+            let stat_label_zh = stat0
+                .and_then(|s| s.get("stat_label_zh"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let stat_key = stat0
+                .and_then(|s| s.get("stat_key"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+
+            let mut zh_name = format_affix_zh_name(raw_name, stat_label_zh, stat_key, aid);
+            if !used_affix_names.insert(zh_name.clone()) {
+                // Disambiguate using raw cleaned stat_label_zh if different, else concise Chinese ordinal
+                let extra = sanitize_visible_name(
+                    stat_label_zh.trim().trim_end_matches(&[':', '：', '%', ' '][..]),
+                    "",
+                );
+                let alt = if !extra.is_empty() && !zh_name.ends_with(&extra) {
+                    format!(
+                        "{}·{}",
+                        sanitize_visible_name(raw_name, "技能强化"),
+                        extra.chars().filter(|c| !c.is_whitespace()).take(6).collect::<String>()
+                    )
+                } else {
+                    String::new()
+                };
+                if !alt.is_empty() && used_affix_names.insert(alt.clone()) {
+                    zh_name = alt;
+                } else {
+                    for ord in ["二", "三", "四", "五", "六"] {
+                        let cand = format!("{zh_name}{ord}");
+                        if used_affix_names.insert(cand.clone()) {
+                            zh_name = cand;
+                            break;
+                        }
+                    }
+                }
+            }
 
             let tier = row
                 .get("tier")
@@ -500,15 +652,7 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
                 }
             }
 
-            let short_tag = if aid.contains("damage") || aid.contains("crit") {
-                "技能增伤"
-            } else if aid.contains("cooldown") || aid.contains("mana") {
-                "缩减冷却"
-            } else if aid.contains("radius") || aid.contains("bounce") || aid.contains("count") {
-                "范围清兵"
-            } else {
-                "技能强化"
-            };
+            let short_tag = classify_affix_short_tag(stat_label_zh, stat_key, aid);
 
             let icon_id = next_icon_id;
             next_icon_id = next_icon_id.saturating_add(1);
@@ -518,7 +662,7 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
                 zh_name,
                 tier,
                 archetype_weights: weights,
-                short_tag: short_tag.to_string(),
+                short_tag: sanitize_short_tag(short_tag, "技能强化"),
             });
         }
     }
@@ -697,34 +841,54 @@ fn fetch_and_encode_item_icon(agent: &ureq::Agent, url: &str, quality: u8) -> Re
 }
 
 /// Deterministic 48x36 forged-iron emblem JPEG for antiques/souvenirs/affixes.
+/// Each `seed` produces a unique symmetric geometric rune within the forged-iron palette so
+/// visual templates remain distinct for NCC matching while preserving visual cohesion.
 fn synthesize_forged_icon(seed: u16, kind: u8, quality: u8) -> Result<Vec<u8>, String> {
     let (w, h) = (48u32, 36u32);
     let mut img = RgbaImage::new(w, h);
-    let (bg, accent, border) = match kind {
-        1 => ([18, 35, 27], [78, 168, 116], [62, 142, 99]),   // Antique: emerald
-        2 => ([34, 29, 20], [184, 151, 88], [111, 90, 53]),   // Souvenir: bronze gold
-        3 => ([27, 31, 39], [196, 156, 96], [85, 72, 48]),    // Affix: slate bronze
-        _ => ([19, 22, 28], [156, 150, 137], [59, 49, 32]),   // Standard fallback
+    let (bg, accent, secondary, border) = match kind {
+        1 => ([18, 35, 27], [78, 168, 116], [46, 112, 78], [62, 142, 99]),   // Antique: emerald
+        2 => ([34, 29, 20], [184, 151, 88], [130, 102, 56], [111, 90, 53]),  // Souvenir: bronze gold
+        3 => ([27, 31, 39], [196, 156, 96], [118, 132, 158], [85, 72, 48]),  // Affix: slate bronze
+        _ => ([19, 22, 28], [156, 150, 137], [96, 92, 84], [59, 49, 32]),    // Standard fallback
     };
 
-    let cx = w as f32 * 0.5;
-    let cy = h as f32 * 0.5;
-    let rot = (seed % 4) as i32;
+    // Deterministic hash of seed to drive a 4x4 vertically-symmetric rune grid (16 unique bits)
+    let mut hval = (seed as u32).wrapping_mul(0x9E37_79B1) ^ ((kind as u32) << 16);
+    hval ^= hval >> 13;
+    hval = hval.wrapping_mul(0x85EB_CA6B);
+    hval ^= hval >> 16;
+
+    // Slight deterministic tint modulation within forged-iron bounds
+    let mod_r = ((hval & 0x1F) as i32) - 16;
+    let mod_g = (((hval >> 5) & 0x1F) as i32) - 16;
+    let mod_b = (((hval >> 10) & 0x1F) as i32) - 16;
+    let accent_mod = [
+        (accent[0] as i32 + mod_r).clamp(24, 240) as u8,
+        (accent[1] as i32 + mod_g).clamp(24, 240) as u8,
+        (accent[2] as i32 + mod_b).clamp(24, 240) as u8,
+    ];
 
     for y in 0..h {
         for x in 0..w {
             let is_border = x == 0 || y == 0 || x == w - 1 || y == h - 1;
-            let dx = (x as f32 + 0.5 - cx).abs();
-            let dy = (y as f32 + 0.5 - cy).abs();
-            let manhattan = dx + dy;
             let px = if is_border {
                 border
-            } else if manhattan < 9.5 && manhattan > 5.0 {
-                accent
-            } else if rot % 2 == 0 && dx < 2.2 && dy < 10.0 {
-                accent
-            } else if rot % 2 == 1 && dy < 2.2 && dx < 12.0 {
-                accent
+            } else if x >= 8 && x < 40 && y >= 6 && y < 30 {
+                // 8x6 symmetric rune cells (4x6 mirrored horizontally = 24 bits)
+                let gx = (x - 8) / 4; // 0..8
+                let gy = (y - 6) / 4; // 0..6
+                let mx = if gx < 4 { gx } else { 7 - gx }; // 0..4
+                let bit_idx = (gy * 4 + mx) % 24;
+                let primary_on = ((hval >> bit_idx) & 1) != 0;
+                let sec_on = (((hval.rotate_right(7)) >> bit_idx) & 1) != 0;
+                if primary_on {
+                    accent_mod
+                } else if sec_on {
+                    secondary
+                } else {
+                    bg
+                }
             } else {
                 bg
             };
@@ -747,21 +911,7 @@ fn parse_herolist_vdf(content: &str) -> Vec<String> {
         if trimmed.starts_with("//") || trimmed.is_empty() {
             continue;
         }
-        let mut tokens = Vec::new();
-        let mut in_q = false;
-        let mut cur = String::new();
-        for c in trimmed.chars() {
-            if c == '"' {
-                if in_q {
-                    tokens.push(std::mem::take(&mut cur));
-                    in_q = false;
-                } else {
-                    in_q = true;
-                }
-            } else if in_q {
-                cur.push(c);
-            }
-        }
+        let tokens = extract_quoted_tokens(trimmed);
         if tokens.len() >= 2
             && tokens[0].starts_with("npc_dota_hero_")
             && tokens[1] != "0"
@@ -770,6 +920,82 @@ fn parse_herolist_vdf(content: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// Parse Valve VDF `ItemRequirements` blocks from `npc_items_custom.txt` / `items.txt`.
+/// Maps target item_id (e.g. `item_bloodthorn`) to its first component list.
+fn parse_item_requirements_vdf(content: &str) -> HashMap<String, Vec<String>> {
+    let mut out = HashMap::new();
+    let mut depth = 0i32;
+    let mut cur_recipe_target: Option<String> = None;
+    let mut in_reqs = false;
+    let mut reqs_depth = 0i32;
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("//") || trimmed.is_empty() {
+            continue;
+        }
+        let tokens = extract_quoted_tokens(trimmed);
+        if depth == 1 && tokens.len() == 1 {
+            if let Some(target) = tokens[0].strip_prefix("item_recipe_") {
+                cur_recipe_target = Some(format!("item_{target}"));
+            } else {
+                cur_recipe_target = None;
+            }
+        } else if cur_recipe_target.is_some() && tokens.len() == 1 && tokens[0] == "ItemRequirements" {
+            in_reqs = true;
+            reqs_depth = depth + 1;
+        } else if in_reqs && depth == reqs_depth && tokens.len() >= 2 {
+            if let Some(ref target) = cur_recipe_target {
+                if !out.contains_key(target) {
+                    let comps: Vec<String> = tokens[1]
+                        .split(';')
+                        .map(|s| s.trim().trim_end_matches('*'))
+                        .filter(|s| !s.is_empty() && !s.starts_with("item_recipe_"))
+                        .map(|s| s.to_string())
+                        .collect();
+                    if !comps.is_empty() {
+                        out.insert(target.clone(), comps);
+                    }
+                }
+            }
+        }
+
+        for ch in trimmed.chars() {
+            if ch == '{' {
+                depth += 1;
+            } else if ch == '}' {
+                depth -= 1;
+                if in_reqs && depth < reqs_depth {
+                    in_reqs = false;
+                }
+                if depth <= 1 {
+                    cur_recipe_target = None;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn extract_quoted_tokens(line: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut in_q = false;
+    let mut cur = String::new();
+    for c in line.chars() {
+        if c == '"' {
+            if in_q {
+                tokens.push(std::mem::take(&mut cur));
+                in_q = false;
+            } else {
+                in_q = true;
+            }
+        } else if in_q {
+            cur.push(c);
+        }
+    }
+    tokens
 }
 
 fn fetch_cached_text(

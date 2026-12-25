@@ -5,6 +5,7 @@ pub mod copy_lint;
 pub mod hero_pick;
 pub mod shop_solver;
 pub mod tracker;
+pub mod vision_layout;
 
 use crate::core::gsi::GamePhase;
 use crate::core::model::AppMode;

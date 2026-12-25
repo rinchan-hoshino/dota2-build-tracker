@@ -840,3 +840,279 @@ pub fn sanitize_short_tag(raw: &str, fallback: &str) -> String {
         compact
     }
 }
+
+/// Classify a souvenir's real effect description into a concise, jargon-free Chinese short tag (<= 8 chars).
+pub fn classify_souvenir_short_tag(
+    id: &str,
+    name_zh: &str,
+    desc_zh: &str,
+    desc_en: &str,
+) -> &'static str {
+    let zh = format!("{name_zh} {desc_zh}");
+    let en = format!("{} {}", id.to_ascii_lowercase(), desc_en.to_ascii_lowercase());
+
+    // Ordered from most distinctive combat mechanics to general attributes
+    if zh.contains("弹跳") || zh.contains("弹射") || en.contains("bounce") || en.contains("glaive") {
+        "普攻弹射"
+    } else if zh.contains("溅射") || zh.contains("分裂") || en.contains("splash") || en.contains("cleave") {
+        "范围溅射"
+    } else if zh.contains("额外攻击")
+        || zh.contains("额外目标")
+        || zh.contains("炮台")
+        || zh.contains("机枪")
+        || en.contains("split shot")
+        || en.contains("extra attack")
+        || en.contains("turret")
+    {
+        "额外连射"
+    } else if zh.contains("暴击") || zh.contains("致命一击") || en.contains("critical") || en.contains("crit") {
+        "暴击增伤"
+    } else if zh.contains("护盾")
+        || zh.contains("格挡")
+        || zh.contains("无敌")
+        || zh.contains("免死")
+        || en.contains("shield")
+        || en.contains("barrier")
+    {
+        "保命护盾"
+    } else if zh.contains("吸血") || zh.contains("流血") || en.contains("lifesteal") || en.contains("bleed") {
+        "吸血流血"
+    } else if zh.contains("护甲降低")
+        || zh.contains("降低护甲")
+        || zh.contains("减甲")
+        || zh.contains("破甲")
+        || zh.contains("魔抗降低")
+        || en.contains("armor reduction")
+        || en.contains("minus armor")
+    {
+        "减甲破防"
+    } else if zh.contains("刷新")
+        || zh.contains("冷却")
+        || zh.contains("再次施放")
+        || en.contains("cooldown")
+        || en.contains("refresh")
+    {
+        "技能连发"
+    } else if zh.contains("回蓝")
+        || zh.contains("魔法恢复")
+        || zh.contains("恢复魔法")
+        || zh.contains("法力")
+        || en.contains("mana")
+    {
+        "回蓝续航"
+    } else if zh.contains("召唤")
+        || zh.contains("幻象")
+        || zh.contains("分身")
+        || zh.contains("傀儡")
+        || zh.contains("守卫")
+        || en.contains("summon")
+        || en.contains("illusion")
+    {
+        "召唤助战"
+    } else if zh.contains("眩晕")
+        || zh.contains("缠绕")
+        || zh.contains("沉默")
+        || zh.contains("恐惧")
+        || zh.contains("冻结")
+        || zh.contains("禁锢")
+        || en.contains("stun")
+        || en.contains("root")
+        || en.contains("silence")
+    {
+        "控场限制"
+    } else if zh.contains("金币") || zh.contains("商店") || zh.contains("赏金") || en.contains("gold") {
+        "经济发育"
+    } else if zh.contains("反伤")
+        || zh.contains("反弹")
+        || zh.contains("减伤")
+        || zh.contains("状态抗性")
+        || zh.contains("闪避")
+        || en.contains("damage reduction")
+        || en.contains("evasion")
+    {
+        "抗伤减免"
+    } else if zh.contains("技能伤害")
+        || zh.contains("魔法伤害")
+        || zh.contains("纯粹伤害")
+        || zh.contains("法术")
+        || en.contains("magic damage")
+        || en.contains("pure damage")
+        || en.contains("spell")
+    {
+        "法术增伤"
+    } else if zh.contains("攻击速度") || zh.contains("攻速") || en.contains("attack speed") {
+        "极速攻速"
+    } else if zh.contains("移动速度")
+        || zh.contains("移速")
+        || zh.contains("闪烁")
+        || zh.contains("冲刺")
+        || en.contains("movement speed")
+    {
+        "机动拉扯"
+    } else if zh.contains("治疗")
+        || zh.contains("生命恢复")
+        || zh.contains("回复生命")
+        || zh.contains("最大生命")
+        || en.contains("heal")
+        || en.contains("health")
+    {
+        "回血续航"
+    } else if zh.contains("减速") || zh.contains("剧毒") || zh.contains("灼烧") || en.contains("burn") {
+        "持续灼烧"
+    } else if zh.contains("护甲") || zh.contains("魔抗") || en.contains("armor") {
+        "护甲防御"
+    } else if zh.contains("攻击力")
+        || zh.contains("攻击距离")
+        || zh.contains("攻击")
+        || zh.contains("伤害")
+        || en.contains("damage")
+    {
+        "普攻增伤"
+    } else {
+        "综合增益"
+    }
+}
+
+/// Build a concise, unambiguous Chinese suffix for an ability/item affix from its stat label & key.
+pub fn affix_stat_suffix(stat_label_zh: &str, stat_key: &str, affix_id: &str) -> String {
+    let cleaned_label = stat_label_zh
+        .trim()
+        .trim_end_matches(&[':', '：', '%', ' '][..])
+        .trim_start_matches(&['+', '-', ' '][..])
+        .trim();
+
+    let key_lower = stat_key.to_ascii_lowercase();
+    let id_lower = affix_id.to_ascii_lowercase();
+
+    // Exact/concise semantic mapping for the most common Dota 2 ability stats
+    let mapped = if cleaned_label.contains("弹射") || key_lower.contains("bounce") {
+        Some("弹射")
+    } else if cleaned_label.contains("额外等级")
+        || key_lower.contains("additional_levels")
+        || id_lower.ends_with("_level")
+    {
+        Some("升阶")
+    } else if cleaned_label.contains("冷却") || key_lower.contains("cooldown") {
+        Some("减冷却")
+    } else if cleaned_label.contains("充能")
+        || cleaned_label.contains("能量点数")
+        || key_lower.contains("charge")
+    {
+        Some("充能")
+    } else if cleaned_label.contains("作用范围")
+        || cleaned_label.contains("范围")
+        || cleaned_label.contains("半径")
+        || key_lower.contains("radius")
+        || key_lower.contains("width")
+    {
+        Some("范围")
+    } else if cleaned_label.contains("持续时间") || key_lower.contains("duration") {
+        Some("持续")
+    } else if cleaned_label.contains("施法距离")
+        || cleaned_label.contains("距离")
+        || key_lower.contains("range")
+        || key_lower.contains("distance")
+    {
+        Some("距离")
+    } else if cleaned_label.contains("移动速度") || key_lower.contains("move") {
+        Some("移速")
+    } else if cleaned_label.contains("攻击速度") || key_lower.contains("attack_speed") {
+        Some("攻速")
+    } else if cleaned_label.contains("暴击") || key_lower.contains("crit") {
+        Some("暴击")
+    } else if cleaned_label.contains("吸血") || key_lower.contains("lifesteal") {
+        Some("吸血")
+    } else if cleaned_label.contains("治疗")
+        || cleaned_label.contains("生命恢复")
+        || key_lower.contains("heal")
+        || key_lower.contains("regen")
+    {
+        Some("回血")
+    } else if cleaned_label.contains("护盾") || key_lower.contains("shield") || key_lower.contains("barrier") {
+        Some("护盾")
+    } else if cleaned_label.contains("护甲") || key_lower.contains("armor") {
+        Some("护甲")
+    } else if cleaned_label.contains("眩晕") || key_lower.contains("stun") {
+        Some("眩晕")
+    } else if cleaned_label.contains("减速") || key_lower.contains("slow") {
+        Some("减速")
+    } else if cleaned_label.contains("次数")
+        || cleaned_label.contains("数量")
+        || cleaned_label.contains("目标")
+        || key_lower.contains("count")
+        || key_lower.contains("targets")
+    {
+        Some("次数")
+    } else if cleaned_label.contains("魔法消耗") || key_lower.contains("mana") {
+        Some("省蓝")
+    } else if cleaned_label.contains("伤害") || key_lower.contains("damage") {
+        Some("增伤")
+    } else if cleaned_label.contains("速度") || key_lower.contains("speed") {
+        Some("提速")
+    } else if cleaned_label.contains("生命") || key_lower.contains("health") || key_lower.contains("hp") {
+        Some("生命")
+    } else if cleaned_label.contains("几率") || cleaned_label.contains("概率") || key_lower.contains("chance") {
+        Some("触发率")
+    } else {
+        None
+    };
+
+    if let Some(m) = mapped {
+        return m.to_string();
+    }
+
+    if !cleaned_label.is_empty() {
+        let san = sanitize_visible_name(cleaned_label, "强化");
+        let compact: String = san.chars().filter(|c| !c.is_whitespace()).take(6).collect();
+        if !compact.is_empty() {
+            return compact;
+        }
+    }
+    "强化".to_string()
+}
+
+/// Format an unambiguous affix display name: `<target_zh>·<suffix>`.
+pub fn format_affix_zh_name(
+    raw_name: &str,
+    stat_label_zh: &str,
+    stat_key: &str,
+    affix_id: &str,
+) -> String {
+    let base = sanitize_visible_name(raw_name, "技能强化");
+    let suffix = affix_stat_suffix(stat_label_zh, stat_key, affix_id);
+    if base.contains('·') || base.ends_with(&suffix) {
+        base
+    } else {
+        format!("{base}·{suffix}")
+    }
+}
+
+/// Classify an affix into a concise <= 8 char Chinese short tag.
+pub fn classify_affix_short_tag(stat_label_zh: &str, stat_key: &str, affix_id: &str) -> &'static str {
+    let suffix = affix_stat_suffix(stat_label_zh, stat_key, affix_id);
+    match suffix.as_str() {
+        "弹射" => "普攻弹射",
+        "升阶" => "技能升阶",
+        "减冷却" => "缩减冷却",
+        "充能" => "增加充能",
+        "范围" => "扩大范围",
+        "持续" => "延长持续",
+        "距离" => "增加距离",
+        "移速" => "提升移速",
+        "攻速" => "提升攻速",
+        "暴击" => "暴击增伤",
+        "吸血" => "吸血续航",
+        "回血" => "回血续航",
+        "护盾" => "保命护盾",
+        "护甲" => "护甲防御",
+        "眩晕" => "延长控场",
+        "减速" => "强力减速",
+        "次数" => "增加次数",
+        "省蓝" => "降低耗蓝",
+        "增伤" => "技能增伤",
+        "提速" => "弹道提速",
+        "生命" => "提升血量",
+        "触发率" => "提高触发",
+        _ => "技能强化",
+    }
+}

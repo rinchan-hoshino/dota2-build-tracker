@@ -38,13 +38,21 @@ use crate::core::model::{
     UserPrefs,
 };
 use crate::core::rpg::catalog::{RpgCatalog, RpgCatalogDb};
-use crate::core::rpg::shop_solver::{ShopAction, ShopDecision};
+use crate::core::rpg::shop_solver::{
+    solve_shop, solve_trio, OverlayBadge, OverlayBadgeStyle, ShopAction, ShopDecision,
+};
 use crate::core::rpg::tracker::BuildTracker;
+use crate::core::rpg::vision_layout::{shop_grid_layout, RpgScreenScene, ShopLayoutMode};
 use crate::core::rpg::ModeRouter;
 use crate::core::search::{search_heroes, SearchHit};
-use crate::platform::capture::{spawn_vision_scanner, VisionUpdate, WM_APP_VISION_UPDATE};
-use crate::platform::d2d::{point_in_rect, DCompTarget, GraphicsEngine};
+use crate::core::vision::RpgIconMatcher;
+use crate::platform::capture::{
+    spawn_rpg_vision_scanner, spawn_vision_scanner, RpgRescanSignal, RpgVisionUpdate, VisionUpdate,
+    WM_APP_RPG_VISION_UPDATE, WM_APP_VISION_UPDATE,
+};
+use crate::platform::d2d::{point_in_rect, rgba, DCompTarget, GraphicsEngine};
 use crate::platform::gsi_server::{spawn_gsi_server, WM_APP_GSI_UPDATE};
+use crate::platform::overlay::{render_overlay_badges, OverlayWindow};
 use crate::platform::single_instance::{SingleInstanceGuard, MAIN_CLASS_NAME, WM_APP_ACTIVATE};
 use crate::platform::steam::{discover_and_setup_steam, SteamDiscovery};
 use crate::platform::tray::{
@@ -115,6 +123,10 @@ struct AppState {
     rpg_shop_decisions: Vec<ShopDecision>,
     rpg_cat_rx: Receiver<Result<RpgCatalog, String>>,
     rpg_cat_tx: mpsc::Sender<Result<RpgCatalog, String>>,
+    rpg_vision_rx: Receiver<RpgVisionUpdate>,
+    rpg_mode_flag: Arc<AtomicBool>,
+    rpg_rescan_signal: Arc<RpgRescanSignal>,
+    rpg_overlay: Option<OverlayWindow>,
 }
 
 thread_local! {
@@ -231,6 +243,13 @@ impl AppState {
             self.mode_router.set_manual(mode);
         } else {
             self.mode_router.current = mode;
+        }
+        let is_rpg = self.mode_router.current == AppMode::RpgGuide;
+        self.rpg_mode_flag.store(is_rpg, Ordering::Relaxed);
+        if !is_rpg {
+            if let Some(ref mut ov) = self.rpg_overlay {
+                ov.clear_and_hide(&self.gfx);
+            }
         }
         self.close_popover();
         self.apply_window_size();
@@ -410,6 +429,13 @@ impl AppState {
                 self.rpg_tracker.sync_from_gsi(rpg, &self.rpg_catalog);
             }
             if mode_changed {
+                let is_rpg = self.mode_router.current == AppMode::RpgGuide;
+                self.rpg_mode_flag.store(is_rpg, Ordering::Relaxed);
+                if !is_rpg {
+                    if let Some(ref mut ov) = self.rpg_overlay {
+                        ov.clear_and_hide(&self.gfx);
+                    }
+                }
                 self.apply_window_size();
             }
 
@@ -465,6 +491,69 @@ impl AppState {
                     self.draft.add_ap_ban(bid);
                 }
                 self.recompute();
+            }
+            self.render();
+        }
+    }
+
+    fn handle_rpg_vision(&mut self) {
+        while let Ok(upd) = self.rpg_vision_rx.try_recv() {
+            if self.mode_router.current != AppMode::RpgGuide || !upd.dota_foreground {
+                if let Some(ref mut ov) = self.rpg_overlay {
+                    ov.clear_and_hide(&self.gfx);
+                }
+                self.rpg_shop_decisions.clear();
+                continue;
+            }
+
+            match upd.scene {
+                RpgScreenScene::Combat => {
+                    if let Some(ref mut ov) = self.rpg_overlay {
+                        ov.clear_and_hide(&self.gfx);
+                    }
+                    self.rpg_shop_decisions.clear();
+                }
+                RpgScreenScene::Shop(_) => {
+                    let res = solve_shop(
+                        &self.rpg_catalog,
+                        &self.rpg_tracker,
+                        &upd.shop_cards,
+                        self.rpg_tracker.gold,
+                        self.rpg_catalog.catalog.reroll_base_cost,
+                    );
+                    self.rpg_shop_decisions = res.decisions;
+                    let reroll_hint = if res.recommend_reroll {
+                        upd.reroll_rect
+                    } else {
+                        None
+                    };
+                    if let Some(ref mut ov) = self.rpg_overlay {
+                        ov.update(
+                            &self.gfx,
+                            upd.client_origin.0,
+                            upd.client_origin.1,
+                            upd.client_size.0,
+                            upd.client_size.1,
+                            &res.badges,
+                            reroll_hint,
+                        );
+                    }
+                }
+                RpgScreenScene::TrioPopup => {
+                    let decisions = solve_trio(&self.rpg_catalog, &self.rpg_tracker, &upd.trio_cards);
+                    let badges: Vec<OverlayBadge> = decisions.into_iter().map(|d| d.badge).collect();
+                    if let Some(ref mut ov) = self.rpg_overlay {
+                        ov.update(
+                            &self.gfx,
+                            upd.client_origin.0,
+                            upd.client_origin.1,
+                            upd.client_size.0,
+                            upd.client_size.1,
+                            &badges,
+                            None,
+                        );
+                    }
+                }
             }
             self.render();
         }
@@ -569,6 +658,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     if let Some(app) = cell.borrow_mut().as_mut() {
                         if app.mode_router.current == AppMode::RpgGuide {
                             app.rpg_tracker.evaluate(&app.rpg_catalog);
+                            app.rpg_rescan_signal.trigger();
                             app.status_toast = Some("已重扫".into());
                             app.render();
                         }
@@ -644,6 +734,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
                     app.handle_vision();
+                }
+            });
+            return LRESULT(0);
+        }
+        WM_APP_RPG_VISION_UPDATE => {
+            APP.with(|cell| {
+                if let Some(app) = cell.borrow_mut().as_mut() {
+                    app.handle_rpg_vision();
                 }
             });
             return LRESULT(0);
@@ -842,6 +940,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         }
                         if point_in_rect(dx, dy, rh.btn_rescan) {
                             app.rpg_tracker.evaluate(&app.rpg_catalog);
+                            app.rpg_rescan_signal.trigger();
                             app.status_toast = Some("已重扫".into());
                             app.render();
                             return;
@@ -1269,6 +1368,25 @@ pub fn run_app() -> Result<(), String> {
 
     let (meta_tx, meta_rx) = mpsc::channel();
     let (rpg_cat_tx, rpg_cat_rx) = mpsc::channel();
+    let (rpg_vis_tx, rpg_vision_rx) = mpsc::channel();
+    let rpg_mode_flag = Arc::new(AtomicBool::new(false));
+    let rpg_rescan_signal = Arc::new(RpgRescanSignal::new());
+
+    if let Ok(matcher) = RpgIconMatcher::from_atlas_and_catalog(
+        crate::platform::EMBEDDED_RPG_ICONS_ATLAS,
+        &rpg_catalog,
+    ) {
+        spawn_rpg_vision_scanner(
+            hwnd.0 as isize,
+            Arc::new(matcher),
+            rpg_mode_flag.clone(),
+            rpg_rescan_signal.clone(),
+            rpg_vis_tx,
+        );
+    }
+
+    let rpg_overlay = OverlayWindow::new(&gfx).ok();
+
     let draft = DraftState::default();
     let report = recommend(&db, &draft, &prefs.comfort_heroes, 5);
 
@@ -1315,6 +1433,10 @@ pub fn run_app() -> Result<(), String> {
         rpg_shop_decisions: Vec::new(),
         rpg_cat_rx,
         rpg_cat_tx,
+        rpg_vision_rx,
+        rpg_mode_flag,
+        rpg_rescan_signal,
+        rpg_overlay,
     };
     state.render();
 
@@ -1611,6 +1733,53 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
         };
         gfx.render_offscreen_png(&out_dir.join("rpg_collapsed.png"), COLLAPSED_W, COLLAPSED_H, dpi, |dc| {
             let _ = render_rpg_ui(dc, &gfx, &st);
+        })?;
+    }
+    // (E) Mode 2 In-Place Click-Through Overlay Badges Demo Capture (1280x720 synthetic dark shop canvas)
+    {
+        let layout = shop_grid_layout(1280, 720, ShopLayoutMode::Cols4);
+        let demo_badges = vec![
+            OverlayBadge {
+                rect: layout.slots[0].card_rect,
+                highlight_card: true,
+                style: OverlayBadgeStyle::EmeraldFinish,
+                action_label: "合!".into(),
+                short_reason: "即合古董".into(),
+            },
+            OverlayBadge {
+                rect: layout.slots[1].card_rect,
+                highlight_card: false,
+                style: OverlayBadgeStyle::BronzePrimary,
+                action_label: "买 1".into(),
+                short_reason: "核心增伤".into(),
+            },
+            OverlayBadge {
+                rect: layout.slots[2].card_rect,
+                highlight_card: false,
+                style: OverlayBadgeStyle::BronzePrimary,
+                action_label: "买 2".into(),
+                short_reason: "古董配件".into(),
+            },
+            OverlayBadge {
+                rect: layout.slots[3].card_rect,
+                highlight_card: false,
+                style: OverlayBadgeStyle::BronzeLock,
+                action_label: "锁 -350g".into(),
+                short_reason: "先锁差钱".into(),
+            },
+            OverlayBadge {
+                rect: layout.slots[6].card_rect,
+                highlight_card: false,
+                style: OverlayBadgeStyle::IronUncertain,
+                action_label: "?".into(),
+                short_reason: "未识清".into(),
+            },
+        ];
+        gfx.render_offscreen_png(&out_dir.join("rpg_overlay_badges.png"), 1280.0, 720.0, 96.0, |dc| {
+            unsafe {
+                dc.Clear(Some(&rgba(11, 13, 16, 1.0)));
+            }
+            render_overlay_badges(dc, &gfx, &demo_badges, Some(layout.reroll_rect), 1.0);
         })?;
     }
 
