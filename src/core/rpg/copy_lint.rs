@@ -1,0 +1,327 @@
+//! Player-visible copy hard redline validator (Spec §1.5 & G-P0-4).
+//! Enforces:
+//! - Zero English/community jargon (DPS, AOE, CD, BKB, Buff, Debuff, Carry, Tank, Roll, Pin, Finish)
+//! - Zero engineering terms (GSI, OCR, NCC, ROI, JSON, Archetype, Hysteresis, Payload, State, 置信度)
+//! - Zero em-dash (`—`), double-hyphen (`--`), or semicolons (`;`, `；`)
+//! - Short reason strings `<= 8` Unicode characters
+
+use crate::core::rpg::catalog::RpgCatalog;
+use crate::core::rpg::hero_pick::HeroPickRecommendation;
+use crate::core::rpg::shop_solver::{ShopDecision, TrioDecision};
+
+pub const SHORT_REASON_MAX_CHARS: usize = 8;
+
+/// Forbidden ASCII tokens (matched case-insensitively on ASCII word boundaries).
+pub const FORBIDDEN_ASCII_TOKENS: &[&str] = &[
+    "dps",
+    "aoe",
+    "cd",
+    "bkb",
+    "buff",
+    "debuff",
+    "carry",
+    "tank",
+    "roll",
+    "pin",
+    "finish",
+    "gsi",
+    "ocr",
+    "ncc",
+    "roi",
+    "json",
+    "archetype",
+    "hysteresis",
+    "payload",
+    "state",
+];
+
+/// Forbidden Chinese / literal substrings.
+pub const FORBIDDEN_SUBSTRINGS: &[&str] = &["置信度", "—", "--", ";", "；"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LintViolation {
+    pub field: String,
+    pub text: String,
+    pub reason: String,
+}
+
+fn contains_ascii_word(haystack_lower: &str, needle: &str) -> bool {
+    let bytes = haystack_lower.as_bytes();
+    let nbytes = needle.as_bytes();
+    if nbytes.is_empty() || bytes.len() < nbytes.len() {
+        return false;
+    }
+    let mut start = 0;
+    while let Some(pos) = haystack_lower[start..].find(needle) {
+        let abs = start + pos;
+        let end = abs + nbytes.len();
+        let left_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
+        let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        start = abs + 1;
+    }
+    false
+}
+
+/// Lint any player-visible text string against jargon, engineering terms, and punctuation bans.
+pub fn lint_text(field: &str, text: &str) -> Vec<LintViolation> {
+    let mut out = Vec::new();
+    for &sub in FORBIDDEN_SUBSTRINGS {
+        if text.contains(sub) {
+            out.push(LintViolation {
+                field: field.to_string(),
+                text: text.to_string(),
+                reason: format!("contains forbidden token `{sub}`"),
+            });
+        }
+    }
+    let lower = text.to_ascii_lowercase();
+    for &tok in FORBIDDEN_ASCII_TOKENS {
+        if contains_ascii_word(&lower, tok) {
+            out.push(LintViolation {
+                field: field.to_string(),
+                text: text.to_string(),
+                reason: format!("contains forbidden term `{tok}`"),
+            });
+        }
+    }
+    out
+}
+
+/// Lint a short reason/tag string (all `lint_text` rules + `<= 8` Unicode characters).
+pub fn lint_short_reason(field: &str, text: &str) -> Vec<LintViolation> {
+    let mut out = lint_text(field, text);
+    let len = text.chars().count();
+    if len > SHORT_REASON_MAX_CHARS {
+        out.push(LintViolation {
+            field: field.to_string(),
+            text: text.to_string(),
+            reason: format!("short reason exceeds {SHORT_REASON_MAX_CHARS} chars (got {len})"),
+        });
+    }
+    out
+}
+
+/// Validate all player-visible fields across an entire `RpgCatalog`.
+pub fn lint_catalog(catalog: &RpgCatalog) -> Vec<LintViolation> {
+    let mut violations = Vec::new();
+
+    for h in &catalog.heroes {
+        violations.extend(lint_text(&format!("hero.{}.zh_name", h.hero_id), &h.zh_name));
+        violations.extend(lint_short_reason(
+            &format!("hero.{}.short_reason", h.hero_id),
+            &h.short_reason,
+        ));
+        for (i, aura) in h.aura_tags.iter().enumerate() {
+            violations.extend(lint_short_reason(
+                &format!("hero.{}.aura_tags[{i}]", h.hero_id),
+                aura,
+            ));
+        }
+    }
+
+    for it in &catalog.items {
+        violations.extend(lint_text(&format!("item.{}.zh_name", it.item_id), &it.zh_name));
+        violations.extend(lint_short_reason(
+            &format!("item.{}.short_tag", it.item_id),
+            &it.short_tag,
+        ));
+    }
+
+    for s in &catalog.souvenirs {
+        violations.extend(lint_text(
+            &format!("souvenir.{}.zh_name", s.souvenir_id),
+            &s.zh_name,
+        ));
+        violations.extend(lint_short_reason(
+            &format!("souvenir.{}.short_tag", s.souvenir_id),
+            &s.short_tag,
+        ));
+    }
+
+    for a in &catalog.affixes {
+        violations.extend(lint_text(&format!("affix.{}.zh_name", a.affix_id), &a.zh_name));
+        violations.extend(lint_short_reason(
+            &format!("affix.{}.short_tag", a.affix_id),
+            &a.short_tag,
+        ));
+    }
+
+    for arch in &catalog.archetypes {
+        violations.extend(lint_text(&format!("archetype.{}.zh_name", arch.id), &arch.zh_name));
+        violations.extend(lint_short_reason(
+            &format!("archetype.{}.short_desc", arch.id),
+            &arch.short_desc,
+        ));
+        violations.extend(lint_text(
+            &format!("archetype.{}.skill_summary", arch.id),
+            &arch.skill_summary,
+        ));
+    }
+
+    violations
+}
+
+pub fn lint_shop_decisions(decisions: &[ShopDecision]) -> Vec<LintViolation> {
+    let mut violations = Vec::new();
+    for d in decisions {
+        violations.extend(lint_text(
+            &format!("shop[{}].badge_text", d.slot_idx),
+            &d.badge_text,
+        ));
+        violations.extend(lint_short_reason(
+            &format!("shop[{}].reason", d.slot_idx),
+            &d.reason,
+        ));
+    }
+    violations
+}
+
+pub fn lint_trio_decisions(decisions: &[TrioDecision]) -> Vec<LintViolation> {
+    let mut violations = Vec::new();
+    for d in decisions {
+        violations.extend(lint_text(
+            &format!("trio[{}].badge_text", d.slot_idx),
+            &d.badge_text,
+        ));
+        violations.extend(lint_short_reason(
+            &format!("trio[{}].reason", d.slot_idx),
+            &d.reason,
+        ));
+    }
+    violations
+}
+
+pub fn lint_hero_picks(picks: &[HeroPickRecommendation]) -> Vec<LintViolation> {
+    let mut violations = Vec::new();
+    for p in picks {
+        violations.extend(lint_text(&format!("pick.{}.zh_name", p.hero_id), &p.zh_name));
+        violations.extend(lint_text(&format!("pick.{}.badge", p.hero_id), &p.badge));
+        violations.extend(lint_short_reason(
+            &format!("pick.{}.short_reason", p.hero_id),
+            &p.short_reason,
+        ));
+    }
+    violations
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catches_jargon_engineering_terms_punctuation_and_length() {
+        assert!(lint_short_reason("ok", "核心增伤").is_empty());
+        assert!(lint_short_reason("ok8", "补前排抗伤稳过").is_empty());
+        assert!(!lint_short_reason("len", "这是一句超过八个字的理由").is_empty());
+        assert!(!lint_text("jargon", "高DPS输出").is_empty());
+        assert!(!lint_text("jargon2", "清兵 AOE").is_empty());
+        assert!(!lint_text("eng", "GSI 同步中").is_empty());
+        assert!(!lint_text("eng2", "低置信度").is_empty());
+        assert!(!lint_text("dash", "主推—核心").is_empty());
+        assert!(!lint_text("dash2", "主推--核心").is_empty());
+        assert!(!lint_text("semi", "增伤;保命").is_empty());
+        assert!(!lint_text("semi_zh", "增伤；保命").is_empty());
+    }
+
+    #[test]
+    fn real_baked_rpg_catalog_and_decision_outputs_pass_copy_lint_and_icons() {
+        use crate::core::atlas::PortraitAtlas;
+        use crate::core::rpg::catalog::RpgCatalogDb;
+        use crate::core::rpg::hero_pick::recommend_rpg_heroes;
+        use crate::core::rpg::shop_solver::{
+            solve_shop, solve_trio, ShopCardObservation, TrioCardKind, TrioCardObservation,
+        };
+        use crate::core::rpg::tracker::BuildTracker;
+        use crate::core::vision::PixelRect;
+        use std::collections::HashSet;
+
+        let cat_bytes = include_bytes!("../../../assets/rpg_catalog.json");
+        let db = RpgCatalogDb::from_json(cat_bytes).expect("baked rpg_catalog.json must parse");
+        assert!(db.catalog.heroes.len() >= 31, "expected all 31 Dark Carnival heroes");
+        assert!(!db.catalog.archetypes.is_empty());
+
+        let violations = lint_catalog(&db.catalog);
+        assert!(
+            violations.is_empty(),
+            "copy_lint violations in assets/rpg_catalog.json: {:?}",
+            &violations[..violations.len().min(10)]
+        );
+
+        let icon_bytes = include_bytes!("../../../assets/rpg_icons.bin");
+        let atlas = PortraitAtlas::parse(icon_bytes).expect("baked rpg_icons.bin must parse");
+        for it in &db.catalog.items {
+            assert!(
+                atlas.get(it.icon_id).is_some(),
+                "missing icon_id {} for item {}",
+                it.icon_id,
+                it.item_id
+            );
+        }
+
+        // Exercise hero_pick, tracker, shop_solver, and trio on real catalog and lint outputs
+        let picks = recommend_rpg_heroes(&db, &HashSet::new(), &[], 5, 3);
+        assert_eq!(picks.len(), 3);
+        assert!(lint_hero_picks(&picks).is_empty());
+
+        let mut tracker = BuildTracker::new();
+        tracker.set_hero(picks[0].hero_id, &db);
+        let rect = PixelRect {
+            x: 0,
+            y: 0,
+            w: 80,
+            h: 80,
+        };
+        let sample_item = db.catalog.items.first().map(|i| i.item_id.clone());
+        let shop = solve_shop(
+            &db,
+            &tracker,
+            &[
+                ShopCardObservation {
+                    slot_idx: 0,
+                    screen_rect: rect,
+                    item_id: sample_item,
+                    icon_confidence: 0.95,
+                    price: Some(400),
+                    price_confidence: 0.95,
+                },
+                ShopCardObservation {
+                    slot_idx: 1,
+                    screen_rect: rect,
+                    item_id: None,
+                    icon_confidence: 0.3,
+                    price: None,
+                    price_confidence: 0.0,
+                },
+            ],
+            1200,
+            150,
+        );
+        assert!(lint_shop_decisions(&shop.decisions).is_empty());
+
+        let sample_souv = db.catalog.souvenirs.first().map(|s| s.souvenir_id.clone());
+        let trio = solve_trio(
+            &db,
+            &tracker,
+            &[
+                TrioCardObservation {
+                    slot_idx: 0,
+                    screen_rect: rect,
+                    kind: TrioCardKind::Souvenir,
+                    id: sample_souv,
+                    confidence: 0.92,
+                },
+                TrioCardObservation {
+                    slot_idx: 1,
+                    screen_rect: rect,
+                    kind: TrioCardKind::Souvenir,
+                    id: None,
+                    confidence: 0.4,
+                },
+            ],
+        );
+        assert!(lint_trio_decisions(&trio).is_empty());
+    }
+}

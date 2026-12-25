@@ -125,6 +125,13 @@ impl Side {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AppMode {
+    #[default]
+    DraftBp,
+    RpgGuide,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum DraftMode {
     #[default]
     AllPick,
@@ -448,6 +455,14 @@ impl DraftState {
     }
 }
 
+fn default_rpg_difficulty() -> u8 {
+    5
+}
+
+fn default_rpg_rescan_hotkey() -> String {
+    "Alt+R".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserPrefs {
     pub comfort_heroes: HashSet<u16>,
@@ -456,6 +471,12 @@ pub struct UserPrefs {
     pub pinned_topmost: bool,
     pub collapsed: bool,
     pub hotkey: String,
+    #[serde(default)]
+    pub rpg_unlocked_heroes: HashSet<u16>,
+    #[serde(default = "default_rpg_difficulty")]
+    pub rpg_difficulty_tier: u8,
+    #[serde(default = "default_rpg_rescan_hotkey")]
+    pub rpg_rescan_hotkey: String,
 }
 
 impl Default for UserPrefs {
@@ -467,6 +488,9 @@ impl Default for UserPrefs {
             pinned_topmost: true,
             collapsed: false,
             hotkey: "Alt+B".to_string(),
+            rpg_unlocked_heroes: HashSet::new(),
+            rpg_difficulty_tier: default_rpg_difficulty(),
+            rpg_rescan_hotkey: default_rpg_rescan_hotkey(),
         }
     }
 }
@@ -514,5 +538,22 @@ mod tests {
                 (true, DraftAction::Ban),
             ]
         );
+    }
+
+    #[test]
+    fn legacy_prefs_json_deserializes_with_rpg_defaults() {
+        let legacy = r#"{
+            "comfort_heroes": [11, 29],
+            "window_x": 100,
+            "window_y": 200,
+            "pinned_topmost": true,
+            "collapsed": false,
+            "hotkey": "Alt+B"
+        }"#;
+        let prefs: UserPrefs = serde_json::from_str(legacy).expect("legacy prefs should parse");
+        assert!(prefs.comfort_heroes.contains(&11));
+        assert!(prefs.rpg_unlocked_heroes.is_empty());
+        assert_eq!(prefs.rpg_difficulty_tier, 5);
+        assert_eq!(prefs.rpg_rescan_hotkey, "Alt+R");
     }
 }

@@ -55,7 +55,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Shell::SHCreateMemStream;
 
 use crate::core::atlas::PortraitAtlas;
-use crate::platform::{to_wide_null, EMBEDDED_PORTRAIT_ATLAS};
+use crate::platform::{to_wide_null, EMBEDDED_PORTRAIT_ATLAS, EMBEDDED_RPG_ICONS_ATLAS};
 
 #[inline]
 pub const fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
@@ -78,6 +78,8 @@ pub struct GraphicsEngine {
     pub dcomp: Option<IDCompositionDevice>,
     portrait_atlas: Option<PortraitAtlas<'static>>,
     portrait_cache: RefCell<HashMap<(u16, bool), ID2D1Bitmap1>>,
+    rpg_icon_atlas: Option<PortraitAtlas<'static>>,
+    rpg_icon_cache: RefCell<HashMap<u16, ID2D1Bitmap1>>,
 }
 
 impl GraphicsEngine {
@@ -152,6 +154,7 @@ impl GraphicsEngine {
             };
 
             let portrait_atlas = PortraitAtlas::parse(EMBEDDED_PORTRAIT_ATLAS).ok();
+            let rpg_icon_atlas = PortraitAtlas::parse(EMBEDDED_RPG_ICONS_ATLAS).ok();
 
             Ok(Self {
                 _d3d_device: d3d_device,
@@ -164,12 +167,52 @@ impl GraphicsEngine {
                 dcomp,
                 portrait_atlas,
                 portrait_cache: RefCell::new(HashMap::new()),
+                rpg_icon_atlas,
+                rpg_icon_cache: RefCell::new(HashMap::new()),
             })
         }
     }
 
     pub fn atlas_hero_count(&self) -> usize {
         self.portrait_atlas.as_ref().map_or(0, |a| a.len())
+    }
+
+    pub fn atlas_rpg_icon_count(&self) -> usize {
+        self.rpg_icon_atlas.as_ref().map_or(0, |a| a.len())
+    }
+
+    /// Lazily decode an embedded RPG item/souvenir/affix icon via WIC into a hardware `ID2D1Bitmap1`.
+    pub fn get_or_load_rpg_icon(
+        &self,
+        dc: &ID2D1DeviceContext,
+        icon_id: u16,
+    ) -> Option<ID2D1Bitmap1> {
+        if let Some(bmp) = self.rpg_icon_cache.borrow().get(&icon_id) {
+            return Some(bmp.clone());
+        }
+        let atlas = self.rpg_icon_atlas.as_ref()?;
+        let encoded = atlas.get(icon_id)?;
+        let (w, h, pbgra) = self.decode_wic_pbgra(encoded).ok()?;
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+            ..Default::default()
+        };
+        let size = D2D_SIZE_U {
+            width: w,
+            height: h,
+        };
+        let bmp = unsafe {
+            dc.CreateBitmap(size, Some(pbgra.as_ptr() as *const _), w * 4, &props)
+                .ok()?
+        };
+        self.rpg_icon_cache.borrow_mut().insert(icon_id, bmp.clone());
+        Some(bmp)
     }
 
     /// Lazily decode an embedded hero portrait via WIC into a hardware `ID2D1Bitmap1`.
@@ -880,6 +923,29 @@ pub fn draw_hero_portrait(
             dest.top + inset,
             rgba(184, 50, 42, 0.96),
             1.7,
+        );
+    }
+    true
+}
+
+/// Draw a cached RPG item/souvenir/affix icon bitmap into `dest`.
+pub fn draw_rpg_icon(
+    dc: &ID2D1DeviceContext,
+    gfx: &GraphicsEngine,
+    icon_id: u16,
+    dest: D2D_RECT_F,
+) -> bool {
+    let Some(bmp) = gfx.get_or_load_rpg_icon(dc, icon_id) else {
+        return false;
+    };
+    unsafe {
+        ID2D1RenderTarget::DrawBitmap(
+            dc,
+            &bmp,
+            Some(&dest),
+            1.0,
+            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+            None,
         );
     }
     true

@@ -34,8 +34,13 @@ use crate::core::engine::{recommend, DraftReport};
 use crate::core::gsi::{apply_gsi_snapshot, parse_gsi_payload, GamePhase, GsiSnapshot};
 use crate::core::hotkey::HotkeySpec;
 use crate::core::model::{
-    DraftAction, DraftMode, DraftState, HeroDb, MetaMatrix, Side, SlotTarget, SyncSource, UserPrefs,
+    AppMode, DraftAction, DraftMode, DraftState, HeroDb, MetaMatrix, Side, SlotTarget, SyncSource,
+    UserPrefs,
 };
+use crate::core::rpg::catalog::{RpgCatalog, RpgCatalogDb};
+use crate::core::rpg::shop_solver::{ShopAction, ShopDecision};
+use crate::core::rpg::tracker::BuildTracker;
+use crate::core::rpg::ModeRouter;
 use crate::core::search::{search_heroes, SearchHit};
 use crate::platform::capture::{spawn_vision_scanner, VisionUpdate, WM_APP_VISION_UPDATE};
 use crate::platform::d2d::{point_in_rect, DCompTarget, GraphicsEngine};
@@ -49,11 +54,22 @@ use crate::platform::tray::{
 use crate::platform::ui::{
     render_ui, UiHitMap, UiRenderState, COLLAPSED_H, COLLAPSED_W, EXPANDED_H, EXPANDED_W,
 };
-use crate::platform::winhttp::refresh_hero_stats_incremental;
-use crate::platform::{load_hero_db, load_prefs, save_local_matrix, save_prefs, to_wide_null};
+use crate::platform::ui_rpg::{
+    render_rpg_ui, ManualCategory, RpgHudForm, RpgPanelTab, RpgUiHitMap, RpgUiRenderState,
+    SHOP_STRIP_H, SHOP_STRIP_W,
+};
+use crate::platform::winhttp::{
+    refresh_hero_stats_incremental, refresh_rpg_catalog_incremental, DEFAULT_RPG_CATALOG_URL,
+};
+use crate::platform::{
+    load_hero_db, load_prefs, load_rpg_catalog, save_local_matrix, save_local_rpg_catalog,
+    save_prefs, to_wide_null,
+};
 
 const HOTKEY_ID: i32 = 1;
+const HOTKEY_RESCAN_ID: i32 = 2;
 const WM_APP_META_REFRESHED: u32 = WM_APP + 112;
+const WM_APP_RPG_CATALOG_REFRESHED: u32 = WM_APP + 113;
 
 struct AppState {
     gfx: GraphicsEngine,
@@ -86,6 +102,19 @@ struct AppState {
     dota_found: bool,
     vision_active: bool,
     status_toast: Option<String>,
+    // Mode 2 (Dark Carnival Act II / RPG Guide) state
+    mode_router: ModeRouter,
+    rpg_catalog: Arc<RpgCatalogDb>,
+    rpg_tracker: BuildTracker,
+    rpg_hits: RpgUiHitMap,
+    rpg_form: RpgHudForm,
+    rpg_tab: RpgPanelTab,
+    rpg_manual_cat: ManualCategory,
+    rpg_only_unlocked: bool,
+    rpg_chosen_allies: Vec<u16>,
+    rpg_shop_decisions: Vec<ShopDecision>,
+    rpg_cat_rx: Receiver<Result<RpgCatalog, String>>,
+    rpg_cat_tx: mpsc::Sender<Result<RpgCatalog, String>>,
 }
 
 thread_local! {
@@ -111,6 +140,13 @@ impl AppState {
     }
 
     fn current_dip_size(&self) -> (f32, f32) {
+        if self.mode_router.current == AppMode::RpgGuide {
+            return match self.rpg_form {
+                RpgHudForm::CollapsedCapsule => (COLLAPSED_W, COLLAPSED_H),
+                RpgHudForm::ShopStrip => (SHOP_STRIP_W, SHOP_STRIP_H),
+                RpgHudForm::Expanded => (EXPANDED_W, EXPANDED_H),
+            };
+        }
         if self.prefs.collapsed {
             (COLLAPSED_W, COLLAPSED_H)
         } else {
@@ -144,29 +180,97 @@ impl AppState {
     }
 
     fn render(&mut self) {
-        let st = UiRenderState {
-            db: &self.db,
-            draft: &self.draft,
-            report: &self.report,
-            collapsed: self.prefs.collapsed,
-            pinned_topmost: self.prefs.pinned_topmost,
-            active_slot: self.active_slot,
-            search_active: self.search_active,
-            search_query: &self.search_query,
-            ime_comp: &self.ime_comp,
-            search_hits: &self.search_hits,
-            selected_hit_idx: self.selected_hit_idx,
-            gsi_connected: self.gsi_connected,
-            gsi_phase: self.gsi_phase,
-            has_gsi_launch_opt: self.steam.has_launch_option,
-            dota_found: self.dota_found,
-            vision_active: self.vision_active,
-            status_toast: self.status_toast.as_deref(),
-            hover_pos: self.hover_pos,
-        };
         self.target.begin_frame();
-        self.hits = render_ui(&self.target.dc, &self.gfx, &st);
+        if self.mode_router.current == AppMode::RpgGuide {
+            let st = RpgUiRenderState {
+                catalog: &self.rpg_catalog,
+                tracker: &self.rpg_tracker,
+                form: self.rpg_form,
+                active_tab: self.rpg_tab,
+                manual_cat: self.rpg_manual_cat,
+                pinned_topmost: self.prefs.pinned_topmost,
+                gsi_connected: self.gsi_connected,
+                vision_ready: self.dota_found,
+                difficulty_tier: self.prefs.rpg_difficulty_tier,
+                unlocked_heroes: &self.prefs.rpg_unlocked_heroes,
+                only_unlocked: self.rpg_only_unlocked,
+                chosen_allies: &self.rpg_chosen_allies,
+                shop_decisions: &self.rpg_shop_decisions,
+                status_toast: self.status_toast.as_deref(),
+                hover_pos: self.hover_pos,
+            };
+            self.rpg_hits = render_rpg_ui(&self.target.dc, &self.gfx, &st);
+        } else {
+            let st = UiRenderState {
+                db: &self.db,
+                draft: &self.draft,
+                report: &self.report,
+                collapsed: self.prefs.collapsed,
+                pinned_topmost: self.prefs.pinned_topmost,
+                active_slot: self.active_slot,
+                search_active: self.search_active,
+                search_query: &self.search_query,
+                ime_comp: &self.ime_comp,
+                search_hits: &self.search_hits,
+                selected_hit_idx: self.selected_hit_idx,
+                gsi_connected: self.gsi_connected,
+                gsi_phase: self.gsi_phase,
+                has_gsi_launch_opt: self.steam.has_launch_option,
+                dota_found: self.dota_found,
+                vision_active: self.vision_active,
+                status_toast: self.status_toast.as_deref(),
+                hover_pos: self.hover_pos,
+            };
+            self.hits = render_ui(&self.target.dc, &self.gfx, &st);
+        }
         self.target.end_frame(&self.gfx);
+    }
+
+    fn switch_app_mode(&mut self, mode: AppMode, manual: bool) {
+        if manual {
+            self.mode_router.set_manual(mode);
+        } else {
+            self.mode_router.current = mode;
+        }
+        self.close_popover();
+        self.apply_window_size();
+        self.render();
+    }
+
+    fn trigger_rpg_catalog_refresh(&mut self) {
+        self.status_toast = Some("更新中...".into());
+        self.render();
+        let tx = self.rpg_cat_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let res = refresh_rpg_catalog_incremental(DEFAULT_RPG_CATALOG_URL);
+            let _ = tx.send(res);
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut _),
+                    WM_APP_RPG_CATALOG_REFRESHED,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+    }
+
+    fn handle_rpg_catalog_refreshed(&mut self) {
+        while let Ok(res) = self.rpg_cat_rx.try_recv() {
+            match res {
+                Ok(new_cat) => {
+                    let _ = save_local_rpg_catalog(&new_cat);
+                    self.rpg_catalog = Arc::new(RpgCatalogDb::from_catalog(new_cat));
+                    self.rpg_tracker.evaluate(&self.rpg_catalog);
+                    self.status_toast = Some("已更新".into());
+                }
+                Err(_) => {
+                    self.status_toast = Some("离线基线".into());
+                }
+            }
+            self.render();
+        }
     }
 
     fn next_open_slot_for_action(&self) -> SlotTarget {
@@ -242,7 +346,15 @@ impl AppState {
     }
 
     fn toggle_collapse(&mut self) {
-        self.prefs.collapsed = !self.prefs.collapsed;
+        if self.mode_router.current == AppMode::RpgGuide {
+            self.rpg_form = match self.rpg_form {
+                RpgHudForm::Expanded => RpgHudForm::CollapsedCapsule,
+                RpgHudForm::CollapsedCapsule | RpgHudForm::ShopStrip => RpgHudForm::Expanded,
+            };
+            self.prefs.collapsed = self.rpg_form == RpgHudForm::CollapsedCapsule;
+        } else {
+            self.prefs.collapsed = !self.prefs.collapsed;
+        }
         self.close_popover();
         self.apply_window_size();
         save_prefs(&self.prefs);
@@ -290,26 +402,39 @@ impl AppState {
             self.gsi_connected = true;
             let prev_phase = self.gsi_phase;
             self.gsi_phase = snap.phase;
+
+            let mode_changed = self
+                .mode_router
+                .on_gsi(snap.custom_game_name.as_deref(), snap.phase);
+            if let Some(ref rpg) = snap.rpg_state {
+                self.rpg_tracker.sync_from_gsi(rpg, &self.rpg_catalog);
+            }
+            if mode_changed {
+                self.apply_window_size();
+            }
+
             let in_hero_sel = matches!(snap.phase, GamePhase::HeroSelection | GamePhase::StrategyTime);
             self.hero_selection_flag
-                .store(in_hero_sel && !snap.is_spectator, Ordering::Relaxed);
+                .store(in_hero_sel && !snap.is_spectator && self.mode_router.current == AppMode::DraftBp, Ordering::Relaxed);
 
             apply_gsi_snapshot(&mut self.draft, &snap);
 
-            // Auto expand during hero selection / strategy; auto collapse when game starts
-            if in_hero_sel && !matches!(prev_phase, GamePhase::HeroSelection | GamePhase::StrategyTime) {
-                if self.prefs.collapsed {
-                    self.prefs.collapsed = false;
-                    self.apply_window_size();
-                }
-                self.visible = true;
-                unsafe {
-                    let _ = ShowWindow(self.hwnd, SW_SHOW);
-                }
-            } else if snap.phase == GamePhase::InGame && prev_phase != GamePhase::InGame {
-                if !self.prefs.collapsed {
-                    self.prefs.collapsed = true;
-                    self.apply_window_size();
+            // Auto expand during hero selection / strategy; auto collapse when game starts (Mode 1)
+            if self.mode_router.current == AppMode::DraftBp {
+                if in_hero_sel && !matches!(prev_phase, GamePhase::HeroSelection | GamePhase::StrategyTime) {
+                    if self.prefs.collapsed {
+                        self.prefs.collapsed = false;
+                        self.apply_window_size();
+                    }
+                    self.visible = true;
+                    unsafe {
+                        let _ = ShowWindow(self.hwnd, SW_SHOW);
+                    }
+                } else if snap.phase == GamePhase::InGame && prev_phase != GamePhase::InGame {
+                    if !self.prefs.collapsed {
+                        self.prefs.collapsed = true;
+                        self.apply_window_size();
+                    }
                 }
             }
             self.recompute();
@@ -424,15 +549,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             return LRESULT(0);
         }
         WM_HOTKEY => {
-            if wparam.0 as i32 == HOTKEY_ID {
+            let id = wparam.0 as i32;
+            if id == HOTKEY_ID {
                 APP.with(|cell| {
                     if let Some(app) = cell.borrow_mut().as_mut() {
                         if !app.visible {
                             app.toggle_visible();
+                        } else if app.mode_router.current == AppMode::RpgGuide {
+                            app.toggle_collapse();
                         } else if app.prefs.collapsed {
                             app.toggle_collapse();
                         } else {
                             app.toggle_visible();
+                        }
+                    }
+                });
+            } else if id == HOTKEY_RESCAN_ID {
+                APP.with(|cell| {
+                    if let Some(app) = cell.borrow_mut().as_mut() {
+                        if app.mode_router.current == AppMode::RpgGuide {
+                            app.rpg_tracker.evaluate(&app.rpg_catalog);
+                            app.status_toast = Some("已重扫".into());
+                            app.render();
                         }
                     }
                 });
@@ -518,6 +656,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             });
             return LRESULT(0);
         }
+        WM_APP_RPG_CATALOG_REFRESHED => {
+            APP.with(|cell| {
+                if let Some(app) = cell.borrow_mut().as_mut() {
+                    app.handle_rpg_catalog_refreshed();
+                }
+            });
+            return LRESULT(0);
+        }
         WM_DPICHANGED => {
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
@@ -559,7 +705,159 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let (dx, dy) = to_dip(hwnd, lparam);
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
+                    if app.mode_router.current == AppMode::RpgGuide {
+                        let rh = app.rpg_hits.clone();
+                        if point_in_rect(dx, dy, rh.drag_bar) {
+                            let mut pt = POINT::default();
+                            let mut wr = RECT::default();
+                            let _ = GetCursorPos(&mut pt);
+                            let _ = GetWindowRect(app.hwnd, &mut wr);
+                            app.dragging = true;
+                            app.drag_offset = (pt.x - wr.left, pt.y - wr.top);
+                            let _ = SetCapture(app.hwnd);
+                            return;
+                        }
+                        if point_in_rect(dx, dy, rh.btn_app_bp) {
+                            app.switch_app_mode(AppMode::DraftBp, true);
+                            return;
+                        }
+                        if point_in_rect(dx, dy, rh.btn_collapse) {
+                            app.toggle_collapse();
+                            return;
+                        }
+                        if point_in_rect(dx, dy, rh.btn_close) {
+                            app.toggle_visible();
+                            return;
+                        }
+                        if point_in_rect(dx, dy, rh.btn_pin) {
+                            app.prefs.pinned_topmost = !app.prefs.pinned_topmost;
+                            app.apply_window_size();
+                            save_prefs(&app.prefs);
+                            app.render();
+                            return;
+                        }
+                        if point_in_rect(dx, dy, rh.btn_clear) {
+                            app.rpg_tracker.reset();
+                            app.rpg_chosen_allies.clear();
+                            app.rpg_shop_decisions.clear();
+                            app.mode_router.reset_manual_lock();
+                            app.render();
+                            return;
+                        }
+                        if point_in_rect(dx, dy, rh.btn_toggle_pin_route) {
+                            app.rpg_tracker.toggle_pin(&app.rpg_catalog);
+                            app.render();
+                            return;
+                        }
+                        if point_in_rect(dx, dy, rh.btn_cycle_route) {
+                            app.rpg_tracker.cycle_archetype(&app.rpg_catalog);
+                            app.render();
+                            return;
+                        }
+                        if point_in_rect(dx, dy, rh.btn_accept_pivot) {
+                            app.rpg_tracker.accept_pivot();
+                            app.render();
+                            return;
+                        }
+                        if point_in_rect(dx, dy, rh.btn_dismiss_pivot) {
+                            app.rpg_tracker.dismiss_pivot();
+                            app.render();
+                            return;
+                        }
+                        if point_in_rect(dx, dy, rh.tabs[0]) {
+                            app.rpg_tab = RpgPanelTab::BuildRoute;
+                            app.render();
+                            return;
+                        }
+                        if point_in_rect(dx, dy, rh.tabs[1]) {
+                            app.rpg_tab = RpgPanelTab::ManualEntry;
+                            app.render();
+                            return;
+                        }
+                        if point_in_rect(dx, dy, rh.tabs[2]) {
+                            app.rpg_tab = RpgPanelTab::HeroPick;
+                            app.render();
+                            return;
+                        }
+                        if point_in_rect(dx, dy, rh.btn_manual_cat_souv) {
+                            app.rpg_manual_cat = ManualCategory::Souvenir;
+                            app.render();
+                            return;
+                        }
+                        if point_in_rect(dx, dy, rh.btn_manual_cat_affix) {
+                            app.rpg_manual_cat = ManualCategory::Affix;
+                            app.render();
+                            return;
+                        }
+                        for (r, id, cat) in &rh.manual_items {
+                            if point_in_rect(dx, dy, *r) {
+                                match cat {
+                                    ManualCategory::Souvenir => {
+                                        if app.rpg_tracker.owned_souvenirs.contains(id) {
+                                            app.rpg_tracker.manual_remove_souvenir(id, &app.rpg_catalog);
+                                        } else {
+                                            app.rpg_tracker.manual_add_souvenir(id, &app.rpg_catalog);
+                                        }
+                                    }
+                                    ManualCategory::Affix => {
+                                        if app.rpg_tracker.owned_affixes.contains(id) {
+                                            app.rpg_tracker.manual_remove_affix(id, &app.rpg_catalog);
+                                        } else {
+                                            app.rpg_tracker.manual_add_affix(id, &app.rpg_catalog);
+                                        }
+                                    }
+                                }
+                                app.render();
+                                return;
+                            }
+                        }
+                        if point_in_rect(dx, dy, rh.btn_only_unlocked) {
+                            app.rpg_only_unlocked = !app.rpg_only_unlocked;
+                            app.render();
+                            return;
+                        }
+                        if point_in_rect(dx, dy, rh.btn_difficulty_toggle) {
+                            app.prefs.rpg_difficulty_tier = if app.prefs.rpg_difficulty_tier >= 5 { 4 } else { 5 };
+                            save_prefs(&app.prefs);
+                            app.render();
+                            return;
+                        }
+                        for &(r, hid) in &rh.unlocked_hero_cells {
+                            if point_in_rect(dx, dy, r) {
+                                if !app.prefs.rpg_unlocked_heroes.remove(&hid) {
+                                    app.prefs.rpg_unlocked_heroes.insert(hid);
+                                }
+                                save_prefs(&app.prefs);
+                                app.render();
+                                return;
+                            }
+                        }
+                        for &(r, hid) in &rh.pick_rec_rows {
+                            if point_in_rect(dx, dy, r) {
+                                app.rpg_tracker.set_hero(hid, &app.rpg_catalog);
+                                app.rpg_tab = RpgPanelTab::BuildRoute;
+                                app.render();
+                                return;
+                            }
+                        }
+                        if point_in_rect(dx, dy, rh.btn_rescan) {
+                            app.rpg_tracker.evaluate(&app.rpg_catalog);
+                            app.status_toast = Some("已重扫".into());
+                            app.render();
+                            return;
+                        }
+                        if point_in_rect(dx, dy, rh.btn_refresh_rpg) {
+                            app.trigger_rpg_catalog_refresh();
+                            return;
+                        }
+                        return;
+                    }
+
                     let h = app.hits.clone();
+                    if point_in_rect(dx, dy, h.btn_app_rpg) {
+                        app.switch_app_mode(AppMode::RpgGuide, true);
+                        return;
+                    }
                     if point_in_rect(dx, dy, h.drag_bar) {
                         let mut pt = POINT::default();
                         let mut wr = RECT::default();
@@ -919,7 +1217,15 @@ pub fn run_app() -> Result<(), String> {
 
     let gfx = GraphicsEngine::new()?;
     let db = Arc::new(load_hero_db());
-    let prefs = load_prefs();
+    let rpg_catalog = Arc::new(load_rpg_catalog());
+    let mut prefs = load_prefs();
+    if prefs.rpg_unlocked_heroes.is_empty() {
+        for h in &rpg_catalog.catalog.heroes {
+            if h.default_unlocked {
+                prefs.rpg_unlocked_heroes.insert(h.hero_id);
+            }
+        }
+    }
     let steam = discover_and_setup_steam();
 
     let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1280);
@@ -938,6 +1244,16 @@ pub fn run_app() -> Result<(), String> {
             let _ = RegisterHotKey(hwnd, HOTKEY_ID, HOT_KEY_MODIFIERS(spec.modifier_flags()), spec.vk);
         }
     }
+    if let Ok(spec) = HotkeySpec::parse(&prefs.rpg_rescan_hotkey) {
+        unsafe {
+            let _ = RegisterHotKey(
+                hwnd,
+                HOTKEY_RESCAN_ID,
+                HOT_KEY_MODIFIERS(spec.modifier_flags()),
+                spec.vk,
+            );
+        }
+    }
 
     let (gsi_tx, gsi_rx) = mpsc::channel();
     spawn_gsi_server(hwnd.0 as isize, db.clone(), gsi_tx);
@@ -952,6 +1268,7 @@ pub fn run_app() -> Result<(), String> {
     );
 
     let (meta_tx, meta_rx) = mpsc::channel();
+    let (rpg_cat_tx, rpg_cat_rx) = mpsc::channel();
     let draft = DraftState::default();
     let report = recommend(&db, &draft, &prefs.comfort_heroes, 5);
 
@@ -986,6 +1303,18 @@ pub fn run_app() -> Result<(), String> {
         dota_found: false,
         vision_active: false,
         status_toast: None,
+        mode_router: ModeRouter::default(),
+        rpg_catalog,
+        rpg_tracker: BuildTracker::new(),
+        rpg_hits: RpgUiHitMap::default(),
+        rpg_form: RpgHudForm::Expanded,
+        rpg_tab: RpgPanelTab::BuildRoute,
+        rpg_manual_cat: ManualCategory::Souvenir,
+        rpg_only_unlocked: true,
+        rpg_chosen_allies: Vec::new(),
+        rpg_shop_decisions: Vec::new(),
+        rpg_cat_rx,
+        rpg_cat_tx,
     };
     state.render();
 
@@ -1000,6 +1329,7 @@ pub fn run_app() -> Result<(), String> {
             DispatchMessageW(&msg);
         }
         let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
+        let _ = UnregisterHotKey(hwnd, HOTKEY_RESCAN_ID);
     }
 
     APP.with(|cell| {
@@ -1176,6 +1506,111 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
         };
         gfx.render_offscreen_png(&out_dir.join("collapsed_pill.png"), COLLAPSED_W, COLLAPSED_H, dpi, |dc| {
             let _ = render_ui(dc, &gfx, &st);
+        })?;
+    }
+
+    // (D) Mode 2 RPG Verification Renders (Expanded, Shop Strip, Collapsed Capsule)
+    let rpg_catalog = load_rpg_catalog();
+    let mut rpg_tracker = BuildTracker::new();
+    let demo_hero_id = rpg_catalog
+        .catalog
+        .heroes
+        .first()
+        .map(|h| h.hero_id)
+        .unwrap_or(104);
+    rpg_tracker.set_hero(demo_hero_id, &rpg_catalog);
+    rpg_tracker.set_round(7);
+    rpg_tracker.gold = 1280;
+    rpg_tracker.toggle_pin(&rpg_catalog);
+
+    let demo_decisions = vec![
+        ShopDecision {
+            slot_idx: 0,
+            action: ShopAction::FinishNow,
+            badge_text: "合!".into(),
+            reason: "即合古董".into(),
+            target_item_id: None,
+        },
+        ShopDecision {
+            slot_idx: 1,
+            action: ShopAction::BuyOrder(1),
+            badge_text: "买 1".into(),
+            reason: "核心增伤".into(),
+            target_item_id: None,
+        },
+    ];
+    let unlocked: std::collections::HashSet<u16> = rpg_catalog
+        .catalog
+        .heroes
+        .iter()
+        .filter(|h| h.default_unlocked)
+        .map(|h| h.hero_id)
+        .collect();
+
+    {
+        let st = RpgUiRenderState {
+            catalog: &rpg_catalog,
+            tracker: &rpg_tracker,
+            form: RpgHudForm::Expanded,
+            active_tab: RpgPanelTab::BuildRoute,
+            manual_cat: ManualCategory::Souvenir,
+            pinned_topmost: true,
+            gsi_connected: true,
+            vision_ready: true,
+            difficulty_tier: 5,
+            unlocked_heroes: &unlocked,
+            only_unlocked: true,
+            chosen_allies: &[],
+            shop_decisions: &demo_decisions,
+            status_toast: None,
+            hover_pos: None,
+        };
+        gfx.render_offscreen_png(&out_dir.join("rpg_expanded.png"), EXPANDED_W, EXPANDED_H, dpi, |dc| {
+            let _ = render_rpg_ui(dc, &gfx, &st);
+        })?;
+    }
+    {
+        let st = RpgUiRenderState {
+            catalog: &rpg_catalog,
+            tracker: &rpg_tracker,
+            form: RpgHudForm::ShopStrip,
+            active_tab: RpgPanelTab::BuildRoute,
+            manual_cat: ManualCategory::Souvenir,
+            pinned_topmost: true,
+            gsi_connected: true,
+            vision_ready: true,
+            difficulty_tier: 5,
+            unlocked_heroes: &unlocked,
+            only_unlocked: true,
+            chosen_allies: &[],
+            shop_decisions: &demo_decisions,
+            status_toast: None,
+            hover_pos: None,
+        };
+        gfx.render_offscreen_png(&out_dir.join("rpg_shop_strip.png"), SHOP_STRIP_W, SHOP_STRIP_H, dpi, |dc| {
+            let _ = render_rpg_ui(dc, &gfx, &st);
+        })?;
+    }
+    {
+        let st = RpgUiRenderState {
+            catalog: &rpg_catalog,
+            tracker: &rpg_tracker,
+            form: RpgHudForm::CollapsedCapsule,
+            active_tab: RpgPanelTab::BuildRoute,
+            manual_cat: ManualCategory::Souvenir,
+            pinned_topmost: true,
+            gsi_connected: true,
+            vision_ready: true,
+            difficulty_tier: 5,
+            unlocked_heroes: &unlocked,
+            only_unlocked: true,
+            chosen_allies: &[],
+            shop_decisions: &demo_decisions,
+            status_toast: None,
+            hover_pos: None,
+        };
+        gfx.render_offscreen_png(&out_dir.join("rpg_collapsed.png"), COLLAPSED_W, COLLAPSED_H, dpi, |dc| {
+            let _ = render_rpg_ui(dc, &gfx, &st);
         })?;
     }
 

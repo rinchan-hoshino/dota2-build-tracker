@@ -6,9 +6,12 @@ pub mod single_instance;
 pub mod steam;
 pub mod tray;
 pub mod ui;
+pub mod ui_rpg;
 pub mod winhttp;
 
 use crate::core::model::{HeroDb, MetaMatrix, UserPrefs};
+use crate::core::rpg::catalog::{RpgCatalog, RpgCatalogDb};
+use crate::core::rpg::copy_lint::lint_catalog;
 use std::path::PathBuf;
 
 /// Embedded baseline OpenDota high-MMR matrix (compiled into single-file .exe).
@@ -16,6 +19,12 @@ pub const EMBEDDED_META_JSON: &[u8] = include_bytes!("../../assets/meta_matrix.j
 
 /// Embedded offline 16:9 Valve/Steam hero portrait atlas (`FPA1` binary format, ~2-3 MB).
 pub const EMBEDDED_PORTRAIT_ATLAS: &[u8] = include_bytes!("../../assets/hero_portraits.bin");
+
+/// Embedded offline Dark Carnival Act II / Midway of Madness RPG catalog.
+pub const EMBEDDED_RPG_CATALOG_JSON: &[u8] = include_bytes!("../../assets/rpg_catalog.json");
+
+/// Embedded offline RPG item/souvenir/affix icon atlas (`FPA1` binary format).
+pub const EMBEDDED_RPG_ICONS_ATLAS: &[u8] = include_bytes!("../../assets/rpg_icons.bin");
 
 pub fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -85,4 +94,39 @@ pub fn load_hero_db() -> HeroDb {
 pub fn save_local_matrix(matrix: &MetaMatrix) -> Result<(), String> {
     let bytes = serde_json::to_vec(matrix).map_err(|e| e.to_string())?;
     std::fs::write(local_matrix_path(), bytes).map_err(|e| e.to_string())
+}
+
+pub fn local_rpg_catalog_path() -> PathBuf {
+    data_dir().join("rpg_catalog.json")
+}
+
+pub fn load_rpg_catalog() -> RpgCatalogDb {
+    if let Ok(bytes) = std::fs::read(local_rpg_catalog_path()) {
+        if let Ok(db) = RpgCatalogDb::from_json(&bytes) {
+            if !db.catalog.heroes.is_empty() && lint_catalog(&db.catalog).is_empty() {
+                return db;
+            }
+        }
+    }
+    RpgCatalogDb::from_json(EMBEDDED_RPG_CATALOG_JSON)
+        .expect("embedded rpg_catalog.json must be valid")
+}
+
+pub fn save_local_rpg_catalog(catalog: &RpgCatalog) -> Result<(), String> {
+    let violations = lint_catalog(catalog);
+    if !violations.is_empty() {
+        return Err(format!(
+            "Refusing to cache rpg_catalog with {} copy_lint violation(s)",
+            violations.len()
+        ));
+    }
+    let bytes = serde_json::to_vec(catalog).map_err(|e| e.to_string())?;
+    let dst = local_rpg_catalog_path();
+    let tmp = dst.with_extension("json.tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &dst).or_else(|_| {
+        let res = std::fs::copy(&tmp, &dst).map(|_| ());
+        let _ = std::fs::remove_file(&tmp);
+        res
+    }).map_err(|e| e.to_string())
 }

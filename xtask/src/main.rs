@@ -1,4 +1,6 @@
 mod meta_zh;
+mod rpg_data;
+mod rpg_zh;
 
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -26,6 +28,8 @@ fn usage() {
          \x20 cargo run -p xtask -- build-icon [--input <1024px.png>]\n\
          \x20 cargo run -p xtask -- build-portraits [--quality <70..100>]\n\
          \x20 cargo run -p xtask -- fetch-meta\n\
+         \x20 cargo run -p xtask -- fetch-rpg-data [--from-cache <dir>]\n\
+         \x20 cargo run -p xtask -- build-rpg-icons [--quality <60..98>] [--offline]\n\
          \x20 cargo run -p xtask -- package [--exe <path/to/fulcrum.exe>] [--out <dir>]\n\
          \x20 cargo run -p xtask -- stitch-verify <ap.png> <cm.png> <pill.png> <out.png>"
     );
@@ -42,6 +46,8 @@ fn main() {
         "build-icon" => cmd_build_icon(&args[1..]),
         "build-portraits" => cmd_build_portraits(&args[1..]),
         "fetch-meta" => cmd_fetch_meta(),
+        "fetch-rpg-data" => rpg_data::cmd_fetch_rpg_data(&repo_root(), &args[1..]),
+        "build-rpg-icons" => rpg_data::cmd_build_rpg_icons(&repo_root(), &args[1..]),
         "package" => cmd_package(&args[1..]),
         "stitch-verify" => cmd_stitch_verify(&args[1..]),
         _ => {

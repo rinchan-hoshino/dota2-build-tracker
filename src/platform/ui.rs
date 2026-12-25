@@ -55,6 +55,8 @@ const ROMAN_SLOTS: [&str; 5] = ["I", "II", "III", "IV", "V"];
 #[derive(Debug, Default, Clone)]
 pub struct UiHitMap {
     pub drag_bar: D2D_RECT_F,
+    pub btn_app_bp: D2D_RECT_F,
+    pub btn_app_rpg: D2D_RECT_F,
     pub btn_mode: D2D_RECT_F,
     pub btn_pin: D2D_RECT_F,
     pub btn_collapse: D2D_RECT_F,
@@ -486,9 +488,25 @@ fn render_expanded(
         gfx,
         "FULCRUM",
         &f_brand,
-        rect(pad + 20.0, 2.0, 68.0, 32.0),
+        rect(pad + 19.0, 2.0, 62.0, 32.0),
         TEXT_IVORY,
     );
+
+    // Compact AppMode dual-mode toggle (`BP | 狂欢`)
+    hits.btn_app_bp = rect(pad + 82.0, 8.0, 25.0, 19.0);
+    hits.btn_app_rpg = rect(pad + 107.0, 8.0, 33.0, 19.0);
+    fill_chamfer_rect(dc, gfx, hits.btn_app_bp, 2.5, BRONZE_WELL);
+    stroke_chamfer_rect(dc, gfx, hits.btn_app_bp, 2.5, BRONZE_GOLD, 0.8);
+    draw_text_simple(dc, gfx, "BP", &f_micro, hits.btn_app_bp, BRONZE_GOLD);
+
+    let rpg_bg = if hovered(hits.btn_app_rpg, st.hover_pos) {
+        BG_SLATE_HOVER
+    } else {
+        BG_OBSIDIAN
+    };
+    fill_chamfer_rect(dc, gfx, hits.btn_app_rpg, 2.5, rpg_bg);
+    stroke_chamfer_rect(dc, gfx, hits.btn_app_rpg, 2.5, BRONZE_DARK, 0.8);
+    draw_text_simple(dc, gfx, "狂欢", &f_micro, hits.btn_app_rpg, TEXT_ASH);
 
     // Compact live sync chamfered indicator
     let (sync_label, sync_dot, sync_fg, sync_bg, sync_bdr) = match st.draft.sync_source {
@@ -497,17 +515,17 @@ fn render_expanded(
         SyncSource::GsiPlayer => ("GSI 选人直连", WIN_POS, WIN_POS, RADIANT_WELL, RADIANT),
         SyncSource::Waiting => ("等待选人", TEXT_IRON, TEXT_ASH, BG_SLATE_2, BRONZE_DARK),
     };
-    let sync_w = 104.0f32;
-    let sync_r = rect(pad + 92.0, 8.0, sync_w, 19.0);
+    let sync_w = 90.0f32;
+    let sync_r = rect(pad + 145.0, 8.0, sync_w, 19.0);
     fill_chamfer_rect(dc, gfx, sync_r, 3.0, sync_bg);
     stroke_chamfer_rect(dc, gfx, sync_r, 3.0, sync_bdr, 0.8);
-    fill_diamond(dc, gfx, sync_r.left + 10.0, sync_r.top + 9.5, 3.0, sync_dot);
+    fill_diamond(dc, gfx, sync_r.left + 9.0, sync_r.top + 9.5, 2.8, sync_dot);
     draw_text_simple(
         dc,
         gfx,
         sync_label,
         &f_sm,
-        rect(sync_r.left + 17.0, sync_r.top, sync_w - 20.0, 19.0),
+        rect(sync_r.left + 15.0, sync_r.top, sync_w - 17.0, 19.0),
         sync_fg,
     );
 
@@ -519,7 +537,7 @@ fn render_expanded(
     hits.btn_clear = rect(EXPANDED_W - pad - 80.0, btn_y, 30.0, btn_h);
     hits.btn_pin = rect(EXPANDED_W - pad - 107.0, btn_y, 24.0, btn_h);
     hits.btn_mode = rect(EXPANDED_W - pad - 143.0, btn_y, 33.0, btn_h);
-    hits.drag_bar = rect(0.0, 0.0, hits.btn_mode.left - 4.0, 34.0);
+    hits.drag_bar = rect(0.0, 0.0, hits.btn_app_bp.left - 2.0, 34.0);
 
     let draw_hdr_btn = |r: D2D_RECT_F,
                         label: &str,
