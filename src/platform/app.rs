@@ -15,27 +15,29 @@ use windows::Win32::UI::Input::Ime::{
     COMPOSITIONFORM, GCS_COMPSTR, GCS_RESULTSTR,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey, HOT_KEY_MODIFIERS,
-    VK_BACK, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP,
+    GetAsyncKeyState, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey,
+    HOT_KEY_MODIFIERS, VK_BACK, VK_DOWN, VK_ESCAPE, VK_MENU, VK_RETURN, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
-    GetWindowRect, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW,
-    SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW,
-    CS_VREDRAW, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, IDI_APPLICATION,
-    MSG, SM_CXSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WM_APP, WM_CHAR, WM_COMMAND, WM_DESTROY, WM_DPICHANGED,
-    WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETICON, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetWindowLongW, GetWindowRect, KillTimer, LoadCursorW, LoadIconW, PostMessageW,
+    PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongW,
+    SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HTTRANSPARENT,
+    HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, IDI_APPLICATION, MSG,
+    SM_CXSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WM_APP, WM_CHAR, WM_COMMAND, WM_DESTROY,
+    WM_DPICHANGED, WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONUP, WM_SETICON, WM_TIMER,
+    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::core::engine::{recommend, DraftReport};
 use crate::core::gsi::{apply_gsi_snapshot, parse_gsi_payload, GamePhase, GsiSnapshot};
 use crate::core::hotkey::HotkeySpec;
 use crate::core::model::{
-    AppMode, DraftAction, DraftMode, DraftState, HeroDb, MetaMatrix, Side, SlotTarget, SyncSource,
-    UserPrefs,
+    AppMode, DraftAction, DraftMode, DraftState, HeroDb, MetaMatrix, OpacityPreset, Side,
+    SlotTarget, SyncSource, UserPrefs,
 };
 use crate::core::rpg::catalog::{RpgCatalog, RpgCatalogDb};
 use crate::core::rpg::shop_solver::{
@@ -45,6 +47,7 @@ use crate::core::rpg::tracker::BuildTracker;
 use crate::core::rpg::vision_layout::{shop_board_layout, RpgScreenScene};
 use crate::core::rpg::{ModeRouter, RpgPhaseRouter, RpgPhaseView, RpgPopover};
 use crate::core::search::{search_heroes, SearchHit};
+use crate::core::ui_nav::{TopBarAction, GSI_LAUNCH_OPTION};
 use crate::core::updater::UpdateState;
 use crate::core::vision::RpgIconMatcher;
 use crate::platform::capture::{
@@ -59,8 +62,9 @@ use crate::platform::single_instance::{
 };
 use crate::platform::steam::{discover_and_setup_steam, SteamDiscovery};
 use crate::platform::tray::{
-    TrayIcon, CMD_TRAY_CHECK_UPDATE, CMD_TRAY_CLEAR_DRAFT, CMD_TRAY_QUIT, CMD_TRAY_REFRESH_META,
-    CMD_TRAY_TOGGLE_COLLAPSE, CMD_TRAY_TOGGLE_SHOW, WM_APP_TRAY,
+    TrayIcon, CMD_TRAY_CHECK_UPDATE, CMD_TRAY_CLEAR_DRAFT, CMD_TRAY_OPACITY_LIGHT,
+    CMD_TRAY_OPACITY_STANDARD, CMD_TRAY_OPACITY_TRANSLUCENT, CMD_TRAY_QUIT, CMD_TRAY_REFRESH_META,
+    CMD_TRAY_TOGGLE_CLICK_THROUGH, CMD_TRAY_TOGGLE_COLLAPSE, CMD_TRAY_TOGGLE_SHOW, WM_APP_TRAY,
 };
 use crate::platform::ui::{
     render_ui, UiHitMap, UiRenderState, COLLAPSED_H, COLLAPSED_W, EXPANDED_H, EXPANDED_W,
@@ -77,12 +81,17 @@ use crate::platform::winhttp::{
     refresh_hero_stats_incremental, refresh_rpg_catalog_incremental, DEFAULT_RPG_CATALOG_URL,
 };
 use crate::platform::{
-    load_hero_db, load_prefs, load_rpg_catalog, save_local_matrix, save_local_rpg_catalog,
-    save_prefs, to_wide_null,
+    copy_text_to_clipboard, load_hero_db, load_prefs, load_rpg_catalog, save_local_matrix,
+    save_local_rpg_catalog, save_prefs, to_wide_null,
 };
 
 const HOTKEY_ID: i32 = 1;
 const HOTKEY_RESCAN_ID: i32 = 2;
+const HOTKEY_CLICK_THROUGH_ID: i32 = 3;
+const TIMER_ALT_POLL_ID: usize = 101;
+const TIMER_ALT_POLL_MS: u32 = 50;
+const TIMER_COPY_FEEDBACK_ID: usize = 102;
+const TIMER_COPY_FEEDBACK_MS: u32 = 2_000;
 const WM_APP_META_REFRESHED: u32 = WM_APP + 112;
 const WM_APP_RPG_CATALOG_REFRESHED: u32 = WM_APP + 113;
 
@@ -114,6 +123,8 @@ struct AppState {
     meta_tx: mpsc::Sender<Result<MetaMatrix, String>>,
     gsi_connected: bool,
     gsi_phase: GamePhase,
+    gsi_opt_copied: bool,
+    alt_temp_interactive: bool,
     dota_found: bool,
     vision_active: bool,
     status_toast: Option<String>,
@@ -242,7 +253,12 @@ impl AppState {
                 popover: self.rpg_popover,
                 drawer_section: self.rpg_drawer_section,
                 pinned_topmost: self.prefs.pinned_topmost,
+                click_through: self.prefs.click_through,
+                alt_temp_interactive: self.alt_temp_interactive,
+                opacity_preset: self.prefs.opacity_preset,
                 gsi_connected: self.gsi_connected,
+                has_gsi_launch_opt: self.steam.has_launch_option,
+                gsi_opt_copied: self.gsi_opt_copied,
                 vision_ready: self.dota_found,
                 difficulty_tier: self.prefs.rpg_difficulty_tier,
                 unlocked_heroes: &self.prefs.rpg_unlocked_heroes,
@@ -262,6 +278,9 @@ impl AppState {
                 report: &self.report,
                 collapsed: self.prefs.collapsed,
                 pinned_topmost: self.prefs.pinned_topmost,
+                click_through: self.prefs.click_through,
+                alt_temp_interactive: self.alt_temp_interactive,
+                opacity_preset: self.prefs.opacity_preset,
                 active_slot: self.active_slot,
                 search_active: self.search_active,
                 search_query: &self.search_query,
@@ -271,6 +290,7 @@ impl AppState {
                 gsi_connected: self.gsi_connected,
                 gsi_phase: self.gsi_phase,
                 has_gsi_launch_opt: self.steam.has_launch_option,
+                gsi_opt_copied: self.gsi_opt_copied,
                 dota_found: self.dota_found,
                 vision_active: self.vision_active,
                 status_toast: self.status_toast.as_deref(),
@@ -282,12 +302,157 @@ impl AppState {
         self.target.end_frame(&self.gfx);
     }
 
+    fn effective_click_through(&self) -> bool {
+        self.prefs.click_through && !self.alt_temp_interactive
+    }
+
+    fn apply_click_through_style(&self) {
+        unsafe {
+            let cur = GetWindowLongW(self.hwnd, GWL_EXSTYLE);
+            let mut next = cur | (WS_EX_LAYERED.0 as i32);
+            if self.effective_click_through() {
+                next |= WS_EX_TRANSPARENT.0 as i32;
+            } else {
+                next &= !(WS_EX_TRANSPARENT.0 as i32);
+            }
+            if next != cur {
+                let _ = SetWindowLongW(self.hwnd, GWL_EXSTYLE, next);
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
+        }
+    }
+
+    fn sync_alt_poll_timer(&self) {
+        unsafe {
+            if self.prefs.click_through {
+                let _ = SetTimer(self.hwnd, TIMER_ALT_POLL_ID, TIMER_ALT_POLL_MS, None);
+            } else {
+                let _ = KillTimer(self.hwnd, TIMER_ALT_POLL_ID);
+            }
+        }
+    }
+
+    fn toggle_click_through(&mut self) {
+        self.prefs.click_through = !self.prefs.click_through;
+        self.alt_temp_interactive = false;
+        self.apply_click_through_style();
+        self.sync_alt_poll_timer();
+        save_prefs(&self.prefs);
+        self.render();
+    }
+
+    fn set_opacity_preset(&mut self, preset: OpacityPreset) {
+        self.prefs.opacity_preset = preset;
+        save_prefs(&self.prefs);
+        self.render();
+    }
+
+    fn copy_gsi_launch_option(&mut self) {
+        if copy_text_to_clipboard(self.hwnd, GSI_LAUNCH_OPTION) {
+            self.gsi_opt_copied = true;
+            unsafe {
+                let _ = SetTimer(
+                    self.hwnd,
+                    TIMER_COPY_FEEDBACK_ID,
+                    TIMER_COPY_FEEDBACK_MS,
+                    None,
+                );
+            }
+            self.render();
+        }
+    }
+
+    fn handle_top_bar_action(&mut self, action: TopBarAction) {
+        match action {
+            TopBarAction::SwitchAppMode(target) => {
+                if target != self.mode_router.current {
+                    self.switch_app_mode(target, true);
+                }
+            }
+            TopBarAction::TriggerUpdate => {
+                self.trigger_update_action();
+            }
+            TopBarAction::ToggleToolDrawer => {
+                self.rpg_popover = if self.rpg_popover == RpgPopover::ToolDrawer {
+                    RpgPopover::None
+                } else {
+                    RpgPopover::ToolDrawer
+                };
+                self.render();
+            }
+            TopBarAction::ToggleDraftMode => {
+                self.draft.mode = match self.draft.mode {
+                    DraftMode::AllPick => DraftMode::CaptainsMode,
+                    DraftMode::CaptainsMode => DraftMode::AllPick,
+                };
+                self.recompute();
+                self.render();
+            }
+            TopBarAction::ToggleClickThrough => {
+                self.toggle_click_through();
+            }
+            TopBarAction::TogglePin => {
+                self.prefs.pinned_topmost = !self.prefs.pinned_topmost;
+                self.apply_window_size();
+                save_prefs(&self.prefs);
+                self.render();
+            }
+            TopBarAction::ClearSession => {
+                if self.mode_router.current == AppMode::RpgGuide {
+                    self.rpg_tracker.reset();
+                    self.rpg_phase_router.reset();
+                    self.rpg_popover = RpgPopover::None;
+                    self.rpg_chosen_allies.clear();
+                    self.rpg_shop_result = None;
+                    self.rpg_trio_summary.clear();
+                    self.rpg_collapsed = false;
+                    self.rpg_manual_collapse = false;
+                    self.mode_router.reset_manual_lock();
+                    self.apply_window_size();
+                    self.render();
+                } else {
+                    self.draft.clear();
+                    self.close_popover();
+                    self.recompute();
+                    self.render();
+                }
+            }
+            TopBarAction::ToggleCollapse => {
+                self.toggle_collapse();
+            }
+            TopBarAction::CloseWindow => {
+                self.toggle_visible();
+            }
+            TopBarAction::DragWindow => {
+                let mut pt = POINT::default();
+                let mut wr = RECT::default();
+                unsafe {
+                    let _ = GetCursorPos(&mut pt);
+                    let _ = GetWindowRect(self.hwnd, &mut wr);
+                    let _ = SetCapture(self.hwnd);
+                }
+                self.dragging = true;
+                self.drag_offset = (pt.x - wr.left, pt.y - wr.top);
+            }
+        }
+    }
+
     fn switch_app_mode(&mut self, mode: AppMode, manual: bool) {
         if manual {
             self.mode_router.set_manual(mode);
         } else {
             self.mode_router.current = mode;
         }
+        self.prefs.app_mode = self.mode_router.current;
+        save_prefs(&self.prefs);
         let is_rpg = self.mode_router.current == AppMode::RpgGuide;
         self.rpg_mode_flag.store(is_rpg, Ordering::Relaxed);
         if !is_rpg {
@@ -805,8 +970,60 @@ fn to_dip(hwnd: HWND, lparam: LPARAM) -> (f32, f32) {
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_DESTROY => {
+            let _ = KillTimer(hwnd, TIMER_ALT_POLL_ID);
+            let _ = KillTimer(hwnd, TIMER_COPY_FEEDBACK_ID);
             PostQuitMessage(0);
             return LRESULT(0);
+        }
+        WM_NCHITTEST => {
+            let mut pass_through = false;
+            APP.with(|cell| {
+                if let Some(app) = cell.borrow().as_ref() {
+                    pass_through = app.effective_click_through();
+                }
+            });
+            if pass_through {
+                return LRESULT(HTTRANSPARENT as isize);
+            }
+        }
+        WM_TIMER => {
+            let tid = wparam.0;
+            if tid == TIMER_ALT_POLL_ID {
+                APP.with(|cell| {
+                    if let Some(app) = cell.borrow_mut().as_mut() {
+                        if !app.prefs.click_through {
+                            let _ = KillTimer(hwnd, TIMER_ALT_POLL_ID);
+                            if app.alt_temp_interactive {
+                                app.alt_temp_interactive = false;
+                                app.apply_click_through_style();
+                                app.render();
+                            }
+                            return;
+                        }
+                        if app.dragging {
+                            return;
+                        }
+                        let alt_down = GetAsyncKeyState(VK_MENU.0 as i32) < 0;
+                        if alt_down != app.alt_temp_interactive {
+                            app.alt_temp_interactive = alt_down;
+                            app.apply_click_through_style();
+                            app.render();
+                        }
+                    }
+                });
+                return LRESULT(0);
+            } else if tid == TIMER_COPY_FEEDBACK_ID {
+                let _ = KillTimer(hwnd, TIMER_COPY_FEEDBACK_ID);
+                APP.with(|cell| {
+                    if let Some(app) = cell.borrow_mut().as_mut() {
+                        if app.gsi_opt_copied {
+                            app.gsi_opt_copied = false;
+                            app.render();
+                        }
+                    }
+                });
+                return LRESULT(0);
+            }
         }
         WM_HOTKEY => {
             let id = wparam.0 as i32;
@@ -835,6 +1052,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         }
                     }
                 });
+            } else if id == HOTKEY_CLICK_THROUGH_ID {
+                APP.with(|cell| {
+                    if let Some(app) = cell.borrow_mut().as_mut() {
+                        app.toggle_click_through();
+                    }
+                });
             }
             return LRESULT(0);
         }
@@ -860,6 +1083,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             tray.show_context_menu(
                                 app.visible,
                                 app.prefs.collapsed,
+                                app.prefs.click_through,
+                                app.prefs.opacity_preset,
                                 &app.update_state,
                             );
                         }
@@ -881,6 +1106,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     match cmd {
                         CMD_TRAY_TOGGLE_SHOW => app.toggle_visible(),
                         CMD_TRAY_TOGGLE_COLLAPSE => app.toggle_collapse(),
+                        CMD_TRAY_TOGGLE_CLICK_THROUGH => app.toggle_click_through(),
+                        CMD_TRAY_OPACITY_STANDARD => {
+                            app.set_opacity_preset(OpacityPreset::Standard);
+                        }
+                        CMD_TRAY_OPACITY_LIGHT => {
+                            app.set_opacity_preset(OpacityPreset::LightGlass);
+                        }
+                        CMD_TRAY_OPACITY_TRANSLUCENT => {
+                            app.set_opacity_preset(OpacityPreset::Translucent);
+                        }
                         CMD_TRAY_REFRESH_META => app.trigger_meta_refresh(),
                         CMD_TRAY_CHECK_UPDATE => app.trigger_update_action(),
                         CMD_TRAY_CLEAR_DRAFT => {
@@ -1008,60 +1243,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if let Some(app) = cell.borrow_mut().as_mut() {
                     if app.mode_router.current == AppMode::RpgGuide {
                         let rh = app.rpg_hits.clone();
-                        if point_in_rect(dx, dy, rh.drag_bar) {
-                            let mut pt = POINT::default();
-                            let mut wr = RECT::default();
-                            let _ = GetCursorPos(&mut pt);
-                            let _ = GetWindowRect(app.hwnd, &mut wr);
-                            app.dragging = true;
-                            app.drag_offset = (pt.x - wr.left, pt.y - wr.top);
-                            let _ = SetCapture(app.hwnd);
+                        // Button-first unified top-bar hit testing (zero overlap with drag_bar)
+                        if let Some(act) = rh.top_bar.hit_test(dx, dy) {
+                            app.handle_top_bar_action(act);
                             return;
                         }
-                        if point_in_rect(dx, dy, rh.btn_app_bp) {
-                            app.switch_app_mode(AppMode::DraftBp, true);
-                            return;
-                        }
-                        if point_in_rect(dx, dy, rh.btn_update) {
-                            app.trigger_update_action();
-                            return;
-                        }
-                        if point_in_rect(dx, dy, rh.btn_collapse) {
-                            app.toggle_collapse();
-                            return;
-                        }
-                        if point_in_rect(dx, dy, rh.btn_close) {
-                            app.toggle_visible();
-                            return;
-                        }
-                        if point_in_rect(dx, dy, rh.btn_pin) {
-                            app.prefs.pinned_topmost = !app.prefs.pinned_topmost;
-                            app.apply_window_size();
-                            save_prefs(&app.prefs);
-                            app.render();
-                            return;
-                        }
-                        if point_in_rect(dx, dy, rh.btn_tool_drawer) {
-                            app.rpg_popover = if app.rpg_popover == RpgPopover::ToolDrawer {
-                                RpgPopover::None
-                            } else {
-                                RpgPopover::ToolDrawer
-                            };
-                            app.render();
-                            return;
-                        }
-                        if point_in_rect(dx, dy, rh.btn_clear) {
-                            app.rpg_tracker.reset();
-                            app.rpg_phase_router.reset();
-                            app.rpg_popover = RpgPopover::None;
-                            app.rpg_chosen_allies.clear();
-                            app.rpg_shop_result = None;
-                            app.rpg_trio_summary.clear();
-                            app.rpg_collapsed = false;
-                            app.rpg_manual_collapse = false;
-                            app.mode_router.reset_manual_lock();
-                            app.apply_window_size();
-                            app.render();
+                        if app.rpg_collapsed {
                             return;
                         }
 
@@ -1085,6 +1272,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                     }
                                 }
                                 RpgPopover::ToolDrawer => {
+                                    if point_in_rect(dx, dy, rh.drawer_btn_click_through) {
+                                        app.toggle_click_through();
+                                        return;
+                                    }
+                                    for (idx, preset) in OpacityPreset::ALL.iter().enumerate() {
+                                        if point_in_rect(dx, dy, rh.drawer_btn_opacity[idx]) {
+                                            app.set_opacity_preset(*preset);
+                                            return;
+                                        }
+                                    }
                                     if point_in_rect(dx, dy, rh.drawer_tab_souv) {
                                         app.rpg_drawer_section = ToolDrawerSection::ManualSouvenir;
                                         app.render();
@@ -1247,6 +1444,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                 return;
                             }
                         }
+                        if point_in_rect(dx, dy, rh.btn_copy_gsi_opt) {
+                            app.copy_gsi_launch_option();
+                            return;
+                        }
                         if point_in_rect(dx, dy, rh.btn_rescan) {
                             app.rpg_tracker.evaluate(&app.rpg_catalog);
                             app.rpg_rescan_signal.trigger();
@@ -1258,26 +1459,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
 
                     let h = app.hits.clone();
-                    if point_in_rect(dx, dy, h.btn_app_rpg) {
-                        app.switch_app_mode(AppMode::RpgGuide, true);
-                        return;
-                    }
-                    if point_in_rect(dx, dy, h.btn_update) {
-                        app.trigger_update_action();
-                        return;
-                    }
-                    if point_in_rect(dx, dy, h.drag_bar) {
-                        let mut pt = POINT::default();
-                        let mut wr = RECT::default();
-                        let _ = GetCursorPos(&mut pt);
-                        let _ = GetWindowRect(app.hwnd, &mut wr);
-                        app.dragging = true;
-                        app.drag_offset = (pt.x - wr.left, pt.y - wr.top);
-                        let _ = SetCapture(app.hwnd);
-                        return;
-                    }
-                    if point_in_rect(dx, dy, h.btn_collapse) {
-                        app.toggle_collapse();
+                    // Button-first unified top-bar hit testing for Mode 1
+                    if let Some(act) = h.top_bar.hit_test(dx, dy) {
+                        app.handle_top_bar_action(act);
                         return;
                     }
                     if app.prefs.collapsed {
@@ -1300,31 +1484,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         return;
                     }
 
-                    if point_in_rect(dx, dy, h.btn_close) {
-                        app.toggle_visible();
-                        return;
-                    }
-                    if point_in_rect(dx, dy, h.btn_mode) {
-                        app.draft.mode = match app.draft.mode {
-                            DraftMode::AllPick => DraftMode::CaptainsMode,
-                            DraftMode::CaptainsMode => DraftMode::AllPick,
-                        };
-                        app.recompute();
-                        app.render();
-                        return;
-                    }
-                    if point_in_rect(dx, dy, h.btn_pin) {
-                        app.prefs.pinned_topmost = !app.prefs.pinned_topmost;
-                        app.apply_window_size();
-                        save_prefs(&app.prefs);
-                        app.render();
-                        return;
-                    }
-                    if point_in_rect(dx, dy, h.btn_clear) {
-                        app.draft.clear();
-                        app.close_popover();
-                        app.recompute();
-                        app.render();
+                    if point_in_rect(dx, dy, h.btn_copy_gsi_opt) {
+                        app.copy_gsi_launch_option();
                         return;
                     }
                     if point_in_rect(dx, dy, h.btn_switch_side) {
@@ -1407,6 +1568,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         app.dragging = false;
                         let _ = ReleaseCapture();
                         save_prefs(&app.prefs);
+                        if app.prefs.click_through {
+                            let alt_down = GetAsyncKeyState(VK_MENU.0 as i32) < 0;
+                            if alt_down != app.alt_temp_interactive {
+                                app.alt_temp_interactive = alt_down;
+                                app.apply_click_through_style();
+                                app.render();
+                            }
+                        }
                     }
                 }
             });
@@ -1550,6 +1719,7 @@ fn create_main_window(
     w_dip: f32,
     h_dip: f32,
     pinned: bool,
+    click_through: bool,
 ) -> Result<(HWND, DCompTarget), String> {
     let class_w = to_wide_null(MAIN_CLASS_NAME);
     let title_w = to_wide_null("Fulcrum");
@@ -1570,9 +1740,12 @@ fn create_main_window(
         };
         let _ = RegisterClassW(&wc);
 
-        let mut ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW;
+        let mut ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_LAYERED;
         if pinned {
             ex |= WS_EX_TOPMOST;
+        }
+        if click_through {
+            ex |= WS_EX_TRANSPARENT;
         }
         let hwnd = CreateWindowExW(
             ex,
@@ -1648,12 +1821,24 @@ pub fn run_app() -> Result<(), String> {
     let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1280);
     let init_x = prefs.window_x.unwrap_or(screen_w - 480);
     let init_y = prefs.window_y.unwrap_or(90);
+    let init_mode = prefs.app_mode;
+    let init_rpg_collapsed = init_mode == AppMode::RpgGuide && prefs.collapsed;
     let (w_dip, h_dip) = if prefs.collapsed {
         (COLLAPSED_W, COLLAPSED_H)
+    } else if init_mode == AppMode::RpgGuide {
+        (RPG_SIDEBAR_W, RPG_SIDEBAR_H)
     } else {
         (EXPANDED_W, EXPANDED_H)
     };
-    let (hwnd, target) = create_main_window(&gfx, init_x, init_y, w_dip, h_dip, prefs.pinned_topmost)?;
+    let (hwnd, target) = create_main_window(
+        &gfx,
+        init_x,
+        init_y,
+        w_dip,
+        h_dip,
+        prefs.pinned_topmost,
+        prefs.click_through,
+    )?;
     let tray = Some(TrayIcon::new(hwnd));
 
     if let Ok(spec) = HotkeySpec::parse(&prefs.hotkey) {
@@ -1669,6 +1854,23 @@ pub fn run_app() -> Result<(), String> {
                 HOT_KEY_MODIFIERS(spec.modifier_flags()),
                 spec.vk,
             );
+        }
+    }
+    let ct_spec = HotkeySpec::parse(&prefs.click_through_hotkey)
+        .or_else(|_| HotkeySpec::parse("Alt+T"));
+    if let Ok(spec) = ct_spec {
+        unsafe {
+            let _ = RegisterHotKey(
+                hwnd,
+                HOTKEY_CLICK_THROUGH_ID,
+                HOT_KEY_MODIFIERS(spec.modifier_flags()),
+                spec.vk,
+            );
+        }
+    }
+    if prefs.click_through {
+        unsafe {
+            let _ = SetTimer(hwnd, TIMER_ALT_POLL_ID, TIMER_ALT_POLL_MS, None);
         }
     }
 
@@ -1688,7 +1890,7 @@ pub fn run_app() -> Result<(), String> {
     let (rpg_cat_tx, rpg_cat_rx) = mpsc::channel();
     let (rpg_vis_tx, rpg_vision_rx) = mpsc::channel();
     let (update_tx, update_rx) = mpsc::channel();
-    let rpg_mode_flag = Arc::new(AtomicBool::new(false));
+    let rpg_mode_flag = Arc::new(AtomicBool::new(init_mode == AppMode::RpgGuide));
     let rpg_rescan_signal = Arc::new(RpgRescanSignal::new());
 
     // Silent background update check 1.5s after launch (zero popup, silent on failure)
@@ -1741,17 +1943,22 @@ pub fn run_app() -> Result<(), String> {
         meta_tx,
         gsi_connected: false,
         gsi_phase: GamePhase::Idle,
+        gsi_opt_copied: false,
+        alt_temp_interactive: false,
         dota_found: false,
         vision_active: false,
         status_toast: None,
-        mode_router: ModeRouter::default(),
+        mode_router: ModeRouter {
+            current: init_mode,
+            ..ModeRouter::default()
+        },
         rpg_catalog,
         rpg_tracker: BuildTracker::new(),
         rpg_phase_router: RpgPhaseRouter::new(),
         rpg_popover: RpgPopover::None,
         rpg_drawer_section: ToolDrawerSection::ManualSouvenir,
-        rpg_collapsed: false,
-        rpg_manual_collapse: false,
+        rpg_collapsed: init_rpg_collapsed,
+        rpg_manual_collapse: init_rpg_collapsed,
         rpg_hits: RpgUiHitMap::default(),
         rpg_only_unlocked: true,
         rpg_chosen_allies: Vec::new(),
@@ -1783,6 +1990,7 @@ pub fn run_app() -> Result<(), String> {
         }
         let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
         let _ = UnregisterHotKey(hwnd, HOTKEY_RESCAN_ID);
+        let _ = UnregisterHotKey(hwnd, HOTKEY_CLICK_THROUGH_ID);
     }
 
     APP.with(|cell| {
@@ -1866,6 +2074,9 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             report: &cm_report,
             collapsed: false,
             pinned_topmost: true,
+            click_through: false,
+            alt_temp_interactive: false,
+            opacity_preset: OpacityPreset::Standard,
             active_slot: None,
             search_active: false,
             search_query: "",
@@ -1875,6 +2086,7 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             gsi_connected: true,
             gsi_phase: GamePhase::HeroSelection,
             has_gsi_launch_opt: true,
+            gsi_opt_copied: false,
             dota_found: steam.dota_path.is_some(),
             vision_active: false,
             status_toast: None,
@@ -1917,6 +2129,9 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             report: &ap_report,
             collapsed: false,
             pinned_topmost: true,
+            click_through: false,
+            alt_temp_interactive: false,
+            opacity_preset: OpacityPreset::Standard,
             active_slot: None,
             search_active: false,
             search_query: "",
@@ -1926,6 +2141,7 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             gsi_connected: true,
             gsi_phase: GamePhase::HeroSelection,
             has_gsi_launch_opt: true,
+            gsi_opt_copied: false,
             dota_found: true,
             vision_active: true,
             status_toast: None,
@@ -1945,6 +2161,9 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             report: &cm_report,
             collapsed: true,
             pinned_topmost: true,
+            click_through: false,
+            alt_temp_interactive: false,
+            opacity_preset: OpacityPreset::Standard,
             active_slot: None,
             search_active: false,
             search_query: "",
@@ -1954,6 +2173,7 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             gsi_connected: true,
             gsi_phase: GamePhase::HeroSelection,
             has_gsi_launch_opt: true,
+            gsi_opt_copied: false,
             dota_found: true,
             vision_active: false,
             status_toast: None,
@@ -1986,7 +2206,12 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             popover: RpgPopover::None,
             drawer_section: ToolDrawerSection::ManualSouvenir,
             pinned_topmost: true,
+            click_through: false,
+            alt_temp_interactive: false,
+            opacity_preset: OpacityPreset::Standard,
             gsi_connected: true,
+            has_gsi_launch_opt: true,
+            gsi_opt_copied: false,
             vision_ready: true,
             difficulty_tier: 5,
             unlocked_heroes: &unlocked,
@@ -2113,7 +2338,12 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             popover: RpgPopover::None,
             drawer_section: ToolDrawerSection::ManualSouvenir,
             pinned_topmost: true,
+            click_through: false,
+            alt_temp_interactive: false,
+            opacity_preset: OpacityPreset::Standard,
             gsi_connected: true,
+            has_gsi_launch_opt: true,
+            gsi_opt_copied: false,
             vision_ready: true,
             difficulty_tier: 5,
             unlocked_heroes: &unlocked,
@@ -2175,7 +2405,12 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             popover: RpgPopover::None,
             drawer_section: ToolDrawerSection::ManualSouvenir,
             pinned_topmost: true,
+            click_through: false,
+            alt_temp_interactive: false,
+            opacity_preset: OpacityPreset::Standard,
             gsi_connected: true,
+            has_gsi_launch_opt: true,
+            gsi_opt_copied: false,
             vision_ready: true,
             difficulty_tier: 5,
             unlocked_heroes: &unlocked,
@@ -2208,7 +2443,12 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             popover: RpgPopover::None,
             drawer_section: ToolDrawerSection::ManualSouvenir,
             pinned_topmost: true,
+            click_through: false,
+            alt_temp_interactive: false,
+            opacity_preset: OpacityPreset::Standard,
             gsi_connected: true,
+            has_gsi_launch_opt: true,
+            gsi_opt_copied: false,
             vision_ready: true,
             difficulty_tier: 5,
             unlocked_heroes: &unlocked,

@@ -5,5 +5,6 @@ pub mod hotkey;
 pub mod model;
 pub mod rpg;
 pub mod search;
+pub mod ui_nav;
 pub mod updater;
 pub mod vision;

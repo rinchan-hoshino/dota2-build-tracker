@@ -463,7 +463,133 @@ fn default_rpg_rescan_hotkey() -> String {
     "Alt+R".to_string()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+fn default_click_through_hotkey() -> String {
+    "Alt+T".to_string()
+}
+
+/// Layered surface transparency preset for DirectComposition premultiplied rendering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum OpacityPreset {
+    /// Standard high-contrast surface (~96% background).
+    #[default]
+    Standard,
+    /// Light translucent glass surface (~78% background).
+    LightGlass,
+    /// Translucent overlay surface (~62% background).
+    Translucent,
+}
+
+/// Premultiplied layered alpha profile separating window backdrop/cards from crisp foreground text & icons.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SurfaceAlphaProfile {
+    pub bg_alpha: f32,
+    pub card_alpha: f32,
+    pub well_alpha: f32,
+    pub border_alpha: f32,
+    pub foreground_alpha: f32,
+}
+
+impl OpacityPreset {
+    pub const ALL: [OpacityPreset; 3] = [
+        OpacityPreset::Standard,
+        OpacityPreset::LightGlass,
+        OpacityPreset::Translucent,
+    ];
+
+    pub fn next(self) -> Self {
+        match self {
+            OpacityPreset::Standard => OpacityPreset::LightGlass,
+            OpacityPreset::LightGlass => OpacityPreset::Translucent,
+            OpacityPreset::Translucent => OpacityPreset::Standard,
+        }
+    }
+
+    pub fn zh_label(self) -> &'static str {
+        match self {
+            OpacityPreset::Standard => "标准",
+            OpacityPreset::LightGlass => "轻透",
+            OpacityPreset::Translucent => "半透",
+        }
+    }
+
+    pub fn zh_menu_label(self) -> &'static str {
+        match self {
+            OpacityPreset::Standard => "透明度：标准 (96%)",
+            OpacityPreset::LightGlass => "透明度：轻透 (78%)",
+            OpacityPreset::Translucent => "透明度：半透 (62%)",
+        }
+    }
+
+    /// Compute layered DirectComposition alpha values:
+    /// - Holding `Alt` in click-through mode softly restores ~96% opacity as immediate feedback.
+    /// - Click-through mode softens backdrop to ~60-62% and cards to ~68-72% while keeping text/icons 96-100% sharp.
+    /// - Normal interactive mode honors the selected preset.
+    pub fn surface_alphas(
+        self,
+        click_through: bool,
+        alt_temp_interactive: bool,
+    ) -> SurfaceAlphaProfile {
+        if alt_temp_interactive {
+            return SurfaceAlphaProfile {
+                bg_alpha: 0.96,
+                card_alpha: 0.98,
+                well_alpha: 0.96,
+                border_alpha: 1.0,
+                foreground_alpha: 1.0,
+            };
+        }
+        if click_through {
+            return match self {
+                OpacityPreset::Standard => SurfaceAlphaProfile {
+                    bg_alpha: 0.62,
+                    card_alpha: 0.72,
+                    well_alpha: 0.76,
+                    border_alpha: 0.90,
+                    foreground_alpha: 0.98,
+                },
+                OpacityPreset::LightGlass => SurfaceAlphaProfile {
+                    bg_alpha: 0.62,
+                    card_alpha: 0.70,
+                    well_alpha: 0.74,
+                    border_alpha: 0.88,
+                    foreground_alpha: 0.98,
+                },
+                OpacityPreset::Translucent => SurfaceAlphaProfile {
+                    bg_alpha: 0.60,
+                    card_alpha: 0.68,
+                    well_alpha: 0.72,
+                    border_alpha: 0.86,
+                    foreground_alpha: 0.96,
+                },
+            };
+        }
+        match self {
+            OpacityPreset::Standard => SurfaceAlphaProfile {
+                bg_alpha: 0.96,
+                card_alpha: 0.98,
+                well_alpha: 0.96,
+                border_alpha: 1.0,
+                foreground_alpha: 1.0,
+            },
+            OpacityPreset::LightGlass => SurfaceAlphaProfile {
+                bg_alpha: 0.78,
+                card_alpha: 0.84,
+                well_alpha: 0.86,
+                border_alpha: 0.95,
+                foreground_alpha: 1.0,
+            },
+            OpacityPreset::Translucent => SurfaceAlphaProfile {
+                bg_alpha: 0.62,
+                card_alpha: 0.70,
+                well_alpha: 0.74,
+                border_alpha: 0.90,
+                foreground_alpha: 0.98,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UserPrefs {
     pub comfort_heroes: HashSet<u16>,
     pub window_x: Option<i32>,
@@ -471,6 +597,14 @@ pub struct UserPrefs {
     pub pinned_topmost: bool,
     pub collapsed: bool,
     pub hotkey: String,
+    #[serde(default)]
+    pub app_mode: AppMode,
+    #[serde(default)]
+    pub click_through: bool,
+    #[serde(default = "default_click_through_hotkey")]
+    pub click_through_hotkey: String,
+    #[serde(default)]
+    pub opacity_preset: OpacityPreset,
     #[serde(default)]
     pub rpg_unlocked_heroes: HashSet<u16>,
     #[serde(default = "default_rpg_difficulty")]
@@ -488,6 +622,10 @@ impl Default for UserPrefs {
             pinned_topmost: true,
             collapsed: false,
             hotkey: "Alt+B".to_string(),
+            app_mode: AppMode::DraftBp,
+            click_through: false,
+            click_through_hotkey: default_click_through_hotkey(),
+            opacity_preset: OpacityPreset::Standard,
             rpg_unlocked_heroes: HashSet::new(),
             rpg_difficulty_tier: default_rpg_difficulty(),
             rpg_rescan_hotkey: default_rpg_rescan_hotkey(),
@@ -541,7 +679,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_prefs_json_deserializes_with_rpg_defaults() {
+    fn legacy_prefs_json_deserializes_with_v21_and_rpg_defaults() {
         let legacy = r#"{
             "comfort_heroes": [11, 29],
             "window_x": 100,
@@ -552,8 +690,46 @@ mod tests {
         }"#;
         let prefs: UserPrefs = serde_json::from_str(legacy).expect("legacy prefs should parse");
         assert!(prefs.comfort_heroes.contains(&11));
+        assert_eq!(prefs.app_mode, AppMode::DraftBp);
+        assert!(!prefs.click_through);
+        assert_eq!(prefs.click_through_hotkey, "Alt+T");
+        assert_eq!(prefs.opacity_preset, OpacityPreset::Standard);
         assert!(prefs.rpg_unlocked_heroes.is_empty());
         assert_eq!(prefs.rpg_difficulty_tier, 5);
         assert_eq!(prefs.rpg_rescan_hotkey, "Alt+R");
+    }
+
+    #[test]
+    fn user_prefs_roundtrip_preserves_mode_click_through_and_opacity() {
+        let mut prefs = UserPrefs::default();
+        prefs.app_mode = AppMode::RpgGuide;
+        prefs.click_through = true;
+        prefs.click_through_hotkey = "Ctrl+Alt+T".to_string();
+        prefs.opacity_preset = OpacityPreset::LightGlass;
+        prefs.comfort_heroes.insert(123);
+
+        let json = serde_json::to_string_pretty(&prefs).expect("serialize prefs");
+        let parsed: UserPrefs = serde_json::from_str(&json).expect("deserialize prefs");
+        assert_eq!(parsed, prefs);
+    }
+
+    #[test]
+    fn surface_alpha_profile_keeps_foreground_crisp_and_softens_click_through() {
+        for preset in OpacityPreset::ALL {
+            let ct = preset.surface_alphas(true, false);
+            assert!((0.59..=0.63).contains(&ct.bg_alpha), "click-through bg: {:?}", ct);
+            assert!((0.67..=0.73).contains(&ct.card_alpha), "click-through card: {:?}", ct);
+            assert!(ct.foreground_alpha >= 0.95, "foreground must stay crisp: {:?}", ct);
+
+            let alt = preset.surface_alphas(true, true);
+            assert!((alt.bg_alpha - 0.96).abs() < 0.01, "alt restore bg: {:?}", alt);
+            assert!((alt.foreground_alpha - 1.0).abs() < 0.001);
+
+            let normal = preset.surface_alphas(false, false);
+            assert!(normal.foreground_alpha >= 0.95);
+        }
+        assert!((OpacityPreset::Standard.surface_alphas(false, false).bg_alpha - 0.96).abs() < 0.01);
+        assert!((OpacityPreset::LightGlass.surface_alphas(false, false).bg_alpha - 0.78).abs() < 0.01);
+        assert!((OpacityPreset::Translucent.surface_alphas(false, false).bg_alpha - 0.62).abs() < 0.01);
     }
 }

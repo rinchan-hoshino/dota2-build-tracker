@@ -6,10 +6,11 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, LoadIconW,
-    SetForegroundWindow, TrackPopupMenu, HICON, IDI_APPLICATION, MF_SEPARATOR, MF_STRING,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_APP,
+    SetForegroundWindow, TrackPopupMenu, HICON, IDI_APPLICATION, MF_CHECKED, MF_SEPARATOR,
+    MF_STRING, MF_UNCHECKED, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_APP,
 };
 
+use crate::core::model::OpacityPreset;
 use crate::core::updater::{UpdateState, CURRENT_VERSION};
 use crate::platform::to_wide_null;
 
@@ -20,6 +21,10 @@ pub const CMD_TRAY_REFRESH_META: usize = 5003;
 pub const CMD_TRAY_CLEAR_DRAFT: usize = 5004;
 pub const CMD_TRAY_QUIT: usize = 5005;
 pub const CMD_TRAY_CHECK_UPDATE: usize = 5006;
+pub const CMD_TRAY_TOGGLE_CLICK_THROUGH: usize = 5007;
+pub const CMD_TRAY_OPACITY_STANDARD: usize = 5008;
+pub const CMD_TRAY_OPACITY_LIGHT: usize = 5009;
+pub const CMD_TRAY_OPACITY_TRANSLUCENT: usize = 5010;
 
 pub struct TrayIcon {
     hwnd: HWND,
@@ -45,7 +50,7 @@ impl TrayIcon {
             hIcon: icon,
             ..Default::default()
         };
-        let tip = to_wide_null("Fulcrum — Dota 2 自动跟盘支点");
+        let tip = to_wide_null("Fulcrum Dota 2 实时助手");
         let n = tip.len().min(nid.szTip.len());
         nid.szTip[..n].copy_from_slice(&tip[..n]);
 
@@ -53,7 +58,14 @@ impl TrayIcon {
         Self { hwnd, icon, added }
     }
 
-    pub fn show_context_menu(&self, visible: bool, collapsed: bool, update_state: &UpdateState) {
+    pub fn show_context_menu(
+        &self,
+        visible: bool,
+        collapsed: bool,
+        click_through: bool,
+        opacity_preset: OpacityPreset,
+        update_state: &UpdateState,
+    ) {
         unsafe {
             let Ok(menu) = CreatePopupMenu() else {
                 return;
@@ -66,10 +78,14 @@ impl TrayIcon {
             let s_collapse = to_wide_null(if collapsed {
                 "展开战术面板"
             } else {
-                "折叠为迷你状态条"
+                "折叠为状态条"
             });
-            let s_refresh = to_wide_null("后台刷新 OpenDota 高分局数据");
-            let s_clear = to_wide_null("清空本局 BP");
+            let s_ct = to_wide_null("鼠标穿透 (Alt+T)");
+            let s_op_std = to_wide_null(OpacityPreset::Standard.zh_menu_label());
+            let s_op_light = to_wide_null(OpacityPreset::LightGlass.zh_menu_label());
+            let s_op_trans = to_wide_null(OpacityPreset::Translucent.zh_menu_label());
+            let s_refresh = to_wide_null("刷新高分局英雄数据");
+            let s_clear = to_wide_null("清空本局阵容");
             let update_label = match update_state {
                 UpdateState::Available(m) => {
                     format!("立即更新至 v{} (当前 v{CURRENT_VERSION})", m.version)
@@ -91,6 +107,27 @@ impl TrayIcon {
                 CMD_TRAY_TOGGLE_COLLAPSE,
                 PCWSTR(s_collapse.as_ptr()),
             );
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            let ct_flags = MF_STRING | if click_through { MF_CHECKED } else { MF_UNCHECKED };
+            let _ = AppendMenuW(
+                menu,
+                ct_flags,
+                CMD_TRAY_TOGGLE_CLICK_THROUGH,
+                PCWSTR(s_ct.as_ptr()),
+            );
+            for (preset, cmd, label) in [
+                (OpacityPreset::Standard, CMD_TRAY_OPACITY_STANDARD, &s_op_std),
+                (OpacityPreset::LightGlass, CMD_TRAY_OPACITY_LIGHT, &s_op_light),
+                (OpacityPreset::Translucent, CMD_TRAY_OPACITY_TRANSLUCENT, &s_op_trans),
+            ] {
+                let flags = MF_STRING
+                    | if opacity_preset == preset {
+                        MF_CHECKED
+                    } else {
+                        MF_UNCHECKED
+                    };
+                let _ = AppendMenuW(menu, flags, cmd, PCWSTR(label.as_ptr()));
+            }
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(
                 menu,

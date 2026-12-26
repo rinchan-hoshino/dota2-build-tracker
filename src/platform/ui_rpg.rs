@@ -13,6 +13,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_ALIGNMENT_TRAILING,
 };
 
+use crate::core::model::{AppMode, OpacityPreset};
 use crate::core::rpg::catalog::{
     ArchetypePlan, BuildSlotProgress, RpgCatalogDb, SlotBuildStage,
 };
@@ -23,6 +24,9 @@ use crate::core::rpg::shop_solver::{
 };
 use crate::core::rpg::tracker::{BuildLockState, BuildTracker};
 use crate::core::rpg::{RpgPhaseView, RpgPopover};
+use crate::core::ui_nav::{
+    should_show_gsi_launch_banner, NavRect, TopBarLayout, GSI_LAUNCH_OPTION,
+};
 use crate::core::updater::UpdateState;
 use crate::platform::d2d::{
     draw_hero_portrait, draw_line, draw_rpg_icon, draw_text_simple, fill_chamfer_rect,
@@ -84,11 +88,13 @@ pub enum ToolDrawerSection {
 
 #[derive(Debug, Default, Clone)]
 pub struct RpgUiHitMap {
+    pub top_bar: TopBarLayout,
     pub drag_bar: D2D_RECT_F,
     pub btn_app_bp: D2D_RECT_F,
     pub btn_app_rpg: D2D_RECT_F,
     pub btn_update: D2D_RECT_F,
     pub btn_tool_drawer: D2D_RECT_F,
+    pub btn_click_through: D2D_RECT_F,
     pub btn_pin: D2D_RECT_F,
     pub btn_clear: D2D_RECT_F,
     pub btn_collapse: D2D_RECT_F,
@@ -105,6 +111,7 @@ pub struct RpgUiHitMap {
     pub btn_manage_pool: D2D_RECT_F,
     pub ally_slots: [D2D_RECT_F; 3],
     pub pick_rec_rows: Vec<(D2D_RECT_F, u16)>,
+    pub btn_copy_gsi_opt: D2D_RECT_F,
     pub btn_rescan: D2D_RECT_F,
     // Secondary popover hit targets
     pub popover_rect: D2D_RECT_F,
@@ -115,6 +122,8 @@ pub struct RpgUiHitMap {
     pub drawer_tab_pool: D2D_RECT_F,
     pub drawer_btn_diff: D2D_RECT_F,
     pub drawer_btn_refresh: D2D_RECT_F,
+    pub drawer_btn_click_through: D2D_RECT_F,
+    pub drawer_btn_opacity: [D2D_RECT_F; 3],
     pub drawer_btn_check_update: D2D_RECT_F,
     pub drawer_manual_items: Vec<(D2D_RECT_F, String, bool)>, // (rect, id, is_souvenir)
     pub drawer_hero_cells: Vec<(D2D_RECT_F, u16)>,
@@ -128,7 +137,12 @@ pub struct RpgUiRenderState<'a> {
     pub popover: RpgPopover,
     pub drawer_section: ToolDrawerSection,
     pub pinned_topmost: bool,
+    pub click_through: bool,
+    pub alt_temp_interactive: bool,
+    pub opacity_preset: OpacityPreset,
     pub gsi_connected: bool,
+    pub has_gsi_launch_opt: bool,
+    pub gsi_opt_copied: bool,
     pub vision_ready: bool,
     pub difficulty_tier: u8,
     pub unlocked_heroes: &'a HashSet<u16>,
@@ -139,6 +153,22 @@ pub struct RpgUiRenderState<'a> {
     pub status_toast: Option<&'a str>,
     pub update_state: &'a UpdateState,
     pub hover_pos: Option<(f32, f32)>,
+}
+
+#[inline]
+fn nav_to_d2d(r: NavRect) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    }
+}
+
+#[inline]
+fn with_alpha(mut c: D2D1_COLOR_F, a: f32) -> D2D1_COLOR_F {
+    c.a = a.clamp(0.0, 1.0);
+    c
 }
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
@@ -265,8 +295,13 @@ fn render_collapsed_capsule(
     st: &RpgUiRenderState<'_>,
 ) -> RpgUiHitMap {
     let mut hits = RpgUiHitMap::default();
+    let alpha = st
+        .opacity_preset
+        .surface_alphas(st.click_through, st.alt_temp_interactive);
+    let top_bar = TopBarLayout::collapsed(AppMode::RpgGuide);
+    hits.top_bar = top_bar.clone();
     let bounds = rect(0.5, 0.5, COLLAPSED_W - 1.0, COLLAPSED_H - 1.0);
-    fill_chamfer_rect(dc, gfx, bounds, 5.0, BG_OBSIDIAN);
+    fill_chamfer_rect(dc, gfx, bounds, 5.0, with_alpha(BG_OBSIDIAN, alpha.bg_alpha));
     fill_linear_gradient_v(
         dc,
         rect(6.0, 1.0, COLLAPSED_W - 12.0, 10.0),
@@ -410,13 +445,15 @@ fn render_collapsed_capsule(
         BRONZE_GOLD,
     );
 
-    hits.btn_collapse = rect(COLLAPSED_W - 28.0, 7.0, 22.0, 26.0);
+    hits.btn_collapse = nav_to_d2d(top_bar.btn_collapse);
     if hovered(hits.btn_collapse, st.hover_pos) {
-        fill_chamfer_rect(dc, gfx, hits.btn_collapse, 2.0, BG_SLATE_HOVER);
+        fill_chamfer_rect(dc, gfx, hits.btn_collapse, 2.0, with_alpha(BG_SLATE_HOVER, alpha.card_alpha));
     }
     draw_text_simple(dc, gfx, "▾", &f_bold, hits.btn_collapse, BRONZE_GOLD);
 
-    hits.drag_bar = rect(0.0, 0.0, COLLAPSED_W - 32.0, COLLAPSED_H);
+    if let Some(&seg) = top_bar.drag_segments.first() {
+        hits.drag_bar = nav_to_d2d(seg);
+    }
     hits
 }
 
@@ -429,13 +466,16 @@ fn render_sidebar_panel(
     let mut hits = RpgUiHitMap::default();
     let pad = 10.0f32;
     let cw = RPG_SIDEBAR_W - pad * 2.0; // 340.0 DIP
+    let alpha = st
+        .opacity_preset
+        .surface_alphas(st.click_through, st.alt_temp_interactive);
 
-    // Outer obsidian chamfered shell
+    // Outer obsidian chamfered shell (layered DComp premultiplied alpha)
     let shell = rect(0.5, 0.5, RPG_SIDEBAR_W - 1.0, RPG_SIDEBAR_H - 1.0);
-    fill_chamfer_rect(dc, gfx, shell, 8.0, BG_OBSIDIAN);
-    fill_rect(dc, rect(1.0, 1.0, RPG_SIDEBAR_W - 2.0, 33.0), BG_SLATE_1);
-    draw_line(dc, 1.0, 34.0, RPG_SIDEBAR_W - 1.0, 34.0, BRONZE_DARK, 1.0);
-    stroke_chamfer_rect(dc, gfx, shell, 8.0, BRONZE_DIM, 1.0);
+    fill_chamfer_rect(dc, gfx, shell, 8.0, with_alpha(BG_OBSIDIAN, alpha.bg_alpha));
+    fill_rect(dc, rect(1.0, 1.0, RPG_SIDEBAR_W - 2.0, 33.0), with_alpha(BG_SLATE_1, alpha.card_alpha));
+    draw_line(dc, 1.0, 34.0, RPG_SIDEBAR_W - 1.0, 34.0, with_alpha(BRONZE_DARK, alpha.border_alpha), 1.0);
+    stroke_chamfer_rect(dc, gfx, shell, 8.0, with_alpha(BRONZE_DIM, alpha.border_alpha), 1.0);
 
     // Top Bar (y = 0..34)
     render_top_bar(dc, gfx, st, &mut hits);
@@ -487,6 +527,11 @@ fn render_sidebar_panel(
         // Shared Full 6-Slot Build Chassis + Consumables + Skill Order (y = 402..590)
         render_six_slot_chassis(dc, gfx, st, active_arch, &slots, &mut hits, pad, cw);
         render_skill_strip(dc, gfx, st, active_arch, pad, cw);
+    }
+
+    // Unified `-gamestateintegration` Launch Option Banner (auto-hides once connected or configured)
+    if should_show_gsi_launch_banner(st.gsi_connected, st.has_gsi_launch_opt) {
+        render_gsi_launch_banner(dc, gfx, st, &mut hits, pad, cw);
     }
 
     // Footer (y = 592..620)
@@ -543,84 +588,94 @@ fn render_top_bar(
         return;
     };
 
+    let alpha = st
+        .opacity_preset
+        .surface_alphas(st.click_through, st.alt_temp_interactive);
+    let update_badge = st.update_state.short_badge_label();
+    let top_bar = TopBarLayout::expanded(AppMode::RpgGuide, update_badge.is_some());
+    hits.top_bar = top_bar.clone();
+
     fill_diamond(dc, gfx, 14.0, 17.0, 4.0, BRONZE_GOLD);
     draw_text_simple(dc, gfx, "FULCRUM", &f_brand, rect(22.0, 0.0, 62.0, 34.0), TEXT_IVORY);
 
-    // Dual-mode toggle [BP | 狂欢]
-    hits.btn_app_bp = rect(86.0, 7.0, 26.0, 20.0);
-    hits.btn_app_rpg = rect(113.0, 7.0, 34.0, 20.0);
+    // Dual-mode toggle [BP | 迷乱] driven by `TopBarLayout`
+    hits.btn_app_bp = nav_to_d2d(top_bar.btn_app_bp.unwrap());
+    hits.btn_app_rpg = nav_to_d2d(top_bar.btn_app_rpg.unwrap());
     fill_chamfer_rect(
         dc,
         gfx,
         hits.btn_app_bp,
         2.5,
-        if hovered(hits.btn_app_bp, st.hover_pos) {
-            BG_SLATE_HOVER
-        } else {
-            BG_SLATE_2
-        },
+        with_alpha(
+            if hovered(hits.btn_app_bp, st.hover_pos) {
+                BG_SLATE_HOVER
+            } else {
+                BG_SLATE_2
+            },
+            alpha.card_alpha,
+        ),
     );
     stroke_chamfer_rect(dc, gfx, hits.btn_app_bp, 2.5, BRONZE_DARK, 0.7);
     draw_text_simple(dc, gfx, "BP", &f_micro, hits.btn_app_bp, TEXT_ASH);
 
-    fill_chamfer_rect(dc, gfx, hits.btn_app_rpg, 2.5, BRONZE_WELL);
+    fill_chamfer_rect(dc, gfx, hits.btn_app_rpg, 2.5, with_alpha(BRONZE_WELL, alpha.well_alpha));
     stroke_chamfer_rect(dc, gfx, hits.btn_app_rpg, 2.5, BRONZE_GOLD, 0.9);
-    draw_text_simple(dc, gfx, "狂欢", &f_micro, hits.btn_app_rpg, BRONZE_GOLD);
+    draw_text_simple(dc, gfx, "迷乱", &f_micro, hits.btn_app_rpg, BRONZE_GOLD);
 
     // Status indicator (or compact bronze update micro-badge when an update is available)
-    let (dot_col, status_txt) = if st.phase == RpgPhaseView::HeroPick {
-        (BRONZE_GOLD, "等待选人")
-    } else if st.gsi_connected {
-        (WIN_POS, "对局已连")
-    } else {
-        (TEXT_IRON, "离线模式")
-    };
-    fill_diamond(dc, gfx, 155.0, 17.0, 3.0, dot_col);
-    if let Some(lbl) = st.update_state.short_badge_label() {
-        let upd_r = rect(162.0, 7.0, 66.0, 20.0);
+    if let (Some(lbl), Some(ur)) = (update_badge, top_bar.btn_update) {
+        let upd_r = nav_to_d2d(ur);
         hits.btn_update = upd_r;
         let bg = if hovered(upd_r, st.hover_pos) {
-            BG_SLATE_HOVER
+            with_alpha(BG_SLATE_HOVER, alpha.card_alpha)
         } else {
-            BRONZE_WELL
+            with_alpha(BRONZE_WELL, alpha.well_alpha)
         };
         fill_chamfer_rect(dc, gfx, upd_r, 2.5, bg);
         stroke_chamfer_rect(dc, gfx, upd_r, 2.5, BRONZE_GOLD, 0.9);
         draw_text_simple(dc, gfx, &lbl, &f_micro, upd_r, BRONZE_GOLD);
-    } else {
+    } else if let Some(sr) = top_bar.sync_rect {
+        let (dot_col, status_txt) = if st.gsi_connected {
+            (WIN_POS, "已连")
+        } else if st.phase == RpgPhaseView::HeroPick {
+            (BRONZE_GOLD, "选人")
+        } else {
+            (TEXT_IRON, "待连")
+        };
+        fill_diamond(dc, gfx, sr.left + 4.0, 17.0, 2.8, dot_col);
         draw_text_simple(
             dc,
             gfx,
             status_txt,
             &f_lead_sm,
-            rect(163.0, 0.0, 56.0, 34.0),
+            rect(sr.left + 10.0, 0.0, (sr.width() - 10.0).max(20.0), 34.0),
             TEXT_ASH,
         );
     }
 
-    // Right controls: [⚙] [顶] [新局] [▴] [×]
-    let btn_y = 6.5f32;
-    let btn_h = 21.0f32;
-    hits.btn_close = rect(RPG_SIDEBAR_W - 26.0, btn_y, 20.0, btn_h);
-    hits.btn_collapse = rect(hits.btn_close.left - 22.0, btn_y, 20.0, btn_h);
-    hits.btn_clear = rect(hits.btn_collapse.left - 34.0, btn_y, 32.0, btn_h);
-    hits.btn_pin = rect(hits.btn_clear.left - 22.0, btn_y, 20.0, btn_h);
-    hits.btn_tool_drawer = rect(hits.btn_pin.left - 24.0, btn_y, 22.0, btn_h);
+    // Right controls driven strictly by `TopBarLayout` (zero overlap with drag_segments)
+    hits.btn_close = nav_to_d2d(top_bar.btn_close.unwrap());
+    hits.btn_collapse = nav_to_d2d(top_bar.btn_collapse);
+    hits.btn_clear = nav_to_d2d(top_bar.btn_clear.unwrap());
+    hits.btn_pin = nav_to_d2d(top_bar.btn_pin.unwrap());
+    hits.btn_click_through = nav_to_d2d(top_bar.btn_click_through.unwrap());
+    hits.btn_tool_drawer = nav_to_d2d(top_bar.btn_tool_drawer.unwrap());
 
     let drawer_open = st.popover == RpgPopover::ToolDrawer;
     for (r, label, active) in [
         (hits.btn_tool_drawer, "⚙", drawer_open),
+        (hits.btn_click_through, "透", st.click_through),
         (hits.btn_pin, "顶", st.pinned_topmost),
-        (hits.btn_clear, "新局", false),
+        (hits.btn_clear, "重置", false),
         (hits.btn_collapse, "▴", false),
         (hits.btn_close, "×", false),
     ] {
         let bg = if active {
-            BRONZE_WELL
+            with_alpha(BRONZE_WELL, alpha.well_alpha)
         } else if hovered(r, st.hover_pos) {
-            BG_SLATE_HOVER
+            with_alpha(BG_SLATE_HOVER, alpha.card_alpha)
         } else {
-            BG_SLATE_2
+            with_alpha(BG_SLATE_2, alpha.card_alpha)
         };
         fill_chamfer_rect(dc, gfx, r, 2.5, bg);
         stroke_chamfer_rect(
@@ -641,7 +696,9 @@ fn render_top_bar(
         );
     }
 
-    hits.drag_bar = rect(0.0, 0.0, hits.btn_tool_drawer.left - 4.0, 34.0);
+    if let Some(&seg) = top_bar.drag_segments.first() {
+        hits.drag_bar = nav_to_d2d(seg);
+    }
 }
 
 fn render_hero_route_header(
@@ -691,7 +748,14 @@ fn render_hero_route_header(
         return 92.0;
     };
 
-    fill_rect(dc, rect(1.0, 34.0, RPG_SIDEBAR_W - 2.0, 54.0), BG_SLATE_1);
+    let alpha = st
+        .opacity_preset
+        .surface_alphas(st.click_through, st.alt_temp_interactive);
+    fill_rect(
+        dc,
+        rect(1.0, 34.0, RPG_SIDEBAR_W - 2.0, 54.0),
+        with_alpha(BG_SLATE_1, alpha.card_alpha),
+    );
     draw_line(dc, 1.0, 88.0, RPG_SIDEBAR_W - 1.0, 88.0, BRONZE_DARK, 1.0);
 
     // 64x36 hero portrait (16:9)
@@ -2204,13 +2268,14 @@ fn render_skill_strip(
     }
 }
 
-/// Footer bar (y = 592..620).
-fn render_footer(
+/// Unified `-gamestateintegration` launch option banner rendered cleanly above the footer.
+fn render_gsi_launch_banner(
     dc: &ID2D1DeviceContext,
     gfx: &GraphicsEngine,
     st: &RpgUiRenderState<'_>,
     hits: &mut RpgUiHitMap,
     pad: f32,
+    cw: f32,
 ) {
     let Ok(f_sm) = gfx.create_text_format(
         9.0,
@@ -2231,13 +2296,95 @@ fn render_footer(
         return;
     };
 
-    fill_rect(dc, rect(1.0, 592.0, RPG_SIDEBAR_W - 2.0, 27.0), BG_SLATE_1);
+    let banner_r = rect(pad, 565.0, cw, 24.0);
+    fill_chamfer_rect(dc, gfx, banner_r, 3.0, BRONZE_WELL);
+    stroke_chamfer_rect(dc, gfx, banner_r, 3.0, BRONZE_GOLD, 0.9);
+
+    let msg = format!("请在 Steam 启动项添加 {GSI_LAUNCH_OPTION}");
+    draw_text_simple(
+        dc,
+        gfx,
+        &msg,
+        &f_sm,
+        rect(banner_r.left + 7.0, banner_r.top, cw - 68.0, 24.0),
+        TEXT_IVORY,
+    );
+
+    let copy_r = rect(banner_r.right - 58.0, banner_r.top + 3.0, 54.0, 18.0);
+    hits.btn_copy_gsi_opt = copy_r;
+    let copy_bg = if st.gsi_opt_copied {
+        RADIANT_WELL
+    } else if hovered(copy_r, st.hover_pos) {
+        BG_SLATE_HOVER
+    } else {
+        BG_OBSIDIAN
+    };
+    fill_chamfer_rect(dc, gfx, copy_r, 2.5, copy_bg);
+    stroke_chamfer_rect(
+        dc,
+        gfx,
+        copy_r,
+        2.5,
+        if st.gsi_opt_copied { RADIANT } else { BRONZE_GOLD },
+        0.8,
+    );
+    draw_text_simple(
+        dc,
+        gfx,
+        if st.gsi_opt_copied { "已复制" } else { "复制参数" },
+        &f_btn,
+        copy_r,
+        if st.gsi_opt_copied { WIN_POS } else { BRONZE_GOLD },
+    );
+}
+
+/// Footer bar (y = 592..620).
+fn render_footer(
+    dc: &ID2D1DeviceContext,
+    gfx: &GraphicsEngine,
+    st: &RpgUiRenderState<'_>,
+    hits: &mut RpgUiHitMap,
+    pad: f32,
+) {
+    let alpha = st
+        .opacity_preset
+        .surface_alphas(st.click_through, st.alt_temp_interactive);
+    let Ok(f_sm) = gfx.create_text_format(
+        9.0,
+        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    ) else {
+        return;
+    };
+    let Ok(f_btn) = gfx.create_text_format(
+        9.0,
+        DWRITE_FONT_WEIGHT_BOLD,
+        DWRITE_TEXT_ALIGNMENT_CENTER,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    ) else {
+        return;
+    };
+
+    fill_rect(
+        dc,
+        rect(1.0, 592.0, RPG_SIDEBAR_W - 2.0, 27.0),
+        with_alpha(BG_SLATE_1, alpha.card_alpha),
+    );
     draw_line(dc, 1.0, 592.0, RPG_SIDEBAR_W - 1.0, 592.0, BRONZE_DARK, 1.0);
 
     let left_status = if let Some(toast) = st.status_toast {
         toast.to_string()
     } else {
-        let gsi_s = if st.gsi_connected { "对局已连" } else { "等待对局" };
+        let gsi_s = if st.gsi_connected {
+            "GSI 已连接"
+        } else if st.has_gsi_launch_opt {
+            "GSI 就绪"
+        } else {
+            "GSI 未配置"
+        };
         let vis_s = if st.vision_ready { "识图就绪" } else { "识图待机" };
         format!("{gsi_s} · {vis_s}")
     };
@@ -2676,11 +2823,67 @@ fn render_tool_drawer_popover(
         );
     }
 
+    // Window interaction row: Click-through (Alt+T) + 3 Opacity Presets
+    let ct_y = pr.top + 34.0;
+    hits.drawer_btn_click_through = rect(pr.left + 10.0, ct_y, 128.0, 20.0);
+    fill_chamfer_rect(
+        dc,
+        gfx,
+        hits.drawer_btn_click_through,
+        2.5,
+        if st.click_through { BRONZE_WELL } else { BG_SLATE_2 },
+    );
+    stroke_chamfer_rect(
+        dc,
+        gfx,
+        hits.drawer_btn_click_through,
+        2.5,
+        if st.click_through { BRONZE_GOLD } else { BRONZE_DARK },
+        0.8,
+    );
+    draw_text_simple(
+        dc,
+        gfx,
+        if st.click_through {
+            "鼠标穿透 已开 (Alt+T)"
+        } else {
+            "鼠标穿透 (Alt+T)"
+        },
+        &f_btn,
+        hits.drawer_btn_click_through,
+        if st.click_through { BRONZE_GOLD } else { TEXT_IVORY },
+    );
+
+    let op_start_x = hits.drawer_btn_click_through.right + 6.0;
+    let op_w = (pr.right - 10.0 - op_start_x - 8.0) / 3.0;
+    for (i, preset) in OpacityPreset::ALL.iter().enumerate() {
+        let r = rect(op_start_x + (i as f32) * (op_w + 4.0), ct_y, op_w, 20.0);
+        hits.drawer_btn_opacity[i] = r;
+        let active = st.opacity_preset == *preset;
+        fill_chamfer_rect(dc, gfx, r, 2.5, if active { BRONZE_WELL } else { BG_SLATE_2 });
+        stroke_chamfer_rect(
+            dc,
+            gfx,
+            r,
+            2.5,
+            if active { BRONZE_GOLD } else { BRONZE_DARK },
+            0.8,
+        );
+        draw_text_simple(
+            dc,
+            gfx,
+            preset.zh_label(),
+            &f_btn,
+            r,
+            if active { BRONZE_GOLD } else { TEXT_ASH },
+        );
+    }
+
     // Drawer section switchers (inside the secondary drawer, NOT permanent top-level tabs)
     let sw_w = (pr.right - pr.left - 28.0) / 3.0;
-    hits.drawer_tab_souv = rect(pr.left + 10.0, pr.top + 36.0, sw_w, 22.0);
-    hits.drawer_tab_affix = rect(hits.drawer_tab_souv.right + 4.0, pr.top + 36.0, sw_w, 22.0);
-    hits.drawer_tab_pool = rect(hits.drawer_tab_affix.right + 4.0, pr.top + 36.0, sw_w, 22.0);
+    hits.drawer_tab_souv = rect(pr.left + 10.0, pr.top + 60.0, sw_w, 22.0);
+    hits.drawer_tab_affix = rect(hits.drawer_tab_souv.right + 4.0, pr.top + 60.0, sw_w, 22.0);
+    hits.drawer_tab_pool = rect(hits.drawer_tab_affix.right + 4.0, pr.top + 60.0, sw_w, 22.0);
     for (r, txt, active) in [
         (
             hits.drawer_tab_souv,
@@ -2717,7 +2920,7 @@ fn render_tool_drawer_popover(
         );
     }
 
-    let body_top = pr.top + 66.0;
+    let body_top = pr.top + 90.0;
     let body_w = pr.right - pr.left - 20.0;
 
     match st.drawer_section {
