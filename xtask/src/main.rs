@@ -1,5 +1,7 @@
 mod cos_publish;
 mod meta_zh;
+mod midway_bake;
+mod midway_verify;
 
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -30,6 +32,8 @@ fn usage() {
          \x20 cargo run -p xtask -- package [--exe <path/to/fulcrum.exe>] [--out <dir>]\n\
          \x20 cargo run -p xtask -- init-signing-key\n\
          \x20 cargo run -p xtask -- publish-cos --notes \"<release notes>\" [--exe <path>] [--out <dir>]\n\
+         \x20 cargo run -p xtask -- build-midway [--src <midway-repo>] [--offline]\n\
+         \x20 cargo run -p xtask -- render-midway-verify [<out.png>]\n\
          \x20 cargo run -p xtask -- stitch-verify <ap.png> <cm.png> <pill.png> <out.png>"
     );
 }
@@ -48,6 +52,8 @@ fn main() {
         "package" => cmd_package(&args[1..]),
         "init-signing-key" => cos_publish::cmd_init_signing_key(),
         "publish-cos" => cos_publish::cmd_publish_cos(&repo_root(), &args[1..], cmd_package),
+        "build-midway" => midway_bake::cmd_build_midway(&repo_root(), &args[1..]),
+        "render-midway-verify" => midway_verify::cmd_render_midway_verify(&repo_root(), &args[1..]),
         "stitch-verify" => cmd_stitch_verify(&args[1..]),
         _ => {
             usage();

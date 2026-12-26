@@ -1,0 +1,500 @@
+use crate::core::midway::augment::{evaluate_augment, AugmentCtx, AugmentEval};
+use crate::core::midway::data::{ItemCategory, MidwayDb};
+use crate::core::midway::recommend::{HeroPickRec, RecommendationBoard};
+use std::collections::{HashMap, HashSet};
+
+/// Normalized rectangle (0.0..=1.0 in 16:9 game client coordinates) for transparent overlay drawing.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NormRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StabilityState {
+    Idle,
+    Scanning,
+    Unstable,
+    Locked,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObservedPart {
+    pub item_id: String,
+    pub price: i32,
+    pub owned: bool,
+    pub rect: NormRect,
+    /// Optional attached augment detected below this part card.
+    pub augment: Option<ObservedAugment>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObservedAugment {
+    pub affix_id: String,
+    pub tier: u8,
+    pub has_penalty: bool,
+    pub price: i32,
+    pub rect: NormRect,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObservedColumn {
+    pub slot_index: usize,
+    /// Recognized finished item ID (`None` if unreadable/occluded this frame).
+    pub item_id: Option<String>,
+    pub total_price: i32,
+    pub pinned: bool,
+    pub header_rect: NormRect,
+    pub parts: Vec<ObservedPart>,
+}
+
+/// Raw single-frame shop observation from the vision pipeline.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RawShopFrame {
+    pub shop_open: bool,
+    pub expected_columns: usize, // 3 or 4
+    pub columns: Vec<ObservedColumn>,
+    pub standalone_augments: Vec<ObservedAugment>,
+    pub reroll_cost: Option<i32>,
+    pub reroll_free_left: i32,
+    pub reroll_rect: Option<NormRect>,
+    pub timestamp_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HighlightKind {
+    /// Core target finished item (Gold solid frame; antiques get purple-gold antique badge).
+    TargetFinished,
+    /// Missing component for a target item (Teal solid frame).
+    TargetPart,
+    /// Target item or part that player cannot afford yet -> suggest Pin (dashed frame + lock).
+    SuggestPin,
+    /// High-value augment (either standalone or attached to a shop part card) -> Violet solid frame.
+    HighValueAugment,
+    /// R1..=R10 early transition filler (soft amber dashed frame, ONLY when 0 core/star hit).
+    EarlyFiller,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OverlayBox {
+    pub rect: NormRect,
+    pub kind: HighlightKind,
+    pub is_antique: bool,
+    pub label_zh: String,
+    pub sub_label_zh: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OverlayScene {
+    pub shop_open: bool,
+    pub stability: Option<StabilityState>,
+    /// True only when Scanning / Unstable -> show subtle 6px corner pulse dot.
+    pub show_scanning_dot: bool,
+    /// True ONLY when ALL visible columns are `Locked` across 2 consecutive frames AND 0 target/augment hits!
+    pub show_reroll_hint: bool,
+    pub reroll_rect: Option<NormRect>,
+    pub reroll_label_zh: String,
+    /// True if any column remained occluded for >1.5s.
+    pub occluded_hint: bool,
+    pub boxes: Vec<OverlayBox>,
+    /// Hero selection Top 3 floating badges (empty outside hero pick).
+    pub hero_pick_recs: Vec<HeroPickRec>,
+}
+
+/// Active highlight targets derived strictly from the owner's Star lock-in rules:
+/// - Core: `starred_core == 0` -> top auto-recommended Core items (incl. antiques); `starred_core >= 1` -> ONLY `starred_core`.
+/// - Utility: `starred_util == 0` -> ZERO utility items highlighted; `starred_util >= 1` -> ONLY `starred_util`.
+/// - Completed items in bag are automatically excluded so finished items turn off highlights.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ActiveTargets {
+    /// Target finished item IDs -> item_zh
+    pub finished: HashMap<String, (String, bool)>, // id -> (zh, is_antique)
+    /// Missing component IDs -> list of parent item Chinese names needing it
+    pub missing_parts: HashMap<String, Vec<String>>,
+    /// Antiques whose components are all owned -> remind player to hold gold for shop roll
+    pub antique_ready_to_roll: Vec<String>,
+}
+
+pub fn derive_active_targets(board: &RecommendationBoard, auto_core_top_k: usize) -> ActiveTargets {
+    let mut out = ActiveTargets::default();
+
+    let starred_core: Vec<_> = board.core.iter().filter(|r| r.starred).collect();
+    let starred_util: Vec<_> = board.utility.iter().filter(|r| r.starred).collect();
+
+    let active_core: Vec<_> = if starred_core.is_empty() {
+        board
+            .core
+            .iter()
+            .filter(|r| !r.craft.completed)
+            .take(auto_core_top_k)
+            .collect()
+    } else {
+        starred_core
+    };
+
+    // Utility rule: starred_util == 0 => ZERO utility highlights!
+    let active_util = starred_util;
+
+    // Also keep reminders for any non-starred item where the player already bought components (Decision 1A).
+    let started_extra: Vec<_> = board
+        .core
+        .iter()
+        .chain(board.utility.iter())
+        .filter(|r| r.has_owned_parts && !r.starred && !r.craft.completed)
+        .collect();
+
+    let mut seen = HashSet::new();
+    for item in active_core
+        .into_iter()
+        .chain(active_util.into_iter())
+        .chain(started_extra.into_iter())
+    {
+        if item.craft.completed || !seen.insert(item.item_id.clone()) {
+            continue;
+        }
+        let is_antique = item.category == ItemCategory::Antique;
+        out.finished
+            .insert(item.item_id.clone(), (item.zh.clone(), is_antique));
+        if item.craft.antique_wait_shop_roll {
+            out.antique_ready_to_roll.push(item.zh.clone());
+        }
+        for part_id in &item.craft.missing_any_ids {
+            out.missing_parts
+                .entry(part_id.clone())
+                .or_default()
+                .push(item.zh.clone());
+        }
+    }
+
+    out
+}
+
+/// Strict 2-frame steady-state anti-jitter shop tracker.
+/// Mathematical invariant: `show_reroll_hint` is NEVER true unless `state == StabilityState::Locked`
+/// (meaning every visible column matched identically across 2 consecutive frames with 0 unread slots).
+#[derive(Debug, Clone)]
+pub struct ShopStabilizer {
+    pub state: StabilityState,
+    prev_signature: Option<Vec<Option<String>>>,
+    locked_frame: Option<RawShopFrame>,
+    unstable_since_ms: Option<u64>,
+}
+
+impl Default for ShopStabilizer {
+    fn default() -> Self {
+        Self {
+            state: StabilityState::Idle,
+            prev_signature: None,
+            locked_frame: None,
+            unstable_since_ms: None,
+        }
+    }
+}
+
+impl ShopStabilizer {
+    pub fn reset(&mut self) {
+        self.state = StabilityState::Idle;
+        self.prev_signature = None;
+        self.locked_frame = None;
+        self.unstable_since_ms = None;
+    }
+
+    /// Ingest a raw shop vision frame and update the anti-jitter state machine.
+    pub fn ingest(&mut self, frame: RawShopFrame) -> StabilityState {
+        if !frame.shop_open {
+            self.reset();
+            return self.state;
+        }
+
+        let expected = frame.expected_columns.max(3);
+        let sig: Vec<Option<String>> = frame.columns.iter().map(|c| c.item_id.clone()).collect();
+        let all_cols_read =
+            frame.columns.len() >= expected && sig.iter().all(|id| id.is_some());
+
+        if !all_cols_read {
+            // One or more columns occluded/unreadable -> strictly Unstable (NEVER Locked, NEVER Reroll).
+            self.state = StabilityState::Unstable;
+            self.prev_signature = Some(sig);
+            self.locked_frame = None;
+            if self.unstable_since_ms.is_none() {
+                self.unstable_since_ms = Some(frame.timestamp_ms);
+            }
+            return self.state;
+        }
+
+        match &self.prev_signature {
+            Some(prev) if prev == &sig => {
+                // Two consecutive frames agreed on EVERY column -> Locked!
+                self.state = StabilityState::Locked;
+                self.locked_frame = Some(frame);
+                self.unstable_since_ms = None;
+            }
+            _ => {
+                // First frame seeing this layout (or layout just changed after reroll) -> Scanning.
+                self.state = StabilityState::Scanning;
+                self.prev_signature = Some(sig);
+                self.locked_frame = None;
+                self.unstable_since_ms = Some(frame.timestamp_ms);
+            }
+        }
+        self.state
+    }
+
+    pub fn is_occluded_long(&self, now_ms: u64) -> bool {
+        self.state == StabilityState::Unstable
+            && self
+                .unstable_since_ms
+                .is_some_and(|t0| now_ms.saturating_sub(t0) >= 1_500)
+    }
+
+    /// Item IDs currently visible as buyable parts or headers in the latest locked shop frame
+    /// (used by the side panel's inline craft tree to badge components currently available in shop).
+    pub fn visible_shop_item_ids(&self) -> HashSet<String> {
+        let mut ids = HashSet::new();
+        if let Some(frame) = &self.locked_frame {
+            for col in &frame.columns {
+                if let Some(ref cid) = col.item_id {
+                    ids.insert(cid.clone());
+                }
+                for p in &col.parts {
+                    if !p.owned {
+                        ids.insert(p.item_id.clone());
+                    }
+                }
+            }
+        }
+        ids
+    }
+
+    /// Build the full-screen transparent overlay scene from current stabilizer state, targets, gold, and augment context.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_overlay_scene(
+        &self,
+        db: &MidwayDb,
+        board: &RecommendationBoard,
+        gold: i32,
+        round: i32,
+        early_fill_enabled: bool,
+        aug_ctx: &AugmentCtx<'_>,
+        now_ms: u64,
+        hero_pick_recs: Vec<HeroPickRec>,
+    ) -> OverlayScene {
+        if self.state == StabilityState::Idle {
+            return OverlayScene {
+                shop_open: false,
+                stability: Some(StabilityState::Idle),
+                hero_pick_recs,
+                ..Default::default()
+            };
+        }
+
+        // Not locked yet? Strictly suppress reroll hint and show subtle scanning dot!
+        let Some(frame) = &self.locked_frame else {
+            return OverlayScene {
+                shop_open: true,
+                stability: Some(self.state),
+                show_scanning_dot: true,
+                show_reroll_hint: false,
+                occluded_hint: self.is_occluded_long(now_ms),
+                ..Default::default()
+            };
+        };
+
+        let targets = derive_active_targets(board, 5);
+        let mut boxes = Vec::new();
+        let mut any_primary_hit = false;
+
+        // 1. Evaluate each locked column header & its visible parts (including attached augments!).
+        for col in &frame.columns {
+            let Some(col_id) = col.item_id.as_deref() else {
+                continue;
+            };
+
+            if let Some((zh, is_antique)) = targets.finished.get(col_id) {
+                any_primary_hit = true;
+                let affordable = col.total_price <= 0 || gold >= col.total_price;
+                let (kind, label, sub) = if affordable {
+                    (
+                        HighlightKind::TargetFinished,
+                        if *is_antique {
+                            format!("古董·{zh}")
+                        } else {
+                            format!("核心·{zh}")
+                        },
+                        None,
+                    )
+                } else {
+                    (
+                        HighlightKind::SuggestPin,
+                        if col.pinned {
+                            format!("已锁·{zh}")
+                        } else {
+                            format!("建议锁定·{zh}")
+                        },
+                        Some(format!("差 {} 金", (col.total_price - gold).max(0))),
+                    )
+                };
+                boxes.push(OverlayBox {
+                    rect: col.header_rect,
+                    kind,
+                    is_antique: *is_antique,
+                    label_zh: label,
+                    sub_label_zh: sub,
+                });
+            }
+
+            // Evaluate parts inside this column
+            for part in &col.parts {
+                if part.owned {
+                    continue;
+                }
+                let parents = targets.missing_parts.get(&part.item_id);
+                let is_target_part = parents.is_some();
+
+                let aug_eval: Option<AugmentEval> = part.augment.as_ref().map(|a| {
+                    evaluate_augment(
+                        db,
+                        aug_ctx,
+                        &a.affix_id,
+                        a.tier,
+                        a.has_penalty,
+                        part.price,
+                        true,
+                        is_target_part,
+                    )
+                });
+
+                if let Some(parent_names) = parents {
+                    any_primary_hit = true;
+                    let target_hint = parent_names
+                        .first()
+                        .map(|n| format!("→{n}"))
+                        .unwrap_or_default();
+                    let affordable = part.price <= 0 || gold >= part.price;
+                    let sub_label = aug_eval.as_ref().and_then(|ae| {
+                        if ae.is_high_value {
+                            Some(ae.badge_zh.clone())
+                        } else if ae.points <= 0.0 {
+                            Some("强化一般".to_string())
+                        } else {
+                            None
+                        }
+                    });
+                    boxes.push(OverlayBox {
+                        rect: part.rect,
+                        kind: if affordable {
+                            HighlightKind::TargetPart
+                        } else {
+                            HighlightKind::SuggestPin
+                        },
+                        is_antique: false,
+                        label_zh: if affordable {
+                            format!("配件{target_hint}")
+                        } else {
+                            format!("缺金{target_hint}")
+                        },
+                        sub_label_zh: sub_label,
+                    });
+                } else if let Some(ae) = aug_eval.filter(|ae| ae.is_high_value) {
+                    // Non-target part carrying a HIGH-VALUE augment! (Owner's explicit must-have!)
+                    any_primary_hit = true;
+                    let affordable = part.price <= 0 || gold >= part.price;
+                    boxes.push(OverlayBox {
+                        rect: part.rect,
+                        kind: if affordable {
+                            HighlightKind::HighValueAugment
+                        } else {
+                            HighlightKind::SuggestPin
+                        },
+                        is_antique: false,
+                        label_zh: ae.badge_zh,
+                        sub_label_zh: Some(ae.affix_zh),
+                    });
+                }
+            }
+        }
+
+        // 2. Evaluate right-side standalone augments.
+        for offer in &frame.standalone_augments {
+            let ae = evaluate_augment(
+                db,
+                aug_ctx,
+                &offer.affix_id,
+                offer.tier,
+                offer.has_penalty,
+                offer.price,
+                false,
+                false,
+            );
+            if ae.is_high_value && (offer.price <= 0 || gold >= offer.price) {
+                any_primary_hit = true;
+                boxes.push(OverlayBox {
+                    rect: offer.rect,
+                    kind: HighlightKind::HighValueAugment,
+                    is_antique: false,
+                    label_zh: ae.badge_zh,
+                    sub_label_zh: Some(ae.affix_zh),
+                });
+            }
+        }
+
+        // 3. R1..=R10 Early transition fillers (Decision 3A: ONLY when 0 core/star/augment hits!).
+        if !any_primary_hit
+            && early_fill_enabled
+            && (1..=10).contains(&round)
+            && aug_ctx.bag.len() <= 4
+        {
+            let filler_set: HashSet<&str> =
+                board.early_fillers.iter().map(|s| s.as_str()).collect();
+            for col in &frame.columns {
+                if let Some(cid) = col.item_id.as_deref() {
+                    if filler_set.contains(cid)
+                        && !aug_ctx.bag.iter().any(|b| b == cid)
+                        && (col.total_price <= 0 || gold >= col.total_price)
+                    {
+                        let zh = db.item(cid).map(|i| i.zh.as_str()).unwrap_or(cid);
+                        boxes.push(OverlayBox {
+                            rect: col.header_rect,
+                            kind: HighlightKind::EarlyFiller,
+                            is_antique: false,
+                            label_zh: format!("过渡·{zh}"),
+                            sub_label_zh: None,
+                        });
+                    }
+                }
+            }
+        }
+
+        // 4. Reroll hint: strictly gated on Locked state + 0 primary hits + enough gold left after reroll.
+        let (show_reroll_hint, reroll_label_zh) = if !any_primary_hit {
+            if frame.reroll_free_left > 0 && gold >= 450 {
+                (true, format!("免费刷新 ({})", frame.reroll_free_left))
+            } else if let Some(cost) = frame.reroll_cost {
+                let share_ok = (cost as f32) <= 0.16 * (gold as f32) * if round >= 13 { 2.0 } else { 1.0 };
+                if gold - cost >= 600 && share_ok {
+                    (true, format!("可刷新 ({cost}金)"))
+                } else {
+                    (false, String::new())
+                }
+            } else {
+                (false, String::new())
+            }
+        } else {
+            (false, String::new())
+        };
+
+        OverlayScene {
+            shop_open: true,
+            stability: Some(StabilityState::Locked),
+            show_scanning_dot: false,
+            show_reroll_hint,
+            reroll_rect: frame.reroll_rect,
+            reroll_label_zh,
+            occluded_hint: false,
+            boxes,
+            hero_pick_recs: Vec::new(),
+        }
+    }
+}

@@ -574,6 +574,26 @@ impl OpacityPreset {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AppMode {
+    #[default]
+    DraftBp,
+    Midway,
+}
+
+impl AppMode {
+    pub fn zh(self) -> &'static str {
+        match self {
+            AppMode::DraftBp => "排位 BP",
+            AppMode::Midway => "迷乱奇境",
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UserPrefs {
     pub comfort_heroes: HashSet<u16>,
@@ -588,6 +608,12 @@ pub struct UserPrefs {
     pub click_through_hotkey: String,
     #[serde(default)]
     pub opacity_preset: OpacityPreset,
+    /// Per-(hero, archetype) independent Star lists for Mode 2 (Midway of Madness).
+    #[serde(default)]
+    pub midway_stars: std::collections::BTreeMap<String, Vec<String>>,
+    /// R1..=R10 early transition filler toggle for Mode 2 (default: true).
+    #[serde(default = "default_true")]
+    pub midway_early_fill: bool,
 }
 
 impl Default for UserPrefs {
@@ -602,6 +628,8 @@ impl Default for UserPrefs {
             click_through: false,
             click_through_hotkey: default_click_through_hotkey(),
             opacity_preset: OpacityPreset::Standard,
+            midway_stars: std::collections::BTreeMap::new(),
+            midway_early_fill: true,
         }
     }
 }

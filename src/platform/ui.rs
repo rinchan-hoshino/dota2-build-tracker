@@ -578,6 +578,45 @@ fn render_expanded(
             if active { accent } else { TEXT_ASH },
         );
     };
+    // [BP | 迷乱] segmented mode switch pill (active on BP)
+    if let Some(amr) = top_bar.btn_app_mode {
+        let r = nav_to_d2d(amr);
+        let half = amr.width() * 0.5;
+        fill_chamfer_rect(
+            dc,
+            gfx,
+            r,
+            3.0,
+            if hovered(r, st.hover_pos) {
+                bg_slate_hover
+            } else {
+                bg_obsidian
+            },
+        );
+        fill_rect(
+            dc,
+            rect(r.left + 1.0, r.top + 1.0, half - 1.0, amr.height() - 2.0),
+            bronze_well,
+        );
+        stroke_chamfer_rect(dc, gfx, r, 3.0, BRONZE_GOLD, 0.9);
+        draw_text_simple(
+            dc,
+            gfx,
+            "BP",
+            &f_micro,
+            rect(r.left, r.top, half, amr.height()),
+            BRONZE_GOLD,
+        );
+        draw_text_simple(
+            dc,
+            gfx,
+            "迷乱",
+            &f_micro,
+            rect(r.left + half, r.top, half, amr.height()),
+            TEXT_IRON,
+        );
+    }
+
     let is_cm = st.draft.mode == DraftMode::CaptainsMode;
     draw_hdr_btn(
         hits.btn_mode,

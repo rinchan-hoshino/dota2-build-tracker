@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 ed25519-dalek = { version = "2", default-features = false, features = ["fast"] }
+fontdue = "0.9"
 fulcrum = { path = ".." }
 getrandom = "0.2"
 hmac = "0.12"

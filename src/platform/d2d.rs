@@ -10,14 +10,16 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
-    ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory, ID2D1Factory1,
+    ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
     D2D1_BITMAP_OPTIONS_CPU_READ, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET,
-    D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_EXTEND_MODE_CLAMP,
+    D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_FLAT, D2D1_DASH_STYLE_CUSTOM,
+    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_MAP_OPTIONS_READ, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1_LINE_JOIN_MITER, D2D1_MAP_OPTIONS_READ, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0,
@@ -55,7 +57,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Shell::SHCreateMemStream;
 
 use crate::core::atlas::PortraitAtlas;
-use crate::platform::{to_wide_null, EMBEDDED_PORTRAIT_ATLAS};
+use crate::platform::{to_wide_null, EMBEDDED_MIDWAY_ITEMS, EMBEDDED_PORTRAIT_ATLAS};
 
 #[inline]
 pub const fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
@@ -78,6 +80,9 @@ pub struct GraphicsEngine {
     pub dcomp: Option<IDCompositionDevice>,
     portrait_atlas: Option<PortraitAtlas<'static>>,
     portrait_cache: RefCell<HashMap<(u16, bool), ID2D1Bitmap1>>,
+    item_atlas: Option<PortraitAtlas<'static>>,
+    item_cache: RefCell<HashMap<u16, ID2D1Bitmap1>>,
+    dash_stroke_style: Option<ID2D1StrokeStyle>,
 }
 
 impl GraphicsEngine {
@@ -152,6 +157,19 @@ impl GraphicsEngine {
             };
 
             let portrait_atlas = PortraitAtlas::parse(EMBEDDED_PORTRAIT_ATLAS).ok();
+            let item_atlas = PortraitAtlas::parse(EMBEDDED_MIDWAY_ITEMS).ok();
+            let dash_props = D2D1_STROKE_STYLE_PROPERTIES {
+                startCap: D2D1_CAP_STYLE_FLAT,
+                endCap: D2D1_CAP_STYLE_FLAT,
+                dashCap: D2D1_CAP_STYLE_FLAT,
+                lineJoin: D2D1_LINE_JOIN_MITER,
+                miterLimit: 10.0,
+                dashStyle: D2D1_DASH_STYLE_CUSTOM,
+                dashOffset: 0.0,
+            };
+            let dash_stroke_style =
+                ID2D1Factory::CreateStrokeStyle(&d2d_factory, &dash_props, Some(&[4.5f32, 3.5f32]))
+                    .ok();
 
             Ok(Self {
                 _d3d_device: d3d_device,
@@ -164,12 +182,61 @@ impl GraphicsEngine {
                 dcomp,
                 portrait_atlas,
                 portrait_cache: RefCell::new(HashMap::new()),
+                item_atlas,
+                item_cache: RefCell::new(HashMap::new()),
+                dash_stroke_style,
             })
         }
     }
 
     pub fn atlas_hero_count(&self) -> usize {
         self.portrait_atlas.as_ref().map_or(0, |a| a.len())
+    }
+
+    pub fn atlas_item_count(&self) -> usize {
+        self.item_atlas.as_ref().map_or(0, |a| a.len())
+    }
+
+    /// Lazily decode an embedded Mode 2 item icon via WIC into a hardware `ID2D1Bitmap1`.
+    pub fn get_or_load_item_icon(
+        &self,
+        dc: &ID2D1DeviceContext,
+        icon_id: u16,
+    ) -> Option<ID2D1Bitmap1> {
+        if icon_id == 0 {
+            return None;
+        }
+        if let Some(bmp) = self.item_cache.borrow().get(&icon_id) {
+            return Some(bmp.clone());
+        }
+        let atlas = self.item_atlas.as_ref()?;
+        let encoded = atlas.get(icon_id)?;
+        let (w, h, pbgra) = self.decode_wic_pbgra(encoded).ok()?;
+
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+            ..Default::default()
+        };
+        let size = D2D_SIZE_U {
+            width: w,
+            height: h,
+        };
+        let bmp = unsafe {
+            dc.CreateBitmap(size, Some(pbgra.as_ptr() as *const _), w * 4, &props)
+                .ok()?
+        };
+        self.item_cache.borrow_mut().insert(icon_id, bmp.clone());
+        Some(bmp)
+    }
+
+    pub fn dash_style(&self) -> Option<&ID2D1StrokeStyle> {
+        self.dash_stroke_style.as_ref()
     }
 
     /// Lazily decode an embedded hero portrait via WIC into a hardware `ID2D1Bitmap1`.
@@ -946,6 +1013,62 @@ pub fn draw_text_simple(
                 &b,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
             );
+        }
+    }
+}
+
+/// Draw a cached Mode 2 item icon bitmap into `dest`.
+pub fn draw_item_icon(
+    dc: &ID2D1DeviceContext,
+    gfx: &GraphicsEngine,
+    icon_id: u16,
+    dest: D2D_RECT_F,
+) -> bool {
+    let Some(bmp) = gfx.get_or_load_item_icon(dc, icon_id) else {
+        return false;
+    };
+    unsafe {
+        ID2D1RenderTarget::DrawBitmap(
+            dc,
+            &bmp,
+            Some(&dest),
+            1.0,
+            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+            None,
+        );
+    }
+    true
+}
+
+pub fn stroke_dashed_rect(
+    dc: &ID2D1DeviceContext,
+    gfx: &GraphicsEngine,
+    rect: D2D_RECT_F,
+    color: D2D1_COLOR_F,
+    stroke_width: f32,
+) {
+    if let Ok(b) = brush(dc, color) {
+        unsafe {
+            dc.DrawRectangle(&rect, &b, stroke_width, gfx.dash_style());
+        }
+    }
+}
+
+pub fn fill_circle(
+    dc: &ID2D1DeviceContext,
+    cx: f32,
+    cy: f32,
+    r: f32,
+    color: D2D1_COLOR_F,
+) {
+    if let Ok(b) = brush(dc, color) {
+        let ell = D2D1_ELLIPSE {
+            point: D2D_POINT_2F { x: cx, y: cy },
+            radiusX: r,
+            radiusY: r,
+        };
+        unsafe {
+            dc.FillEllipse(&ell, &b);
         }
     }
 }

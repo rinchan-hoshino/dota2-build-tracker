@@ -1,7 +1,7 @@
 //! Cross-platform top-bar navigation geometry, button-first hit testing,
 //! unified GSI launch-option banner visibility rules, and desktop shell / tray state machine.
 
-use crate::core::model::OpacityPreset;
+use crate::core::model::{AppMode, OpacityPreset};
 use crate::core::updater::{UpdateState, CURRENT_VERSION};
 
 /// Expanded and collapsed logical DIP dimensions for the Fulcrum BP HUD.
@@ -67,6 +67,7 @@ impl NavRect {
 /// Interactive actions exposed by the top header bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TopBarAction {
+    SwitchAppMode,
     TriggerUpdate,
     ToggleDraftMode,
     ToggleClickThrough,
@@ -84,6 +85,7 @@ pub struct TopBarLayout {
     pub width: f32,
     pub height: f32,
     pub sync_rect: Option<NavRect>,
+    pub btn_app_mode: Option<NavRect>,
     pub btn_update: Option<NavRect>,
     pub btn_draft_mode: Option<NavRect>,
     pub btn_click_through: Option<NavRect>,
@@ -102,24 +104,25 @@ impl TopBarLayout {
         let btn_y = 7.0f32;
         let btn_h = 21.0f32;
 
-        // Right controls: [AP/CM] [穿透] [置顶] [重置] [▴] [×] (strictly right-aligned with 2px gaps)
+        // Right controls: [BP|迷乱] [AP/CM] [穿透] [置顶] [重置] [▴] [×] (strictly right-aligned with 2px gaps)
         let btn_close = NavRect::new(DRAFT_WINDOW_W - pad - 20.0, btn_y, 20.0, btn_h); // 430..450
         let btn_collapse = NavRect::new(btn_close.left - 22.0, btn_y, 20.0, btn_h); // 408..428
         let btn_clear = NavRect::new(btn_collapse.left - 30.0, btn_y, 28.0, btn_h); // 378..406
         let btn_pin = NavRect::new(btn_clear.left - 30.0, btn_y, 28.0, btn_h); // 348..376
         let btn_click_through = NavRect::new(btn_pin.left - 30.0, btn_y, 28.0, btn_h); // 318..346
         let btn_draft_mode = NavRect::new(btn_click_through.left - 28.0, btn_y, 26.0, btn_h); // 290..316
+        let btn_app_mode = NavRect::new(btn_draft_mode.left - 50.0, btn_y, 48.0, btn_h); // 240..288
 
-        // Left area: emblem + FULCRUM wordmark (0..94), then live sync pill + optional update badge
-        let gap_left = 96.0f32;
-        let gap_right = btn_draft_mode.left - 6.0; // 284
+        // Left area: emblem + FULCRUM wordmark (0..92), then live sync pill + optional update badge
+        let gap_left = 94.0f32;
+        let gap_right = btn_app_mode.left - 4.0; // 236
         let (sync_rect, btn_update) = if has_update_badge {
-            let sr = NavRect::new(gap_left, 7.5, 96.0, 20.0); // 96..192
-            let upd_left = sr.right + 6.0; // 198
-            let upd_w = (gap_right - upd_left).clamp(0.0, 68.0);
+            let sr = NavRect::new(gap_left, 7.5, 76.0, 20.0); // 94..170
+            let upd_left = sr.right + 4.0; // 174
+            let upd_w = (gap_right - upd_left).clamp(0.0, 62.0);
             (Some(sr), Some(NavRect::new(upd_left, btn_y, upd_w, btn_h)))
         } else {
-            (Some(NavRect::new(gap_left, 7.5, 112.0, 20.0)), None)
+            (Some(NavRect::new(gap_left, 7.5, 108.0, 20.0)), None)
         };
 
         // Draggable segments cover the brand area and the open middle span without overlapping any button.
@@ -127,12 +130,12 @@ impl TopBarLayout {
         if let Some(upd) = btn_update {
             drag_segments.push(NavRect::new(0.0, 0.0, upd.left - 2.0, TOP_BAR_H));
             let mid_left = upd.right + 2.0;
-            let mid_right = btn_draft_mode.left - 2.0;
+            let mid_right = btn_app_mode.left - 2.0;
             if mid_right > mid_left + 4.0 {
                 drag_segments.push(NavRect::new(mid_left, 0.0, mid_right - mid_left, TOP_BAR_H));
             }
         } else {
-            drag_segments.push(NavRect::new(0.0, 0.0, btn_draft_mode.left - 2.0, TOP_BAR_H));
+            drag_segments.push(NavRect::new(0.0, 0.0, btn_app_mode.left - 2.0, TOP_BAR_H));
         }
 
         Self {
@@ -140,6 +143,7 @@ impl TopBarLayout {
             width: DRAFT_WINDOW_W,
             height: TOP_BAR_H,
             sync_rect,
+            btn_app_mode: Some(btn_app_mode),
             btn_update,
             btn_draft_mode: Some(btn_draft_mode),
             btn_click_through: Some(btn_click_through),
@@ -160,6 +164,7 @@ impl TopBarLayout {
             width: COLLAPSED_WINDOW_W,
             height: COLLAPSED_WINDOW_H,
             sync_rect: None,
+            btn_app_mode: None,
             btn_update: None,
             btn_draft_mode: None,
             btn_click_through: None,
@@ -173,9 +178,12 @@ impl TopBarLayout {
 
     /// Return all interactive button rectangles (used by layout invariant tests).
     pub fn interactive_buttons(&self) -> Vec<(TopBarAction, NavRect)> {
-        let mut out = Vec::with_capacity(8);
+        let mut out = Vec::with_capacity(9);
         if let Some(r) = self.btn_update {
             out.push((TopBarAction::TriggerUpdate, r));
+        }
+        if let Some(r) = self.btn_app_mode {
+            out.push((TopBarAction::SwitchAppMode, r));
         }
         if let Some(r) = self.btn_draft_mode {
             out.push((TopBarAction::ToggleDraftMode, r));
@@ -231,6 +239,8 @@ pub enum TrayCommand {
     OpacityStandard = 5008,
     OpacityLight = 5009,
     OpacityTranslucent = 5010,
+    SwitchToDraftBp = 5011,
+    SwitchToMidway = 5012,
 }
 
 impl TrayCommand {
@@ -250,6 +260,8 @@ impl TrayCommand {
             5008 => Some(Self::OpacityStandard),
             5009 => Some(Self::OpacityLight),
             5010 => Some(Self::OpacityTranslucent),
+            5011 => Some(Self::SwitchToDraftBp),
+            5012 => Some(Self::SwitchToMidway),
             _ => None,
         }
     }
@@ -263,6 +275,7 @@ pub struct TrayMenuSnapshot {
     pub collapsed: bool,
     pub click_through: bool,
     pub opacity_preset: OpacityPreset,
+    pub app_mode: AppMode,
     pub update_label: String,
 }
 
@@ -272,6 +285,7 @@ impl TrayMenuSnapshot {
         collapsed: bool,
         click_through: bool,
         opacity_preset: OpacityPreset,
+        app_mode: AppMode,
         update_state: &UpdateState,
     ) -> Self {
         let update_label = match update_state {
@@ -290,6 +304,7 @@ impl TrayMenuSnapshot {
             collapsed,
             click_through,
             opacity_preset,
+            app_mode,
             update_label,
         }
     }
@@ -505,6 +520,7 @@ mod tests {
                 st.collapsed,
                 st.click_through,
                 st.opacity_preset,
+                AppMode::DraftBp,
                 &UpdateState::Idle,
             )
         };
@@ -605,6 +621,8 @@ mod tests {
             TrayCommand::OpacityStandard,
             TrayCommand::OpacityLight,
             TrayCommand::OpacityTranslucent,
+            TrayCommand::SwitchToDraftBp,
+            TrayCommand::SwitchToMidway,
         ];
         for cmd in all {
             assert_eq!(TrayCommand::from_id(cmd.id()), Some(cmd));

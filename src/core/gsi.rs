@@ -45,12 +45,32 @@ pub struct GsiSnapshot {
     pub phase: GamePhase,
     pub my_side: Option<Side>,
     pub my_hero_id: Option<u16>,
+    /// Raw Valve NPC hero name (e.g. `npc_dota_hero_sniper`), used by Mode 2 (Midway).
+    pub my_hero_npc: Option<String>,
+    /// `map.customgamename` (contains `dark_carnival` when playing Midway of Madness).
+    pub custom_game_name: Option<String>,
+    pub match_id: Option<String>,
+    /// Player's current total gold (`player.gold`).
+    pub gold: Option<i32>,
+    /// Owned items across main 6 slots, 3 backpack slots, and 6 stash slots.
+    pub items: Vec<String>,
+    pub has_shard: bool,
+    pub has_scepter: bool,
     pub is_spectator: bool,
     pub draft: Option<GsiDraftBlock>,
     /// Spectator `hero.team2` / `hero.team3` fallback picks (during strategy / in-game)
     pub spectator_radiant_heroes: [Option<u16>; 5],
     pub spectator_dire_heroes: [Option<u16>; 5],
     pub raw_state: String,
+}
+
+impl GsiSnapshot {
+    /// Golden auto-switch signal for Mode 2 (Midway of Madness / Dark Carnival Act II).
+    pub fn is_dark_carnival(&self) -> bool {
+        self.custom_game_name
+            .as_deref()
+            .is_some_and(|n| n.to_ascii_lowercase().contains("dark_carnival"))
+    }
 }
 
 pub fn generate_gsi_cfg(port: u16) -> String {
@@ -69,6 +89,8 @@ pub fn generate_gsi_cfg(port: u16) -> String {
         "player"    "1"
         "hero"      "1"
         "draft"     "1"
+        "items"     "1"
+        "abilities" "1"
     }}
 }}
 "#
@@ -153,16 +175,65 @@ pub fn parse_gsi_payload(json_bytes: &[u8], db: &HeroDb) -> Result<GsiSnapshot, 
             _ => None,
         });
 
+    let my_hero_npc = v
+        .pointer("/hero/name")
+        .and_then(|s| s.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+
     let my_hero_id = v
         .pointer("/hero/id")
         .and_then(|n| n.as_u64())
         .filter(|&id| id > 0)
         .map(|id| id as u16)
-        .or_else(|| {
-            v.pointer("/hero/name")
-                .and_then(|s| s.as_str())
-                .and_then(|npc| db.hero_id_by_npc(npc))
-        });
+        .or_else(|| my_hero_npc.as_deref().and_then(|npc| db.hero_id_by_npc(npc)));
+
+    let custom_game_name = v
+        .pointer("/map/customgamename")
+        .and_then(|s| s.as_str())
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    let match_id = v
+        .pointer("/map/matchid")
+        .and_then(|x| {
+            x.as_str()
+                .map(String::from)
+                .or_else(|| x.as_u64().map(|n| n.to_string()))
+        })
+        .filter(|s| !s.is_empty() && s != "0");
+
+    let gold = v
+        .pointer("/player/gold")
+        .and_then(|n| n.as_i64())
+        .map(|g| g as i32);
+
+    let has_shard = v
+        .pointer("/hero/aghanims_shard")
+        .and_then(|b| b.as_bool())
+        .unwrap_or(false);
+    let has_scepter = v
+        .pointer("/hero/aghanims_scepter")
+        .and_then(|b| b.as_bool())
+        .unwrap_or(false);
+
+    let mut items = Vec::new();
+    if let Some(item_obj) = v.get("items").and_then(|x| x.as_object()) {
+        for slot_key in [
+            "slot0", "slot1", "slot2", "slot3", "slot4", "slot5", "backpack0", "backpack1",
+            "backpack2", "stash0", "stash1", "stash2", "stash3", "stash4", "stash5",
+        ] {
+            if let Some(name) = item_obj
+                .get(slot_key)
+                .and_then(|s| s.get("name"))
+                .and_then(|n| n.as_str())
+            {
+                if !name.is_empty() && name != "empty" {
+                    items.push(name.to_string());
+                }
+            }
+        }
+    }
 
     // Full Valve GSI `draft` block (spectator / DotaTV / coach / tournament lobbies)
     let draft = v.get("draft").and_then(|d| {
@@ -242,6 +313,13 @@ pub fn parse_gsi_payload(json_bytes: &[u8], db: &HeroDb) -> Result<GsiSnapshot, 
         phase,
         my_side,
         my_hero_id,
+        my_hero_npc,
+        custom_game_name,
+        match_id,
+        gold,
+        items,
+        has_shard,
+        has_scepter,
         is_spectator,
         draft,
         spectator_radiant_heroes,

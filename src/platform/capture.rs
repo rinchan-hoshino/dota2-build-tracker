@@ -1,29 +1,55 @@
+use crate::core::midway::data::MidwayDb;
+use crate::core::midway::shop::{
+    NormRect, ObservedAugment, ObservedColumn, ObservedPart, RawShopFrame,
+};
+use crate::core::midway::vision::{
+    detect_augment_strip_tier, detect_teammate_auras_in_inventory, detect_teammate_heroes,
+    extract_icon_fp_rgb24, extract_shop_sign_sig, match_affix_ocr, match_icon_fp,
+    match_item_name_ocr, roi_sample_hash_rgb24, ItemIconTemplate, ShopGeometry, ShopSignWatch,
+};
 use crate::core::vision::{
     scan_draft_header, top_bar_ban_rects, top_bar_slot_rects, HeroTemplate,
 };
 use crate::platform::to_wide_null;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
-use std::time::Duration;
-use windows::core::PCWSTR;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use windows::core::{HSTRING, PCWSTR};
+use windows::Globalization::Language;
+use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+use windows::Media::Ocr::OcrEngine;
+use windows::Security::Cryptography::CryptographicBuffer;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
     GetDC, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
     DIB_RGB_COLORS, SRCCOPY,
 };
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetClientRect, IsIconic, PostMessageW, WM_APP,
+    FindWindowW, GetClientRect, GetForegroundWindow, IsIconic, PostMessageW, WM_APP,
 };
 
 pub const WM_APP_VISION_UPDATE: u32 = WM_APP + 111;
+pub const WM_APP_MIDWAY_VISION: u32 = WM_APP + 114;
 
 #[derive(Debug, Clone)]
 pub struct VisionUpdate {
     pub dota_window_found: bool,
     pub picks: [Option<u16>; 10], // 0..5 Radiant, 5..10 Dire
     pub bans: Vec<u16>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MidwayVisionUpdate {
+    pub dota_window_found: bool,
+    pub dota_foreground: bool,
+    pub dota_client_rect: Option<(i32, i32, u32, u32)>,
+    pub shop_frame: Option<RawShopFrame>,
+    pub teammates: Option<Vec<String>>,
+    pub teammate_auras: Option<Vec<String>>,
 }
 
 /// Pure passive GDI screen capture of a screen rectangle into tightly packed RGB24.
@@ -99,6 +125,142 @@ pub fn capture_screen_rgb24(x: i32, y: i32, w: u32, h: u32) -> Option<Vec<u8>> {
             None
         }
     }
+}
+
+/// Lightweight local WinRT OCR wrapper (`Windows.Media.Ocr`) initialized lazily on the scanner thread.
+/// Prefers `zh-Hans-CN` with `en-US` and user-profile fallbacks. Used ONLY on small augment strips
+/// (after color pre-filtering) and mouse-occluded shop column titles.
+struct WinrtOcr {
+    engines: Vec<OcrEngine>,
+}
+
+impl WinrtOcr {
+    fn init() -> Self {
+        let mut engines = Vec::new();
+        for tag in ["zh-Hans-CN", "en-US"] {
+            if let Ok(lang) = Language::CreateLanguage(&HSTRING::from(tag)) {
+                if let Ok(eng) = OcrEngine::TryCreateFromLanguage(&lang) {
+                    engines.push(eng);
+                }
+            }
+        }
+        if engines.is_empty() {
+            if let Ok(eng) = OcrEngine::TryCreateFromUserProfileLanguages() {
+                engines.push(eng);
+            }
+        }
+        Self { engines }
+    }
+
+    fn recognize_rgb24(&self, rgb: &[u8], w: u32, h: u32) -> Option<String> {
+        if self.engines.is_empty() || w < 8 || h < 8 || rgb.len() < (w as usize) * (h as usize) * 3
+        {
+            return None;
+        }
+        // Upscale tiny ROIs 2x with nearest-neighbor so WinRT OCR reads small Chinese/English glyphs cleanly
+        let (ow, oh, bgra) = if w < 220 && h < 90 {
+            let sw = w * 2;
+            let sh = h * 2;
+            let mut out = vec![0u8; (sw as usize) * (sh as usize) * 4];
+            for y in 0..sh {
+                let sy = (y / 2) as usize;
+                for x in 0..sw {
+                    let sx = (x / 2) as usize;
+                    let src = (sy * w as usize + sx) * 3;
+                    let dst = (y as usize * sw as usize + x as usize) * 4;
+                    out[dst] = rgb[src + 2];
+                    out[dst + 1] = rgb[src + 1];
+                    out[dst + 2] = rgb[src];
+                    out[dst + 3] = 255;
+                }
+            }
+            (sw, sh, out)
+        } else {
+            let mut out = Vec::with_capacity((w as usize) * (h as usize) * 4);
+            for px in rgb.chunks_exact(3) {
+                out.push(px[2]);
+                out.push(px[1]);
+                out.push(px[0]);
+                out.push(255);
+            }
+            (w, h, out)
+        };
+
+        let ibuf = CryptographicBuffer::CreateFromByteArray(&bgra).ok()?;
+        let bmp = SoftwareBitmap::CreateCopyFromBuffer(
+            &ibuf,
+            BitmapPixelFormat::Bgra8,
+            ow as i32,
+            oh as i32,
+        )
+        .ok()?;
+
+        for eng in &self.engines {
+            if let Ok(op) = eng.RecognizeAsync(&bmp) {
+                if let Ok(res) = op.get() {
+                    if let Ok(txt) = res.Text() {
+                        let s = txt.to_string();
+                        if !s.trim().is_empty() {
+                            return Some(s);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+fn crop_sub_rgb24(
+    rgb: &[u8],
+    img_w: u32,
+    img_h: u32,
+    rx: u32,
+    ry: u32,
+    rw: u32,
+    rh: u32,
+) -> Option<Vec<u8>> {
+    if rw == 0 || rh == 0 || rx + rw > img_w || ry + rh > img_h {
+        return None;
+    }
+    let mut out = Vec::with_capacity((rw as usize) * (rh as usize) * 3);
+    for y in ry..(ry + rh) {
+        let start = ((y * img_w + rx) * 3) as usize;
+        let end = start + (rw as usize) * 3;
+        if end > rgb.len() {
+            return None;
+        }
+        out.extend_from_slice(&rgb[start..end]);
+    }
+    Some(out)
+}
+
+/// Map a 16:9 `NormRect` inside the full client area into local coordinates within a captured ROI `(roi_x, roi_y, roi_w, roi_h)`.
+fn norm_to_roi_local(
+    geom: &ShopGeometry,
+    r: NormRect,
+    roi_x: i32,
+    roi_y: i32,
+    roi_w: u32,
+    roi_h: u32,
+) -> Option<(u32, u32, u32, u32)> {
+    let (px, py, pw, ph) = geom.to_client_px(r, true);
+    let lx = px - roi_x;
+    let ly = py - roi_y;
+    if lx < 0 || ly < 0 {
+        return None;
+    }
+    let lx = lx as u32;
+    let ly = ly as u32;
+    if lx >= roi_w || ly >= roi_h {
+        return None;
+    }
+    let lw = pw.min(roi_w - lx);
+    let lh = ph.min(roi_h - ly);
+    if lw < 8 || lh < 8 {
+        return None;
+    }
+    Some((lx, ly, lw, lh))
 }
 
 /// Passive background scanner that locates a running Dota 2 window and scans its top draft header
@@ -198,6 +360,515 @@ pub fn spawn_vision_scanner(
                     );
                 }
             }
+        }
+    });
+}
+
+/// High-speed local-ROI scanner for Mode 2 (Midway of Madness):
+/// - Sleeps at 0 CPU when `AppMode != Midway` or Dota 2 is not in foreground / minimized.
+/// - Captures ONLY tiny target ROIs (vertical SHOP sign, shop core, top-left 3 teammates, bottom 6+3 inventory).
+/// - Uses `roi_sample_hash_rgb24` to skip icon matching & OCR entirely in steady state.
+/// - Runs local WinRT `Windows.Media.Ocr` ONLY on color-prefiltered augment strips, standalone offers, and
+///   mouse-occluded column titles.
+/// - Confirms teammates & teammate auras across 2 consecutive scans before emitting.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_midway_vision_scanner(
+    hwnd_raw: isize,
+    midway_db: Arc<MidwayDb>,
+    item_templates: Arc<Vec<ItemIconTemplate>>,
+    hero_templates: Arc<Vec<HeroTemplate>>,
+    hero_id_to_npc: Arc<HashMap<u16, String>>,
+    midway_active: Arc<AtomicBool>,
+    shared_bag: Arc<Mutex<Vec<String>>>,
+    shared_hero: Arc<Mutex<String>>,
+    tx: Sender<MidwayVisionUpdate>,
+) {
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let ocr = WinrtOcr::init();
+        let title_w = to_wide_null("Dota 2");
+        let start = Instant::now();
+
+        let mut shop_watch = ShopSignWatch::default();
+        let mut was_shop_open = false;
+        let mut last_roi_hash: u64 = 0;
+        let mut steady_hash_hits: u8 = 0;
+        let mut last_rect: Option<(i32, i32, u32, u32)> = None;
+        let mut last_fg = false;
+        let mut periodic_tick: u32 = 0;
+        let mut prev_mates: Vec<String> = Vec::new();
+        let mut confirmed_mates: Vec<String> = Vec::new();
+        let mut prev_auras: Vec<String> = Vec::new();
+
+        loop {
+            if !midway_active.load(Ordering::Relaxed) {
+                if was_shop_open || last_fg {
+                    was_shop_open = false;
+                    last_fg = false;
+                    shop_watch = ShopSignWatch::default();
+                    last_roi_hash = 0;
+                    steady_hash_hits = 0;
+                    let _ = tx.send(MidwayVisionUpdate {
+                        dota_window_found: false,
+                        dota_foreground: false,
+                        dota_client_rect: None,
+                        shop_frame: Some(RawShopFrame {
+                            shop_open: false,
+                            ..Default::default()
+                        }),
+                        teammates: None,
+                        teammate_auras: None,
+                    });
+                    unsafe {
+                        let _ = PostMessageW(
+                            HWND(hwnd_raw as *mut _),
+                            WM_APP_MIDWAY_VISION,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(300));
+                continue;
+            }
+
+            let dota_hwnd = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title_w.as_ptr())).ok() };
+            let Some(dh) = dota_hwnd.filter(|h| !h.0.is_null()) else {
+                if last_fg || was_shop_open || last_rect.is_some() {
+                    last_fg = false;
+                    was_shop_open = false;
+                    last_rect = None;
+                    let _ = tx.send(MidwayVisionUpdate {
+                        dota_window_found: false,
+                        dota_foreground: false,
+                        dota_client_rect: None,
+                        shop_frame: Some(RawShopFrame {
+                            shop_open: false,
+                            ..Default::default()
+                        }),
+                        teammates: None,
+                        teammate_auras: None,
+                    });
+                    unsafe {
+                        let _ = PostMessageW(
+                            HWND(hwnd_raw as *mut _),
+                            WM_APP_MIDWAY_VISION,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(350));
+                continue;
+            };
+
+            let iconic = unsafe { IsIconic(dh).as_bool() };
+            let fg = unsafe { GetForegroundWindow() };
+            let is_fg = !iconic && (fg == dh || fg == HWND(hwnd_raw as *mut _));
+
+            if !is_fg {
+                if last_fg || was_shop_open {
+                    last_fg = false;
+                    was_shop_open = false;
+                    shop_watch = ShopSignWatch::default();
+                    last_roi_hash = 0;
+                    steady_hash_hits = 0;
+                    let _ = tx.send(MidwayVisionUpdate {
+                        dota_window_found: true,
+                        dota_foreground: false,
+                        dota_client_rect: last_rect,
+                        shop_frame: Some(RawShopFrame {
+                            shop_open: false,
+                            ..Default::default()
+                        }),
+                        teammates: None,
+                        teammate_auras: None,
+                    });
+                    unsafe {
+                        let _ = PostMessageW(
+                            HWND(hwnd_raw as *mut _),
+                            WM_APP_MIDWAY_VISION,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(350));
+                continue;
+            }
+
+            let mut cr = RECT::default();
+            if unsafe { GetClientRect(dh, &mut cr) }.is_err() {
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+            let cw = (cr.right - cr.left).max(0) as u32;
+            let ch = (cr.bottom - cr.top).max(0) as u32;
+            if cw < 800 || ch < 450 {
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+            let mut origin = POINT { x: 0, y: 0 };
+            unsafe {
+                let _ = ClientToScreen(dh, &mut origin);
+            }
+            let cur_rect = (origin.x, origin.y, cw, ch);
+            let rect_changed = last_rect != Some(cur_rect) || !last_fg;
+            last_rect = Some(cur_rect);
+            last_fg = true;
+
+            let geom = ShopGeometry::from_client(cw, ch);
+            let now_ms = start.elapsed().as_millis() as u64;
+
+            // 1. Ultra-fast vertical SHOP sign strips (<0.3ms)
+            let (sx3, sy3, sw3, sh3) = geom.shop_sign_rect(false);
+            let sig3 = capture_screen_rgb24(origin.x + sx3, origin.y + sy3, sw3, sh3)
+                .and_then(|rgb| extract_shop_sign_sig(&rgb, sw3, sh3));
+            let (sx4, sy4, sw4, sh4) = geom.shop_sign_rect(true);
+            let sig4 = capture_screen_rgb24(origin.x + sx4, origin.y + sy4, sw4, sh4)
+                .and_then(|rgb| extract_shop_sign_sig(&rgb, sw4, sh4));
+
+            let shop_open = shop_watch.update(sig3.as_ref(), sig4.as_ref());
+            let mut emitted_frame: Option<RawShopFrame> = None;
+
+            if shop_open {
+                let cols = if shop_watch.four_columns { 4 } else { 3 };
+                let (rx, ry, rw, rh) = geom.shop_core_roi(cols);
+                if let Some(roi_rgb) = capture_screen_rgb24(origin.x + rx, origin.y + ry, rw, rh) {
+                    let h = roi_sample_hash_rgb24(&roi_rgb, rw, rh);
+                    if h != 0 && h == last_roi_hash && steady_hash_hits >= 2 {
+                        // Steady-state locked shop: 0 icon matching & 0 OCR work!
+                    } else {
+                        if h != 0 && h == last_roi_hash {
+                            steady_hash_hits = steady_hash_hits.saturating_add(1);
+                        } else {
+                            last_roi_hash = h;
+                            steady_hash_hits = 1;
+                        }
+
+                        let hero_npc = shared_hero
+                            .lock()
+                            .ok()
+                            .map(|g| g.clone())
+                            .unwrap_or_default();
+                        let header_rects = ShopGeometry::shop_header_rects(cols);
+                        let mut columns = Vec::with_capacity(cols);
+
+                        for (ci, &hr) in header_rects.iter().enumerate() {
+                            // Fast icon template match (<0.1ms)
+                            let mut col_item_id = norm_to_roi_local(&geom, hr, rx, ry, rw, rh)
+                                .and_then(|(lx, ly, lw, lh)| {
+                                    extract_icon_fp_rgb24(&roi_rgb, rw, rh, lx, ly, lw, lh)
+                                })
+                                .and_then(|(fp, mad)| match_icon_fp(&fp, mad, &item_templates))
+                                .map(|m| m.item_id);
+
+                            // Mouse-occluded header fallback: run WinRT OCR ONLY on this column's tiny title ROI
+                            if col_item_id.is_none() {
+                                let title_r = ShopGeometry::shop_header_title_rect(hr);
+                                if let Some((tx0, ty0, tw, th)) =
+                                    norm_to_roi_local(&geom, title_r, rx, ry, rw, rh)
+                                {
+                                    if let Some(sub) =
+                                        crop_sub_rgb24(&roi_rgb, rw, rh, tx0, ty0, tw, th)
+                                    {
+                                        if let Some(txt) = ocr.recognize_rgb24(&sub, tw, th) {
+                                            col_item_id = match_item_name_ocr(&midway_db, &txt);
+                                        }
+                                    }
+                                }
+                            }
+
+                            let total_price = col_item_id
+                                .as_deref()
+                                .and_then(|id| midway_db.item(id))
+                                .map(|it| it.cost)
+                                .unwrap_or(0);
+
+                            // Scan parts inside this column + color-prefiltered attached augment strips
+                            let part_rects = ShopGeometry::shop_part_rects(ci, cols);
+                            let mut parts = Vec::new();
+                            for &pr in &part_rects {
+                                let Some((lx, ly, lw, lh)) =
+                                    norm_to_roi_local(&geom, pr, rx, ry, rw, rh)
+                                else {
+                                    continue;
+                                };
+                                let Some((fp, mad)) =
+                                    extract_icon_fp_rgb24(&roi_rgb, rw, rh, lx, ly, lw, lh)
+                                else {
+                                    continue;
+                                };
+                                let Some(pm) = match_icon_fp(&fp, mad, &item_templates) else {
+                                    continue;
+                                };
+                                let base_cost = midway_db
+                                    .item(&pm.item_id)
+                                    .map(|it| it.cost)
+                                    .unwrap_or(0);
+
+                                // <0.2ms color pre-filter before touching WinRT OCR
+                                let aug_rect = ShopGeometry::part_augment_strip_rect(pr);
+                                let mut attached_aug = None;
+                                if let Some((ax, ay, aw, ah)) =
+                                    norm_to_roi_local(&geom, aug_rect, rx, ry, rw, rh)
+                                {
+                                    if let Some(est_tier) = detect_augment_strip_tier(
+                                        &roi_rgb, rw, rh, ax, ay, aw, ah,
+                                    ) {
+                                        if let Some(sub) =
+                                            crop_sub_rgb24(&roi_rgb, rw, rh, ax, ay, aw, ah)
+                                        {
+                                            if let Some(txt) = ocr.recognize_rgb24(&sub, aw, ah) {
+                                                if let Some((affix_id, tier, has_penalty)) =
+                                                    match_affix_ocr(
+                                                        &midway_db,
+                                                        &txt,
+                                                        &hero_npc,
+                                                        est_tier,
+                                                    )
+                                                {
+                                                    let prem = crate::core::midway::augment::AUG_PREMIUM
+                                                        [(tier as usize).min(4)];
+                                                    attached_aug = Some(ObservedAugment {
+                                                        affix_id,
+                                                        tier,
+                                                        has_penalty,
+                                                        price: base_cost + prem,
+                                                        rect: aug_rect,
+                                                    });
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                let part_price = attached_aug
+                                    .as_ref()
+                                    .map(|a| a.price)
+                                    .unwrap_or(base_cost);
+                                parts.push(ObservedPart {
+                                    item_id: pm.item_id,
+                                    price: part_price,
+                                    owned: false,
+                                    rect: pr,
+                                    augment: attached_aug,
+                                });
+                            }
+
+                            columns.push(ObservedColumn {
+                                slot_index: ci,
+                                item_id: col_item_id,
+                                total_price,
+                                pinned: false,
+                                header_rect: hr,
+                                parts,
+                            });
+                        }
+
+                        // Right-side standalone AUGMENTS offers (color pre-filtered before WinRT OCR)
+                        let mut standalone_augments = Vec::new();
+                        for &ar in &ShopGeometry::standalone_augment_rects(cols) {
+                            let Some((ax, ay, aw, ah)) =
+                                norm_to_roi_local(&geom, ar, rx, ry, rw, rh)
+                            else {
+                                continue;
+                            };
+                            if let Some(est_tier) =
+                                detect_augment_strip_tier(&roi_rgb, rw, rh, ax, ay, aw, ah)
+                            {
+                                if let Some(sub) = crop_sub_rgb24(&roi_rgb, rw, rh, ax, ay, aw, ah)
+                                {
+                                    if let Some(txt) = ocr.recognize_rgb24(&sub, aw, ah) {
+                                        if let Some((affix_id, tier, has_penalty)) =
+                                            match_affix_ocr(&midway_db, &txt, &hero_npc, est_tier)
+                                        {
+                                            let prem = crate::core::midway::augment::AUG_PREMIUM
+                                                [(tier as usize).min(4)];
+                                            standalone_augments.push(ObservedAugment {
+                                                affix_id,
+                                                tier,
+                                                has_penalty,
+                                                price: (prem * 2).max(500),
+                                                rect: ar,
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        emitted_frame = Some(RawShopFrame {
+                            shop_open: true,
+                            expected_columns: cols,
+                            columns,
+                            standalone_augments,
+                            reroll_cost: Some(100),
+                            reroll_free_left: 0,
+                            reroll_rect: Some(ShopGeometry::reroll_button_rect()),
+                            timestamp_ms: now_ms,
+                        });
+                    }
+                }
+                was_shop_open = true;
+            } else if was_shop_open {
+                was_shop_open = false;
+                last_roi_hash = 0;
+                steady_hash_hits = 0;
+                emitted_frame = Some(RawShopFrame {
+                    shop_open: false,
+                    timestamp_ms: now_ms,
+                    ..Default::default()
+                });
+            }
+
+            // 2. Periodic teammate portraits & bottom 6+3 inventory aura scan (2-frame confirmed)
+            periodic_tick = periodic_tick.wrapping_add(1);
+            let mut emitted_mates: Option<Vec<String>> = None;
+            let mut emitted_auras: Option<Vec<String>> = None;
+
+            if !shop_open && periodic_tick % 4 == 0 {
+                // Top-left 3 teammate portraits strip
+                let mate_rects = geom.teammate_portrait_rects();
+                let top_w = (mate_rects[2].0 + mate_rects[2].2 as i32 + 8).min(cw as i32) as u32;
+                let top_h = (mate_rects[0].1 + mate_rects[0].3 as i32 + 8).min(ch as i32) as u32;
+                if top_w >= 100 && top_h >= 40 {
+                    if let Some(top_rgb) = capture_screen_rgb24(origin.x, origin.y, top_w, top_h) {
+                        // Reuse full client coordinate space via a thin wrapper matching top-left strip
+                        let mut found = Vec::new();
+                        for (mx, my, mw, mh) in mate_rects {
+                            if mx < 0 || my < 0 || mx as u32 + mw > top_w || my as u32 + mh > top_h
+                            {
+                                continue;
+                            }
+                            let pr = crate::core::vision::PixelRect {
+                                x: mx as u32,
+                                y: my as u32,
+                                w: mw,
+                                h: mh,
+                            };
+                            if let Some(crop) = crate::core::vision::crop_rgb24(
+                                &top_rgb,
+                                top_w as usize,
+                                top_h as usize,
+                                pr,
+                            ) {
+                                if let Some(feat) = crate::core::vision::PortraitFeature::from_rgb24(
+                                    &crop,
+                                    mw as usize,
+                                    mh as usize,
+                                ) {
+                                    if let Some((hid, _)) =
+                                        crate::core::vision::match_slot(&feat, &hero_templates, 0.70)
+                                    {
+                                        if let Some(npc) = hero_id_to_npc.get(&hid) {
+                                            if !found.contains(npc) {
+                                                found.push(npc.clone());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !found.is_empty() && found == prev_mates && found != confirmed_mates {
+                            confirmed_mates = found.clone();
+                            emitted_mates = Some(found);
+                        } else {
+                            prev_mates = found;
+                        }
+                    }
+                }
+
+                // Bottom 6+3 inventory slots (teammate aura detection when clicking a teammate)
+                let inv_rects = geom.bottom_inventory_rects();
+                let min_x = inv_rects.iter().map(|r| r.0).min().unwrap_or(0).max(0);
+                let min_y = inv_rects.iter().map(|r| r.1).min().unwrap_or(0).max(0);
+                let max_x = inv_rects
+                    .iter()
+                    .map(|r| r.0 + r.2 as i32)
+                    .max()
+                    .unwrap_or(0)
+                    .min(cw as i32);
+                let max_y = inv_rects
+                    .iter()
+                    .map(|r| r.1 + r.3 as i32)
+                    .max()
+                    .unwrap_or(0)
+                    .min(ch as i32);
+                let bw = (max_x - min_x).max(0) as u32;
+                let bh = (max_y - min_y).max(0) as u32;
+                if bw >= 80 && bh >= 60 {
+                    if let Some(bar_rgb) =
+                        capture_screen_rgb24(origin.x + min_x, origin.y + min_y, bw, bh)
+                    {
+                        let my_bag = shared_bag
+                            .lock()
+                            .ok()
+                            .map(|g| g.clone())
+                            .unwrap_or_default();
+                        let mut detected = Vec::new();
+                        for (ix, iy, iw, ih) in inv_rects {
+                            let lx = (ix - min_x).max(0) as u32;
+                            let ly = (iy - min_y).max(0) as u32;
+                            if lx + iw <= bw && ly + ih <= bh {
+                                if let Some((fp, mad)) =
+                                    extract_icon_fp_rgb24(&bar_rgb, bw, bh, lx, ly, iw, ih)
+                                {
+                                    if let Some(m) = match_icon_fp(&fp, mad, &item_templates) {
+                                        detected.push(m.item_id);
+                                    }
+                                }
+                            }
+                        }
+                        let is_teammate = !detected.is_empty()
+                            && !detected.iter().all(|id| my_bag.iter().any(|b| b == id));
+                        let mut auras = Vec::new();
+                        if is_teammate {
+                            for id in &detected {
+                                if let Some(g) = midway_db.aura_group_of(id) {
+                                    if !auras.contains(&g.key) {
+                                        auras.push(g.key.clone());
+                                    }
+                                }
+                            }
+                        }
+                        if !auras.is_empty() && auras == prev_auras {
+                            emitted_auras = Some(auras.clone());
+                        }
+                        prev_auras = auras;
+                    }
+                }
+                // Keep unused helper references cleanly live for cross-platform parity
+                let _ = (detect_teammate_heroes, detect_teammate_auras_in_inventory);
+            }
+
+            if rect_changed
+                || emitted_frame.is_some()
+                || emitted_mates.is_some()
+                || emitted_auras.is_some()
+            {
+                let _ = tx.send(MidwayVisionUpdate {
+                    dota_window_found: true,
+                    dota_foreground: true,
+                    dota_client_rect: Some(cur_rect),
+                    shop_frame: emitted_frame,
+                    teammates: emitted_mates,
+                    teammate_auras: emitted_auras,
+                });
+                unsafe {
+                    let _ = PostMessageW(
+                        HWND(hwnd_raw as *mut _),
+                        WM_APP_MIDWAY_VISION,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+
+            let sleep_ms = if shop_open { 55 } else { 180 };
+            std::thread::sleep(Duration::from_millis(sleep_ms));
         }
     });
 }

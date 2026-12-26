@@ -1,8 +1,10 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -28,17 +30,21 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
     SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CHAR, WM_COMMAND,
     WM_DESTROY, WM_DPICHANGED, WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONUP,
-    WM_SETICON, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
+    WM_RBUTTONUP, WM_SETICON, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
+use crate::core::atlas::PortraitAtlas;
 use crate::core::engine::{recommend, DraftReport};
 use crate::core::gsi::{apply_gsi_snapshot, parse_gsi_payload, GamePhase, GsiSnapshot};
 use crate::core::hotkey::HotkeySpec;
+use crate::core::midway::data::MidwayDb;
+use crate::core::midway::vision::build_item_templates_from_atlas;
+use crate::core::midway::MidwaySession;
 use crate::core::model::{
-    DraftAction, DraftMode, DraftState, HeroDb, MetaMatrix, OpacityPreset, Side, SlotTarget,
-    SyncSource, UserPrefs,
+    AppMode, DraftAction, DraftMode, DraftState, HeroDb, MetaMatrix, OpacityPreset, Side,
+    SlotTarget, SyncSource, UserPrefs,
 };
 use crate::core::search::{search_heroes, SearchHit};
 use crate::core::ui_nav::{
@@ -46,9 +52,14 @@ use crate::core::ui_nav::{
 };
 use crate::core::updater::UpdateState;
 use crate::core::vision::build_hero_templates_from_atlas;
-use crate::platform::capture::{spawn_vision_scanner, VisionUpdate, WM_APP_VISION_UPDATE};
+use crate::platform::capture::{
+    spawn_midway_vision_scanner, spawn_vision_scanner, MidwayVisionUpdate, VisionUpdate,
+    WM_APP_MIDWAY_VISION, WM_APP_VISION_UPDATE,
+};
 use crate::platform::d2d::{point_in_rect, DCompTarget, GraphicsEngine};
 use crate::platform::gsi_server::{spawn_gsi_server, WM_APP_GSI_UPDATE};
+use crate::platform::midway_overlay::MidwayOverlayWindow;
+use crate::platform::midway_ui::{render_midway_ui, MidwayRenderState, MidwayUiHitMap};
 use crate::platform::single_instance::{
     wait_for_old_process_if_requested, SingleInstanceGuard, MAIN_CLASS_NAME, WM_APP_ACTIVATE,
 };
@@ -63,7 +74,8 @@ use crate::platform::updater::{
 };
 use crate::platform::winhttp::refresh_hero_stats_incremental;
 use crate::platform::{
-    copy_text_to_clipboard, load_hero_db, load_prefs, save_local_matrix, save_prefs, to_wide_null,
+    copy_text_to_clipboard, load_hero_db, load_midway_db, load_prefs, save_local_matrix,
+    save_prefs, to_wide_null, EMBEDDED_MIDWAY_ITEMS,
 };
 
 const HOTKEY_ID: i32 = 1;
@@ -113,6 +125,24 @@ struct AppState {
     update_state: UpdateState,
     update_rx: Receiver<UpdateEvent>,
     update_tx: mpsc::Sender<UpdateEvent>,
+    // Mode 2 (Midway of Madness) dual-window runtime state
+    app_mode: AppMode,
+    current_match_id: Option<String>,
+    manual_mode_pinned: bool,
+    started_at: Instant,
+    midway_db: Arc<MidwayDb>,
+    midway_session: MidwaySession,
+    midway_hits: MidwayUiHitMap,
+    midway_scroll_y: f32,
+    midway_show_aura_bar: bool,
+    midway_show_souv_bar: bool,
+    midway_overlay: Option<MidwayOverlayWindow>,
+    midway_active_flag: Arc<AtomicBool>,
+    midway_shared_bag: Arc<Mutex<Vec<String>>>,
+    midway_shared_hero: Arc<Mutex<String>>,
+    midway_vision_rx: Receiver<MidwayVisionUpdate>,
+    dota_client_rect: Option<(i32, i32, u32, u32)>,
+    dota_foreground: bool,
 }
 
 thread_local! {
@@ -125,6 +155,39 @@ impl AppState {
         self.prefs.click_through = self.shell.click_through;
         self.prefs.pinned_topmost = self.shell.pinned_topmost;
         self.prefs.opacity_preset = self.shell.opacity_preset;
+        self.prefs.midway_stars = self.midway_session.stars_by_bucket.clone();
+        self.prefs.midway_early_fill = self.midway_session.early_fill_enabled;
+    }
+
+    fn set_app_mode(&mut self, mode: AppMode, manual: bool) {
+        if manual {
+            self.manual_mode_pinned = true;
+        }
+        if self.app_mode == mode {
+            return;
+        }
+        self.app_mode = mode;
+        self.close_popover();
+        self.midway_active_flag
+            .store(mode == AppMode::Midway, Ordering::Relaxed);
+        self.sync_midway_overlay();
+        self.render();
+    }
+
+    fn sync_midway_overlay(&mut self) {
+        let active = self.app_mode == AppMode::Midway && self.dota_foreground;
+        if let Some(ref mut ov) = self.midway_overlay {
+            ov.sync_and_render(
+                &self.gfx,
+                active,
+                self.dota_client_rect,
+                &self.midway_session.overlay,
+            );
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.started_at.elapsed().as_millis() as u64
     }
 
     fn recompute(&mut self) {
@@ -179,32 +242,56 @@ impl AppState {
 
     fn render(&mut self) {
         self.target.begin_frame();
-        let st = UiRenderState {
-            db: &self.db,
-            draft: &self.draft,
-            report: &self.report,
-            collapsed: self.shell.collapsed,
-            pinned_topmost: self.shell.pinned_topmost,
-            click_through: self.shell.click_through,
-            alt_temp_interactive: self.shell.alt_temp_interactive,
-            opacity_preset: self.shell.opacity_preset,
-            active_slot: self.active_slot,
-            search_active: self.shell.search_active,
-            search_query: &self.search_query,
-            ime_comp: &self.ime_comp,
-            search_hits: &self.search_hits,
-            selected_hit_idx: self.selected_hit_idx,
-            gsi_connected: self.gsi_connected,
-            gsi_phase: self.gsi_phase,
-            has_gsi_launch_opt: self.steam.has_launch_option,
-            gsi_opt_copied: self.gsi_opt_copied,
-            dota_found: self.dota_found,
-            vision_active: self.vision_active,
-            status_toast: self.status_toast.as_deref(),
-            update_state: &self.update_state,
-            hover_pos: self.hover_pos,
-        };
-        self.hits = render_ui(&self.target.dc, &self.gfx, &st);
+        match self.app_mode {
+            AppMode::DraftBp => {
+                let st = UiRenderState {
+                    db: &self.db,
+                    draft: &self.draft,
+                    report: &self.report,
+                    collapsed: self.shell.collapsed,
+                    pinned_topmost: self.shell.pinned_topmost,
+                    click_through: self.shell.click_through,
+                    alt_temp_interactive: self.shell.alt_temp_interactive,
+                    opacity_preset: self.shell.opacity_preset,
+                    active_slot: self.active_slot,
+                    search_active: self.shell.search_active,
+                    search_query: &self.search_query,
+                    ime_comp: &self.ime_comp,
+                    search_hits: &self.search_hits,
+                    selected_hit_idx: self.selected_hit_idx,
+                    gsi_connected: self.gsi_connected,
+                    gsi_phase: self.gsi_phase,
+                    has_gsi_launch_opt: self.steam.has_launch_option,
+                    gsi_opt_copied: self.gsi_opt_copied,
+                    dota_found: self.dota_found,
+                    vision_active: self.vision_active,
+                    status_toast: self.status_toast.as_deref(),
+                    update_state: &self.update_state,
+                    hover_pos: self.hover_pos,
+                };
+                self.hits = render_ui(&self.target.dc, &self.gfx, &st);
+            }
+            AppMode::Midway => {
+                let st = MidwayRenderState {
+                    hero_db: &self.db,
+                    db: &self.midway_db,
+                    session: &self.midway_session,
+                    collapsed: self.shell.collapsed,
+                    pinned_topmost: self.shell.pinned_topmost,
+                    click_through: self.shell.click_through,
+                    alt_temp_interactive: self.shell.alt_temp_interactive,
+                    opacity_preset: self.shell.opacity_preset,
+                    gsi_connected: self.gsi_connected,
+                    show_aura_bar: self.midway_show_aura_bar,
+                    show_souv_bar: self.midway_show_souv_bar,
+                    scroll_y: self.midway_scroll_y,
+                    update_state: &self.update_state,
+                    hover_pos: self.hover_pos,
+                };
+                self.midway_hits = render_midway_ui(&self.target.dc, &self.gfx, &st);
+                self.midway_scroll_y = self.midway_scroll_y.clamp(0.0, self.midway_hits.max_scroll);
+            }
+        }
         self.target.end_frame(&self.gfx);
     }
 
@@ -288,16 +375,35 @@ impl AppState {
 
     fn handle_top_bar_action(&mut self, action: TopBarAction) {
         match action {
+            TopBarAction::SwitchAppMode => {
+                let next = match self.app_mode {
+                    AppMode::DraftBp => AppMode::Midway,
+                    AppMode::Midway => AppMode::DraftBp,
+                };
+                self.set_app_mode(next, true);
+            }
             TopBarAction::TriggerUpdate => {
                 self.trigger_update_action();
             }
             TopBarAction::ToggleDraftMode => {
-                self.draft.mode = match self.draft.mode {
-                    DraftMode::AllPick => DraftMode::CaptainsMode,
-                    DraftMode::CaptainsMode => DraftMode::AllPick,
-                };
-                self.recompute();
-                self.render();
+                if self.app_mode == AppMode::DraftBp {
+                    self.draft.mode = match self.draft.mode {
+                        DraftMode::AllPick => DraftMode::CaptainsMode,
+                        DraftMode::CaptainsMode => DraftMode::AllPick,
+                    };
+                    self.recompute();
+                    self.render();
+                } else {
+                    self.midway_session.round = if self.midway_session.round >= 14 {
+                        1
+                    } else {
+                        self.midway_session.round + 1
+                    };
+                    let now = self.now_ms();
+                    self.midway_session.recompute(&self.midway_db, now);
+                    self.sync_midway_overlay();
+                    self.render();
+                }
             }
             TopBarAction::ToggleClickThrough => {
                 self.toggle_click_through();
@@ -310,9 +416,20 @@ impl AppState {
                 self.render();
             }
             TopBarAction::ClearSession => {
-                self.draft.clear();
-                self.close_popover();
-                self.recompute();
+                if self.app_mode == AppMode::DraftBp {
+                    self.draft.clear();
+                    self.close_popover();
+                    self.recompute();
+                } else {
+                    // Only reset current-match manual overrides (souvenirs, teammates, auras, round, expanded trees);
+                    // NEVER wipe the player's persisted per-(hero, archetype) Star lists!
+                    let now = self.now_ms();
+                    self.midway_session.reset_match_overrides(&self.midway_db, now);
+                    self.midway_show_aura_bar = false;
+                    self.midway_show_souv_bar = false;
+                    self.midway_scroll_y = 0.0;
+                    self.sync_midway_overlay();
+                }
                 self.render();
             }
             TopBarAction::ToggleCollapse => {
@@ -343,13 +460,12 @@ impl AppState {
             TrayCommand::OpacityStandard => self.set_opacity_preset(OpacityPreset::Standard),
             TrayCommand::OpacityLight => self.set_opacity_preset(OpacityPreset::LightGlass),
             TrayCommand::OpacityTranslucent => self.set_opacity_preset(OpacityPreset::Translucent),
+            TrayCommand::SwitchToDraftBp => self.set_app_mode(AppMode::DraftBp, true),
+            TrayCommand::SwitchToMidway => self.set_app_mode(AppMode::Midway, true),
             TrayCommand::RefreshMeta => self.trigger_meta_refresh(),
             TrayCommand::CheckUpdate => self.trigger_update_action(),
             TrayCommand::ClearDraft => {
-                self.draft.clear();
-                self.close_popover();
-                self.recompute();
-                self.render();
+                self.handle_top_bar_action(TopBarAction::ClearSession);
             }
             TrayCommand::Quit => unsafe {
                 PostQuitMessage(0);
@@ -485,12 +601,41 @@ impl AppState {
             let prev_phase = self.gsi_phase;
             self.gsi_phase = snap.phase;
 
+            // Reset manual mode override whenever a new match begins
+            if snap.match_id.is_some() && snap.match_id != self.current_match_id {
+                self.current_match_id = snap.match_id.clone();
+                self.manual_mode_pinned = false;
+            }
+
+            // Automatic Mode 1 / Mode 2 switching driven by Valve GSI `map.customgamename`
+            if !self.manual_mode_pinned {
+                if snap.is_dark_carnival() {
+                    self.set_app_mode(AppMode::Midway, false);
+                } else if snap.phase != GamePhase::Idle && snap.custom_game_name.is_none() {
+                    self.set_app_mode(AppMode::DraftBp, false);
+                }
+            }
+
             let in_hero_sel =
                 matches!(snap.phase, GamePhase::HeroSelection | GamePhase::StrategyTime);
-            self.hero_selection_flag
-                .store(in_hero_sel && !snap.is_spectator, Ordering::Relaxed);
+            self.hero_selection_flag.store(
+                self.app_mode == AppMode::DraftBp && in_hero_sel && !snap.is_spectator,
+                Ordering::Relaxed,
+            );
 
             apply_gsi_snapshot(&mut self.draft, &snap);
+
+            if snap.is_dark_carnival() || self.app_mode == AppMode::Midway {
+                let now = self.now_ms();
+                self.midway_session.apply_gsi(&self.midway_db, &snap, now);
+                if let Ok(mut g) = self.midway_shared_bag.lock() {
+                    *g = self.midway_session.bag.clone();
+                }
+                if let Ok(mut g) = self.midway_shared_hero.lock() {
+                    *g = self.midway_session.hero_npc.clone();
+                }
+                self.sync_midway_overlay();
+            }
 
             let newly_entered = in_hero_sel
                 && !matches!(prev_phase, GamePhase::HeroSelection | GamePhase::StrategyTime);
@@ -502,6 +647,147 @@ impl AppState {
             }
             self.recompute();
             self.render();
+        }
+    }
+
+    fn handle_midway_vision(&mut self) {
+        let mut dirty = false;
+        while let Ok(upd) = self.midway_vision_rx.try_recv() {
+            self.dota_found = upd.dota_window_found;
+            self.dota_foreground = upd.dota_foreground;
+            self.dota_client_rect = upd.dota_client_rect;
+            let now = self.now_ms();
+
+            if let Some(frame) = upd.shop_frame {
+                self.midway_session.apply_shop_frame(&self.midway_db, frame);
+                dirty = true;
+            }
+            if let Some(mates) = upd.teammates {
+                self.midway_session.apply_teammates(&self.midway_db, mates, now);
+                dirty = true;
+            }
+            if let Some(auras) = upd.teammate_auras {
+                self.midway_session
+                    .apply_detected_teammate_auras(&self.midway_db, &auras, now);
+                dirty = true;
+            }
+            self.sync_midway_overlay();
+        }
+        if dirty && self.app_mode == AppMode::Midway {
+            self.render();
+        }
+    }
+
+    fn handle_midway_click(&mut self, dx: f32, dy: f32) {
+        let h = self.midway_hits.clone();
+        if let Some(act) = h.top_bar.hit_test(dx, dy) {
+            self.handle_top_bar_action(act);
+            return;
+        }
+        if self.shell.collapsed {
+            return;
+        }
+
+        let now = self.now_ms();
+        if point_in_rect(dx, dy, h.hero_cycle_rect) {
+            let heroes = &self.midway_db.raw.heroes;
+            if !heroes.is_empty() {
+                let idx = heroes
+                    .iter()
+                    .position(|x| x.npc == self.midway_session.hero_npc)
+                    .unwrap_or(0);
+                let next_npc = heroes[(idx + 1) % heroes.len()].npc.clone();
+                self.midway_session.select_hero(&self.midway_db, &next_npc);
+                if let Ok(mut g) = self.midway_shared_hero.lock() {
+                    *g = self.midway_session.hero_npc.clone();
+                }
+                self.midway_scroll_y = 0.0;
+                self.sync_midway_overlay();
+                self.render();
+            }
+            return;
+        }
+
+        if point_in_rect(dx, dy, h.btn_toggle_aura_bar) {
+            self.midway_show_aura_bar = !self.midway_show_aura_bar;
+            if self.midway_show_aura_bar {
+                self.midway_show_souv_bar = false;
+            }
+            self.render();
+            return;
+        }
+        if point_in_rect(dx, dy, h.btn_toggle_souv_bar) {
+            self.midway_show_souv_bar = !self.midway_show_souv_bar;
+            if self.midway_show_souv_bar {
+                self.midway_show_aura_bar = false;
+            }
+            self.render();
+            return;
+        }
+        for (r, key) in &h.aura_chips {
+            if point_in_rect(dx, dy, *r) {
+                self.midway_session.toggle_teammate_aura(&self.midway_db, key);
+                self.sync_midway_overlay();
+                self.render();
+                return;
+            }
+        }
+        for (r, short) in &h.souv_chips {
+            if point_in_rect(dx, dy, *r) {
+                self.midway_session.toggle_souvenir(&self.midway_db, short);
+                self.sync_midway_overlay();
+                self.render();
+                return;
+            }
+        }
+        for &(r, arch) in &h.archetype_btns {
+            if point_in_rect(dx, dy, r) {
+                self.midway_session.select_archetype(&self.midway_db, arch);
+                self.midway_scroll_y = 0.0;
+                self.sync_midway_overlay();
+                self.render();
+                return;
+            }
+        }
+        if point_in_rect(dx, dy, h.btn_early_fill) {
+            let next = !self.midway_session.early_fill_enabled;
+            self.midway_session.set_early_fill(&self.midway_db, next);
+            self.sync_prefs_from_shell();
+            save_prefs(&self.prefs);
+            self.sync_midway_overlay();
+            self.render();
+            return;
+        }
+        if point_in_rect(dx, dy, h.btn_toggle_off_pool) {
+            self.midway_session.show_off_pool = !self.midway_session.show_off_pool;
+            self.render();
+            return;
+        }
+
+        for item in &h.item_hits {
+            if point_in_rect(dx, dy, item.star_rect) {
+                self.midway_session.toggle_star(&self.midway_db, &item.item_id);
+                self.sync_prefs_from_shell();
+                save_prefs(&self.prefs);
+                self.sync_midway_overlay();
+                self.render();
+                return;
+            }
+            if let Some(vr) = item.variant_rect {
+                if point_in_rect(dx, dy, vr) {
+                    self.midway_session
+                        .cycle_recipe_variant(&self.midway_db, &item.item_id);
+                    self.sync_midway_overlay();
+                    self.render();
+                    return;
+                }
+            }
+            if point_in_rect(dx, dy, item.card_rect) {
+                self.midway_session.toggle_expand_item(&item.item_id);
+                self.midway_session.recompute(&self.midway_db, now);
+                self.render();
+                return;
+            }
         }
     }
 
@@ -815,6 +1101,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                 app.shell.collapsed,
                                 app.shell.click_through,
                                 app.shell.opacity_preset,
+                                app.app_mode,
                                 &app.update_state,
                             ),
                         )
@@ -860,6 +1147,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
                     app.handle_vision();
+                }
+            });
+            return LRESULT(0);
+        }
+        WM_APP_MIDWAY_VISION => {
+            APP.with(|cell| {
+                if let Some(app) = cell.borrow_mut().as_mut() {
+                    app.handle_midway_vision();
                 }
             });
             return LRESULT(0);
@@ -951,10 +1246,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             });
             return LRESULT(0);
         }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
+            APP.with(|cell| {
+                if let Some(app) = cell.borrow_mut().as_mut() {
+                    if app.app_mode == AppMode::Midway && !app.shell.collapsed {
+                        let step = -(delta as f32 / 120.0) * 44.0;
+                        app.midway_scroll_y =
+                            (app.midway_scroll_y + step).clamp(0.0, app.midway_hits.max_scroll);
+                        app.render();
+                    }
+                }
+            });
+            return LRESULT(0);
+        }
         WM_LBUTTONDOWN => {
             let (dx, dy) = to_dip(hwnd, lparam);
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
+                    if app.app_mode == AppMode::Midway {
+                        app.handle_midway_click(dx, dy);
+                        return;
+                    }
                     let h = app.hits.clone();
                     // Button-first top-bar hit testing
                     if let Some(act) = h.top_bar.hit_test(dx, dy) {
@@ -1327,7 +1640,8 @@ pub fn run_app() -> Result<(), String> {
     };
 
     let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1280);
-    let init_x = prefs.window_x.unwrap_or(screen_w - 480);
+    // Anchor 12px inside the primary monitor's right edge by default (remembering cross-monitor drags in prefs)
+    let init_x = prefs.window_x.unwrap_or((screen_w - (EXPANDED_W as i32) - 12).max(0));
     let init_y = prefs.window_y.unwrap_or(90);
     let (w_dip, h_dip) = if shell.collapsed {
         (COLLAPSED_W, COLLAPSED_H)
@@ -1384,10 +1698,46 @@ pub fn run_app() -> Result<(), String> {
     let (vis_tx, vision_rx) = mpsc::channel();
     spawn_vision_scanner(
         hwnd.0 as isize,
-        hero_templates,
+        hero_templates.clone(),
         hero_selection_flag.clone(),
         vis_tx,
     );
+
+    // Mode 2 (Midway of Madness) database, item icon templates, transparent overlay, and ROI scanner
+    let midway_db = Arc::new(load_midway_db());
+    let item_templates = Arc::new(
+        PortraitAtlas::parse(EMBEDDED_MIDWAY_ITEMS)
+            .map(|atlas| build_item_templates_from_atlas(&atlas, &midway_db))
+            .unwrap_or_default(),
+    );
+    let hero_id_to_npc: Arc<HashMap<u16, String>> = Arc::new(
+        db.matrix
+            .heroes
+            .iter()
+            .map(|h| (h.id, h.npc.clone()))
+            .collect(),
+    );
+    let midway_session = MidwaySession::new(
+        &midway_db,
+        prefs.midway_stars.clone(),
+        prefs.midway_early_fill,
+    );
+    let midway_active_flag = Arc::new(AtomicBool::new(false));
+    let midway_shared_bag = Arc::new(Mutex::new(Vec::new()));
+    let midway_shared_hero = Arc::new(Mutex::new(midway_session.hero_npc.clone()));
+    let (mw_vis_tx, midway_vision_rx) = mpsc::channel();
+    spawn_midway_vision_scanner(
+        hwnd.0 as isize,
+        midway_db.clone(),
+        item_templates,
+        hero_templates,
+        hero_id_to_npc,
+        midway_active_flag.clone(),
+        midway_shared_bag.clone(),
+        midway_shared_hero.clone(),
+        mw_vis_tx,
+    );
+    let midway_overlay = MidwayOverlayWindow::create(&gfx).ok();
 
     let (meta_tx, meta_rx) = mpsc::channel();
     let (update_tx, update_rx) = mpsc::channel();
@@ -1432,6 +1782,23 @@ pub fn run_app() -> Result<(), String> {
         update_state: UpdateState::Idle,
         update_rx,
         update_tx,
+        app_mode: AppMode::DraftBp,
+        current_match_id: None,
+        manual_mode_pinned: false,
+        started_at: Instant::now(),
+        midway_db,
+        midway_session,
+        midway_hits: MidwayUiHitMap::default(),
+        midway_scroll_y: 0.0,
+        midway_show_aura_bar: false,
+        midway_show_souv_bar: false,
+        midway_overlay,
+        midway_active_flag,
+        midway_shared_bag,
+        midway_shared_hero,
+        midway_vision_rx,
+        dota_client_rect: None,
+        dota_foreground: false,
     };
     state.render();
 

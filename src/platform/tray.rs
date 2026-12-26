@@ -11,7 +11,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_NULL,
 };
 
-use crate::core::model::OpacityPreset;
+use crate::core::model::{AppMode, OpacityPreset};
 use crate::core::ui_nav::{TrayCommand, TrayMenuSnapshot};
 use crate::platform::to_wide_null;
 
@@ -69,6 +69,8 @@ pub fn show_tray_context_menu(hwnd: HWND, snap: &TrayMenuSnapshot) -> Option<Tra
         } else {
             "折叠为状态条"
         });
+        let s_mode_bp = to_wide_null("模式：排位 BP 助手");
+        let s_mode_midway = to_wide_null("模式：迷乱奇境助手");
         let s_ct = to_wide_null("鼠标穿透 (Alt+T)");
         let s_op_std = to_wide_null(OpacityPreset::Standard.zh_menu_label());
         let s_op_light = to_wide_null(OpacityPreset::LightGlass.zh_menu_label());
@@ -89,6 +91,31 @@ pub fn show_tray_context_menu(hwnd: HWND, snap: &TrayMenuSnapshot) -> Option<Tra
             MF_STRING,
             TrayCommand::ToggleCollapse.id(),
             PCWSTR(s_collapse.as_ptr()),
+        );
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let bp_flags = MF_STRING
+            | if snap.app_mode == AppMode::DraftBp {
+                MF_CHECKED
+            } else {
+                MF_UNCHECKED
+            };
+        let mw_flags = MF_STRING
+            | if snap.app_mode == AppMode::Midway {
+                MF_CHECKED
+            } else {
+                MF_UNCHECKED
+            };
+        let _ = AppendMenuW(
+            menu,
+            bp_flags,
+            TrayCommand::SwitchToDraftBp.id(),
+            PCWSTR(s_mode_bp.as_ptr()),
+        );
+        let _ = AppendMenuW(
+            menu,
+            mw_flags,
+            TrayCommand::SwitchToMidway.id(),
+            PCWSTR(s_mode_midway.as_ptr()),
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let ct_flags = MF_STRING | if snap.click_through { MF_CHECKED } else { MF_UNCHECKED };

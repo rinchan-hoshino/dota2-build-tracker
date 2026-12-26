@@ -2,6 +2,7 @@ pub mod atlas;
 pub mod engine;
 pub mod gsi;
 pub mod hotkey;
+pub mod midway;
 pub mod model;
 pub mod search;
 pub mod ui_nav;

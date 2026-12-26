@@ -1,0 +1,1109 @@
+pub mod archetype;
+pub mod augment;
+pub mod data;
+pub mod recipe;
+pub mod recommend;
+pub mod shop;
+pub mod vision;
+
+use crate::core::gsi::{GamePhase, GsiSnapshot};
+use crate::core::midway::archetype::{
+    recommend_archetype, star_bucket_key, ArchetypeRecommendation,
+};
+use crate::core::midway::augment::AugmentCtx;
+use crate::core::midway::data::{Archetype, MidwayDb};
+use crate::core::midway::recommend::{
+    build_recommendation_board, recommend_hero_picks, HeroPickRec, RecommendationBoard,
+};
+use crate::core::midway::shop::{OverlayScene, RawShopFrame, ShopStabilizer};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// Unified runtime session for Mode 2 (Midway of Madness).
+/// Drives both the unified side panel (Fulcrum main window) and the full-screen transparent overlay.
+#[derive(Debug, Clone)]
+pub struct MidwaySession {
+    pub hero_npc: String,
+    pub round: i32,
+    pub difficulty: i32,
+    pub gold: i32,
+    pub bag: Vec<String>,
+    pub has_shard: bool,
+    pub has_scepter: bool,
+    pub teammates: Vec<String>,
+    pub souvenirs: Vec<String>,
+    /// Unique team aura keys owned by teammates (confirmed by vision or toggled manually).
+    pub teammate_auras: HashSet<String>,
+    /// Per-(hero, archetype) independent Star lists (Decision 1A).
+    pub stars_by_bucket: BTreeMap<String, Vec<String>>,
+    /// Active selected archetype (auto-selected from opening recommendation unless manually switched).
+    pub selected_archetype: Archetype,
+    pub archetype_manually_pinned: bool,
+    pub archetype_rec: ArchetypeRecommendation,
+    /// Multi-recipe variant override per item_id.
+    pub forced_variants: HashMap<String, usize>,
+    /// Expanded craft-tree item IDs in the side panel.
+    pub expanded_items: HashSet<String>,
+    /// Show collapsible cross-pool ("整活") section.
+    pub show_off_pool: bool,
+    /// R1..=R10 early transition filler toggle (Decision 3A: default true).
+    pub early_fill_enabled: bool,
+    pub phase: GamePhase,
+    pub hero_pick_recs: Vec<HeroPickRec>,
+    pub stabilizer: ShopStabilizer,
+    /// Cached recommendation board & overlay scene.
+    pub board: RecommendationBoard,
+    pub overlay: OverlayScene,
+}
+
+impl MidwaySession {
+    pub fn new(
+        db: &MidwayDb,
+        stars_by_bucket: BTreeMap<String, Vec<String>>,
+        early_fill_enabled: bool,
+    ) -> Self {
+        let default_hero = db
+            .raw
+            .heroes
+            .first()
+            .map(|h| h.npc.clone())
+            .unwrap_or_else(|| "npc_dota_hero_sniper".to_string());
+        let rec = recommend_archetype(db, &default_hero, &[], &[]);
+        let arch = rec.recommended;
+        let mut s = Self {
+            hero_npc: default_hero.clone(),
+            round: 1,
+            difficulty: 6,
+            gold: 600,
+            bag: Vec::new(),
+            has_shard: false,
+            has_scepter: false,
+            teammates: Vec::new(),
+            souvenirs: Vec::new(),
+            teammate_auras: HashSet::new(),
+            stars_by_bucket,
+            selected_archetype: arch,
+            archetype_manually_pinned: false,
+            archetype_rec: rec,
+            forced_variants: HashMap::new(),
+            expanded_items: HashSet::new(),
+            show_off_pool: false,
+            early_fill_enabled,
+            phase: GamePhase::Idle,
+            hero_pick_recs: Vec::new(),
+            stabilizer: ShopStabilizer::default(),
+            board: RecommendationBoard {
+                hero_npc: default_hero,
+                archetype: arch,
+                core: Vec::new(),
+                utility: Vec::new(),
+                off_pool: Vec::new(),
+                early_fillers: Vec::new(),
+            },
+            overlay: OverlayScene::default(),
+        };
+        s.recompute(db, 0);
+        s
+    }
+
+    pub fn current_stars(&self) -> HashSet<String> {
+        let key = star_bucket_key(&self.hero_npc, self.selected_archetype);
+        self.stars_by_bucket
+            .get(&key)
+            .map(|v| v.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn toggle_star(&mut self, db: &MidwayDb, item_id: &str) {
+        let key = star_bucket_key(&self.hero_npc, self.selected_archetype);
+        let entry = self.stars_by_bucket.entry(key).or_default();
+        if let Some(pos) = entry.iter().position(|x| x == item_id) {
+            entry.remove(pos);
+        } else {
+            entry.push(item_id.to_string());
+        }
+        self.recompute(db, 0);
+    }
+
+    pub fn select_archetype(&mut self, db: &MidwayDb, arch: Archetype) {
+        if self.archetype_rec.available.contains(&arch) {
+            self.selected_archetype = arch;
+            self.archetype_manually_pinned = true;
+            self.recompute(db, 0);
+        }
+    }
+
+    pub fn select_hero(&mut self, db: &MidwayDb, hero_npc: &str) {
+        if let Some(h) = db.hero(hero_npc) {
+            if self.hero_npc != h.npc {
+                self.hero_npc = h.npc.clone();
+                self.archetype_manually_pinned = false;
+                self.expanded_items.clear();
+                self.recompute(db, 0);
+            }
+        }
+    }
+
+    pub fn toggle_expand_item(&mut self, item_id: &str) {
+        if !self.expanded_items.remove(item_id) {
+            self.expanded_items.insert(item_id.to_string());
+        }
+    }
+
+    pub fn cycle_recipe_variant(&mut self, db: &MidwayDb, item_id: &str) {
+        if let Some(it) = db.item(item_id) {
+            if it.recipes.len() > 1 {
+                let cur = self.forced_variants.get(item_id).copied().unwrap_or(0);
+                self.forced_variants
+                    .insert(item_id.to_string(), (cur + 1) % it.recipes.len());
+                self.recompute(db, 0);
+            }
+        }
+    }
+
+    pub fn toggle_teammate_aura(&mut self, db: &MidwayDb, aura_key: &str) {
+        if !self.teammate_auras.remove(aura_key) {
+            self.teammate_auras.insert(aura_key.to_string());
+        }
+        self.recompute(db, 0);
+    }
+
+    pub fn toggle_souvenir(&mut self, db: &MidwayDb, souv_short: &str) {
+        if let Some(pos) = self.souvenirs.iter().position(|s| s == souv_short) {
+            self.souvenirs.remove(pos);
+        } else {
+            self.souvenirs.push(souv_short.to_string());
+        }
+        self.recompute(db, 0);
+    }
+
+    pub fn set_early_fill(&mut self, db: &MidwayDb, enabled: bool) {
+        self.early_fill_enabled = enabled;
+        self.recompute(db, 0);
+    }
+
+    /// Reset current-match manual overrides (souvenirs, teammates, team auras, round, expanded craft trees,
+    /// forced recipe variants, archetype pin, and shop stabilizer) WITHOUT clearing the player's persisted
+    /// per-(hero, archetype) Star lists.
+    pub fn reset_match_overrides(&mut self, db: &MidwayDb, now_ms: u64) {
+        self.round = 1;
+        self.teammates.clear();
+        self.teammate_auras.clear();
+        self.souvenirs.clear();
+        self.expanded_items.clear();
+        self.forced_variants.clear();
+        self.archetype_manually_pinned = false;
+        self.stabilizer.reset();
+        self.recompute(db, now_ms);
+    }
+
+    pub fn apply_teammates(&mut self, db: &MidwayDb, mates: Vec<String>, now_ms: u64) {
+        if !mates.is_empty() && self.teammates != mates {
+            self.teammates = mates;
+            self.recompute(db, now_ms);
+        }
+    }
+
+    pub fn apply_detected_teammate_auras(&mut self, db: &MidwayDb, auras: &[String], now_ms: u64) {
+        let mut changed = false;
+        for a in auras {
+            if self.teammate_auras.insert(a.clone()) {
+                changed = true;
+            }
+        }
+        if changed {
+            self.recompute(db, now_ms);
+        }
+    }
+
+    /// Apply a live Valve GSI snapshot (hero, gold, bag items, shard/scepter, game phase).
+    pub fn apply_gsi(&mut self, db: &MidwayDb, snap: &GsiSnapshot, now_ms: u64) {
+        self.phase = snap.phase;
+        if let Some(ref hero_npc) = snap.my_hero_npc {
+            if let Some(h) = db.hero(hero_npc) {
+                if self.hero_npc != h.npc {
+                    self.hero_npc = h.npc.clone();
+                    self.archetype_manually_pinned = false;
+                    self.expanded_items.clear();
+                }
+            }
+        }
+        if let Some(g) = snap.gold {
+            self.gold = g;
+        }
+        if !snap.items.is_empty() || snap.phase == GamePhase::InGame {
+            self.bag = snap.items.clone();
+        }
+        self.has_shard = snap.has_shard;
+        self.has_scepter = snap.has_scepter;
+
+        if snap.phase == GamePhase::HeroSelection {
+            self.hero_pick_recs = recommend_hero_picks(db, &self.teammates, &[]);
+        } else {
+            self.hero_pick_recs.clear();
+        }
+        self.recompute(db, now_ms);
+    }
+
+    /// Ingest a shop vision frame into the strict 2-frame anti-jitter state machine.
+    pub fn apply_shop_frame(&mut self, db: &MidwayDb, frame: RawShopFrame) {
+        let ts = frame.timestamp_ms;
+        self.stabilizer.ingest(frame);
+        self.recompute(db, ts);
+    }
+
+    pub fn recompute(&mut self, db: &MidwayDb, now_ms: u64) {
+        self.archetype_rec =
+            recommend_archetype(db, &self.hero_npc, &self.teammates, &self.souvenirs);
+        if !self.archetype_manually_pinned
+            || !self.archetype_rec.available.contains(&self.selected_archetype)
+        {
+            self.selected_archetype = self.archetype_rec.recommended;
+        }
+
+        let stars = self.current_stars();
+        self.board = build_recommendation_board(
+            db,
+            &self.hero_npc,
+            self.selected_archetype,
+            &self.bag,
+            &stars,
+            &self.teammate_auras,
+            &self.forced_variants,
+        );
+
+        let aug_ctx = AugmentCtx {
+            hero_npc: &self.hero_npc,
+            round: self.round,
+            bag: &self.bag,
+            has_shard: self.has_shard,
+            has_scepter: self.has_scepter,
+            souvenirs: &self.souvenirs,
+            used_sockets: &[],
+        };
+        self.overlay = self.stabilizer.build_overlay_scene(
+            db,
+            &self.board,
+            self.gold,
+            self.round,
+            self.early_fill_enabled,
+            &aug_ctx,
+            now_ms,
+            self.hero_pick_recs.clone(),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::midway::data::*;
+    use crate::core::midway::shop::*;
+
+    fn sample_db() -> MidwayDb {
+        let mut sniper_items = BTreeMap::new();
+        sniper_items.insert("item_greater_crit".into(), (3.4, 20000.0));
+        sniper_items.insert("item_dc_ballista".into(), (3.2, 5000.0));
+        sniper_items.insert("item_wind_waker".into(), (2.5, 4000.0));
+        sniper_items.insert("item_octarine_core".into(), (2.2, 1200.0));
+        sniper_items.insert("item_vladmir".into(), (1.8, 800.0));
+        sniper_items.insert("item_falcon_blade".into(), (1.5, 600.0));
+
+        let mut sniper_augs = BTreeMap::new();
+        sniper_augs.insert("aug_headshot_crit".into(), (2.4, 900.0));
+        sniper_augs.insert("aug_trash".into(), (-1.8, 500.0));
+
+        let mut sniper_souvs = BTreeMap::new();
+        sniper_souvs.insert("training_scope".into(), (2.2, 7000.0));
+        sniper_souvs.insert("arcane_bolt".into(), (2.5, 4000.0));
+
+        let data = MidwayData {
+            schema_version: 1,
+            client_build: "7052".into(),
+            heroes: vec![
+                MidwayHero {
+                    npc: "npc_dota_hero_sniper".into(),
+                    short: "sniper".into(),
+                    zh: "狙击手".into(),
+                    en: "Sniper".into(),
+                    role: "rphys".into(),
+                    archetypes: vec![Archetype::Physical, Archetype::Magic],
+                    eco: 1.06,
+                    team_base: 1.2,
+                    item_stats: sniper_items,
+                    late_stats: BTreeMap::new(),
+                    souv_stats: sniper_souvs,
+                    aug_stats: sniper_augs,
+                },
+                MidwayHero {
+                    npc: "npc_dota_hero_axe".into(),
+                    short: "axe".into(),
+                    zh: "斧王".into(),
+                    en: "Axe".into(),
+                    role: "front".into(),
+                    archetypes: vec![Archetype::Frontline],
+                    eco: 1.0,
+                    team_base: 1.5,
+                    item_stats: BTreeMap::new(),
+                    late_stats: BTreeMap::new(),
+                    souv_stats: BTreeMap::new(),
+                    aug_stats: BTreeMap::new(),
+                },
+            ],
+            items: vec![
+                MidwayItem {
+                    id: "item_greater_crit".into(),
+                    icon_id: 1,
+                    category: ItemCategory::Normal,
+                    zh: "代达罗斯之殇".into(),
+                    en: "Daedalus".into(),
+                    blurb_zh: "普攻高额暴击，物理后期最高输出".into(),
+                    cost: 5200,
+                    recipe_cost: 1000,
+                    recipes: vec![vec!["item_lesser_crit".into(), "item_demon_edge".into()]],
+                    heroes: vec!["npc_dota_hero_sniper".into()],
+                    sockets: 2,
+                    active: false,
+                    cooldown: 0.0,
+                    archetypes: vec![Archetype::Physical],
+                    is_utility_base: false,
+                    is_boots: false,
+                },
+                MidwayItem {
+                    id: "item_lesser_crit".into(),
+                    icon_id: 2,
+                    category: ItemCategory::Normal,
+                    zh: "水晶剑".into(),
+                    en: "Crystalys".into(),
+                    blurb_zh: "中期高性价比暴击小件".into(),
+                    cost: 2000,
+                    recipe_cost: 550,
+                    recipes: vec![vec!["item_broadsword".into(), "item_blades_of_attack".into()]],
+                    heroes: vec!["npc_dota_hero_sniper".into()],
+                    sockets: 1,
+                    active: false,
+                    cooldown: 0.0,
+                    archetypes: vec![Archetype::Physical],
+                    is_utility_base: false,
+                    is_boots: false,
+                },
+                MidwayItem {
+                    id: "item_demon_edge".into(),
+                    icon_id: 3,
+                    category: ItemCategory::Normal,
+                    zh: "恶魔刀锋".into(),
+                    en: "Demon Edge".into(),
+                    blurb_zh: "纯加高额攻击力的大剑散件".into(),
+                    cost: 2200,
+                    recipe_cost: 0,
+                    recipes: vec![],
+                    heroes: vec![],
+                    sockets: 0,
+                    active: false,
+                    cooldown: 0.0,
+                    archetypes: vec![Archetype::Physical],
+                    is_utility_base: false,
+                    is_boots: false,
+                },
+                MidwayItem {
+                    id: "item_broadsword".into(),
+                    icon_id: 4,
+                    category: ItemCategory::Normal,
+                    zh: "阔剑".into(),
+                    en: "Broadsword".into(),
+                    blurb_zh: "基础物理攻击力配件".into(),
+                    cost: 1000,
+                    recipe_cost: 0,
+                    recipes: vec![],
+                    heroes: vec![],
+                    sockets: 0,
+                    active: false,
+                    cooldown: 0.0,
+                    archetypes: vec![Archetype::Physical],
+                    is_utility_base: false,
+                    is_boots: false,
+                },
+                MidwayItem {
+                    id: "item_blades_of_attack".into(),
+                    icon_id: 5,
+                    category: ItemCategory::Normal,
+                    zh: "攻击之爪".into(),
+                    en: "Blades of Attack".into(),
+                    blurb_zh: "便宜加攻击的基础小件".into(),
+                    cost: 450,
+                    recipe_cost: 0,
+                    recipes: vec![],
+                    heroes: vec![],
+                    sockets: 0,
+                    active: false,
+                    cooldown: 0.0,
+                    archetypes: vec![Archetype::Physical],
+                    is_utility_base: false,
+                    is_boots: false,
+                },
+                MidwayItem {
+                    id: "item_dc_ballista".into(),
+                    icon_id: 6,
+                    category: ItemCategory::Antique,
+                    zh: "弩炮".into(),
+                    en: "Ballista".into(),
+                    blurb_zh: "远程+350射程，普攻必中还带击退".into(),
+                    cost: 6500,
+                    recipe_cost: 1000,
+                    recipes: vec![vec!["item_demon_edge".into(), "item_broadsword".into()]],
+                    heroes: vec!["npc_dota_hero_sniper".into()],
+                    sockets: 2,
+                    active: false,
+                    cooldown: 0.0,
+                    archetypes: vec![Archetype::Physical],
+                    is_utility_base: false,
+                    is_boots: false,
+                },
+                MidwayItem {
+                    id: "item_wind_waker".into(),
+                    icon_id: 7,
+                    category: ItemCategory::Normal,
+                    zh: "风之杖".into(),
+                    en: "Wind Waker".into(),
+                    blurb_zh: "吹起自己能移动躲致命伤，也能救队友".into(),
+                    cost: 6800,
+                    recipe_cost: 1600,
+                    recipes: vec![vec!["item_mystic_staff".into()]],
+                    heroes: vec!["npc_dota_hero_sniper".into()],
+                    sockets: 2,
+                    active: true,
+                    cooldown: 16.0,
+                    archetypes: vec![Archetype::Magic],
+                    is_utility_base: true,
+                    is_boots: false,
+                },
+                MidwayItem {
+                    id: "item_mystic_staff".into(),
+                    icon_id: 8,
+                    category: ItemCategory::Normal,
+                    zh: "神秘法杖".into(),
+                    en: "Mystic Staff".into(),
+                    blurb_zh: "高额智力核心大配件".into(),
+                    cost: 2800,
+                    recipe_cost: 0,
+                    recipes: vec![],
+                    heroes: vec![],
+                    sockets: 0,
+                    active: false,
+                    cooldown: 0.0,
+                    archetypes: vec![Archetype::Magic],
+                    is_utility_base: false,
+                    is_boots: false,
+                },
+                MidwayItem {
+                    id: "item_octarine_core".into(),
+                    icon_id: 9,
+                    category: ItemCategory::Normal,
+                    zh: "玲珑心".into(),
+                    en: "Octarine Core".into(),
+                    blurb_zh: "全面缩短技能与物品冷却并加血蓝".into(),
+                    cost: 5100,
+                    recipe_cost: 200,
+                    recipes: vec![vec!["item_mystic_staff".into()]],
+                    heroes: vec!["npc_dota_hero_sniper".into()],
+                    sockets: 2,
+                    active: false,
+                    cooldown: 0.0,
+                    archetypes: vec![Archetype::Magic],
+                    is_utility_base: false,
+                    is_boots: false,
+                },
+                MidwayItem {
+                    id: "item_vladmir".into(),
+                    icon_id: 10,
+                    category: ItemCategory::Normal,
+                    zh: "弗拉迪米尔的祭品".into(),
+                    en: "Vladmir's Offering".into(),
+                    blurb_zh: "全队吸血、攻击力与护甲光环".into(),
+                    cost: 2200,
+                    recipe_cost: 400,
+                    recipes: vec![vec!["item_blades_of_attack".into()]],
+                    heroes: vec!["npc_dota_hero_sniper".into()],
+                    sockets: 1,
+                    active: false,
+                    cooldown: 0.0,
+                    archetypes: vec![Archetype::Support],
+                    is_utility_base: true,
+                    is_boots: false,
+                },
+                MidwayItem {
+                    id: "item_falcon_blade".into(),
+                    icon_id: 11,
+                    category: ItemCategory::Normal,
+                    zh: "猎鹰战刃".into(),
+                    en: "Falcon Blade".into(),
+                    blurb_zh: "前期加血加攻加回蓝的高性价比过渡件".into(),
+                    cost: 1125,
+                    recipe_cost: 250,
+                    recipes: vec![vec!["item_blades_of_attack".into()]],
+                    heroes: vec!["npc_dota_hero_sniper".into()],
+                    sockets: 0,
+                    active: false,
+                    cooldown: 0.0,
+                    archetypes: vec![Archetype::Physical],
+                    is_utility_base: false,
+                    is_boots: false,
+                },
+                MidwayItem {
+                    id: "item_radiance".into(),
+                    icon_id: 12,
+                    category: ItemCategory::Normal,
+                    zh: "辉耀".into(),
+                    en: "Radiance".into(),
+                    blurb_zh: "周围持续灼烧清群怪并带闪避".into(),
+                    cost: 4700,
+                    recipe_cost: 0,
+                    recipes: vec![vec!["item_broadsword".into()]],
+                    heroes: vec!["npc_dota_hero_axe".into()], // Off-pool for Sniper!
+                    sockets: 2,
+                    active: false,
+                    cooldown: 0.0,
+                    archetypes: vec![Archetype::Frontline],
+                    is_utility_base: false,
+                    is_boots: false,
+                },
+            ],
+            affixes: vec![
+                MidwayAffix {
+                    id: "affix_headshot_crit".into(),
+                    short: "aug_headshot_crit".into(),
+                    zh: "爆头暴击".into(),
+                    en: "Headshot Crit".into(),
+                    pool: "Hero".into(),
+                    hero: "npc_dota_hero_sniper".into(),
+                    target: "".into(),
+                    tier_vals: vec![],
+                    global_delta: 1.5,
+                },
+                MidwayAffix {
+                    id: "affix_trash".into(),
+                    short: "aug_trash".into(),
+                    zh: "诅咒词条".into(),
+                    en: "Eldritch Curse".into(),
+                    pool: "Eldritch".into(),
+                    hero: "".into(),
+                    target: "".into(),
+                    tier_vals: vec![],
+                    global_delta: -2.0,
+                },
+            ],
+            souvenirs: vec![
+                MidwaySouvenir {
+                    id: "item_dark_carnival_relic_training_scope".into(),
+                    short: "training_scope".into(),
+                    zh: "瞄准镜".into(),
+                    en: "Training Scope".into(),
+                    archetypes: vec![Archetype::Physical],
+                    global_delta: 1.5,
+                    core_heroes: vec!["npc_dota_hero_sniper".into()],
+                    flex_heroes: vec![],
+                },
+                MidwaySouvenir {
+                    id: "item_dark_carnival_relic_arcane_bolt".into(),
+                    short: "arcane_bolt".into(),
+                    zh: "奥术箭".into(),
+                    en: "Arcane Bolt".into(),
+                    archetypes: vec![Archetype::Magic],
+                    global_delta: 2.0,
+                    core_heroes: vec![],
+                    flex_heroes: vec![],
+                },
+            ],
+            global_items: BTreeMap::new(),
+            team_pairs: BTreeMap::new(),
+            team_auras: vec![AuraGroup {
+                key: "lifesteal".into(),
+                zh: "大祭品".into(),
+                ids: vec!["item_vladmir".into()],
+            }],
+            overlaps: vec![],
+        };
+        MidwayDb::from_data(data)
+    }
+
+    #[test]
+    fn star_lock_rules_strictly_enforced_core_and_utility() {
+        let db = sample_db();
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), true);
+
+        // Core == 0 -> highlights recommended Core (incl. antique Ballista); Utility == 0 -> ZERO utility highlighted!
+        let t0 = derive_active_targets(&sess.board, 5);
+        assert!(t0.finished.contains_key("item_greater_crit"));
+        assert!(t0.finished.contains_key("item_dc_ballista"));
+        assert!(!t0.finished.contains_key("item_wind_waker"), "utility must be 0 when unstarred");
+        assert!(!t0.finished.contains_key("item_vladmir"), "utility aura must be 0 when unstarred");
+
+        // Star 1 Core (Ballista) -> ONLY Ballista highlighted in Core, Daedalus excluded!
+        sess.toggle_star(&db, "item_dc_ballista");
+        let t1 = derive_active_targets(&sess.board, 5);
+        assert!(t1.finished.contains_key("item_dc_ballista"));
+        assert!(!t1.finished.contains_key("item_greater_crit"), "unstarred core must not highlight when >=1 core starred");
+        assert!(!t1.finished.contains_key("item_wind_waker"));
+
+        // Star 1 Utility (Wind Waker) -> Wind Waker now highlighted alongside Ballista!
+        sess.toggle_star(&db, "item_wind_waker");
+        let t2 = derive_active_targets(&sess.board, 5);
+        assert!(t2.finished.contains_key("item_dc_ballista"));
+        assert!(t2.finished.contains_key("item_wind_waker"));
+    }
+
+    #[test]
+    fn switching_archetype_keeps_independent_stars_and_preserves_started_bag_items() {
+        let db = sample_db();
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), true);
+        sess.toggle_star(&db, "item_dc_ballista");
+        assert!(sess.current_stars().contains("item_dc_ballista"));
+
+        // Switch Sniper to Magic -> Physical stars are NOT mixed into Magic bucket,
+        // switching back to Physical immediately restores Ballista!
+        sess.select_archetype(&db, Archetype::Magic);
+        assert!(!sess.current_stars().contains("item_dc_ballista"));
+        sess.toggle_star(&db, "item_octarine_core");
+
+        sess.select_archetype(&db, Archetype::Physical);
+        assert!(sess.current_stars().contains("item_dc_ballista"));
+        assert!(!sess.current_stars().contains("item_octarine_core"));
+    }
+
+    #[test]
+    fn stabilizer_never_emits_reroll_while_any_column_unstable_or_unconfirmed() {
+        let db = sample_db();
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
+        sess.gold = 3000;
+
+        let mk_col = |idx: usize, id: Option<&str>| ObservedColumn {
+            slot_index: idx,
+            item_id: id.map(String::from),
+            total_price: 2000,
+            pinned: false,
+            header_rect: NormRect { x: 0.2 + idx as f32 * 0.15, y: 0.14, w: 0.06, h: 0.08 },
+            parts: vec![],
+        };
+
+        // Frame 1: Column 0 unread (None) -> Unstable -> MUST NOT emit reroll!
+        sess.apply_shop_frame(
+            &db,
+            RawShopFrame {
+                shop_open: true,
+                expected_columns: 3,
+                columns: vec![
+                    mk_col(0, None),
+                    mk_col(1, Some("item_vladmir")),
+                    mk_col(2, Some("item_wind_waker")),
+                ],
+                reroll_cost: Some(100),
+                reroll_rect: Some(NormRect { x: 0.45, y: 0.85, w: 0.1, h: 0.05 }),
+                timestamp_ms: 1000,
+                ..Default::default()
+            },
+        );
+        assert_eq!(sess.stabilizer.state, StabilityState::Unstable);
+        assert!(!sess.overlay.show_reroll_hint);
+        assert!(sess.overlay.show_scanning_dot);
+
+        // Frame 2: All 3 readable (first time seeing this combo) -> Scanning -> STILL MUST NOT emit reroll!
+        let miss_frame = RawShopFrame {
+            shop_open: true,
+            expected_columns: 3,
+            columns: vec![
+                mk_col(0, Some("item_octarine_core")),
+                mk_col(1, Some("item_vladmir")),
+                mk_col(2, Some("item_wind_waker")),
+            ],
+            reroll_cost: Some(100),
+            reroll_rect: Some(NormRect { x: 0.45, y: 0.85, w: 0.1, h: 0.05 }),
+            timestamp_ms: 1080,
+            ..Default::default()
+        };
+        sess.apply_shop_frame(&db, miss_frame.clone());
+        assert_eq!(sess.stabilizer.state, StabilityState::Scanning);
+        assert!(!sess.overlay.show_reroll_hint);
+
+        // Frame 3: Identical second consecutive frame -> Locked -> NOW reroll hint is allowed!
+        let mut frame3 = miss_frame;
+        frame3.timestamp_ms = 1160;
+        sess.apply_shop_frame(&db, frame3);
+        assert_eq!(sess.stabilizer.state, StabilityState::Locked);
+        assert!(sess.overlay.show_reroll_hint);
+    }
+
+    #[test]
+    fn high_value_augment_on_non_target_part_is_highlighted_and_blocks_reroll() {
+        let db = sample_db();
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
+        sess.gold = 3500;
+        sess.round = 3;
+
+        let aug_part = ObservedPart {
+            item_id: "item_mystic_staff".into(), // Not a Physical target part
+            price: 1200,
+            owned: false,
+            rect: NormRect { x: 0.2, y: 0.35, w: 0.06, h: 0.06 },
+            augment: Some(ObservedAugment {
+                affix_id: "affix_headshot_crit".into(),
+                tier: 4, // Legendary
+                has_penalty: false,
+                price: 1200,
+                rect: NormRect { x: 0.2, y: 0.41, w: 0.08, h: 0.05 },
+            }),
+        };
+
+        let frame = RawShopFrame {
+            shop_open: true,
+            expected_columns: 3,
+            columns: vec![
+                ObservedColumn {
+                    slot_index: 0,
+                    item_id: Some("item_octarine_core".into()),
+                    total_price: 5100,
+                    pinned: false,
+                    header_rect: NormRect { x: 0.2, y: 0.14, w: 0.06, h: 0.08 },
+                    parts: vec![aug_part],
+                },
+                ObservedColumn {
+                    slot_index: 1,
+                    item_id: Some("item_vladmir".into()),
+                    total_price: 2200,
+                    pinned: false,
+                    header_rect: NormRect { x: 0.35, y: 0.14, w: 0.06, h: 0.08 },
+                    parts: vec![],
+                },
+                ObservedColumn {
+                    slot_index: 2,
+                    item_id: Some("item_wind_waker".into()),
+                    total_price: 6800,
+                    pinned: false,
+                    header_rect: NormRect { x: 0.5, y: 0.14, w: 0.06, h: 0.08 },
+                    parts: vec![],
+                },
+            ],
+            reroll_cost: Some(100),
+            timestamp_ms: 2000,
+            ..Default::default()
+        };
+
+        sess.apply_shop_frame(&db, frame.clone());
+        sess.apply_shop_frame(&db, frame);
+        assert_eq!(sess.stabilizer.state, StabilityState::Locked);
+        assert!(!sess.overlay.show_reroll_hint, "high-value augment must suppress reroll");
+        assert!(
+            sess.overlay
+                .boxes
+                .iter()
+                .any(|b| b.kind == HighlightKind::HighValueAugment),
+            "must highlight non-target part with high-value augment"
+        );
+    }
+
+    #[test]
+    fn antique_components_ready_sets_wait_shop_roll_and_early_filler_only_on_zero_hit() {
+        let db = sample_db();
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), true);
+        sess.gold = 2000;
+        sess.round = 4;
+        sess.bag = vec!["item_demon_edge".into(), "item_broadsword".into()];
+        sess.recompute(&db, 0);
+
+        let ballista = sess
+            .board
+            .core
+            .iter()
+            .find(|r| r.item_id == "item_dc_ballista")
+            .unwrap();
+        assert!(ballista.craft.antique_wait_shop_roll);
+        assert_eq!(ballista.craft.remaining_gold_needed, 1000);
+
+        // R4 shop with 0 core hits but Falcon Blade filler -> shows EarlyFiller box!
+        let f = RawShopFrame {
+            shop_open: true,
+            expected_columns: 3,
+            columns: vec![
+                ObservedColumn {
+                    slot_index: 0,
+                    item_id: Some("item_falcon_blade".into()),
+                    total_price: 1125,
+                    pinned: false,
+                    header_rect: NormRect { x: 0.2, y: 0.14, w: 0.06, h: 0.08 },
+                    parts: vec![],
+                },
+                ObservedColumn {
+                    slot_index: 1,
+                    item_id: Some("item_vladmir".into()),
+                    total_price: 2200,
+                    pinned: false,
+                    header_rect: NormRect { x: 0.35, y: 0.14, w: 0.06, h: 0.08 },
+                    parts: vec![],
+                },
+                ObservedColumn {
+                    slot_index: 2,
+                    item_id: Some("item_wind_waker".into()),
+                    total_price: 6800,
+                    pinned: false,
+                    header_rect: NormRect { x: 0.5, y: 0.14, w: 0.06, h: 0.08 },
+                    parts: vec![],
+                },
+            ],
+            timestamp_ms: 3000,
+            ..Default::default()
+        };
+        sess.apply_shop_frame(&db, f.clone());
+        sess.apply_shop_frame(&db, f);
+        assert!(sess
+            .overlay
+            .boxes
+            .iter()
+            .any(|b| b.kind == HighlightKind::EarlyFiller));
+
+        // Round 11 -> EarlyFiller automatically disappears!
+        sess.round = 11;
+        sess.recompute(&db, 3100);
+        assert!(!sess
+            .overlay
+            .boxes
+            .iter()
+            .any(|b| b.kind == HighlightKind::EarlyFiller));
+    }
+
+    #[test]
+    fn off_pool_item_can_be_starred_and_teammate_aura_annotates_board() {
+        let db = sample_db();
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), true);
+        assert!(sess.board.off_pool.iter().any(|r| r.item_id == "item_radiance"));
+
+        // Star off-pool Radiance -> moves into bucket with in_native_pool == false!
+        sess.toggle_star(&db, "item_radiance");
+        let rad = sess
+            .board
+            .core
+            .iter()
+            .chain(sess.board.utility.iter())
+            .find(|r| r.item_id == "item_radiance")
+            .expect("starred off-pool item must surface into active board");
+        assert!(!rad.in_native_pool);
+        assert!(rad.starred);
+
+        // Toggle teammate Vladmir aura -> board annotates Vladmir with teammate note
+        sess.toggle_teammate_aura(&db, "lifesteal");
+        let vlad = sess
+            .board
+            .utility
+            .iter()
+            .find(|r| r.item_id == "item_vladmir")
+            .unwrap();
+        assert!(vlad.teammate_aura_note.as_deref().unwrap_or("").contains("队友已有"));
+    }
+
+    #[test]
+    fn baked_midway_assets_load_cleanly_with_199_real_icons_and_plain_blurbs() {
+        use crate::core::atlas::PortraitAtlas;
+        use crate::core::midway::recipe::resolve_craft_tree;
+        use crate::core::midway::vision::build_item_templates_from_atlas;
+
+        const DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
+        const ATLAS_BYTES: &[u8] = include_bytes!("../../../assets/midway_items.bin");
+
+        let db = MidwayDb::from_json(DATA_BYTES).expect("baked midway_data.json must parse");
+        assert_eq!(db.raw.heroes.len(), 31, "expected 31 Midway heroes");
+        assert_eq!(db.raw.items.len(), 199, "expected 199 Midway items");
+        let antique_count = db
+            .raw
+            .items
+            .iter()
+            .filter(|i| i.category == ItemCategory::Antique)
+            .count();
+        assert_eq!(antique_count, 28, "expected 28 active antiques");
+
+        // Verify 0 blank, 0 dash/semicolon, 100% concise plain-Chinese blurbs across all 199 items
+        for it in &db.raw.items {
+            let chars = it.blurb_zh.trim().chars().count();
+            assert!(
+                (8..=28).contains(&chars),
+                "item {} ({}) blurb length out of range ({} chars): {}",
+                it.id,
+                it.zh,
+                chars,
+                it.blurb_zh
+            );
+            assert!(
+                !it.blurb_zh.contains('—')
+                    && !it.blurb_zh.contains('；')
+                    && !it.blurb_zh.contains(';'),
+                "item {} blurb contains forbidden punctuation: {}",
+                it.id,
+                it.blurb_zh
+            );
+        }
+
+        // Verify FPA1 item atlas has all 199 real textured icons
+        let atlas = PortraitAtlas::parse(ATLAS_BYTES).expect("baked midway_items.bin must parse");
+        assert_eq!(atlas.len(), 199, "expected 199 icons in midway_items.bin");
+        let templates = build_item_templates_from_atlas(&atlas, &db);
+        assert!(
+            templates.len() >= 199,
+            "all 199 baked item icons must decode with real texture variance (got {})",
+            templates.len()
+        );
+
+        // Verify flagship antiques are properly categorized with valid crafting trees
+        for antique_id in [
+            "item_dc_ballista",
+            "item_dc_trident",
+            "item_dc_spell_prism",
+            "item_dc_penta_edged_sword",
+        ] {
+            let it = db
+                .item(antique_id)
+                .unwrap_or_else(|| panic!("missing flagship antique {antique_id}"));
+            assert_eq!(it.category, ItemCategory::Antique);
+            assert!(
+                !it.recipes.is_empty() && !it.recipes[0].is_empty(),
+                "antique {antique_id} must have non-empty recipe tree"
+            );
+            let tree = resolve_craft_tree(&db, antique_id, &[], None)
+                .expect("craft tree must resolve");
+            assert!(!tree.root.children.is_empty());
+            assert!(tree.remaining_gold_needed > 0);
+        }
+
+        // Verify ZERO affixes leak raw underscore internal IDs
+        assert!(!db.raw.affixes.is_empty());
+        for af in &db.raw.affixes {
+            assert!(
+                !af.zh.trim().is_empty() && !af.zh.contains('_'),
+                "affix {} leaked raw/empty zh label: {}",
+                af.id,
+                af.zh
+            );
+        }
+
+        // Verify against the REAL baked DB: Sniper Magic utility bucket NEVER contains Ballista or Daedalus
+        let mut real_sess = MidwaySession::new(&db, BTreeMap::new(), true);
+        real_sess.select_hero(&db, "npc_dota_hero_sniper");
+        real_sess.select_archetype(&db, Archetype::Magic);
+        assert!(
+            !real_sess
+                .board
+                .utility
+                .iter()
+                .any(|r| r.item_id == "item_dc_ballista" || r.item_id == "item_greater_crit"),
+            "Sniper Magic utility bucket must never contain pure physical DPS items/antiques"
+        );
+    }
+
+    #[test]
+    fn utility_bucket_never_contains_mismatched_pure_dps_items_or_antiques() {
+        let db = sample_db();
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), true);
+
+        // Sniper Magic: physical Ballista & Daedalus must NOT enter utility (they go to off_pool)
+        sess.select_archetype(&db, Archetype::Magic);
+        assert!(
+            !sess
+                .board
+                .utility
+                .iter()
+                .any(|r| r.item_id == "item_dc_ballista" || r.item_id == "item_greater_crit"),
+            "mismatched physical items must never pollute Magic utility bucket"
+        );
+        assert!(
+            sess.board
+                .utility
+                .iter()
+                .any(|r| r.item_id == "item_wind_waker")
+                && sess
+                    .board
+                    .utility
+                    .iter()
+                    .any(|r| r.item_id == "item_vladmir"),
+            "genuine utility & team aura items must remain in utility bucket"
+        );
+        assert!(
+            sess.board
+                .off_pool
+                .iter()
+                .any(|r| r.item_id == "item_dc_ballista"),
+            "off-archetype antique should route to collapsible off-pool section"
+        );
+
+        // Sniper Physical: pure magic Octarine Core must NOT enter utility
+        sess.select_archetype(&db, Archetype::Physical);
+        assert!(
+            !sess
+                .board
+                .utility
+                .iter()
+                .any(|r| r.item_id == "item_octarine_core"),
+            "mismatched pure magic item must never pollute Physical utility bucket"
+        );
+    }
+
+    #[test]
+    fn reset_match_overrides_preserves_starred_buckets() {
+        let db = sample_db();
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), true);
+        sess.toggle_star(&db, "item_dc_ballista");
+        sess.select_archetype(&db, Archetype::Magic);
+        sess.toggle_star(&db, "item_octarine_core");
+        sess.toggle_teammate_aura(&db, "lifesteal");
+        sess.toggle_souvenir(&db, "arcane_bolt");
+        sess.round = 9;
+        sess.teammates = vec!["npc_dota_hero_axe".into()];
+        sess.expanded_items.insert("item_octarine_core".into());
+
+        // Reset current-match overrides -> MUST clear match state, MUST preserve all Star lists!
+        sess.reset_match_overrides(&db, 5000);
+        assert_eq!(sess.round, 1);
+        assert!(sess.teammate_auras.is_empty());
+        assert!(sess.souvenirs.is_empty());
+        assert!(sess.teammates.is_empty());
+        assert!(sess.expanded_items.is_empty());
+        assert!(!sess.archetype_manually_pinned);
+
+        let phys_key = star_bucket_key("npc_dota_hero_sniper", Archetype::Physical);
+        let magic_key = star_bucket_key("npc_dota_hero_sniper", Archetype::Magic);
+        assert!(sess
+            .stars_by_bucket
+            .get(&phys_key)
+            .is_some_and(|v| v.contains(&"item_dc_ballista".to_string())));
+        assert!(sess
+            .stars_by_bucket
+            .get(&magic_key)
+            .is_some_and(|v| v.contains(&"item_octarine_core".to_string())));
+    }
+
+    #[test]
+    fn augment_label_never_leaks_raw_underscore_id() {
+        use crate::core::midway::augment::{evaluate_augment, sanitize_affix_label};
+
+        assert_eq!(sanitize_affix_label("relic_deploy_turrets_damage"), "强化词条");
+        assert_eq!(sanitize_affix_label("  "), "强化词条");
+        assert_eq!(sanitize_affix_label("物品基础属性"), "物品基础属性");
+
+        let db = sample_db();
+        let ctx = AugmentCtx {
+            hero_npc: "npc_dota_hero_sniper",
+            round: 4,
+            bag: &[],
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &[],
+            used_sockets: &[],
+        };
+        let eval = evaluate_augment(
+            &db,
+            &ctx,
+            "item_dark_carnival_affix_unknown_raw_id",
+            4,
+            false,
+            1200,
+            true,
+            false,
+        );
+        assert!(!eval.affix_zh.contains('_'));
+        assert!(!eval.badge_zh.contains('_'));
+    }
+}

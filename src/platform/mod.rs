@@ -2,6 +2,8 @@ pub mod app;
 pub mod capture;
 pub mod d2d;
 pub mod gsi_server;
+pub mod midway_overlay;
+pub mod midway_ui;
 pub mod single_instance;
 pub mod steam;
 pub mod tray;
@@ -9,6 +11,7 @@ pub mod ui;
 pub mod updater;
 pub mod winhttp;
 
+use crate::core::midway::data::MidwayDb;
 use crate::core::model::{HeroDb, MetaMatrix, UserPrefs};
 use std::path::PathBuf;
 
@@ -17,6 +20,12 @@ pub const EMBEDDED_META_JSON: &[u8] = include_bytes!("../../assets/meta_matrix.j
 
 /// Embedded offline 16:9 Valve/Steam hero portrait atlas (`FPA1` binary format, ~2-3 MB).
 pub const EMBEDDED_PORTRAIT_ATLAS: &[u8] = include_bytes!("../../assets/hero_portraits.bin");
+
+/// Embedded Mode 2 (Midway of Madness) curated item/hero/affix/souvenir database.
+pub const EMBEDDED_MIDWAY_DATA: &[u8] = include_bytes!("../../assets/midway_data.json");
+
+/// Embedded Mode 2 (Midway of Madness) 199-item icon atlas (`FPA1` binary format).
+pub const EMBEDDED_MIDWAY_ITEMS: &[u8] = include_bytes!("../../assets/midway_items.bin");
 
 pub fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -121,6 +130,10 @@ pub fn load_hero_db() -> HeroDb {
         }
     }
     HeroDb::from_json(EMBEDDED_META_JSON).expect("embedded meta_matrix.json must be valid")
+}
+
+pub fn load_midway_db() -> MidwayDb {
+    MidwayDb::from_json(EMBEDDED_MIDWAY_DATA).expect("embedded midway_data.json must be valid")
 }
 
 pub fn save_local_matrix(matrix: &MetaMatrix) -> Result<(), String> {
