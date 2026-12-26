@@ -556,6 +556,7 @@ impl AppState {
                 }
                 RpgScreenScene::Shop(_) => {
                     self.rpg_trio_summary.clear();
+                    self.rpg_tracker.difficulty_tier = self.prefs.rpg_difficulty_tier;
                     if let Some(ref board) = upd.shop_board {
                         let res = solve_shop_v2(
                             &self.rpg_catalog,
@@ -1887,6 +1888,7 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
                 col_idx: 0,
                 header_rect: demo_board_layout.columns[0].header_rect,
                 pin_rect: demo_board_layout.columns[0].pin_rect,
+                is_pinned: false,
                 item_id: Some("item_dragon_lance".into()),
                 icon_confidence: 0.96,
                 total_price: Some(2110),
@@ -1927,6 +1929,7 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             augment: Some(ShopAugmentObs {
                 card_rect: demo_board_layout.augment.card_rect,
                 pin_rect: demo_board_layout.augment.pin_rect,
+                is_pinned: false,
                 positive_text: Some("野地奇袭 作用范围: +65".into()),
                 rarity: Some(AffixRarity::Common),
                 curse_text: Some("攻击速度: -5".into()),
@@ -1947,6 +1950,8 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
                 card_rect: demo_board_layout.extra_life.card_rect,
                 price: Some(800),
                 price_confidence: 0.96,
+                current_lives: Some(2),
+                max_lives: Some(3),
             }),
             reroll: Some(ShopRerollObs {
                 button_rect: demo_board_layout.reroll_rect,

@@ -194,6 +194,9 @@ pub fn lint_live_shop_actions(actions: &[LiveShopAction]) -> Vec<LintViolation> 
             &format!("shop_v2[{i}].short_reason"),
             &a.short_reason,
         ));
+        if let Some(ref note) = a.risk_note {
+            violations.extend(lint_text(&format!("shop_v2[{i}].risk_note"), note));
+        }
     }
     violations
 }

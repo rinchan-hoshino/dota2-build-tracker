@@ -485,6 +485,7 @@ fn scan_shop_board_v2(
             col_idx: col.col_idx,
             header_rect: col.header_rect,
             pin_rect: col.pin_rect,
+            is_pinned: false,
             item_id: col_item_id,
             icon_confidence: col_icon_conf,
             total_price,
@@ -514,6 +515,7 @@ fn scan_shop_board_v2(
         Some(ShopAugmentObs {
             card_rect: aug_layout.card_rect,
             pin_rect: aug_layout.pin_rect,
+            is_pinned: false,
             positive_text: aug_pos,
             rarity: aug_rarity,
             curse_text: aug_curse,
@@ -570,6 +572,8 @@ fn scan_shop_board_v2(
         card_rect: life_layout.card_rect,
         price: Some(p),
         price_confidence: life_p_conf,
+        current_lives: None,
+        max_lives: None,
     });
 
     // 5. Bottom-center visual gold & reroll button

@@ -907,8 +907,10 @@ fn render_shop_decision_stage(
         BRONZE_GOLD,
     );
     if let Some(res) = st.shop_result {
-        let right_hint = if res.free_rerolls > 0 {
-            format!("剩{}次免费刷", res.free_rerolls)
+        let right_hint = if res.recommend_free_reroll && res.free_rerolls > 0 {
+            format!("可免费刷 ({})", res.free_rerolls)
+        } else if res.free_rerolls > 0 {
+            format!("留{}次免费刷", res.free_rerolls)
         } else {
             format!("买后余 {} 金", format_gold_commas(res.remaining_gold))
         };
@@ -918,7 +920,11 @@ fn render_shop_decision_stage(
             &right_hint,
             &f_sec_r,
             rect(pad + cw - 115.0, y_top, 115.0, 20.0),
-            if res.free_rerolls > 0 { WIN_POS } else { TEXT_ASH },
+            if res.recommend_free_reroll && res.free_rerolls > 0 {
+                WIN_POS
+            } else {
+                TEXT_ASH
+            },
         );
     }
 
@@ -1064,7 +1070,12 @@ fn render_shop_decision_stage(
             String::new()
         };
         if !price_txt.is_empty() {
-            let p_y = if act.has_discount && !is_trap {
+            let has_pill_tag = !is_trap
+                && !is_unc
+                && (act.has_discount
+                    || act.risk_note.is_some()
+                    || matches!(act.affix_polarity, AffixPolarity::Positive(_)));
+            let p_y = if has_pill_tag {
                 y + 6.0
             } else {
                 y + (row_h - 18.0) * 0.5
@@ -1089,6 +1100,11 @@ fn render_shop_decision_stage(
             fill_chamfer_rect(dc, gfx, tag_r, 2.0, RADIANT_WELL);
             stroke_chamfer_rect(dc, gfx, tag_r, 2.0, RADIANT, 0.7);
             draw_text_simple(dc, gfx, "-20%", &f_micro, tag_r, WIN_POS);
+        } else if act.risk_note.is_some() && !is_trap && !is_unc {
+            let tag_r = rect(pad + cw - 46.0, y + 26.0, 40.0, 15.0);
+            fill_chamfer_rect(dc, gfx, tag_r, 2.0, BG_SLATE_2);
+            stroke_chamfer_rect(dc, gfx, tag_r, 2.0, BRONZE_DIM, 0.7);
+            draw_text_simple(dc, gfx, "可净化", &f_micro, tag_r, TEXT_ASH);
         } else if matches!(act.affix_polarity, AffixPolarity::Positive(_)) && !is_trap && !is_unc {
             let tag_r = rect(pad + cw - 46.0, y + 26.0, 40.0, 15.0);
             fill_chamfer_rect(dc, gfx, tag_r, 2.0, BRONZE_WELL);

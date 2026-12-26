@@ -1885,6 +1885,7 @@ mod tests {
                         col_idx: 0,
                         header_rect: board.columns[0].header_rect,
                         pin_rect: board.columns[0].pin_rect,
+                        is_pinned: false,
                         item_id: Some("item_dragon_lance".into()),
                         icon_confidence: 0.90,
                         total_price: Some(2110),
@@ -1941,6 +1942,7 @@ mod tests {
                         col_idx: 1,
                         header_rect: board.columns[1].header_rect,
                         pin_rect: board.columns[1].pin_rect,
+                        is_pinned: false,
                         item_id: Some("item_cyclone".into()),
                         icon_confidence: 0.90,
                         total_price: Some(2600),
@@ -1951,6 +1953,7 @@ mod tests {
                         col_idx: 2,
                         header_rect: board.columns[2].header_rect,
                         pin_rect: board.columns[2].pin_rect,
+                        is_pinned: false,
                         item_id: Some("item_arcane_boots".into()),
                         icon_confidence: 0.90,
                         total_price: Some(1400),
@@ -1975,6 +1978,7 @@ mod tests {
                 augment: Some(ShopAugmentObs {
                     card_rect: board.augment.card_rect,
                     pin_rect: board.augment.pin_rect,
+                    is_pinned: false,
                     positive_text: Some("野地奇袭 作用范围: +65".into()),
                     rarity: Some(AffixRarity::Common),
                     curse_text: Some("攻击速度: -5".into()),
@@ -2007,6 +2011,8 @@ mod tests {
                     card_rect: board.extra_life.card_rect,
                     price: Some(800),
                     price_confidence: 0.96,
+                    current_lives: Some(2),
+                    max_lives: Some(3),
                 }),
                 reroll: Some(ShopRerollObs {
                     button_rect: board.reroll_rect,
@@ -2025,6 +2031,7 @@ mod tests {
                 );
             }
             assert!(res.total_spend <= 1206);
+            assert_eq!(res.remaining_gold, 86);
             assert!(
                 res.actions
                     .iter()
@@ -2032,28 +2039,32 @@ mod tests {
                         && a.item_id.as_deref() == Some("item_aghanims_shard")),
                 "G-V2-3: must recommend buying discounted Aghanim's Shard (1,120g)"
             );
+            let pin_left = res
+                .actions
+                .iter()
+                .find(|a| a.kind == LiveActionKind::PinColumn && a.location_hint.contains("左列"))
+                .expect("G-V2-3: must recommend pinning left column (Dragon Lance)");
             assert!(
-                res.actions
-                    .iter()
-                    .any(|a| a.kind == LiveActionKind::PinColumn && a.location_hint.contains("左列")),
-                "G-V2-3: must recommend pinning left column (Dragon Lance / discounted green belt)"
+                pin_left.risk_note.is_some(),
+                "G-V2-3: pinned Dragon Lance column should calmly disclose cleanseable curse risk_note"
             );
             assert!(
-                res.actions.iter().any(|a| a.kind == LiveActionKind::FreeReroll),
-                "G-V2-3: must recommend using Free Reroll"
+                !res.actions.iter().any(|a| a.kind == LiveActionKind::FreeReroll),
+                "G-V2-3: must NOT recommend FreeReroll when rem_gold=86g < 450g & R2 without Shopkeeper's Favor"
             );
+            assert!(!res.recommend_free_reroll);
             assert!(
                 res.actions
                     .iter()
                     .any(|a| a.kind == LiveActionKind::AvoidTrap && a.location_hint == "右上强化"),
-                "G-V2-3: must flag -5 attack speed augment as AvoidTrap"
+                "G-V2-3: must flag -5 attack speed independent augment scroll as AvoidTrap"
             );
             assert!(
-                res.actions
+                !res.actions
                     .iter()
                     .any(|a| a.kind == LiveActionKind::AvoidTrap
                         && a.item_id.as_deref() == Some("item_blade_of_alacrity")),
-                "G-V2-3: must flag cursed Blade of Alacrity as AvoidTrap"
+                "G-V2-3: must NEVER flag Blade of Alacrity inside core Dragon Lance column as AvoidTrap"
             );
             let lint_v = lint_live_shop_actions(&res.actions);
             assert!(lint_v.is_empty(), "G-V2-3 copy_lint violations: {lint_v:?}");

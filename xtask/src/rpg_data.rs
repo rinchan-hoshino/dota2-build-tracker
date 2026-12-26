@@ -896,16 +896,22 @@ pub fn cmd_build_rpg_icons(root: &Path, args: &[String]) -> Result<(), String> {
     let mut entries: Vec<(u16, Vec<u8>)> = Vec::new();
     let mut cdn_hits = 0usize;
     let mut synth_hits = 0usize;
+    let mut item_real_hits = 0usize;
+    let mut antique_total = 0usize;
+    let mut antique_real_hits = 0usize;
     let mut souv_real_hits = 0usize;
+    let mut affix_real_hits = 0usize;
     let mut ability_real_hits = 0usize;
+    let mut missed_items: Vec<String> = Vec::new();
 
     // Load MIT `highestop/dota2-midway-of-madness` tree index (cached in target/rpg_cache/highestop_tree.json)
-    // to resolve content-hashed `.webp` icon & ability filenames deterministically.
+    // to resolve content-hashed `.webp` icon, item, component, augment & ability filenames deterministically.
     let mut highestop_icons: HashMap<String, String> = HashMap::new();
     let mut highestop_abilities: HashMap<String, String> = HashMap::new();
     let highestop_tree_cache = root.join("target").join("rpg_cache").join("highestop_tree.json");
     if let Ok(tree_v) = fetch_cached_json(&agent, HIGHESTOP_TREE_API, &highestop_tree_cache, offline_only) {
         if let Some(arr) = tree_v.get("tree").and_then(|v| v.as_array()) {
+            // Pass 1: primary Dark Carnival icons (`site/assets/icons/` has all 31 antiques & souvenirs)
             for node in arr {
                 let Some(path) = node.get("path").and_then(|v| v.as_str()) else {
                     continue;
@@ -920,10 +926,27 @@ pub fn cmd_build_rpg_icons(root: &Path, args: &[String]) -> Result<(), String> {
                     }
                 }
             }
+            // Pass 2: mode-specific items, components, and augment tools
+            for node in arr {
+                let Some(path) = node.get("path").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                for prefix in [
+                    "site/assets/sim-items/",
+                    "site/assets/components/",
+                    "site/assets/augments/",
+                ] {
+                    if let Some(fname) = path.strip_prefix(prefix) {
+                        if let Some(stem) = strip_highestop_webp_hash(fname) {
+                            highestop_icons.entry(stem).or_insert_with(|| path.to_string());
+                        }
+                    }
+                }
+            }
         }
     }
     println!(
-        "Indexed highestop/dota2-midway-of-madness (MIT): {} souvenir/item icons, {} ability icons",
+        "Indexed highestop/dota2-midway-of-madness (MIT): {} item/antique/souvenir icons, {} ability icons",
         highestop_icons.len(),
         highestop_abilities.len()
     );
@@ -963,8 +986,12 @@ pub fn cmd_build_rpg_icons(root: &Path, args: &[String]) -> Result<(), String> {
         Some(existing.to_vec())
     };
 
-    // 1. Items (BOTH standard Dota 2 items AND Dark Carnival antiques try Valve CDN / preserved atlas first)
+    // 1. Items (standard Dota 2 items + all 31 Dark Carnival antiques + mode-specific items:
+    //    try cache -> preserved atlas -> Valve CDN -> MIT highestop WebP -> forged emblem)
     for it in &catalog.items {
+        if it.is_antique {
+            antique_total += 1;
+        }
         let kind = if it.is_antique { 1 } else { 0 };
         let mut candidates: Vec<String> = Vec::new();
         if let Some(stripped) = it.item_id.strip_prefix("item_dc_") {
@@ -978,17 +1005,31 @@ pub fn cmd_build_rpg_icons(root: &Path, args: &[String]) -> Result<(), String> {
             }
         }
 
-        let mut fetched: Option<Vec<u8>> = None;
-        for short in &candidates {
-            let cache_file = cache_dir.join(format!("item_{short}.jpg"));
-            if let Ok(b) = fs::read(&cache_file) {
-                fetched = Some(b);
-                break;
-            }
-            let legacy_cache = cache_dir.join(format!("{short}.jpg"));
-            if let Ok(b) = fs::read(&legacy_cache) {
-                fetched = Some(b);
-                break;
+        let mut mit_keys: Vec<String> = vec![it.item_id.clone()];
+        if let Some(stripped) = it.item_id.strip_prefix("item_dc_") {
+            mit_keys.push(format!("item_{stripped}"));
+        }
+        if let Some(suffix) = it.item_id.strip_prefix("item_dark_carnival_socket_tool_") {
+            mit_keys.push(format!("tool_{suffix}"));
+        }
+        if let Some(suffix) = it.item_id.strip_prefix("item_affix_") {
+            mit_keys.push(suffix.to_string());
+        }
+
+        let mit_cache = cache_dir.join(format!("item_mit_{}.jpg", it.item_id));
+        let mut fetched: Option<Vec<u8>> = fs::read(&mit_cache).ok();
+        if fetched.is_none() {
+            for short in &candidates {
+                let cache_file = cache_dir.join(format!("item_{short}.jpg"));
+                if let Ok(b) = fs::read(&cache_file) {
+                    fetched = Some(b);
+                    break;
+                }
+                let legacy_cache = cache_dir.join(format!("{short}.jpg"));
+                if let Ok(b) = fs::read(&legacy_cache) {
+                    fetched = Some(b);
+                    break;
+                }
             }
         }
         if fetched.is_none() {
@@ -1007,11 +1048,28 @@ pub fn cmd_build_rpg_icons(root: &Path, args: &[String]) -> Result<(), String> {
                 }
             }
         }
+        if fetched.is_none() && !offline_only {
+            for key in &mit_keys {
+                if let Some(rel_path) = highestop_icons.get(key) {
+                    let url = format!("{HIGHESTOP_RAW_BASE}/{rel_path}");
+                    if let Ok(b) = fetch_and_encode_item_icon(&agent, &url, quality) {
+                        let _ = fs::write(&mit_cache, &b);
+                        fetched = Some(b);
+                        break;
+                    }
+                }
+            }
+        }
 
         let jpeg = if let Some(b) = fetched {
             cdn_hits += 1;
+            item_real_hits += 1;
+            if it.is_antique {
+                antique_real_hits += 1;
+            }
             b
         } else {
+            missed_items.push(format!("{} ({}{})", it.item_id, it.zh_name, if it.is_antique { ", ANTIQUE" } else { "" }));
             synth_hits += 1;
             synthesize_forged_icon(it.icon_id, kind, &it.zh_name, &it.item_id, quality)?
         };
@@ -1082,11 +1140,23 @@ pub fn cmd_build_rpg_icons(root: &Path, args: &[String]) -> Result<(), String> {
                 if let Ok(b) = fetch_and_encode_item_icon(&agent, &url, quality) {
                     let _ = fs::write(&cache_file, &b);
                     fetched = Some(b);
+                } else {
+                    for key in [ability_id.as_str(), &format!("{ability_id}_dc")] {
+                        if let Some(rel_path) = highestop_abilities.get(key) {
+                            let mit_url = format!("{HIGHESTOP_RAW_BASE}/{rel_path}");
+                            if let Ok(b) = fetch_and_encode_item_icon(&agent, &mit_url, quality) {
+                                let _ = fs::write(&cache_file, &b);
+                                fetched = Some(b);
+                                break;
+                            }
+                        }
+                    }
                 }
             }
         }
         if let Some(b) = fetched {
             cdn_hits += 1;
+            affix_real_hits += 1;
             entries.push((a.icon_id, b));
         } else {
             synth_hits += 1;
@@ -1173,17 +1243,26 @@ pub fn cmd_build_rpg_icons(root: &Path, args: &[String]) -> Result<(), String> {
     let out_path = root.join("assets").join("rpg_icons.bin");
     fs::write(&out_path, &bin).map_err(|e| e.to_string())?;
     println!(
-        "Baked {} ({} icons: {} real [souvenirs {}/{}, abilities {}/{}] + {} forged emblems, {:.1} KB)",
+        "Baked {} ({} icons: {} real [items {}/{}, antiques {}/{}, souvenirs {}/{}, affixes {}/{}, abilities {}/{}] + {} forged emblems, {:.1} KB)",
         out_path.display(),
         entries.len(),
         cdn_hits,
+        item_real_hits,
+        catalog.items.len(),
+        antique_real_hits,
+        antique_total,
         souv_real_hits,
         catalog.souvenirs.len(),
+        affix_real_hits,
+        catalog.affixes.len(),
         ability_real_hits,
         catalog.heroes.len() * 4,
         synth_hits,
         bin.len() as f64 / 1024.0
     );
+    if !missed_items.is_empty() {
+        println!("Remaining forged-emblem items ({}): {}", missed_items.len(), missed_items.join(", "));
+    }
     Ok(())
 }
 

@@ -1,7 +1,11 @@
 //! Deterministic 3-state build route lock & hysteresis anti-jitter state machine (Spec §2.3 & §3.2).
 
+use std::collections::HashSet;
+
 use crate::core::gsi::{GsiAbilitySlot, RpgGsiState};
 use crate::core::rpg::catalog::RpgCatalogDb;
+
+pub const SOUVENIR_SHOPKEEPERS_FAVOR: &str = "item_dark_carnival_relic_shopkeepers_favor";
 
 pub const PIVOT_HYSTERESIS_DELTA: f32 = 0.06;
 pub const PIVOT_MAX_SUNK_RATIO: f32 = 0.40;
@@ -46,8 +50,14 @@ pub enum BuildLockState {
 pub struct BuildTracker {
     pub hero_id: Option<u16>,
     pub round: u8,
+    pub difficulty_tier: u8,
     pub gold: u32,
     pub hero_level: u8,
+    pub lives: Option<u8>,
+    pub max_lives: u8,
+    pub has_eldritch_curse: bool,
+    pub paid_rerolls_this_round: u8,
+    pub seen_items: HashSet<String>,
     pub owned_items: Vec<String>,
     pub owned_souvenirs: Vec<String>,
     pub owned_affixes: Vec<String>,
@@ -67,8 +77,14 @@ impl BuildTracker {
         Self {
             hero_id: None,
             round: 1,
+            difficulty_tier: 5,
             gold: 0,
             hero_level: 1,
+            lives: None,
+            max_lives: 3,
+            has_eldritch_curse: false,
+            paid_rerolls_this_round: 0,
+            seen_items: HashSet::new(),
             owned_items: Vec::new(),
             owned_souvenirs: Vec::new(),
             owned_affixes: Vec::new(),
@@ -76,6 +92,16 @@ impl BuildTracker {
             lock_state: BuildLockState::Candidate { ranked: Vec::new() },
             pending_pivot: None,
         }
+    }
+
+    pub fn has_shopkeepers_favor(&self) -> bool {
+        self.owned_souvenirs
+            .iter()
+            .any(|s| s == SOUVENIR_SHOPKEEPERS_FAVOR)
+    }
+
+    pub fn ascension_level(&self) -> u8 {
+        self.difficulty_tier.saturating_sub(1)
     }
 
     pub fn reset(&mut self) {
@@ -133,7 +159,10 @@ impl BuildTracker {
         // Approximate round from clock_time if available (each round ~90s, clamped 1..=14)
         if gsi.clock_time > 0 {
             let est = ((gsi.clock_time / 90) + 1).clamp(1, 14) as u8;
-            self.round = self.round.max(est);
+            if est > self.round {
+                self.round = est;
+                self.paid_rerolls_this_round = 0;
+            }
         }
 
         let mut items = Vec::with_capacity(gsi.items.len());
@@ -156,7 +185,11 @@ impl BuildTracker {
     }
 
     pub fn set_round(&mut self, round: u8) {
-        self.round = round.max(1);
+        let clamped = round.max(1);
+        if clamped != self.round {
+            self.paid_rerolls_this_round = 0;
+        }
+        self.round = clamped;
     }
 
     pub fn manual_add_souvenir(&mut self, souvenir_id: &str, db: &RpgCatalogDb) {

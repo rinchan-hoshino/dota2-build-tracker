@@ -32,7 +32,7 @@ SOFTWARE.
 ```
 
 ## 2. Midway of Madness Guide (`highestop/dota2-midway-of-madness`)
-- **Usage**: Offline Dark Carnival Act II souvenir icons (`site/assets/icons/*.webp`) and custom/new-hero ability icons (`site/assets/abilities/*.webp`) transcoded by `xtask build-rpg-icons` into `assets/rpg_icons.bin`.
+- **Usage**: Offline Dark Carnival Act II antique/mode-item/souvenir icons (`site/assets/icons/*.webp`, `site/assets/sim-items/*.webp`, `site/assets/components/*.webp`, `site/assets/augments/*.webp`) and custom/new-hero ability icons (`site/assets/abilities/*.webp`) transcoded by `xtask build-rpg-icons` into `assets/rpg_icons.bin`.
 - **License**: MIT License
 - **Copyright**: Copyright (c) 2026 highestop
 

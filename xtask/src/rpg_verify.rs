@@ -727,12 +727,29 @@ fn render_panel_shop(
     let pad = 10;
     let cw = 340;
     draw_text(img, &assets.font, "当前这秒该点啥 · 商店实时决策", 11.0, ox + pad, oy + 92, 220, 20, Align::Left, BRONZE_GOLD);
-    let rhint = if res.free_rerolls > 0 {
-        format!("剩{}次免费刷", res.free_rerolls)
+    let rhint = if res.recommend_free_reroll && res.free_rerolls > 0 {
+        format!("可免费刷 ({})", res.free_rerolls)
+    } else if res.free_rerolls > 0 {
+        format!("留{}次免费刷", res.free_rerolls)
     } else {
         format!("买后余 {} 金", format_commas(res.remaining_gold))
     };
-    draw_text(img, &assets.font, &rhint, 10.5, ox + pad + cw - 115, oy + 92, 115, 20, Align::Right, WIN_POS);
+    draw_text(
+        img,
+        &assets.font,
+        &rhint,
+        10.5,
+        ox + pad + cw - 115,
+        oy + 92,
+        115,
+        20,
+        Align::Right,
+        if res.recommend_free_reroll && res.free_rerolls > 0 {
+            WIN_POS
+        } else {
+            TEXT_ASH
+        },
+    );
 
     let mut y = oy + 114;
     for act in res.actions.iter().take(6) {
@@ -794,7 +811,12 @@ fn render_panel_shop(
             String::new()
         };
         if !price_txt.is_empty() {
-            let py = if act.has_discount && !is_trap { y + 6 } else { y + (row_h - 18) / 2 };
+            let has_pill = !is_trap
+                && !is_unc
+                && (act.has_discount
+                    || act.risk_note.is_some()
+                    || matches!(act.affix_polarity, AffixPolarity::Positive(_)));
+            let py = if has_pill { y + 6 } else { y + (row_h - 18) / 2 };
             draw_text(
                 img,
                 &assets.font,
@@ -812,6 +834,14 @@ fn render_panel_shop(
             fill_chamfer(img, ox + pad + cw - 46, y + 26, 40, 15, 2, RADIANT_WELL);
             stroke_chamfer(img, ox + pad + cw - 46, y + 26, 40, 15, 2, RADIANT, 1);
             draw_text(img, &assets.font, "-20%", 9.5, ox + pad + cw - 46, y + 26, 40, 15, Align::Center, WIN_POS);
+        } else if act.risk_note.is_some() && !is_trap && !is_unc {
+            fill_chamfer(img, ox + pad + cw - 46, y + 26, 40, 15, 2, BG_SLATE_2);
+            stroke_chamfer(img, ox + pad + cw - 46, y + 26, 40, 15, 2, BRONZE_DIM, 1);
+            draw_text(img, &assets.font, "可净化", 9.0, ox + pad + cw - 46, y + 26, 40, 15, Align::Center, TEXT_ASH);
+        } else if matches!(act.affix_polarity, AffixPolarity::Positive(_)) && !is_trap && !is_unc {
+            fill_chamfer(img, ox + pad + cw - 46, y + 26, 40, 15, 2, BRONZE_WELL);
+            stroke_chamfer(img, ox + pad + cw - 46, y + 26, 40, 15, 2, BRONZE_DIM, 1);
+            draw_text(img, &assets.font, "带强化", 9.0, ox + pad + cw - 46, y + 26, 40, 15, Align::Center, BRONZE_GOLD);
         }
 
         y += row_h + 5;
@@ -1145,6 +1175,7 @@ pub fn cmd_verify_rpg_v2(root: &Path, args: &[String]) -> Result<(), String> {
                 col_idx: 0,
                 header_rect: layout.columns[0].header_rect,
                 pin_rect: layout.columns[0].pin_rect,
+                is_pinned: false,
                 item_id: Some("item_dragon_lance".into()),
                 icon_confidence: 0.97,
                 total_price: Some(2110),
@@ -1155,6 +1186,7 @@ pub fn cmd_verify_rpg_v2(root: &Path, args: &[String]) -> Result<(), String> {
                 col_idx: 1,
                 header_rect: layout.columns[1].header_rect,
                 pin_rect: layout.columns[1].pin_rect,
+                is_pinned: false,
                 item_id: Some("item_cyclone".into()),
                 icon_confidence: 0.95,
                 total_price: Some(2600),
@@ -1165,6 +1197,7 @@ pub fn cmd_verify_rpg_v2(root: &Path, args: &[String]) -> Result<(), String> {
                 col_idx: 2,
                 header_rect: layout.columns[2].header_rect,
                 pin_rect: layout.columns[2].pin_rect,
+                is_pinned: false,
                 item_id: Some("item_arcane_boots".into()),
                 icon_confidence: 0.95,
                 total_price: Some(1300),
@@ -1175,6 +1208,7 @@ pub fn cmd_verify_rpg_v2(root: &Path, args: &[String]) -> Result<(), String> {
         augment: Some(ShopAugmentObs {
             card_rect: layout.augment.card_rect,
             pin_rect: layout.augment.pin_rect,
+            is_pinned: false,
             positive_text: Some("野地奇袭 作用范围: +65".into()),
             rarity: aug_rarity,
             curse_text: Some("攻击速度: -5".into()),
@@ -1207,6 +1241,8 @@ pub fn cmd_verify_rpg_v2(root: &Path, args: &[String]) -> Result<(), String> {
             card_rect: layout.extra_life.card_rect,
             price: Some(800),
             price_confidence: 0.96,
+            current_lives: Some(2),
+            max_lives: Some(3),
         }),
         reroll: Some(ShopRerollObs {
             button_rect: layout.reroll_rect,
