@@ -23,7 +23,7 @@ use crate::core::rpg::shop_solver::{
     ICON_ID_AUGMENT_BADGE, ICON_ID_LIFE_BADGE, ICON_ID_REROLL_BADGE,
 };
 use crate::core::rpg::tracker::{BuildLockState, BuildTracker};
-use crate::core::rpg::{RpgPhaseView, RpgPopover};
+use crate::core::rpg::{rpg_difficulty_label, RpgPhaseView, RpgPopover};
 use crate::core::ui_nav::{
     should_show_gsi_launch_banner, NavRect, TopBarLayout, GSI_LAUNCH_OPTION,
 };
@@ -38,33 +38,48 @@ use crate::platform::ui::{COLLAPSED_H, COLLAPSED_W};
 pub const RPG_SIDEBAR_W: f32 = 360.0;
 pub const RPG_SIDEBAR_H: f32 = 620.0;
 
-// Strictly shared Forged-Iron & Weathered-Bronze Palette (Spec §1.2)
-const BG_OBSIDIAN: D2D1_COLOR_F = rgba(11, 13, 16, 0.98);
-const BG_SLATE_1: D2D1_COLOR_F = rgba(19, 22, 28, 1.0);
-const BG_SLATE_2: D2D1_COLOR_F = rgba(27, 31, 39, 1.0);
-const BG_SLATE_HOVER: D2D1_COLOR_F = rgba(35, 41, 52, 1.0);
-const BG_EMPTY_SLOT: D2D1_COLOR_F = rgba(15, 18, 24, 1.0);
-const BG_SCRIM: D2D1_COLOR_F = rgba(7, 9, 12, 0.72);
+// Shared Mode 1 Forged-Iron & Weathered-Bronze Top-Bar Anchors (cross-mode family unity)
+const TOPBAR_OBSIDIAN: D2D1_COLOR_F = rgba(11, 13, 16, 0.98);
+const TOPBAR_SLATE_1: D2D1_COLOR_F = rgba(19, 22, 28, 1.0);
+const TOPBAR_SLATE_2: D2D1_COLOR_F = rgba(27, 31, 39, 1.0);
+const TOPBAR_HOVER: D2D1_COLOR_F = rgba(35, 41, 52, 1.0);
+const TOPBAR_BRONZE: D2D1_COLOR_F = rgba(184, 151, 88, 1.0);
+const TOPBAR_BRONZE_DARK: D2D1_COLOR_F = rgba(59, 49, 32, 1.0);
+const TOPBAR_BRONZE_WELL: D2D1_COLOR_F = rgba(34, 29, 20, 0.96);
 
-const BRONZE_GOLD: D2D1_COLOR_F = rgba(184, 151, 88, 1.0);
-const BRONZE_DIM: D2D1_COLOR_F = rgba(111, 90, 53, 1.0);
-const BRONZE_DARK: D2D1_COLOR_F = rgba(59, 49, 32, 1.0);
-const BRONZE_WELL: D2D1_COLOR_F = rgba(34, 29, 20, 0.96);
+// 《迷乱奇境》 Dark-Theatre Velvet, Burgundy & Weathered-Brass Palette (live-sampled)
+const BG_OBSIDIAN: D2D1_COLOR_F = rgba(24, 17, 28, 0.98); // #18111C velvet backdrop
+const BG_SLATE_1: D2D1_COLOR_F = rgba(30, 22, 36, 1.0); // #1E1624 velvet card 1
+const BG_SLATE_2: D2D1_COLOR_F = rgba(33, 23, 40, 1.0); // #211728 velvet card 2
+const BG_SLATE_HOVER: D2D1_COLOR_F = rgba(45, 31, 55, 1.0); // #2D1F37 velvet hover
+const BG_EMPTY_SLOT: D2D1_COLOR_F = rgba(20, 14, 24, 1.0); // #140E18 recessed slot
+const BG_SCRIM: D2D1_COLOR_F = rgba(11, 7, 14, 0.76);
 
-const RADIANT: D2D1_COLOR_F = rgba(62, 142, 99, 1.0);
-const RADIANT_HALF: D2D1_COLOR_F = rgba(62, 142, 99, 0.58);
-const RADIANT_GLOW: D2D1_COLOR_F = rgba(62, 142, 99, 0.18);
-const RADIANT_WELL: D2D1_COLOR_F = rgba(18, 35, 27, 0.96);
+const BURGUNDY_DRAPE: D2D1_COLOR_F = rgba(61, 24, 36, 0.96); // #3D1824 valance & 木偶王 seal
+const BURGUNDY_BORDER: D2D1_COLOR_F = rgba(110, 41, 61, 1.0); // #6E293D
 
-const DIRE: D2D1_COLOR_F = rgba(158, 50, 45, 1.0);
-const DIRE_WELL: D2D1_COLOR_F = rgba(36, 18, 19, 0.96);
+const BRONZE_GOLD: D2D1_COLOR_F = rgba(200, 161, 90, 1.0); // #C8A15A weathered brass
+const BRONZE_DIM: D2D1_COLOR_F = rgba(138, 108, 60, 1.0); // #8A6C3C inner brass line
+const BRONZE_DARK: D2D1_COLOR_F = rgba(76, 58, 34, 1.0); // #4C3A22 dark brass divider
+const BRONZE_WELL: D2D1_COLOR_F = rgba(44, 33, 21, 0.96); // #2C2115 warm brass well
 
-const TEXT_IVORY: D2D1_COLOR_F = rgba(230, 223, 209, 1.0);
-const TEXT_ASH: D2D1_COLOR_F = rgba(156, 150, 137, 1.0);
-const TEXT_IRON: D2D1_COLOR_F = rgba(100, 97, 91, 1.0);
+const RADIANT: D2D1_COLOR_F = rgba(62, 142, 73, 1.0); // #3E8E49 official -20% / 普通 emerald
+const RADIANT_HALF: D2D1_COLOR_F = rgba(62, 142, 73, 0.58);
+const RADIANT_GLOW: D2D1_COLOR_F = rgba(62, 142, 73, 0.22);
+const RADIANT_WELL: D2D1_COLOR_F = rgba(45, 107, 55, 0.92); // #2D6B37 emerald badge fill
 
-const WIN_POS: D2D1_COLOR_F = rgba(78, 168, 116, 1.0);
-const WIN_NEG: D2D1_COLOR_F = rgba(196, 85, 78, 1.0);
+const AUG_PURPLE_WELL: D2D1_COLOR_F = rgba(43, 27, 61, 0.95); // #2B1B3D 强化 purple-gold
+const AUG_PURPLE_BORDER: D2D1_COLOR_F = rgba(155, 107, 209, 1.0); // #9B6BD1
+
+const DIRE: D2D1_COLOR_F = rgba(155, 34, 42, 1.0); // #9B222A official 邪异 crimson
+const DIRE_WELL: D2D1_COLOR_F = rgba(110, 26, 34, 0.90); // #6E1A22 official 邪异 fill
+
+const TEXT_IVORY: D2D1_COLOR_F = rgba(239, 230, 210, 1.0); // #EFE6D2 parchment ivory
+const TEXT_ASH: D2D1_COLOR_F = rgba(180, 168, 148, 1.0); // #B4A894 warm grey-gold
+const TEXT_IRON: D2D1_COLOR_F = rgba(126, 115, 104, 1.0); // #7E7368 muted tertiary
+
+const WIN_POS: D2D1_COLOR_F = rgba(140, 224, 151, 1.0);
+const WIN_NEG: D2D1_COLOR_F = rgba(242, 160, 155, 1.0);
 
 /// Sidebar summary entry for a detected 3-pick-1 souvenir/affix card.
 #[derive(Debug, Clone)]
@@ -348,24 +363,24 @@ fn render_collapsed_capsule(
         return hits;
     };
 
-    let badge_r = rect(8.0, 10.0, 34.0, 20.0);
-    fill_chamfer_rect(dc, gfx, badge_r, 2.5, BRONZE_WELL);
+    let badge_r = rect(8.0, 10.0, 46.0, 20.0);
+    fill_chamfer_rect(dc, gfx, badge_r, 2.5, BURGUNDY_DRAPE);
     stroke_chamfer_rect(dc, gfx, badge_r, 2.5, BRONZE_GOLD, 0.8);
-    draw_text_simple(dc, gfx, "狂欢", &f_micro, badge_r, BRONZE_GOLD);
+    draw_text_simple(dc, gfx, "迷乱奇境", &f_micro, badge_r, BRONZE_GOLD);
 
     let active_arch = st
         .tracker
         .active_archetype_id()
         .and_then(|id| st.catalog.archetype(id));
     let arch_name = active_arch
-        .map(|a| truncate_chars(&a.zh_name, 5))
+        .map(|a| truncate_chars(&a.zh_name, 4))
         .unwrap_or_else(|| "待选英雄".into());
     draw_text_simple(
         dc,
         gfx,
         &arch_name,
         &f_lead,
-        rect(46.0, 0.0, 60.0, COLLAPSED_H),
+        rect(58.0, 0.0, 50.0, COLLAPSED_H),
         TEXT_IVORY,
     );
 
@@ -470,12 +485,58 @@ fn render_sidebar_panel(
         .opacity_preset
         .surface_alphas(st.click_through, st.alt_temp_interactive);
 
-    // Outer obsidian chamfered shell (layered DComp premultiplied alpha)
+    // Outer dark-theatre velvet chamfered shell with weathered-brass double-line frame & corner rivets
     let shell = rect(0.5, 0.5, RPG_SIDEBAR_W - 1.0, RPG_SIDEBAR_H - 1.0);
     fill_chamfer_rect(dc, gfx, shell, 8.0, with_alpha(BG_OBSIDIAN, alpha.bg_alpha));
-    fill_rect(dc, rect(1.0, 1.0, RPG_SIDEBAR_W - 2.0, 33.0), with_alpha(BG_SLATE_1, alpha.card_alpha));
-    draw_line(dc, 1.0, 34.0, RPG_SIDEBAR_W - 1.0, 34.0, with_alpha(BRONZE_DARK, alpha.border_alpha), 1.0);
-    stroke_chamfer_rect(dc, gfx, shell, 8.0, with_alpha(BRONZE_DIM, alpha.border_alpha), 1.0);
+    // Shared Mode 1 forged-iron top bar (y = 0..34)
+    fill_rect(
+        dc,
+        rect(1.0, 1.0, RPG_SIDEBAR_W - 2.0, 33.0),
+        with_alpha(TOPBAR_SLATE_1, alpha.card_alpha),
+    );
+    // Subtle burgundy theatre valance strip beneath top bar (y = 34..37)
+    fill_rect(
+        dc,
+        rect(1.0, 34.0, RPG_SIDEBAR_W - 2.0, 3.0),
+        with_alpha(BURGUNDY_DRAPE, alpha.well_alpha),
+    );
+    draw_line(
+        dc,
+        1.0,
+        34.0,
+        RPG_SIDEBAR_W - 1.0,
+        34.0,
+        with_alpha(TOPBAR_BRONZE_DARK, alpha.border_alpha),
+        1.0,
+    );
+    draw_line(
+        dc,
+        1.0,
+        37.0,
+        RPG_SIDEBAR_W - 1.0,
+        37.0,
+        with_alpha(BRONZE_DIM, alpha.border_alpha * 0.75),
+        0.8,
+    );
+    // Double weathered-brass outer + inner trim & 4 corner rivets
+    stroke_chamfer_rect(dc, gfx, shell, 8.0, with_alpha(BRONZE_GOLD, alpha.border_alpha), 1.1);
+    let inner_shell = rect(3.0, 3.0, RPG_SIDEBAR_W - 6.0, RPG_SIDEBAR_H - 6.0);
+    stroke_chamfer_rect(
+        dc,
+        gfx,
+        inner_shell,
+        6.0,
+        with_alpha(BRONZE_DIM, alpha.border_alpha * 0.55),
+        0.75,
+    );
+    for (rx, ry) in [
+        (7.5, 42.0),
+        (RPG_SIDEBAR_W - 7.5, 42.0),
+        (7.5, RPG_SIDEBAR_H - 7.5),
+        (RPG_SIDEBAR_W - 7.5, RPG_SIDEBAR_H - 7.5),
+    ] {
+        fill_diamond(dc, gfx, rx, ry, 1.6, with_alpha(BRONZE_GOLD, alpha.border_alpha));
+    }
 
     // Top Bar (y = 0..34)
     render_top_bar(dc, gfx, st, &mut hits);
@@ -595,10 +656,10 @@ fn render_top_bar(
     let top_bar = TopBarLayout::expanded(AppMode::RpgGuide, update_badge.is_some());
     hits.top_bar = top_bar.clone();
 
-    fill_diamond(dc, gfx, 14.0, 17.0, 4.0, BRONZE_GOLD);
-    draw_text_simple(dc, gfx, "FULCRUM", &f_brand, rect(22.0, 0.0, 62.0, 34.0), TEXT_IVORY);
+    fill_diamond(dc, gfx, 10.0, 17.0, 3.5, TOPBAR_BRONZE);
+    draw_text_simple(dc, gfx, "FULCRUM", &f_brand, rect(17.0, 0.0, 50.0, 34.0), TEXT_IVORY);
 
-    // Dual-mode toggle [BP | 迷乱] driven by `TopBarLayout`
+    // Dual-mode toggle [排位 BP | 迷乱奇境] driven by `TopBarLayout` (shared Mode 1 forged-iron style)
     hits.btn_app_bp = nav_to_d2d(top_bar.btn_app_bp.unwrap());
     hits.btn_app_rpg = nav_to_d2d(top_bar.btn_app_rpg.unwrap());
     fill_chamfer_rect(
@@ -608,19 +669,19 @@ fn render_top_bar(
         2.5,
         with_alpha(
             if hovered(hits.btn_app_bp, st.hover_pos) {
-                BG_SLATE_HOVER
+                TOPBAR_HOVER
             } else {
-                BG_SLATE_2
+                TOPBAR_OBSIDIAN
             },
             alpha.card_alpha,
         ),
     );
-    stroke_chamfer_rect(dc, gfx, hits.btn_app_bp, 2.5, BRONZE_DARK, 0.7);
-    draw_text_simple(dc, gfx, "BP", &f_micro, hits.btn_app_bp, TEXT_ASH);
+    stroke_chamfer_rect(dc, gfx, hits.btn_app_bp, 2.5, TOPBAR_BRONZE_DARK, 0.7);
+    draw_text_simple(dc, gfx, "排位 BP", &f_micro, hits.btn_app_bp, TEXT_ASH);
 
-    fill_chamfer_rect(dc, gfx, hits.btn_app_rpg, 2.5, with_alpha(BRONZE_WELL, alpha.well_alpha));
-    stroke_chamfer_rect(dc, gfx, hits.btn_app_rpg, 2.5, BRONZE_GOLD, 0.9);
-    draw_text_simple(dc, gfx, "迷乱", &f_micro, hits.btn_app_rpg, BRONZE_GOLD);
+    fill_chamfer_rect(dc, gfx, hits.btn_app_rpg, 2.5, with_alpha(TOPBAR_BRONZE_WELL, alpha.well_alpha));
+    stroke_chamfer_rect(dc, gfx, hits.btn_app_rpg, 2.5, TOPBAR_BRONZE, 0.9);
+    draw_text_simple(dc, gfx, "迷乱奇境", &f_micro, hits.btn_app_rpg, TOPBAR_BRONZE);
 
     // Status indicator (or compact bronze update micro-badge when an update is available)
     if let (Some(lbl), Some(ur)) = (update_badge, top_bar.btn_update) {
@@ -664,18 +725,18 @@ fn render_top_bar(
     let drawer_open = st.popover == RpgPopover::ToolDrawer;
     for (r, label, active) in [
         (hits.btn_tool_drawer, "⚙", drawer_open),
-        (hits.btn_click_through, "透", st.click_through),
-        (hits.btn_pin, "顶", st.pinned_topmost),
+        (hits.btn_click_through, "穿透", st.click_through),
+        (hits.btn_pin, "置顶", st.pinned_topmost),
         (hits.btn_clear, "重置", false),
         (hits.btn_collapse, "▴", false),
         (hits.btn_close, "×", false),
     ] {
         let bg = if active {
-            with_alpha(BRONZE_WELL, alpha.well_alpha)
+            with_alpha(TOPBAR_BRONZE_WELL, alpha.well_alpha)
         } else if hovered(r, st.hover_pos) {
-            with_alpha(BG_SLATE_HOVER, alpha.card_alpha)
+            with_alpha(TOPBAR_HOVER, alpha.card_alpha)
         } else {
-            with_alpha(BG_SLATE_2, alpha.card_alpha)
+            with_alpha(TOPBAR_SLATE_2, alpha.card_alpha)
         };
         fill_chamfer_rect(dc, gfx, r, 2.5, bg);
         stroke_chamfer_rect(
@@ -683,7 +744,7 @@ fn render_top_bar(
             gfx,
             r,
             2.5,
-            if active { BRONZE_GOLD } else { BRONZE_DARK },
+            if active { TOPBAR_BRONZE } else { TOPBAR_BRONZE_DARK },
             0.8,
         );
         draw_text_simple(
@@ -692,7 +753,7 @@ fn render_top_bar(
             label,
             &f_micro,
             r,
-            if active { BRONZE_GOLD } else { TEXT_IVORY },
+            if active { TOPBAR_BRONZE } else { TEXT_IVORY },
         );
     }
 
@@ -775,7 +836,7 @@ fn render_hero_route_header(
         .and_then(|id| st.catalog.hero(id))
         .map(|h| h.zh_name.as_str())
         .unwrap_or("未选英雄");
-    let diff_lbl = if st.difficulty_tier >= 5 { "难五" } else { "常规" };
+    let diff_lbl = rpg_difficulty_label(st.difficulty_tier);
     let title_line = format!("{} · 第{}回合 {}", hero_zh, st.tracker.round.max(1), diff_lbl);
     draw_text_simple(
         dc,
@@ -982,7 +1043,7 @@ fn render_shop_decision_stage(
     draw_text_simple(
         dc,
         gfx,
-        "当前这秒该点啥 · 商店实时决策",
+        "商店决策 · 推荐购买顺序",
         &f_sec,
         rect(pad, y_top, 215.0, 20.0),
         BRONZE_GOLD,
@@ -1188,9 +1249,9 @@ fn render_shop_decision_stage(
             draw_text_simple(dc, gfx, "可净化", &f_micro, tag_r, TEXT_ASH);
         } else if matches!(act.affix_polarity, AffixPolarity::Positive(_)) && !is_trap && !is_unc {
             let tag_r = rect(pad + cw - 46.0, y + 26.0, 40.0, 15.0);
-            fill_chamfer_rect(dc, gfx, tag_r, 2.0, BRONZE_WELL);
-            stroke_chamfer_rect(dc, gfx, tag_r, 2.0, BRONZE_DIM, 0.7);
-            draw_text_simple(dc, gfx, "带强化", &f_micro, tag_r, BRONZE_GOLD);
+            fill_chamfer_rect(dc, gfx, tag_r, 2.0, AUG_PURPLE_WELL);
+            stroke_chamfer_rect(dc, gfx, tag_r, 2.0, AUG_PURPLE_BORDER, 0.7);
+            draw_text_simple(dc, gfx, "强化", &f_micro, tag_r, BRONZE_GOLD);
         }
 
         y += row_h + 5.0;
@@ -1274,7 +1335,7 @@ fn render_trio_decision_stage(
         let (bg, border, badge_bg, badge_fg, badge_txt) = match row.map(|r| r.rank) {
             Some(TrioRank::Primary) => (BRONZE_WELL, BRONZE_GOLD, BRONZE_WELL, BRONZE_GOLD, "主推"),
             Some(TrioRank::Secondary) => (BG_SLATE_1, BRONZE_DIM, BG_SLATE_2, TEXT_IVORY, "备选"),
-            Some(TrioRank::Avoid) => (DIRE_WELL, DIRE, DIRE_WELL, WIN_NEG, "避坑"),
+            Some(TrioRank::Avoid) => (DIRE_WELL, DIRE, DIRE_WELL, WIN_NEG, "慎选"),
             _ => (BG_SLATE_1, TEXT_IRON, BG_SLATE_2, TEXT_ASH, "?"),
         };
 
@@ -1564,7 +1625,7 @@ fn render_combat_prep_stage(
         draw_text_simple(
             dc,
             gfx,
-            "六神装已全部成型 · 专心迎战",
+            "六格装备已全部成型 · 专心迎战",
             &f_title,
             rect(pad + 16.0, card_r.top + 54.0, cw - 32.0, 24.0),
             WIN_POS,
@@ -1713,22 +1774,20 @@ fn render_hero_pick_view(
     hits.btn_only_unlocked = rect(pad + 102.0, 40.0, 92.0, 22.0);
     hits.btn_manage_pool = rect(pad + cw - 86.0, 40.0, 86.0, 22.0);
 
-    let diff_txt = if st.difficulty_tier >= 5 {
-        "难五及以上"
-    } else {
-        "难一至难四"
-    };
-    for (r, label, active) in [
-        (hits.btn_difficulty_toggle, diff_txt, st.difficulty_tier >= 5),
-        (hits.btn_only_unlocked, "只看已解锁", st.only_unlocked),
-        (hits.btn_manage_pool, "管理英雄池", false),
+    let diff_txt = format!("难度 · {}", rpg_difficulty_label(st.difficulty_tier));
+    for (r, label, active, is_burgundy) in [
+        (hits.btn_difficulty_toggle, diff_txt.as_str(), st.difficulty_tier >= 5, st.difficulty_tier >= 5),
+        (hits.btn_only_unlocked, "只看已解锁", st.only_unlocked, false),
+        (hits.btn_manage_pool, "管理英雄池", false, false),
     ] {
         fill_chamfer_rect(
             dc,
             gfx,
             r,
             3.0,
-            if active {
+            if is_burgundy {
+                BURGUNDY_DRAPE
+            } else if active {
                 BRONZE_WELL
             } else if hovered(r, st.hover_pos) {
                 BG_SLATE_HOVER
@@ -1741,7 +1800,13 @@ fn render_hero_pick_view(
             gfx,
             r,
             3.0,
-            if active { BRONZE_GOLD } else { BRONZE_DARK },
+            if is_burgundy {
+                BURGUNDY_BORDER
+            } else if active {
+                BRONZE_GOLD
+            } else {
+                BRONZE_DARK
+            },
             0.85,
         );
         draw_text_simple(
@@ -1750,7 +1815,7 @@ fn render_hero_pick_view(
             label,
             &f_micro,
             r,
-            if active { BRONZE_GOLD } else { TEXT_IVORY },
+            if active || is_burgundy { BRONZE_GOLD } else { TEXT_IVORY },
         );
     }
 
@@ -1772,7 +1837,7 @@ fn render_hero_pick_view(
 
     // Compute weakest team role gap hint
     let gap_hint = if st.chosen_allies.is_empty() {
-        "点击英雄可直接预演六神装"
+        "点击英雄可预览六格出装"
     } else {
         let mut dims = [0.0f32; 4];
         for &aid in st.chosen_allies {
@@ -1791,7 +1856,7 @@ fn render_hero_pick_view(
         match weakest {
             0 => "队伍缺前排抗伤",
             1 => "队伍缺清兵爆发",
-            2 => "队伍缺单体打王",
+            2 => "队伍缺单体输出",
             _ => "队伍缺控场保人",
         }
     };
@@ -1915,9 +1980,9 @@ fn render_hero_pick_view(
         draw_text_simple(
             dc,
             gfx,
-            "六神装",
+            "六格出装",
             &f_micro,
-            rect(pad + 8.0, cy + 58.0, 38.0, 18.0),
+            rect(pad + 8.0, cy + 58.0, 44.0, 18.0),
             TEXT_IRON,
         );
         if let Some(arch) = top_arch {
@@ -1985,7 +2050,7 @@ fn render_six_slot_chassis(
     draw_text_simple(
         dc,
         gfx,
-        "完整六神装托管 · 点击任一格看小件配方",
+        "六格出装方案 · 点击查看合成配方",
         &f_sec,
         rect(pad, 402.0, cw, 18.0),
         TEXT_ASH,
@@ -2260,7 +2325,7 @@ fn render_skill_strip(
         draw_text_simple(
             dc,
             gfx,
-            if is_next { "下级点它" } else { keys[i] },
+            if is_next { "优先升级" } else { keys[i] },
             &f_slot,
             rect(tx, 563.0, tw, 15.0),
             if is_next { WIN_POS } else { TEXT_IRON },
@@ -2796,10 +2861,11 @@ fn render_tool_drawer_popover(
     // Quick settings row: Difficulty toggle + Refresh catalog
     hits.drawer_btn_diff = rect(pr.right - 156.0, pr.top + 8.0, 72.0, 20.0);
     hits.drawer_btn_refresh = rect(pr.right - 80.0, pr.top + 8.0, 70.0, 20.0);
+    let drawer_diff_txt = format!("难度 {}", rpg_difficulty_label(st.difficulty_tier));
     for (r, txt, active) in [
         (
             hits.drawer_btn_diff,
-            if st.difficulty_tier >= 5 { "难五开启" } else { "常规难度" },
+            drawer_diff_txt.as_str(),
             st.difficulty_tier >= 5,
         ),
         (hits.drawer_btn_refresh, "刷新目录", false),

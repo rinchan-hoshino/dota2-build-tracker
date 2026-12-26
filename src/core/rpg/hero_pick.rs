@@ -2,7 +2,7 @@
 //! - Filters by unlocked heroes minus chosen allies (falls back to all 31 heroes if unlocked set is empty)
 //! - Empirical Bayes shrinkage (kappa = 80) on D5 winrate
 //! - Ally aura deduplication bonus/penalty
-//! - 4D team role gap completion ([前排抗伤, 清兵爆发, 单体打王, 控场保人])
+//! - 4D team role gap completion ([前排抗伤, 清兵爆发, 单体输出, 控场保人])
 
 use std::collections::HashSet;
 
@@ -11,7 +11,7 @@ use crate::core::rpg::catalog::RpgCatalogDb;
 const EB_KAPPA: f32 = 80.0;
 const PRIOR_WR: f32 = 0.42;
 
-const ROLE_GAP_REASONS: [&str; 4] = ["补前排抗伤", "补清兵爆发", "补单体打王", "补控场保人"];
+const ROLE_GAP_REASONS: [&str; 4] = ["补前排抗伤", "补清兵爆发", "补单体输出", "补控场保人"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeroPickRecommendation {
@@ -105,7 +105,7 @@ pub fn recommend_rpg_heroes(
         } else if !h.short_reason.is_empty() && h.short_reason.chars().count() <= 8 {
             h.short_reason.clone()
         } else if difficulty_tier >= 5 {
-            "难五稳过".to_string()
+            "木偶王推荐".to_string()
         } else {
             "开荒好打".to_string()
         };
@@ -195,7 +195,7 @@ mod tests {
                     d5_games: 2000,
                     aura_tags: vec!["攻速".into()],
                     role_dims: [0.1, 0.85, 0.95, 0.2],
-                    short_reason: "远程打王".into(),
+                    short_reason: "远程持续输出".into(),
                     archetype_ids: vec![],
                     ability_icon_ids: [0; 4],
                 },

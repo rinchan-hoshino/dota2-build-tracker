@@ -250,7 +250,7 @@ pub fn render_overlay_badges(
         // and non-overlapping callout pills placed neatly above/below without clamping panics.
         let is_compact_target = rw < 96.0 * ui_scale || rh < 48.0 * ui_scale;
 
-        // Optional 2px chamfered card highlight frame (used on `合!`, `特惠必拿`, `买强化`, and `主推`)
+        // Optional 2px chamfered card highlight frame (used on `合!`, `限时特惠`, `买强化`, and `主推`)
         if b.highlight_card || is_compact_target {
             let stroke_w = if b.highlight_card { 2.2 } else { 1.6 } * ui_scale;
             stroke_chamfer_rect(dc, gfx, card_r, 5.0 * ui_scale, pill_border, stroke_w);

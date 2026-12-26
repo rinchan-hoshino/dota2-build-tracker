@@ -147,54 +147,8 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
 }
 
-fn short_hero_nickname(zh: &str) -> &str {
-    match zh {
-        "敌法师" => "敌法",
-        "水晶室女" => "冰女",
-        "风暴之灵" => "蓝猫",
-        "马格纳斯" => "猛犸",
-        "虚空假面" => "虚空",
-        "冥魂大帝" => "骷髅王",
-        "破晓辰星" => "大锤",
-        "暗夜魔王" => "夜魔",
-        "幻影刺客" => "幻刺",
-        "幻影长矛手" => "猴子",
-        "痛苦女王" => "女王",
-        "圣堂刺客" => "圣堂",
-        "半人马战行者" => "人马",
-        "食人魔魔法师" => "蓝胖",
-        "卓尔游侠" => "小黑",
-        "变体精灵" => "水人",
-        "潮汐猎人" => "潮汐",
-        "齐天大圣" => "大圣",
-        "恐怖利刃" => "魂守",
-        "矮人直升机" => "飞机",
-        "暗影萨满" => "小Y",
-        "黑暗贤者" => "黑贤",
-        "远古冰魄" => "冰魂",
-        "寒冬飞龙" => "冰龙",
-        "司夜刺客" => "小强",
-        "军团指挥官" => "军团",
-        "灰烬之灵" => "火猫",
-        "大地之灵" => "土猫",
-        "虚无之灵" => "紫猫",
-        "森海飞霞" => "松鼠",
-        "电炎绝手" => "奶奶",
-        "琼英碧灵" => "奶绿",
-        "不朽尸王" => "尸王",
-        "石鳞剑士" => "滚滚",
-        "死亡先知" => "DP",
-        "天怒法师" => "天怒",
-        "天穹守望者" => "电狗",
-        "殁境神蚀者" => "黑鸟",
-        "祸乱之源" => "祸乱",
-        "复仇之魂" => "VS",
-        _ => zh,
-    }
-}
-
-/// Distill engine explanation strings into at most 2 ultra-short tactical tags (2-4 chars each)
-/// so Top-5 cards stay crisp, scannable, and free of text walls.
+/// Distill engine explanation strings into at most 2 ultra-short tactical tags
+/// using official Dota 2 Simplified Chinese hero names (zero community nicknames).
 fn compact_tactical_tags(reasons: &[String], is_comfort: bool, is_ban_mode: bool) -> Vec<String> {
     let mut tags: Vec<String> = Vec::with_capacity(2);
     for raw in reasons {
@@ -203,16 +157,16 @@ fn compact_tactical_tags(reasons: &[String], is_comfort: bool, is_ban_mode: bool
         }
         let tag = if let Some(rest) = raw.strip_prefix("克己方") {
             let hero = rest.split_whitespace().next().unwrap_or("");
-            format!("克{}", truncate_chars(short_hero_nickname(hero), 3))
+            format!("克{}", truncate_chars(hero, 4))
         } else if let Some(rest) = raw.strip_prefix("搭敌方") {
             let hero = rest.split_whitespace().next().unwrap_or("");
-            format!("搭{}", truncate_chars(short_hero_nickname(hero), 3))
+            format!("搭{}", truncate_chars(hero, 4))
         } else if let Some(rest) = raw.strip_prefix("克制") {
             let hero = rest.split_whitespace().next().unwrap_or("");
-            format!("克{}", truncate_chars(short_hero_nickname(hero), 3))
+            format!("克{}", truncate_chars(hero, 4))
         } else if let Some(rest) = raw.strip_prefix("配合") {
             let hero = rest.split_whitespace().next().unwrap_or("");
-            format!("搭{}", truncate_chars(short_hero_nickname(hero), 3))
+            format!("搭{}", truncate_chars(hero, 4))
         } else if raw.contains("先手") {
             "补先手".into()
         } else if raw.contains("前排") {
@@ -239,7 +193,7 @@ fn compact_tactical_tags(reasons: &[String], is_comfort: bool, is_ban_mode: bool
         }
     }
     if is_comfort && !is_ban_mode && tags.len() < 2 {
-        tags.push("顺手池".into());
+        tags.push("常用英雄".into());
     }
     tags.truncate(2);
     tags
@@ -376,7 +330,7 @@ fn render_collapsed(
                 fill_rect(dc, pr, BG_SLATE_2);
             }
             stroke_rect(dc, pr, if is_ban { DIRE } else { BRONZE_DIM }, 1.0);
-            let short_zh = truncate_chars(short_hero_nickname(&rec.zh), 4);
+            let short_zh = truncate_chars(&rec.zh, 5);
             draw_text_simple(
                 dc,
                 gfx,
@@ -539,16 +493,16 @@ fn render_expanded(
         gfx,
         "FULCRUM",
         &f_brand,
-        rect(pad + 18.0, 2.0, 72.0, 32.0),
+        rect(pad + 17.0, 2.0, 62.0, 32.0),
         TEXT_IVORY,
     );
 
-    // Compact AppMode dual-mode toggle
+    // Compact AppMode dual-mode toggle: [排位 BP | 迷乱奇境]
     hits.btn_app_bp = nav_to_d2d(top_bar.btn_app_bp.unwrap());
     hits.btn_app_rpg = nav_to_d2d(top_bar.btn_app_rpg.unwrap());
     fill_chamfer_rect(dc, gfx, hits.btn_app_bp, 2.5, bronze_well);
     stroke_chamfer_rect(dc, gfx, hits.btn_app_bp, 2.5, BRONZE_GOLD, 0.8);
-    draw_text_simple(dc, gfx, "BP", &f_micro, hits.btn_app_bp, BRONZE_GOLD);
+    draw_text_simple(dc, gfx, "排位 BP", &f_micro, hits.btn_app_bp, BRONZE_GOLD);
 
     let rpg_bg = if hovered(hits.btn_app_rpg, st.hover_pos) {
         bg_slate_hover
@@ -557,7 +511,7 @@ fn render_expanded(
     };
     fill_chamfer_rect(dc, gfx, hits.btn_app_rpg, 2.5, rpg_bg);
     stroke_chamfer_rect(dc, gfx, hits.btn_app_rpg, 2.5, BRONZE_DARK, 0.8);
-    draw_text_simple(dc, gfx, "迷乱", &f_micro, hits.btn_app_rpg, TEXT_ASH);
+    draw_text_simple(dc, gfx, "迷乱奇境", &f_micro, hits.btn_app_rpg, TEXT_ASH);
 
     // Compact live sync chamfered indicator (tightens slightly only when update micro-badge is lit)
     let (sync_label, sync_short, sync_dot, sync_fg, sync_bg, sync_bdr) = match st.draft.sync_source {
@@ -646,20 +600,20 @@ fn render_expanded(
     );
     draw_hdr_btn(
         hits.btn_click_through,
-        "透",
+        "穿透",
         st.click_through,
         BRONZE_GOLD,
         bronze_well,
     );
     draw_hdr_btn(
         hits.btn_pin,
-        if st.pinned_topmost { "顶" } else { "浮" },
+        "置顶",
         st.pinned_topmost,
         RADIANT,
         radiant_well,
     );
-    draw_hdr_btn(hits.btn_clear, "清空", false, BRONZE_GOLD, bronze_well);
-    draw_hdr_btn(hits.btn_collapse, "—", false, BRONZE_GOLD, bronze_well);
+    draw_hdr_btn(hits.btn_clear, "重置", false, BRONZE_GOLD, bronze_well);
+    draw_hdr_btn(hits.btn_collapse, "▴", false, BRONZE_GOLD, bronze_well);
     draw_hdr_btn(hits.btn_close, "×", false, DIRE, dire_well);
 
     // 2. Turn Status & Balance Bar (y: 40..84)
@@ -1082,7 +1036,7 @@ fn render_expanded(
         draw_text_simple(
             dc,
             gfx,
-            "★ 顺手",
+            "★ 常用",
             &f_center,
             hits.btn_comfort_filter,
             if st.draft.comfort_only {
@@ -1145,7 +1099,7 @@ fn render_expanded(
     if st.report.recommendations.is_empty() {
         let empty_r = rect(pad, list_y + 24.0, inner_w, 40.0);
         let msg = if st.draft.comfort_only {
-            "顺手池为空，点击推荐行左侧 ★ 加入本地顺手池"
+            "常用英雄为空，点击推荐行左侧 ★ 加入本地常用英雄"
         } else {
             "暂无匹配候选英雄"
         };

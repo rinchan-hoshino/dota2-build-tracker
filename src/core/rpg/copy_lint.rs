@@ -35,8 +35,40 @@ pub const FORBIDDEN_ASCII_TOKENS: &[&str] = &[
     "state",
 ];
 
-/// Forbidden Chinese / literal substrings.
-pub const FORBIDDEN_SUBSTRINGS: &[&str] = &["置信度", "—", "--", ";", "；"];
+/// Forbidden Chinese / literal substrings (official terminology & formal copy gate).
+pub const FORBIDDEN_SUBSTRINGS: &[&str] = &[
+    "置信度",
+    "—",
+    "——",
+    "--",
+    ";",
+    "；",
+    "狂欢",
+    "暗黑狂欢",
+    "中场狂乱",
+    "难五",
+    "当前这秒",
+    "六神装",
+    "下级点它",
+    "避坑",
+    "特惠必拿",
+    "新局",
+    "顺手池",
+    "打王",
+    "秒王",
+    "奶妈",
+    "奶爸",
+    "正面免伤前排",
+    "满攻速打王稳",
+    "神装",
+    "蓝猫",
+    "小黑",
+    "奶奶",
+    "奶绿",
+    "冰女",
+    "小Y",
+    "火枪",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LintViolation {
@@ -261,6 +293,44 @@ mod tests {
         assert!(!lint_text("dash2", "主推--核心").is_empty());
         assert!(!lint_text("semi", "增伤;保命").is_empty());
         assert!(!lint_text("semi_zh", "增伤；保命").is_empty());
+        for banned in [
+            "狂欢",
+            "暗黑狂欢模式",
+            "中场狂乱",
+            "难五稳过",
+            "当前这秒该点啥",
+            "六神装",
+            "下级点它",
+            "避坑",
+            "特惠必拿",
+            "新局",
+            "顺手池",
+            "单体打王",
+            "连斩秒王",
+            "薄葬奶妈",
+            "保核奶爸",
+            "正面免伤前排",
+            "满攻速打王稳",
+            "蓝猫",
+            "小黑",
+            "奶奶",
+            "奶绿",
+            "冰女",
+            "小Y",
+            "火枪",
+        ] {
+            assert!(
+                !lint_text("slang", banned).is_empty(),
+                "copy_lint must reject banned term `{banned}`"
+            );
+        }
+        for tier in 1..=6u8 {
+            let lbl = crate::core::rpg::rpg_difficulty_label(tier);
+            assert!(
+                lint_text("difficulty", lbl).is_empty(),
+                "official difficulty label `{lbl}` must pass copy_lint"
+            );
+        }
     }
 
     #[test]

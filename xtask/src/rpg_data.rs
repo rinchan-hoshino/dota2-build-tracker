@@ -540,11 +540,11 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
                     profile: ArchetypeProfile::MeleePhysical,
                 };
                 (
-                    sanitize_visible_name(npc.strip_prefix("npc_dota_hero_").unwrap_or(npc), "狂欢英雄"),
+                    sanitize_visible_name(npc.strip_prefix("npc_dota_hero_").unwrap_or(npc), "迷乱奇境英雄"),
                     false,
                     vec!["增伤".to_string()],
                     [0.5, 0.7, 0.7, 0.5],
-                    "难五稳过".to_string(),
+                    "木偶王推荐".to_string(),
                     vec![a1],
                 )
             };
@@ -564,7 +564,7 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
             d5_games,
             aura_tags,
             role_dims,
-            short_reason: sanitize_short_tag(&short_reason, "难五稳过"),
+            short_reason: sanitize_short_tag(&short_reason, "木偶王推荐"),
             archetype_ids: arch_ids,
             ability_icon_ids: [0; 4],
         });
@@ -587,7 +587,7 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
                 .filter(|s| !s.trim().is_empty())
                 .or_else(|| row.get("name_en").and_then(|v| v.as_str()))
                 .unwrap_or(sid);
-            let zh_name = sanitize_visible_name(raw_zh, "狂欢纪念品");
+            let zh_name = sanitize_visible_name(raw_zh, "迷乱奇境纪念品");
             let desc_zh = row.get("description_zh").and_then(|v| v.as_str()).unwrap_or("");
             let desc_en = row.get("description_en").and_then(|v| v.as_str()).unwrap_or("");
 

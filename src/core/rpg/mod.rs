@@ -11,6 +11,19 @@ use crate::core::gsi::GamePhase;
 use crate::core::model::AppMode;
 use crate::core::rpg::vision_layout::RpgScreenScene;
 
+/// Official Chinese difficulty names for Dark Carnival Act II / 迷乱奇境 (tiers 1..=6+).
+pub fn rpg_difficulty_label(tier: u8) -> &'static str {
+    match tier {
+        1 => "小丑",
+        2 => "王牌小丑",
+        3 => "宫廷小丑",
+        4 => "花衣小丑",
+        5 => "木偶王",
+        t if t >= 6 => "疯魔",
+        _ => "小丑",
+    }
+}
+
 /// Phase-driven Mode 2 primary view (zero permanent tabs; Spec §2.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RpgPhaseView {
@@ -164,6 +177,17 @@ impl ModeRouter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn official_difficulty_labels_cover_tiers_one_to_six_plus() {
+        assert_eq!(rpg_difficulty_label(1), "小丑");
+        assert_eq!(rpg_difficulty_label(2), "王牌小丑");
+        assert_eq!(rpg_difficulty_label(3), "宫廷小丑");
+        assert_eq!(rpg_difficulty_label(4), "花衣小丑");
+        assert_eq!(rpg_difficulty_label(5), "木偶王");
+        assert_eq!(rpg_difficulty_label(6), "疯魔");
+        assert_eq!(rpg_difficulty_label(7), "疯魔");
+    }
 
     #[test]
     fn detects_dark_carnival_and_midway_names() {

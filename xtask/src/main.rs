@@ -37,7 +37,8 @@ fn usage() {
          \x20 cargo run -p xtask -- publish-cos --notes \"<release notes>\" [--exe <path>] [--out <dir>]\n\
          \x20 cargo run -p xtask -- stitch-verify <ap.png> <cm.png> <pill.png> <out.png>\n\
          \x20 cargo run -p xtask -- verify-rpg-v2 [--out-dir <dir>]\n\
-         \x20 cargo run -p xtask -- verify-updater [--out <path.png>]"
+         \x20 cargo run -p xtask -- verify-updater [--out <path.png>]\n\
+         \x20 cargo run -p xtask -- verify-v21 [--out <path.png>]"
     );
 }
 
@@ -60,6 +61,7 @@ fn main() {
         "stitch-verify" => cmd_stitch_verify(&args[1..]),
         "verify-rpg-v2" => rpg_verify::cmd_verify_rpg_v2(&repo_root(), &args[1..]),
         "verify-updater" => rpg_verify::cmd_verify_updater(&repo_root(), &args[1..]),
+        "verify-v21" => rpg_verify::cmd_verify_v21(&repo_root(), &args[1..]),
         _ => {
             usage();
             Err(format!("Unknown subcommand: {cmd}"))

@@ -102,7 +102,7 @@ pub struct RpgHeroEntry {
     pub d5_winrate: f32,
     pub d5_games: u32,
     pub aura_tags: Vec<String>,
-    /// [前排抗伤, 清兵爆发, 单体打王, 控场保人]
+    /// [前排抗伤, 清兵爆发, 单体输出, 控场保人]
     pub role_dims: [f32; 4],
     pub short_reason: String,
     pub archetype_ids: Vec<String>,

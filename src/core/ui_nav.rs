@@ -135,31 +135,34 @@ impl TopBarLayout {
     }
 
     fn expanded_draft(has_update_badge: bool) -> Self {
-        let pad = 12.0f32;
+        let pad = 10.0f32;
         let btn_y = 7.0f32;
         let btn_h = 21.0f32;
 
-        // Mode switcher: [排位 BP | 迷乱奇境] compact pills
-        let btn_app_bp = NavRect::new(pad + 92.0, 8.0, 26.0, 19.0); // 104..130
-        let btn_app_rpg = NavRect::new(btn_app_bp.right + 1.0, 8.0, 40.0, 19.0); // 131..171
+        // Mode switcher: [排位 BP | 迷乱奇境] formal pills
+        let btn_app_bp = NavRect::new(92.0, 7.5, 44.0, 20.0); // 92..136
+        let btn_app_rpg = NavRect::new(btn_app_bp.right + 1.0, 7.5, 48.0, 20.0); // 137..185
 
-        // Right controls (strictly right-aligned with 2px gaps)
-        let btn_close = NavRect::new(DRAFT_WINDOW_W - pad - 22.0, btn_y, 22.0, btn_h); // 426..448
-        let btn_collapse = NavRect::new(btn_close.left - 24.0, btn_y, 22.0, btn_h); // 402..424
-        let btn_clear = NavRect::new(btn_collapse.left - 32.0, btn_y, 30.0, btn_h); // 370..400
-        let btn_pin = NavRect::new(btn_clear.left - 24.0, btn_y, 22.0, btn_h); // 346..368
-        let btn_click_through = NavRect::new(btn_pin.left - 24.0, btn_y, 22.0, btn_h); // 322..344
-        let btn_draft_mode = NavRect::new(btn_click_through.left - 32.0, btn_y, 30.0, btn_h); // 290..320
+        // Right controls: [AP/CM] [穿透] [置顶] [重置] [▴] [×] (strictly right-aligned with 2px gaps)
+        let btn_close = NavRect::new(DRAFT_WINDOW_W - pad - 20.0, btn_y, 20.0, btn_h); // 430..450
+        let btn_collapse = NavRect::new(btn_close.left - 22.0, btn_y, 20.0, btn_h); // 408..428
+        let btn_clear = NavRect::new(btn_collapse.left - 30.0, btn_y, 28.0, btn_h); // 378..406
+        let btn_pin = NavRect::new(btn_clear.left - 30.0, btn_y, 28.0, btn_h); // 348..376
+        let btn_click_through = NavRect::new(btn_pin.left - 30.0, btn_y, 28.0, btn_h); // 318..346
+        let btn_draft_mode = NavRect::new(btn_click_through.left - 28.0, btn_y, 26.0, btn_h); // 290..316
 
-        let sync_w = if has_update_badge { 54.0 } else { 88.0 };
-        let sync_rect = NavRect::new(btn_app_rpg.right + 4.0, 8.0, sync_w, 19.0);
-
-        let btn_update = if has_update_badge {
-            let left = sync_rect.right + 4.0;
-            let max_w = (btn_draft_mode.left - 4.0 - left).max(0.0);
-            Some(NavRect::new(left, 7.0, max_w.min(54.0), 21.0))
+        let gap_left = btn_app_rpg.right + 4.0; // 189
+        let gap_right = btn_draft_mode.left - 4.0; // 286 (97px available)
+        let (sync_rect, btn_update) = if has_update_badge {
+            let sr = NavRect::new(gap_left, 7.5, 44.0, 20.0); // 189..233
+            let upd_left = sr.right + 4.0; // 237
+            let upd_w = (gap_right - upd_left).max(0.0).min(49.0);
+            (Some(sr), Some(NavRect::new(upd_left, btn_y, upd_w, btn_h)))
         } else {
-            None
+            (
+                Some(NavRect::new(gap_left, 7.5, (gap_right - gap_left).max(0.0), 20.0)),
+                None,
+            )
         };
 
         let mut drag_segments = vec![NavRect::new(0.0, 0.0, btn_app_bp.left - 2.0, TOP_BAR_H)];
@@ -179,7 +182,7 @@ impl TopBarLayout {
             height: TOP_BAR_H,
             btn_app_bp: Some(btn_app_bp),
             btn_app_rpg: Some(btn_app_rpg),
-            sync_rect: Some(sync_rect),
+            sync_rect,
             btn_update,
             btn_tool_drawer: None,
             btn_draft_mode: Some(btn_draft_mode),
@@ -196,20 +199,20 @@ impl TopBarLayout {
         let btn_y = 6.5f32;
         let btn_h = 21.0f32;
 
-        // Mode switcher: [BP | 迷乱]
-        let btn_app_bp = NavRect::new(86.0, 7.0, 26.0, 20.0); // 86..112
-        let btn_app_rpg = NavRect::new(btn_app_bp.right + 1.0, 7.0, 40.0, 20.0); // 113..153
+        // Mode switcher: [排位 BP | 迷乱奇境] formal pills
+        let btn_app_bp = NavRect::new(68.0, 7.0, 42.0, 20.0); // 68..110
+        let btn_app_rpg = NavRect::new(btn_app_bp.right + 1.0, 7.0, 46.0, 20.0); // 111..157
 
-        // Right controls: [⚙] [透] [顶] [重置] [▴] [×]
-        let btn_close = NavRect::new(RPG_WINDOW_W - 26.0, btn_y, 20.0, btn_h); // 334..354
-        let btn_collapse = NavRect::new(btn_close.left - 22.0, btn_y, 20.0, btn_h); // 312..332
-        let btn_clear = NavRect::new(btn_collapse.left - 32.0, btn_y, 30.0, btn_h); // 280..310
-        let btn_pin = NavRect::new(btn_clear.left - 22.0, btn_y, 20.0, btn_h); // 258..278
-        let btn_click_through = NavRect::new(btn_pin.left - 24.0, btn_y, 22.0, btn_h); // 234..256
-        let btn_tool_drawer = NavRect::new(btn_click_through.left - 24.0, btn_y, 22.0, btn_h); // 210..232
+        // Right controls: [⚙] [穿透] [置顶] [重置] [▴] [×]
+        let btn_close = NavRect::new(RPG_WINDOW_W - 24.0, btn_y, 18.0, btn_h); // 336..354
+        let btn_collapse = NavRect::new(btn_close.left - 20.0, btn_y, 18.0, btn_h); // 316..334
+        let btn_clear = NavRect::new(btn_collapse.left - 28.0, btn_y, 26.0, btn_h); // 288..314
+        let btn_pin = NavRect::new(btn_clear.left - 28.0, btn_y, 26.0, btn_h); // 260..286
+        let btn_click_through = NavRect::new(btn_pin.left - 28.0, btn_y, 26.0, btn_h); // 232..258
+        let btn_tool_drawer = NavRect::new(btn_click_through.left - 22.0, btn_y, 20.0, btn_h); // 210..230
 
-        let gap_left = btn_app_rpg.right + 3.0; // 156
-        let gap_right = btn_tool_drawer.left - 3.0; // 207
+        let gap_left = btn_app_rpg.right + 3.0; // 160
+        let gap_right = btn_tool_drawer.left - 3.0; // 207 (47px available)
         let (sync_rect, btn_update) = if has_update_badge {
             (
                 None,

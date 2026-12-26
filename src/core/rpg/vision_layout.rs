@@ -1747,9 +1747,9 @@ mod tests {
         // Right card: 银夜战刃 (Moon Glaive bounce) -> Secondary (备选)
         assert_eq!(decs[2].rank, TrioRank::Secondary);
         assert_eq!(decs[2].badge_text, "备选");
-        // Left card: 维生素软糖 (STR zombie + -7% max HP) -> Avoid (避坑)
+        // Left card: 维生素软糖 (STR zombie + -7% max HP) -> Avoid (慎选)
         assert_eq!(decs[0].rank, TrioRank::Avoid);
-        assert_eq!(decs[0].badge_text, "避坑");
+        assert_eq!(decs[0].badge_text, "慎选");
         assert_eq!(decs[0].curse_note.as_deref(), Some("代价 · 减最大生命"));
         assert!(lint_trio_decisions(&decs).is_empty());
 

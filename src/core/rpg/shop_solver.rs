@@ -1382,7 +1382,7 @@ pub fn solve_shop_v2(
                             traps.push(LiveShopAction {
                                 kind: LiveActionKind::AvoidTrap,
                                 score: ev.min(25.0),
-                                badge_text: "避坑".into(),
+                                badge_text: "慎选".into(),
                                 title: title.clone(),
                                 location_hint: loc.clone(),
                                 icon_id,
@@ -1540,7 +1540,7 @@ pub fn solve_shop_v2(
                 traps.push(LiveShopAction {
                     kind: LiveActionKind::AvoidTrap,
                     score: ev_aug,
-                    badge_text: "避坑".into(),
+                    badge_text: "慎选".into(),
                     title: aug_title,
                     location_hint: "右上强化".into(),
                     icon_id: Some(aug_icon_id),
@@ -1605,7 +1605,7 @@ pub fn solve_shop_v2(
                 candidates.push(CandidateAction {
                     kind: LiveActionKind::FlashDealBuy,
                     score: 98.0,
-                    badge_text: "特惠必拿".into(),
+                    badge_text: "限时特惠".into(),
                     title,
                     location_hint: "右列特惠".into(),
                     icon_id,
@@ -1642,7 +1642,7 @@ pub fn solve_shop_v2(
                 candidates.push(CandidateAction {
                     kind: LiveActionKind::FlashDealBuy,
                     score: ev,
-                    badge_text: "特惠必拿".into(),
+                    badge_text: "限时特惠".into(),
                     title,
                     location_hint: "右列特惠".into(),
                     icon_id,
@@ -1674,7 +1674,7 @@ pub fn solve_shop_v2(
             candidates.push(CandidateAction {
                 kind: LiveActionKind::FlashDealBuy,
                 score: 96.0,
-                badge_text: "特惠必拿".into(),
+                badge_text: "限时特惠".into(),
                 title,
                 location_hint: "右列特惠".into(),
                 icon_id,
@@ -1709,14 +1709,14 @@ pub fn solve_shop_v2(
                 candidates.push(CandidateAction {
                     kind: LiveActionKind::FlashDealBuy,
                     score: 95.0,
-                    badge_text: "特惠必拿".into(),
+                    badge_text: "限时特惠".into(),
                     title,
                     location_hint: "右列特惠".into(),
                     icon_id: upg_icon,
                     price,
                     has_discount: deal.has_discount,
                     affix_polarity: AffixPolarity::None,
-                    short_reason: clamp_short_reason(upg_reason, "专属神装升级"),
+                    short_reason: clamp_short_reason(upg_reason, "专属古董升级"),
                     risk_note: None,
                     curse_short_reason: None,
                     overlay_rect: deal.card_rect,
@@ -1741,7 +1741,7 @@ pub fn solve_shop_v2(
                 candidates.push(CandidateAction {
                     kind: LiveActionKind::FlashDealBuy,
                     score: 84.0,
-                    badge_text: "特惠必拿".into(),
+                    badge_text: "限时特惠".into(),
                     title,
                     location_hint: "右列特惠".into(),
                     icon_id,
@@ -1777,7 +1777,7 @@ pub fn solve_shop_v2(
             candidates.push(CandidateAction {
                 kind: LiveActionKind::FlashDealBuy,
                 score: ev,
-                badge_text: "特惠必拿".into(),
+                badge_text: "限时特惠".into(),
                 title,
                 location_hint: "右列特惠".into(),
                 icon_id,
@@ -1944,7 +1944,7 @@ pub fn solve_shop_v2(
                 ),
                 LiveActionKind::FlashDealBuy => (
                     LiveActionKind::FlashDealBuy,
-                    "特惠必拿".to_string(),
+                    "限时特惠".to_string(),
                     OverlayBadgeStyle::EmeraldFinish,
                     true,
                 ),
@@ -2456,7 +2456,7 @@ pub fn solve_trio(
         } else if score < 0.48 || clearly_off_build || severe_curse_trap {
             (
                 TrioRank::Avoid,
-                "避坑".to_string(),
+                "慎选".to_string(),
                 OverlayBadgeStyle::CrimsonAvoid,
                 false,
                 if severe_curse_trap {

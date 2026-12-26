@@ -52,6 +52,38 @@ const TEXT_IRON: Rgba<u8> = Rgba([100, 97, 91, 255]);
 const WIN_POS: Rgba<u8> = Rgba([78, 168, 116, 255]);
 const WIN_NEG: Rgba<u8> = Rgba([196, 85, 78, 255]);
 
+// 《迷乱奇境》 Dark-Theatre Velvet, Burgundy & Weathered-Brass Palette (live-sampled)
+const VELVET_BG: Rgba<u8> = Rgba([24, 17, 28, 255]); // #18111C
+const VELVET_CARD_1: Rgba<u8> = Rgba([30, 22, 36, 255]); // #1E1624
+const VELVET_CARD_2: Rgba<u8> = Rgba([33, 23, 40, 255]); // #211728
+const VELVET_EMPTY: Rgba<u8> = Rgba([20, 14, 24, 255]); // #140E18
+const BURGUNDY_DRAPE: Rgba<u8> = Rgba([61, 24, 36, 255]); // #3D1824
+const BURGUNDY_BORDER: Rgba<u8> = Rgba([110, 41, 61, 255]); // #6E293D
+const BRASS_GOLD: Rgba<u8> = Rgba([200, 161, 90, 255]); // #C8A15A
+const BRASS_DIM: Rgba<u8> = Rgba([138, 108, 60, 255]); // #8A6C3C
+const BRASS_DARK: Rgba<u8> = Rgba([76, 58, 34, 255]); // #4C3A22
+const BRASS_WELL: Rgba<u8> = Rgba([44, 33, 21, 255]); // #2C2115
+const EMERALD_FILL: Rgba<u8> = Rgba([45, 107, 55, 255]); // #2D6B37
+const EMERALD_BORDER: Rgba<u8> = Rgba([62, 142, 73, 255]); // #3E8E49
+const EMERALD_FG: Rgba<u8> = Rgba([140, 224, 151, 255]);
+const AUG_PURPLE_WELL: Rgba<u8> = Rgba([43, 27, 61, 255]); // #2B1B3D
+const AUG_PURPLE_BORDER: Rgba<u8> = Rgba([155, 107, 209, 255]);
+const ELDRITCH_FILL: Rgba<u8> = Rgba([110, 26, 34, 255]); // #6E1A22
+const ELDRITCH_BORDER: Rgba<u8> = Rgba([155, 34, 42, 255]); // #9B222A
+const ELDRITCH_FG: Rgba<u8> = Rgba([242, 160, 155, 255]);
+const PARCHMENT_IVORY: Rgba<u8> = Rgba([239, 230, 210, 255]); // #EFE6D2
+const WARM_ASH: Rgba<u8> = Rgba([180, 168, 148, 255]); // #B4A894
+const WARM_IRON: Rgba<u8> = Rgba([126, 115, 104, 255]);
+
+fn with_alpha_u8(col: Rgba<u8>, alpha: f32) -> Rgba<u8> {
+    Rgba([
+        col[0],
+        col[1],
+        col[2],
+        ((col[3] as f32) * alpha.clamp(0.0, 1.0)).round() as u8,
+    ])
+}
+
 struct Assets {
     font: FontArc,
     portraits: HashMap<u16, RgbaImage>,
@@ -371,20 +403,27 @@ fn draw_panel_shell_and_top(
     fill_diamond(img, ox + 14, oy + 17, 4, BRONZE_GOLD);
     draw_text(img, &assets.font, "FULCRUM", 12.0, ox + 22, oy, 62, 34, Align::Left, TEXT_IVORY);
 
-    // [BP | 狂欢]
-    fill_chamfer(img, ox + 86, oy + 7, 26, 20, 2, BG_SLATE_2);
-    stroke_chamfer(img, ox + 86, oy + 7, 26, 20, 2, BRONZE_DARK, 1);
-    draw_text(img, &assets.font, "BP", 10.0, ox + 86, oy + 7, 26, 20, Align::Center, TEXT_ASH);
+    // [排位 BP | 迷乱奇境]
+    fill_chamfer(img, ox + 68, oy + 7, 42, 20, 2, BG_SLATE_2);
+    stroke_chamfer(img, ox + 68, oy + 7, 42, 20, 2, BRONZE_DARK, 1);
+    draw_text(img, &assets.font, "排位 BP", 8.5, ox + 68, oy + 7, 42, 20, Align::Center, TEXT_ASH);
 
-    fill_chamfer(img, ox + 114, oy + 7, 34, 20, 2, BRONZE_WELL);
-    stroke_chamfer(img, ox + 114, oy + 7, 34, 20, 2, BRONZE_GOLD, 1);
-    draw_text(img, &assets.font, "狂欢", 10.0, ox + 114, oy + 7, 34, 20, Align::Center, BRONZE_GOLD);
+    fill_chamfer(img, ox + 111, oy + 7, 46, 20, 2, BRONZE_WELL);
+    stroke_chamfer(img, ox + 111, oy + 7, 46, 20, 2, BRONZE_GOLD, 1);
+    draw_text(img, &assets.font, "迷乱奇境", 8.5, ox + 111, oy + 7, 46, 20, Align::Center, BRONZE_GOLD);
 
-    fill_diamond(img, ox + 157, oy + 17, 3, status_col);
-    draw_text(img, &assets.font, status_txt, 10.0, ox + 164, oy, 56, 34, Align::Left, TEXT_ASH);
+    fill_diamond(img, ox + 163, oy + 17, 3, status_col);
+    draw_text(img, &assets.font, status_txt, 8.5, ox + 169, oy, 40, 34, Align::Left, TEXT_ASH);
 
-    // Right controls: [⚙][顶][新局][▲][×]
-    let btns = [(236, 22, "", false), (260, 20, "顶", true), (282, 32, "新局", false), (316, 20, "▲", false), (338, 20, "×", false)];
+    // Right controls: [⚙][穿透][置顶][重置][▴][×]
+    let btns = [
+        (210, 20, "", false),
+        (232, 26, "穿透", false),
+        (260, 26, "置顶", true),
+        (288, 26, "重置", false),
+        (316, 18, "▴", false),
+        (336, 18, "×", false),
+    ];
     for (bx, bw, lbl, act) in btns {
         fill_chamfer(img, ox + bx, oy + 7, bw, 20, 2, if act { BRONZE_WELL } else { BG_SLATE_2 });
         stroke_chamfer(img, ox + bx, oy + 7, bw, 20, 2, if act { BRONZE_GOLD } else { BRONZE_DARK }, 1);
@@ -434,7 +473,7 @@ fn draw_hero_header_and_bottom_chassis(
     draw_text(
         img,
         &assets.font,
-        &format!("{} · 第{}回合 难五", hero_zh, tracker.round.max(1)),
+        &format!("{} · 第{}回合 木偶王", hero_zh, tracker.round.max(1)),
         13.0,
         ox + pad + 72,
         oy + 38,
@@ -485,7 +524,7 @@ fn draw_hero_header_and_bottom_chassis(
     draw_text(
         img,
         &assets.font,
-        "完整六神装托管 · 点击任一格看小件配方",
+        "六格出装方案 · 点击查看合成配方",
         10.5,
         ox + pad,
         oy + 402,
@@ -579,7 +618,7 @@ fn draw_hero_header_and_bottom_chassis(
             .map(|s| trunc(s, 4))
             .unwrap_or_else(|| keys[i].to_string());
         draw_text(img, &assets.font, &abil, 10.0, bx + 31, oy + 546, 46, 17, Align::Left, if is_next { BRONZE_GOLD } else { TEXT_IVORY });
-        draw_text(img, &assets.font, if is_next { "下级点它" } else { keys[i] }, 9.5, bx + 31, oy + 563, 46, 15, Align::Left, if is_next { WIN_POS } else { TEXT_IRON });
+        draw_text(img, &assets.font, if is_next { "优先升级" } else { keys[i] }, 9.5, bx + 31, oy + 563, 46, 15, Align::Left, if is_next { WIN_POS } else { TEXT_IRON });
     }
 
     slots
@@ -592,7 +631,7 @@ fn render_panel_hero_pick(img: &mut RgbaImage, assets: &Assets, db: &RpgCatalogD
 
     // Filter pills
     for (rx, rw, lbl, act) in [
-        (ox + pad, 96, "难五及以上", true),
+        (ox + pad, 96, "难度 · 木偶王", true),
         (ox + pad + 102, 92, "只看已解锁", true),
         (ox + pad + cw - 86, 86, "管理英雄池", false),
     ] {
@@ -640,7 +679,7 @@ fn render_panel_hero_pick(img: &mut RgbaImage, assets: &Assets, db: &RpgCatalogD
             .unwrap_or_else(|| rec.short_reason.clone());
         draw_text(img, &assets.font, &sub, 10.5, ox + pad + 86, cy + 30, cw - 94, 17, Align::Left, TEXT_ASH);
 
-        draw_text(img, &assets.font, "六神装", 10.0, ox + pad + 8, cy + 58, 38, 18, Align::Left, TEXT_IRON);
+        draw_text(img, &assets.font, "六格出装", 9.5, ox + pad + 8, cy + 58, 44, 18, Align::Left, TEXT_IRON);
         if let Some(a) = top_arch {
             for (si, slot) in a.build_slots.iter().take(6).enumerate() {
                 let iid = db.item(&slot.final_item).map(|d| d.icon_id);
@@ -726,7 +765,7 @@ fn render_panel_shop(
 
     let pad = 10;
     let cw = 340;
-    draw_text(img, &assets.font, "当前这秒该点啥 · 商店实时决策", 11.0, ox + pad, oy + 92, 220, 20, Align::Left, BRONZE_GOLD);
+    draw_text(img, &assets.font, "商店决策 · 推荐购买顺序", 11.0, ox + pad, oy + 92, 220, 20, Align::Left, BRONZE_GOLD);
     let rhint = if res.recommend_free_reroll && res.free_rerolls > 0 {
         format!("可免费刷 ({})", res.free_rerolls)
     } else if res.free_rerolls > 0 {
@@ -956,7 +995,7 @@ fn render_collapsed_capsule(img: &mut RgbaImage, assets: &Assets, ox: i32, oy: i
 
     fill_chamfer(img, ox + 8, oy + 10, 34, 20, 2, BRONZE_WELL);
     stroke_chamfer(img, ox + 8, oy + 10, 34, 20, 2, BRONZE_GOLD, 1);
-    draw_text(img, &assets.font, "狂欢", 10.0, ox + 8, oy + 10, 34, 20, Align::Center, BRONZE_GOLD);
+    draw_text(img, &assets.font, "迷乱奇境", 8.5, ox + 8, oy + 10, 44, 20, Align::Center, BRONZE_GOLD);
     draw_text(img, &assets.font, "弹射暴击流", 11.0, ox + 46, oy, 60, 40, Align::Left, TEXT_IVORY);
 
     fill_chamfer(img, ox + 108, oy + 10, 110, 20, 2, BG_SLATE_2);
@@ -1303,7 +1342,7 @@ pub fn cmd_verify_rpg_v2(root: &Path, args: &[String]) -> Result<(), String> {
     let mut grid = RgbaImage::from_pixel(canvas_w, canvas_h, BG_BACKDROP);
 
     let labels = [
-        "阶段 1 · 开局选人 (HeroPick · 含六神装微缩预览)",
+        "阶段 1 · 开局选人 (HeroPick · 含六格出装微缩预览)",
         "阶段 2 · 三选一决策 (TrioDecision · 含红条诅咒附注)",
         "阶段 3 · 商店实时决策 (ShopDecision · 森海飞霞 1,206 金)",
         "阶段 4 · 战斗备战 + SlotRecipe 配方弹层",
@@ -1509,7 +1548,7 @@ pub fn cmd_verify_updater(root: &Path, args: &[String]) -> Result<(), String> {
     draw_text(
         &mut img,
         &assets.font,
-        "Mode 2 (暗黑狂欢) · 顶栏微标亮起",
+        "Mode 2 (迷乱奇境) · 顶栏微标亮起",
         13.0,
         x2,
         pad,
@@ -1604,44 +1643,45 @@ fn render_mode1_with_update_badge(
         TEXT_IVORY,
     );
 
-    // BP | 狂欢
-    fill_chamfer(img, ox + 106, oy + 8, 25, 19, 2, BRONZE_WELL);
-    stroke_chamfer(img, ox + 106, oy + 8, 25, 19, 2, BRONZE_GOLD, 1);
-    draw_text(img, &assets.font, "BP", 10.0, ox + 106, oy + 8, 25, 19, Align::Center, BRONZE_GOLD);
+    // 排位 BP | 迷乱奇境
+    fill_chamfer(img, ox + 92, oy + 8, 44, 19, 2, BRONZE_WELL);
+    stroke_chamfer(img, ox + 92, oy + 8, 44, 19, 2, BRONZE_GOLD, 1);
+    draw_text(img, &assets.font, "排位 BP", 9.0, ox + 92, oy + 8, 44, 19, Align::Center, BRONZE_GOLD);
 
-    fill_chamfer(img, ox + 131, oy + 8, 33, 19, 2, BG_OBSIDIAN);
-    stroke_chamfer(img, ox + 131, oy + 8, 33, 19, 2, BRONZE_DARK, 1);
-    draw_text(img, &assets.font, "狂欢", 10.0, ox + 131, oy + 8, 33, 19, Align::Center, TEXT_ASH);
+    fill_chamfer(img, ox + 137, oy + 8, 48, 19, 2, BG_OBSIDIAN);
+    stroke_chamfer(img, ox + 137, oy + 8, 48, 19, 2, BRONZE_DARK, 1);
+    draw_text(img, &assets.font, "迷乱奇境", 9.0, ox + 137, oy + 8, 48, 19, Align::Center, TEXT_ASH);
 
     // Compact sync indicator when update badge is active
-    fill_chamfer(img, ox + 168, oy + 8, 56, 19, 2, RADIANT_WELL);
-    stroke_chamfer(img, ox + 168, oy + 8, 56, 19, 2, RADIANT, 1);
-    fill_diamond(img, ox + 177, oy + 17, 3, WIN_POS);
-    draw_text(img, &assets.font, "直连", 10.0, ox + 183, oy + 8, 38, 19, Align::Left, WIN_POS);
+    fill_chamfer(img, ox + 189, oy + 8, 44, 19, 2, RADIANT_WELL);
+    stroke_chamfer(img, ox + 189, oy + 8, 44, 19, 2, RADIANT, 1);
+    fill_diamond(img, ox + 197, oy + 17, 3, WIN_POS);
+    draw_text(img, &assets.font, "直连", 9.0, ox + 203, oy + 8, 28, 19, Align::Left, WIN_POS);
 
     // Bronze Update Micro-Badge
-    fill_chamfer(img, ox + 229, oy + 7, 70, 21, 3, BRONZE_WELL);
-    stroke_chamfer(img, ox + 229, oy + 7, 70, 21, 3, BRONZE_GOLD, 1);
+    fill_chamfer(img, ox + 237, oy + 7, 49, 21, 3, BRONZE_WELL);
+    stroke_chamfer(img, ox + 237, oy + 7, 49, 21, 3, BRONZE_GOLD, 1);
     draw_text(
         img,
         &assets.font,
         badge_label,
-        10.5,
-        ox + 229,
+        9.0,
+        ox + 237,
         oy + 7,
-        70,
+        49,
         21,
         Align::Center,
         BRONZE_GOLD,
     );
 
-    // Right controls: [AP][顶][新局][—][×]
+    // Right controls: [AP][穿透][置顶][重置][▴][×]
     let btns = [
-        (305, 33, "AP", false),
-        (341, 24, "顶", true),
-        (368, 30, "新局", false),
-        (401, 22, "—", false),
-        (426, 22, "×", false),
+        (290, 26, "AP", false),
+        (318, 28, "穿透", false),
+        (348, 28, "置顶", true),
+        (378, 28, "重置", false),
+        (408, 20, "▴", false),
+        (430, 20, "×", false),
     ];
     for (bx, bw, lbl, act) in btns {
         fill_chamfer(
@@ -1743,7 +1783,7 @@ fn render_mode1_with_update_badge(
     let recs = [
         (29u16, "潮汐猎人", "补先手 · 补前排", "+4.2%"),
         (97u16, "马格纳斯", "克敌法 · 搭影魔", "+3.6%"),
-        (28u16, "斯拉达", "克蓝猫 · 补物理", "+2.9%"),
+        (28u16, "斯拉达", "克风暴之灵 · 补物理", "+2.9%"),
         (86u16, "拉比克", "克巫医 · 补先手", "+2.3%"),
         (7u16, "撼地者", "补先手 · 强爆发", "+1.8%"),
     ];
@@ -1833,7 +1873,7 @@ fn render_tool_drawer_with_update_bar(
     // Quick settings buttons
     fill_chamfer(img, px + pw - 156, py + 8, 72, 20, 2, BRONZE_WELL);
     stroke_chamfer(img, px + pw - 156, py + 8, 72, 20, 2, BRONZE_GOLD, 1);
-    draw_text(img, &assets.font, "难五开启", 10.0, px + pw - 156, py + 8, 72, 20, Align::Center, BRONZE_GOLD);
+    draw_text(img, &assets.font, "难度 木偶王", 10.0, px + pw - 156, py + 8, 72, 20, Align::Center, BRONZE_GOLD);
 
     fill_chamfer(img, px + pw - 80, py + 8, 70, 20, 2, BG_SLATE_2);
     stroke_chamfer(img, px + pw - 80, py + 8, 70, 20, 2, BRONZE_DARK, 1);
@@ -1930,4 +1970,707 @@ fn render_tool_drawer_with_update_bar(
         Align::Center,
         BRONZE_GOLD,
     );
+}
+
+/// Draw the new 《迷乱奇境》 dark-theatre shell with shared Mode 1 forged-iron top bar,
+/// burgundy valance, weathered-brass double-line border, 4 corner rivets, and layered alpha.
+fn draw_v21_rpg_shell(
+    img: &mut RgbaImage,
+    assets: &Assets,
+    ox: i32,
+    oy: i32,
+    status_txt: &str,
+    status_col: Rgba<u8>,
+    alpha: fulcrum::core::model::SurfaceAlphaProfile,
+    click_through: bool,
+) {
+    fill_chamfer(img, ox, oy, 360, 620, 8, with_alpha_u8(VELVET_BG, alpha.bg_alpha));
+    // Shared Mode 1 forged-iron top bar
+    fill_rect(img, ox + 1, oy + 1, 358, 33, with_alpha_u8(BG_SLATE_1, alpha.card_alpha));
+    // Burgundy theatre valance beneath top bar
+    fill_rect(img, ox + 1, oy + 34, 358, 3, with_alpha_u8(BURGUNDY_DRAPE, alpha.well_alpha));
+    fill_rect(img, ox + 1, oy + 34, 358, 1, with_alpha_u8(BRONZE_DARK, alpha.border_alpha));
+    fill_rect(img, ox + 1, oy + 37, 358, 1, with_alpha_u8(BRASS_DIM, alpha.border_alpha * 0.75));
+    // Weathered-brass double-line border + 4 corner rivets
+    stroke_chamfer(img, ox, oy, 360, 620, 8, with_alpha_u8(BRASS_GOLD, alpha.border_alpha), 1);
+    stroke_chamfer(img, ox + 3, oy + 3, 354, 614, 6, with_alpha_u8(BRASS_DIM, alpha.border_alpha * 0.55), 1);
+    for (rx, ry) in [
+        (ox + 7, oy + 42),
+        (ox + 352, oy + 42),
+        (ox + 7, oy + 612),
+        (ox + 352, oy + 612),
+    ] {
+        fill_diamond(img, rx, ry, 2, with_alpha_u8(BRASS_GOLD, alpha.border_alpha));
+    }
+
+    // Brand + [排位 BP | 迷乱奇境]
+    fill_diamond(img, ox + 10, oy + 17, 3, BRONZE_GOLD);
+    draw_text(img, &assets.font, "FULCRUM", 10.0, ox + 16, oy, 50, 34, Align::Left, PARCHMENT_IVORY);
+
+    fill_chamfer(img, ox + 68, oy + 7, 42, 20, 2, with_alpha_u8(BG_OBSIDIAN, alpha.card_alpha));
+    stroke_chamfer(img, ox + 68, oy + 7, 42, 20, 2, BRONZE_DARK, 1);
+    draw_text(img, &assets.font, "排位 BP", 8.5, ox + 68, oy + 7, 42, 20, Align::Center, WARM_ASH);
+
+    fill_chamfer(img, ox + 111, oy + 7, 46, 20, 2, with_alpha_u8(BRONZE_WELL, alpha.well_alpha));
+    stroke_chamfer(img, ox + 111, oy + 7, 46, 20, 2, BRONZE_GOLD, 1);
+    draw_text(img, &assets.font, "迷乱奇境", 8.5, ox + 111, oy + 7, 46, 20, Align::Center, BRONZE_GOLD);
+
+    fill_diamond(img, ox + 163, oy + 17, 3, status_col);
+    draw_text(img, &assets.font, status_txt, 8.5, ox + 169, oy, 40, 34, Align::Left, WARM_ASH);
+
+    // Right controls: [⚙][穿透][置顶][重置][▴][×]
+    let btns = [
+        (210, 20, "", false),
+        (232, 26, "穿透", click_through),
+        (260, 26, "置顶", true),
+        (288, 26, "重置", false),
+        (316, 18, "▴", false),
+        (336, 18, "×", false),
+    ];
+    for (bx, bw, lbl, act) in btns {
+        fill_chamfer(
+            img,
+            ox + bx,
+            oy + 7,
+            bw,
+            20,
+            2,
+            with_alpha_u8(if act { BRONZE_WELL } else { BG_SLATE_2 }, alpha.card_alpha),
+        );
+        stroke_chamfer(img, ox + bx, oy + 7, bw, 20, 2, if act { BRONZE_GOLD } else { BRONZE_DARK }, 1);
+        if lbl.is_empty() {
+            for dy in [-4, 0, 4] {
+                fill_rect(img, ox + bx + 5, oy + 17 + dy, 10, 1, PARCHMENT_IVORY);
+            }
+        } else {
+            draw_text(
+                img,
+                &assets.font,
+                lbl,
+                8.5,
+                ox + bx,
+                oy + 7,
+                bw,
+                20,
+                Align::Center,
+                if act { BRONZE_GOLD } else { PARCHMENT_IVORY },
+            );
+        }
+    }
+
+    // Footer
+    fill_rect(img, ox + 1, oy + 592, 358, 27, with_alpha_u8(VELVET_CARD_1, alpha.card_alpha));
+    fill_rect(img, ox + 1, oy + 592, 358, 1, BRASS_DARK);
+    let (f_dot, f_txt) = if click_through {
+        (BRASS_GOLD, "鼠标穿透已开 · Alt+T 恢复可点")
+    } else {
+        (EMERALD_FG, "对局已连 · 识图就绪")
+    };
+    fill_diamond(img, ox + 14, oy + 605, 3, f_dot);
+    draw_text(img, &assets.font, f_txt, 9.5, ox + 22, oy + 592, 236, 27, Align::Left, if click_through { BRASS_GOLD } else { WARM_ASH });
+    fill_chamfer(img, ox + 270, oy + 596, 80, 19, 2, with_alpha_u8(VELVET_CARD_2, alpha.card_alpha));
+    stroke_chamfer(img, ox + 270, oy + 596, 80, 19, 2, BRASS_DIM, 1);
+    draw_text(img, &assets.font, "Alt+R 重扫", 9.5, ox + 270, oy + 596, 80, 19, Align::Center, BRASS_GOLD);
+}
+
+fn draw_v21_gsi_banner(
+    img: &mut RgbaImage,
+    assets: &Assets,
+    x: i32,
+    y: i32,
+    w: i32,
+    is_rpg: bool,
+) {
+    let bg = if is_rpg { BURGUNDY_DRAPE } else { BRONZE_WELL };
+    let bdr = if is_rpg { BRASS_GOLD } else { BRONZE_GOLD };
+    fill_chamfer(img, x, y, w, 24, 3, bg);
+    stroke_chamfer(img, x, y, w, 24, 3, bdr, 1);
+    let hint = if is_rpg {
+        "未检测到 -gamestateintegration · 自动读金与装备"
+    } else {
+        "Steam 启动选项添加 -gamestateintegration 即可自动同步选人"
+    };
+    draw_text(img, &assets.font, hint, 9.5, x + 8, y, w - 74, 24, Align::Left, PARCHMENT_IVORY);
+    let bx = x + w - 62;
+    fill_chamfer(img, bx, y + 3, 56, 18, 2, if is_rpg { VELVET_CARD_2 } else { BG_SLATE_2 });
+    stroke_chamfer(img, bx, y + 3, 56, 18, 2, bdr, 1);
+    draw_text(img, &assets.font, "复制参数", 9.0, bx, y + 3, 56, 18, Align::Center, bdr);
+}
+
+fn render_v21_panel1_bp(img: &mut RgbaImage, assets: &Assets, ox: i32, oy: i32) {
+    let w = 460;
+    let h = 600;
+    fill_chamfer(img, ox, oy, w, h, 8, BG_OBSIDIAN);
+    fill_rect(img, ox + 1, oy + 1, w - 2, 33, BG_SLATE_1);
+    fill_rect(img, ox + 9, oy + 1, (w - 18) / 2, 2, RADIANT);
+    fill_rect(img, ox + 9 + (w - 18) / 2, oy + 1, (w - 18) / 2, 2, DIRE);
+    fill_rect(img, ox + 1, oy + 34, w - 2, 1, BRONZE_DARK);
+    stroke_chamfer(img, ox, oy, w, h, 8, BRONZE_DIM, 1);
+
+    // Unified top bar
+    fill_diamond(img, ox + 17, oy + 17, 4, BRONZE_GOLD);
+    draw_text(img, &assets.font, "FULCRUM", 11.5, ox + 26, oy + 1, 64, 32, Align::Left, TEXT_IVORY);
+
+    fill_chamfer(img, ox + 92, oy + 7, 44, 20, 2, BRONZE_WELL);
+    stroke_chamfer(img, ox + 92, oy + 7, 44, 20, 2, BRONZE_GOLD, 1);
+    draw_text(img, &assets.font, "排位 BP", 9.0, ox + 92, oy + 7, 44, 20, Align::Center, BRONZE_GOLD);
+
+    fill_chamfer(img, ox + 137, oy + 7, 48, 20, 2, BG_OBSIDIAN);
+    stroke_chamfer(img, ox + 137, oy + 7, 48, 20, 2, BRONZE_DARK, 1);
+    draw_text(img, &assets.font, "迷乱奇境", 9.0, ox + 137, oy + 7, 48, 20, Align::Center, TEXT_ASH);
+
+    fill_chamfer(img, ox + 189, oy + 7, 96, 20, 2, BG_SLATE_2);
+    stroke_chamfer(img, ox + 189, oy + 7, 96, 20, 2, BRONZE_DARK, 1);
+    fill_diamond(img, ox + 198, oy + 17, 3, TEXT_IRON);
+    draw_text(img, &assets.font, "等待选人", 9.0, ox + 205, oy + 7, 74, 20, Align::Left, TEXT_ASH);
+
+    for (bx, bw, lbl, act) in [
+        (290, 26, "AP", false),
+        (318, 28, "穿透", false),
+        (348, 28, "置顶", true),
+        (378, 28, "重置", false),
+        (408, 20, "▴", false),
+        (430, 20, "×", false),
+    ] {
+        fill_chamfer(img, ox + bx, oy + 7, bw, 20, 2, if act { RADIANT_WELL } else { BG_OBSIDIAN });
+        stroke_chamfer(img, ox + bx, oy + 7, bw, 20, 2, if act { RADIANT } else { BRONZE_DARK }, 1);
+        draw_text(img, &assets.font, lbl, 9.0, ox + bx, oy + 7, bw, 20, Align::Center, if act { RADIANT } else { TEXT_ASH });
+    }
+
+    // Balance bar
+    fill_chamfer(img, ox + 12, oy + 42, 436, 36, 4, BG_SLATE_1);
+    stroke_chamfer(img, ox + 12, oy + 42, 436, 36, 4, BRONZE_DARK, 1);
+    draw_text(img, &assets.font, "天辉预测 51.8%", 12.0, ox + 22, oy + 42, 130, 36, Align::Left, WIN_POS);
+    draw_text(img, &assets.font, "均势对局 · 缺硬先手", 10.5, ox + 145, oy + 42, 170, 36, Align::Center, TEXT_ASH);
+    draw_text(img, &assets.font, "夜魇预测 48.2%", 12.0, ox + 308, oy + 42, 130, 36, Align::Right, WIN_NEG);
+
+    // Radiant & Dire slots
+    let rad_heroes = [1u16, 11, 5, 0, 0];
+    let dire_heroes = [17u16, 6, 35, 0, 0];
+    for i in 0..5 {
+        let sx = ox + 12 + (i as i32) * 88;
+        if rad_heroes[i] > 0 {
+            draw_portrait(img, assets, rad_heroes[i], sx, oy + 86, 82, 46, RADIANT);
+        } else {
+            fill_chamfer(img, sx, oy + 86, 82, 46, 3, BG_EMPTY);
+            stroke_chamfer(img, sx, oy + 86, 82, 46, 3, BRONZE_DARK, 1);
+            draw_text(img, &assets.font, "待选", 10.0, sx, oy + 86, 82, 46, Align::Center, TEXT_IRON);
+        }
+        if dire_heroes[i] > 0 {
+            draw_portrait(img, assets, dire_heroes[i], sx, oy + 140, 82, 46, DIRE);
+        } else {
+            fill_chamfer(img, sx, oy + 140, 82, 46, 3, BG_EMPTY);
+            stroke_chamfer(img, sx, oy + 140, 82, 46, 3, BRONZE_DARK, 1);
+            draw_text(img, &assets.font, "待选", 10.0, sx, oy + 140, 82, 46, Align::Center, TEXT_IRON);
+        }
+    }
+
+    // Filter row with ★ 常用
+    draw_text(img, &assets.font, "己方推荐选用 · 100% 官方英雄名", 11.0, ox + 12, oy + 196, 260, 22, Align::Left, BRONZE_GOLD);
+    fill_chamfer(img, ox + 382, oy + 196, 66, 20, 3, BRONZE_WELL);
+    stroke_chamfer(img, ox + 382, oy + 196, 66, 20, 3, BRONZE_GOLD, 1);
+    draw_text(img, &assets.font, "★ 常用", 9.5, ox + 382, oy + 196, 66, 20, Align::Center, BRONZE_GOLD);
+
+    let recs = [
+        (28u16, "斯拉达", "克风暴之灵 · 补物理", "+3.8%"),
+        (29u16, "潮汐猎人", "补先手 · 补前排", "+3.2%"),
+        (97u16, "马格纳斯", "克卓尔游侠 · 常用英雄", "+2.9%"),
+        (86u16, "拉比克", "克狙击手 · 补先手", "+2.3%"),
+        (128u16, "电炎绝手", "补爆发 · 搭影魔", "+1.9%"),
+    ];
+    for (idx, (hid, name, tags, delta)) in recs.iter().enumerate() {
+        let ry = oy + 224 + (idx as i32) * 62;
+        fill_chamfer(img, ox + 12, ry, 436, 56, 4, if idx == 0 { BRONZE_WELL } else { BG_SLATE_1 });
+        stroke_chamfer(img, ox + 12, ry, 436, 56, 4, if idx == 0 { BRONZE_GOLD } else { BRONZE_DARK }, 1);
+        draw_portrait(img, assets, *hid, ox + 20, ry + 7, 74, 42, BRONZE_DIM);
+        draw_text(img, &assets.font, name, 12.5, ox + 104, ry + 7, 150, 22, Align::Left, TEXT_IVORY);
+        draw_text(img, &assets.font, tags, 10.0, ox + 104, ry + 30, 220, 18, Align::Left, TEXT_ASH);
+        draw_text(img, &assets.font, delta, 13.0, ox + 372, ry + 15, 66, 24, Align::Right, WIN_POS);
+    }
+
+    // Unified GSI launch-option banner above footer
+    draw_v21_gsi_banner(img, assets, ox + 12, oy + 538, 436, false);
+
+    // Footer
+    fill_rect(img, ox + 1, oy + 568, w - 2, 31, BG_SLATE_1);
+    fill_rect(img, ox + 1, oy + 568, w - 2, 1, BRONZE_DARK);
+    draw_text(img, &assets.font, "OpenDota 高分局数据 · Alt+B 显隐 · Alt+T 穿透", 10.0, ox + 14, oy + 568, 430, 31, Align::Left, TEXT_ASH);
+}
+
+fn render_v21_panel2_hero_pick(img: &mut RgbaImage, assets: &Assets, db: &RpgCatalogDb, ox: i32, oy: i32) {
+    let alpha = fulcrum::core::model::OpacityPreset::Standard.surface_alphas(false, false);
+    draw_v21_rpg_shell(img, assets, ox, oy, "选人", BRASS_GOLD, alpha, false);
+    let pad = 10;
+    let cw = 340;
+
+    // Row 1: Burgundy 木偶王 seal + Only Unlocked + Manage Pool
+    fill_chamfer(img, ox + pad, oy + 42, 100, 22, 3, BURGUNDY_DRAPE);
+    stroke_chamfer(img, ox + pad, oy + 42, 100, 22, 3, BURGUNDY_BORDER, 1);
+    draw_text(img, &assets.font, "难度 · 木偶王", 10.0, ox + pad, oy + 42, 100, 22, Align::Center, BRASS_GOLD);
+
+    fill_chamfer(img, ox + pad + 106, oy + 42, 90, 22, 3, BRASS_WELL);
+    stroke_chamfer(img, ox + pad + 106, oy + 42, 90, 22, 3, BRASS_GOLD, 1);
+    draw_text(img, &assets.font, "只看已解锁", 10.0, ox + pad + 106, oy + 42, 90, 22, Align::Center, BRASS_GOLD);
+
+    fill_chamfer(img, ox + pad + cw - 86, oy + 42, 86, 22, 3, VELVET_CARD_2);
+    stroke_chamfer(img, ox + pad + cw - 86, oy + 42, 86, 22, 3, BRASS_DARK, 1);
+    draw_text(img, &assets.font, "管理英雄池", 10.0, ox + pad + cw - 86, oy + 42, 86, 22, Align::Center, PARCHMENT_IVORY);
+
+    // Ally slots
+    draw_portrait(img, assets, 5, ox + pad, oy + 70, 46, 26, EMERALD_BORDER);
+    for i in 1..3 {
+        let ax = ox + pad + i * 52;
+        fill_chamfer(img, ax, oy + 70, 46, 26, 3, VELVET_EMPTY);
+        stroke_chamfer(img, ax, oy + 70, 46, 26, 3, BRASS_DARK, 1);
+        draw_text(img, &assets.font, &format!("队友{}", i + 1), 9.5, ax, oy + 70, 46, 26, Align::Center, WARM_IRON);
+    }
+    draw_text(img, &assets.font, "队伍缺前排抗伤", 10.0, ox + pad + 162, oy + 70, cw - 162, 26, Align::Left, WARM_ASH);
+
+    let unlocked: HashSet<u16> = db
+        .catalog
+        .heroes
+        .iter()
+        .filter(|h| h.default_unlocked)
+        .map(|h| h.hero_id)
+        .collect();
+    let recs = recommend_rpg_heroes(db, &unlocked, &[5], 5, 4);
+    for (idx, rec) in recs.iter().enumerate() {
+        let cy = oy + 104 + (idx as i32) * 108;
+        let is_top = idx == 0;
+        fill_chamfer(img, ox + pad, cy, cw, 100, 5, if is_top { BRASS_WELL } else { VELVET_CARD_1 });
+        stroke_chamfer(img, ox + pad, cy, cw, 100, 5, if is_top { BRASS_GOLD } else { BRASS_DIM }, 1);
+        if is_top {
+            stroke_chamfer(img, ox + pad + 2, cy + 2, cw - 4, 96, 4, BRASS_DIM, 1);
+        }
+
+        draw_portrait(img, assets, rec.hero_id, ox + pad + 8, cy + 10, 72, 40, if is_top { BRASS_GOLD } else { BRASS_DIM });
+        fill_chamfer(img, ox + pad + 86, cy + 10, 34, 17, 2, if is_top { BURGUNDY_DRAPE } else { VELVET_CARD_2 });
+        stroke_chamfer(img, ox + pad + 86, cy + 10, 34, 17, 2, if is_top { BRASS_GOLD } else { BRASS_DIM }, 1);
+        draw_text(img, &assets.font, &rec.badge, 9.5, ox + pad + 86, cy + 10, 34, 17, Align::Center, if is_top { BRASS_GOLD } else { WARM_ASH });
+
+        draw_text(img, &assets.font, &trunc(&rec.zh_name, 6), 13.0, ox + pad + 126, cy + 8, 130, 20, Align::Left, PARCHMENT_IVORY);
+        draw_text(img, &assets.font, &format!("{:.1}%", rec.d5_winrate * 100.0), 12.0, ox + pad + cw - 66, cy + 8, 58, 20, Align::Right, EMERALD_FG);
+
+        let top_arch = db.archetypes_for_hero(rec.hero_id).into_iter().next();
+        let sub = top_arch
+            .map(|a| format!("{} · {}", rec.short_reason, trunc(&a.zh_name, 7)))
+            .unwrap_or_else(|| rec.short_reason.clone());
+        draw_text(img, &assets.font, &sub, 10.5, ox + pad + 86, cy + 32, cw - 94, 17, Align::Left, WARM_ASH);
+
+        draw_text(img, &assets.font, "六格出装", 9.5, ox + pad + 8, cy + 66, 46, 18, Align::Left, WARM_IRON);
+        if let Some(a) = top_arch {
+            for (si, slot) in a.build_slots.iter().take(6).enumerate() {
+                let iid = db.item(&slot.final_item).map(|d| d.icon_id);
+                draw_icon_or_emblem(img, assets, iid, ox + pad + 58 + (si as i32) * 27, cy + 66, 21, 16, BRASS_DIM);
+            }
+        }
+    }
+
+    // Unified GSI launch-option banner above footer
+    draw_v21_gsi_banner(img, assets, ox + pad, oy + 562, cw, true);
+}
+
+fn render_v21_rpg_shop(
+    img: &mut RgbaImage,
+    assets: &Assets,
+    db: &RpgCatalogDb,
+    tracker: &BuildTracker,
+    res: &ShopSolveV2Result,
+    ox: i32,
+    oy: i32,
+    alpha: fulcrum::core::model::SurfaceAlphaProfile,
+    click_through: bool,
+) {
+    draw_v21_rpg_shell(img, assets, ox, oy, "已连", EMERALD_FG, alpha, click_through);
+
+    let pad = 10;
+    let cw = 340;
+
+    // Hero & Route Header (velvet card + burgundy 木偶王 seal)
+    fill_rect(img, ox + 1, oy + 38, 358, 52, with_alpha_u8(VELVET_CARD_1, alpha.card_alpha));
+    fill_rect(img, ox + 1, oy + 90, 358, 1, BRASS_DARK);
+    if let Some(hid) = tracker.hero_id {
+        draw_portrait(img, assets, hid, ox + pad, oy + 45, 64, 36, BRASS_GOLD);
+    }
+    let hero_zh = tracker
+        .hero_id
+        .and_then(|id| db.hero(id))
+        .map(|h| h.zh_name.as_str())
+        .unwrap_or("森海飞霞");
+    draw_text(
+        img,
+        &assets.font,
+        &format!("{} · 第{}回合", hero_zh, tracker.round.max(1)),
+        12.5,
+        ox + pad + 72,
+        oy + 41,
+        132,
+        20,
+        Align::Left,
+        PARCHMENT_IVORY,
+    );
+    // Deep burgundy 木偶王 difficulty seal
+    fill_chamfer(img, ox + pad + 200, oy + 43, 46, 17, 2, with_alpha_u8(BURGUNDY_DRAPE, alpha.well_alpha));
+    stroke_chamfer(img, ox + pad + 200, oy + 43, 46, 17, 2, BURGUNDY_BORDER, 1);
+    draw_text(img, &assets.font, "木偶王", 9.0, ox + pad + 200, oy + 43, 46, 17, Align::Center, BRASS_GOLD);
+
+    draw_text(
+        img,
+        &assets.font,
+        &format!("{} 金", format_commas(res.effective_gold)),
+        13.5,
+        ox + pad + cw - 88,
+        oy + 40,
+        88,
+        22,
+        Align::Right,
+        BRASS_GOLD,
+    );
+
+    let arch = tracker.active_archetype_id().and_then(|id| db.archetype(id));
+    let arch_name = arch.map(|a| a.zh_name.as_str()).unwrap_or("弹射暴击流");
+    draw_text(img, &assets.font, &format!("路线 · {}", trunc(arch_name, 8)), 10.0, ox + pad + 72, oy + 65, 160, 18, Align::Left, BRASS_GOLD);
+    fill_chamfer(img, ox + pad + cw - 52, oy + 65, 52, 18, 2, with_alpha_u8(VELVET_CARD_2, alpha.card_alpha));
+    stroke_chamfer(img, ox + pad + cw - 52, oy + 65, 52, 18, 2, BRASS_DIM, 1);
+    draw_text(img, &assets.font, "换路线", 9.0, ox + pad + cw - 52, oy + 65, 52, 18, Align::Center, WARM_ASH);
+
+    // Shop Decision Header
+    draw_text(img, &assets.font, "商店决策 · 推荐购买顺序", 11.0, ox + pad, oy + 96, 210, 20, Align::Left, BRASS_GOLD);
+    let rhint = format!("买后余 {} 金", format_commas(res.remaining_gold));
+    draw_text(img, &assets.font, &rhint, 10.0, ox + pad + cw - 115, oy + 96, 115, 20, Align::Right, WARM_ASH);
+
+    let mut y = oy + 118;
+    for act in res.actions.iter().take(5) {
+        let is_trap = matches!(act.kind, LiveActionKind::AvoidTrap);
+        let is_emerald = matches!(act.kind, LiveActionKind::FinishNow | LiveActionKind::FlashDealBuy);
+        let is_aug = matches!(act.kind, LiveActionKind::BuyAugment);
+        let (card_bg, bdr, b_bg, b_fg) = if is_trap {
+            (ELDRITCH_FILL, ELDRITCH_BORDER, ELDRITCH_FILL, ELDRITCH_FG)
+        } else if is_emerald {
+            (EMERALD_FILL, EMERALD_BORDER, EMERALD_FILL, EMERALD_FG)
+        } else if is_aug {
+            (AUG_PURPLE_WELL, AUG_PURPLE_BORDER, AUG_PURPLE_WELL, BRASS_GOLD)
+        } else {
+            (VELVET_CARD_2, BRASS_DIM, BRASS_WELL, BRASS_GOLD)
+        };
+        let row_h = 46;
+        fill_chamfer(img, ox + pad, y, cw, row_h, 4, with_alpha_u8(card_bg, alpha.card_alpha));
+        stroke_chamfer(img, ox + pad, y, cw, row_h, 4, with_alpha_u8(bdr, alpha.border_alpha), 1);
+
+        draw_icon_or_emblem(img, assets, act.icon_id, ox + pad + 7, y + 9, 36, 28, bdr);
+        let bw = (act.badge_text.chars().count() as i32 * 10 + 12).clamp(38, 66);
+        fill_chamfer(img, ox + pad + 49, y + 6, bw, 17, 2, with_alpha_u8(b_bg, alpha.well_alpha));
+        stroke_chamfer(img, ox + pad + 49, y + 6, bw, 17, 2, bdr, 1);
+        draw_text(img, &assets.font, &act.badge_text, 9.5, ox + pad + 49, y + 6, bw, 17, Align::Center, b_fg);
+
+        draw_text(img, &assets.font, &trunc(&act.title, 9), 11.5, ox + pad + 54 + bw, y + 5, 130, 19, Align::Left, PARCHMENT_IVORY);
+        let sub = format!("{} · {}", act.location_hint, act.short_reason);
+        draw_text(img, &assets.font, &trunc(&sub, 16), 9.5, ox + pad + 49, y + 25, 196, 16, Align::Left, WARM_ASH);
+
+        if let Some(price) = act.price {
+            draw_text(
+                img,
+                &assets.font,
+                &format!("{} 金", format_commas(price)),
+                10.5,
+                ox + pad + cw - 78,
+                y + 6,
+                70,
+                18,
+                Align::Right,
+                if is_trap { ELDRITCH_FG } else { BRASS_GOLD },
+            );
+        }
+        if act.has_discount && !is_trap {
+            fill_chamfer(img, ox + pad + cw - 48, y + 25, 42, 15, 2, with_alpha_u8(EMERALD_FILL, alpha.well_alpha));
+            stroke_chamfer(img, ox + pad + cw - 48, y + 25, 42, 15, 2, EMERALD_BORDER, 1);
+            draw_text(img, &assets.font, "-20%", 8.5, ox + pad + cw - 48, y + 25, 42, 15, Align::Center, EMERALD_FG);
+        } else if matches!(act.affix_polarity, AffixPolarity::Positive(_)) && !is_trap {
+            fill_chamfer(img, ox + pad + cw - 48, y + 25, 42, 15, 2, with_alpha_u8(AUG_PURPLE_WELL, alpha.well_alpha));
+            stroke_chamfer(img, ox + pad + cw - 48, y + 25, 42, 15, 2, AUG_PURPLE_BORDER, 1);
+            draw_text(img, &assets.font, "强化", 8.5, ox + pad + cw - 48, y + 25, 42, 15, Align::Center, BRASS_GOLD);
+        } else if is_trap {
+            fill_chamfer(img, ox + pad + cw - 48, y + 25, 42, 15, 2, with_alpha_u8(ELDRITCH_FILL, alpha.well_alpha));
+            stroke_chamfer(img, ox + pad + cw - 48, y + 25, 42, 15, 2, ELDRITCH_BORDER, 1);
+            draw_text(img, &assets.font, "邪异", 8.5, ox + pad + cw - 48, y + 25, 42, 15, Align::Center, ELDRITCH_FG);
+        }
+        y += row_h + 5;
+    }
+
+    // 6-slot build chassis (y = 398..586)
+    fill_rect(img, ox + pad, oy + 398, cw, 1, BRASS_DARK);
+    draw_text(img, &assets.font, "六格出装方案 · 点击查看合成配方", 10.0, ox + pad, oy + 402, cw, 18, Align::Left, WARM_ASH);
+    if let Some(a) = arch {
+        let slots = db.compute_build_slots_progress(a, tracker.round.max(1), &tracker.owned_items);
+        let cell_w = (cw - 15) / 6;
+        for (i, s) in slots.iter().take(6).enumerate() {
+            let cx = ox + pad + (i as i32) * (cell_w + 3);
+            let cy = oy + 422;
+            let done = matches!(s.stage, SlotBuildStage::FinalOwned | SlotBuildStage::EarlyReady);
+            let is_focus = i == 2;
+            fill_chamfer(
+                img,
+                cx,
+                cy,
+                cell_w,
+                70,
+                3,
+                with_alpha_u8(if done { EMERALD_FILL } else if is_focus { BRASS_WELL } else { VELVET_CARD_2 }, alpha.card_alpha),
+            );
+            stroke_chamfer(
+                img,
+                cx,
+                cy,
+                cell_w,
+                70,
+                3,
+                if done { EMERALD_BORDER } else if is_focus { BRASS_GOLD } else { BRASS_DARK },
+                1,
+            );
+            let iid = db.item(&s.active_target_item_id).map(|d| d.icon_id);
+            draw_icon_or_emblem(img, assets, iid, cx + (cell_w - 36) / 2, cy + 5, 36, 28, if is_focus { BRASS_GOLD } else { BRASS_DIM });
+            let iname = db
+                .item(&s.active_target_item_id)
+                .map(|d| trunc(&d.zh_name, 3))
+                .unwrap_or_else(|| "装备".into());
+            draw_text(img, &assets.font, &iname, 9.0, cx + 1, cy + 36, cell_w - 2, 15, Align::Center, PARCHMENT_IVORY);
+            let st_txt = if done { "已成" } else if is_focus { "当前" } else { s.role.zh_label() };
+            draw_text(img, &assets.font, st_txt, 8.5, cx + 1, cy + 52, cell_w - 2, 14, Align::Center, if done { EMERALD_FG } else if is_focus { BRASS_GOLD } else { WARM_IRON });
+        }
+
+        // Skill priority strip
+        draw_text(img, &assets.font, &format!("加点顺序 · {}", a.skill_summary), 9.5, ox + pad, oy + 502, cw, 18, Align::Left, WARM_ASH);
+        let keys = ["Q", "W", "E", "R"];
+        let bw = (cw - 12) / 4;
+        for i in 0..4 {
+            let bx = ox + pad + (i as i32) * (bw + 4);
+            let is_next = i == 0;
+            fill_chamfer(img, bx, oy + 524, bw, 38, 3, with_alpha_u8(if is_next { BRASS_WELL } else { VELVET_CARD_2 }, alpha.card_alpha));
+            stroke_chamfer(img, bx, oy + 524, bw, 38, 3, if is_next { BRASS_GOLD } else { BRASS_DARK }, 1);
+            let aid = a.ability_icon_ids.get(i).copied().filter(|&v| v > 0);
+            draw_icon_or_emblem(img, assets, aid, bx + 4, oy + 530, 26, 26, if is_next { BRASS_GOLD } else { BRASS_DIM });
+            let aname = a.ability_zh_names.get(i).map(|s| trunc(s, 4)).unwrap_or_else(|| keys[i].into());
+            draw_text(img, &assets.font, &aname, 9.0, bx + 32, oy + 527, bw - 34, 16, Align::Left, if is_next { BRASS_GOLD } else { PARCHMENT_IVORY });
+            draw_text(img, &assets.font, if is_next { "优先升级" } else { keys[i] }, 8.5, bx + 32, oy + 544, bw - 34, 15, Align::Left, if is_next { EMERALD_FG } else { WARM_IRON });
+        }
+    }
+}
+
+/// Pure-Rust 2x2 verification collage (`<= 1800px`) for Fulcrum v2.1 visual & official copy review:
+/// Panel 1: 排位 BP (official hero names + `-gamestateintegration` banner + unified top bar)
+/// Panel 2: 迷乱奇境 开局选人态 (velvet/burgundy/brass visual + 木偶王 + GSI banner)
+/// Panel 3: 迷乱奇境 局内商店与强化决策态 (real icons + 100% official copy)
+/// Panel 4: 真半透明鼠标穿透实景叠合预览 (`Translucent` alpha composited over live game capture)
+pub fn cmd_verify_v21(root: &Path, args: &[String]) -> Result<(), String> {
+    let mut out_path = PathBuf::from("/Users/rin/.rin/work/fulcrum/v21_style_and_copy_verify.png");
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--out" {
+            if let Some(p) = args.get(i + 1) {
+                out_path = PathBuf::from(p);
+                i += 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if let Some(parent) = out_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create dir: {e}"))?;
+    }
+
+    let assets = Assets::load(root)?;
+    let cat_bytes = fs::read(root.join("assets").join("rpg_catalog.json"))
+        .map_err(|e| format!("read rpg_catalog.json: {e}"))?;
+    let db = RpgCatalogDb::from_json(&cat_bytes)?;
+
+    // Build realistic Hoodwink shop decision via real `solve_shop_v2`
+    let mut tracker = BuildTracker::new();
+    tracker.set_hero(123, &db); // 森海飞霞
+    tracker.round = 4;
+    tracker.gold = 1206;
+    tracker.owned_items = vec!["item_power_treads".into()];
+
+    let dummy_rect = fulcrum::core::vision::PixelRect { x: 0, y: 0, w: 120, h: 60 };
+    let board = ShopBoardObservation {
+        columns: vec![
+            ShopColumnObs {
+                col_idx: 0,
+                header_rect: dummy_rect,
+                pin_rect: dummy_rect,
+                is_pinned: false,
+                item_id: Some("item_dragon_lance".into()),
+                icon_confidence: 0.97,
+                total_price: Some(1900),
+                price_confidence: 0.97,
+                components: vec![
+                    ShopComponentObs {
+                        col_idx: 0,
+                        row_idx: 0,
+                        kind: fulcrum::core::rpg::shop_solver::ComponentCardKind::Affixed,
+                        card_rect: dummy_rect,
+                        item_id: Some("item_ogre_axe".into()),
+                        icon_confidence: 0.96,
+                        price: Some(400),
+                        base_price: Some(500),
+                        price_confidence: 0.95,
+                        is_owned: false,
+                        has_discount: true,
+                        affix_polarity: AffixPolarity::Positive(AffixRarity::Rare),
+                        affix_text: Some("攻击速度 +25".into()),
+                    },
+                    ShopComponentObs {
+                        col_idx: 0,
+                        row_idx: 1,
+                        kind: fulcrum::core::rpg::shop_solver::ComponentCardKind::Plain,
+                        card_rect: dummy_rect,
+                        item_id: Some("item_boots_of_elves".into()),
+                        icon_confidence: 0.94,
+                        price: Some(220),
+                        base_price: Some(220),
+                        price_confidence: 0.94,
+                        is_owned: false,
+                        has_discount: false,
+                        affix_polarity: AffixPolarity::None,
+                        affix_text: None,
+                    },
+                ],
+            },
+            ShopColumnObs {
+                col_idx: 1,
+                header_rect: dummy_rect,
+                pin_rect: dummy_rect,
+                is_pinned: false,
+                item_id: Some("item_blade_mail".into()),
+                icon_confidence: 0.94,
+                total_price: Some(2100),
+                price_confidence: 0.94,
+                components: vec![ShopComponentObs {
+                    col_idx: 1,
+                    row_idx: 0,
+                    kind: fulcrum::core::rpg::shop_solver::ComponentCardKind::Affixed,
+                    card_rect: dummy_rect,
+                    item_id: Some("item_blade_mail".into()),
+                    icon_confidence: 0.92,
+                    price: Some(380),
+                    base_price: Some(480),
+                    price_confidence: 0.92,
+                    is_owned: false,
+                    has_discount: true,
+                    affix_polarity: AffixPolarity::NegativeCurse,
+                    affix_text: Some("最大生命值 -18%".into()),
+                }],
+            },
+        ],
+        augment: Some(ShopAugmentObs {
+            card_rect: dummy_rect,
+            pin_rect: dummy_rect,
+            is_pinned: false,
+            positive_text: Some("爆栗出击 弹射次数: +2".into()),
+            rarity: Some(AffixRarity::Rare),
+            curse_text: None,
+            price: Some(240),
+            price_confidence: 0.95,
+        }),
+        flash_deals: vec![ShopFlashDealObs {
+            deal_idx: 0,
+            card_rect: dummy_rect,
+            item_id: Some("item_aghanims_shard".into()),
+            icon_confidence: 0.98,
+            price: Some(320),
+            original_price: Some(400),
+            price_confidence: 0.98,
+            has_discount: true,
+        }],
+        extra_life: None,
+        reroll: Some(ShopRerollObs {
+            button_rect: dummy_rect,
+            free_rerolls: 1,
+            paid_cost: Some(150),
+        }),
+        visual_gold: Some(1206),
+    };
+    let shop_res = solve_shop_v2(&db, &tracker, &board, 1206, 150);
+
+    // 2x2 Canvas: each cell 540x660 -> total 1152 x 1392 (<= 1800px)
+    let pad = 24i32;
+    let gap = 24i32;
+    let cell_w = 540i32;
+    let cell_h = 660i32;
+    let title_h = 28i32;
+    let canvas_w = (pad * 2 + cell_w * 2 + gap) as u32; // 1152
+    let canvas_h = (pad * 2 + cell_h * 2 + gap) as u32; // 1392
+    let mut canvas = RgbaImage::from_pixel(canvas_w, canvas_h, BG_BACKDROP);
+
+    let cells = [
+        (pad, pad, "1. 排位 BP · 官方英雄名 + 统一顶栏 + 启动参数提示"),
+        (pad + cell_w + gap, pad, "2. 迷乱奇境 · 开局选人态 (暗黑马戏剧场新视觉)"),
+        (pad, pad + cell_h + gap, "3. 迷乱奇境 · 局内商店与强化决策 (100% 官方正式文案)"),
+        (pad + cell_w + gap, pad + cell_h + gap, "4. 真半透明鼠标穿透实景叠合 (Alt+T · Translucent)"),
+    ];
+    for &(cx, cy, title) in &cells {
+        fill_chamfer(&mut canvas, cx, cy, cell_w, cell_h, 6, Rgba([13, 14, 18, 255]));
+        stroke_chamfer(&mut canvas, cx, cy, cell_w, cell_h, 6, Rgba([44, 40, 34, 255]), 1);
+        draw_text(&mut canvas, &assets.font, title, 12.5, cx + 10, cy + 4, cell_w - 20, 22, Align::Left, BRASS_GOLD);
+    }
+
+    // Panel 1: Mode 1 BP centered in cell 0
+    render_v21_panel1_bp(&mut canvas, &assets, cells[0].0 + (cell_w - 460) / 2, cells[0].1 + title_h + 12);
+
+    // Panel 2: Mode 2 HeroPick centered in cell 1
+    render_v21_panel2_hero_pick(&mut canvas, &assets, &db, cells[1].0 + (cell_w - 360) / 2, cells[1].1 + title_h + 6);
+
+    // Panel 3: Mode 2 ShopDecision (Standard 96% opaque) centered in cell 2
+    let std_alpha = fulcrum::core::model::OpacityPreset::Standard.surface_alphas(false, false);
+    render_v21_rpg_shop(&mut canvas, &assets, &db, &tracker, &shop_res, cells[2].0 + (cell_w - 360) / 2, cells[2].1 + title_h + 6, std_alpha, false);
+
+    // Panel 4: Real live-capture dark game background + Translucent click-through Mode 2 HUD composited on top
+    let p4x = cells[3].0 + 4;
+    let p4y = cells[3].1 + title_h + 2;
+    let p4w = (cell_w - 8) as u32;
+    let p4h = (cell_h - title_h - 6) as u32;
+    let live_path = Path::new("/Users/rin/.rin/work/fulcrum/live-captures/20261226-screen2.png");
+    if live_path.is_file() {
+        let src = image::open(live_path)
+            .map_err(|e| format!("open live capture {}: {e}", live_path.display()))?
+            .to_rgba8();
+        let (sw, sh) = src.dimensions();
+        // Crop right-hand dark gameplay + shop region preserving aspect ratio of (p4w x p4h)
+        let crop_h = sh;
+        let crop_w = ((crop_h as f64) * (p4w as f64 / p4h as f64)).round() as u32;
+        let crop_w = crop_w.min(sw);
+        let crop_x = sw.saturating_sub(crop_w);
+        let cropped = image::imageops::crop_imm(&src, crop_x, 0, crop_w, crop_h).to_image();
+        let resized = image::imageops::resize(&cropped, p4w, p4h, FilterType::Triangle);
+        for yy in 0..p4h {
+            for xx in 0..p4w {
+                let px = *resized.get_pixel(xx, yy);
+                canvas.put_pixel(p4x as u32 + xx, p4y as u32 + yy, px);
+            }
+        }
+    } else {
+        fill_rect(&mut canvas, p4x, p4y, p4w as i32, p4h as i32, Rgba([22, 18, 28, 255]));
+    }
+    let trans_alpha = fulcrum::core::model::OpacityPreset::Translucent.surface_alphas(true, false);
+    render_v21_rpg_shop(
+        &mut canvas,
+        &assets,
+        &db,
+        &tracker,
+        &shop_res,
+        cells[3].0 + (cell_w - 360) / 2,
+        cells[3].1 + title_h + 6,
+        trans_alpha,
+        true,
+    );
+
+    canvas
+        .save_with_format(&out_path, ImageFormat::Png)
+        .map_err(|e| format!("save {}: {e}", out_path.display()))?;
+    println!(
+        "Saved Fulcrum v2.1 4-panel verification collage: {} ({}x{})",
+        out_path.display(),
+        canvas_w,
+        canvas_h
+    );
+    Ok(())
 }
