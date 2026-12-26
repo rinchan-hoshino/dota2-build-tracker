@@ -39,11 +39,11 @@ use crate::core::model::{
 };
 use crate::core::rpg::catalog::{RpgCatalog, RpgCatalogDb};
 use crate::core::rpg::shop_solver::{
-    solve_shop, solve_trio, OverlayBadge, OverlayBadgeStyle, ShopAction, ShopDecision,
+    solve_shop_v2, solve_trio, OverlayBadge, ShopSolveV2Result,
 };
 use crate::core::rpg::tracker::BuildTracker;
-use crate::core::rpg::vision_layout::{shop_grid_layout, RpgScreenScene, ShopLayoutMode};
-use crate::core::rpg::ModeRouter;
+use crate::core::rpg::vision_layout::{shop_board_layout, RpgScreenScene};
+use crate::core::rpg::{ModeRouter, RpgPhaseRouter, RpgPhaseView, RpgPopover};
 use crate::core::search::{search_heroes, SearchHit};
 use crate::core::vision::RpgIconMatcher;
 use crate::platform::capture::{
@@ -63,8 +63,8 @@ use crate::platform::ui::{
     render_ui, UiHitMap, UiRenderState, COLLAPSED_H, COLLAPSED_W, EXPANDED_H, EXPANDED_W,
 };
 use crate::platform::ui_rpg::{
-    render_rpg_ui, ManualCategory, RpgHudForm, RpgPanelTab, RpgTrioSummaryRow, RpgUiHitMap,
-    RpgUiRenderState, SHOP_STRIP_H, SHOP_STRIP_W,
+    render_rpg_ui, RpgTrioSummaryRow, RpgUiHitMap, RpgUiRenderState, ToolDrawerSection,
+    RPG_SIDEBAR_H, RPG_SIDEBAR_W,
 };
 use crate::platform::winhttp::{
     refresh_hero_stats_incremental, refresh_rpg_catalog_incremental, DEFAULT_RPG_CATALOG_URL,
@@ -110,19 +110,20 @@ struct AppState {
     dota_found: bool,
     vision_active: bool,
     status_toast: Option<String>,
-    // Mode 2 (Dark Carnival Act II / RPG Guide) state
+    // Mode 2 (Dark Carnival Act II / RPG Guide v2.0 phase-driven) state
     mode_router: ModeRouter,
     rpg_catalog: Arc<RpgCatalogDb>,
     rpg_tracker: BuildTracker,
+    rpg_phase_router: RpgPhaseRouter,
+    rpg_popover: RpgPopover,
+    rpg_drawer_section: ToolDrawerSection,
+    rpg_collapsed: bool,
+    rpg_manual_collapse: bool,
     rpg_hits: RpgUiHitMap,
-    rpg_form: RpgHudForm,
-    rpg_tab: RpgPanelTab,
-    rpg_manual_cat: ManualCategory,
     rpg_only_unlocked: bool,
     rpg_chosen_allies: Vec<u16>,
     rpg_live_scene: RpgScreenScene,
-    rpg_shop_decisions: Vec<ShopDecision>,
-    rpg_shop_reroll: bool,
+    rpg_shop_result: Option<ShopSolveV2Result>,
     rpg_trio_summary: Vec<RpgTrioSummaryRow>,
     rpg_cat_rx: Receiver<Result<RpgCatalog, String>>,
     rpg_cat_tx: mpsc::Sender<Result<RpgCatalog, String>>,
@@ -156,16 +157,41 @@ impl AppState {
 
     fn current_dip_size(&self) -> (f32, f32) {
         if self.mode_router.current == AppMode::RpgGuide {
-            return match self.rpg_form {
-                RpgHudForm::CollapsedCapsule => (COLLAPSED_W, COLLAPSED_H),
-                RpgHudForm::ShopStrip => (SHOP_STRIP_W, SHOP_STRIP_H),
-                RpgHudForm::Expanded => (EXPANDED_W, EXPANDED_H),
+            return if self.rpg_collapsed {
+                (COLLAPSED_W, COLLAPSED_H)
+            } else {
+                (RPG_SIDEBAR_W, RPG_SIDEBAR_H)
             };
         }
         if self.prefs.collapsed {
             (COLLAPSED_W, COLLAPSED_H)
         } else {
             (EXPANDED_W, EXPANDED_H)
+        }
+    }
+
+    fn sync_rpg_phase(&mut self) {
+        let prev = self.rpg_phase_router.current;
+        let next = self
+            .rpg_phase_router
+            .update(self.rpg_tracker.hero_id, self.rpg_live_scene);
+        if next != prev {
+            match next {
+                RpgPhaseView::HeroPick | RpgPhaseView::ShopDecision | RpgPhaseView::TrioDecision => {
+                    if !self.rpg_manual_collapse && self.rpg_collapsed {
+                        self.rpg_collapsed = false;
+                        self.apply_window_size();
+                    }
+                }
+                RpgPhaseView::CombatCompact => {
+                    if matches!(prev, RpgPhaseView::ShopDecision | RpgPhaseView::TrioDecision) {
+                        self.rpg_collapsed = true;
+                        self.rpg_manual_collapse = false;
+                        self.rpg_popover = RpgPopover::None;
+                        self.apply_window_size();
+                    }
+                }
+            }
         }
     }
 
@@ -200,9 +226,10 @@ impl AppState {
             let st = RpgUiRenderState {
                 catalog: &self.rpg_catalog,
                 tracker: &self.rpg_tracker,
-                form: self.rpg_form,
-                active_tab: self.rpg_tab,
-                manual_cat: self.rpg_manual_cat,
+                phase: self.rpg_phase_router.current,
+                collapsed: self.rpg_collapsed,
+                popover: self.rpg_popover,
+                drawer_section: self.rpg_drawer_section,
                 pinned_topmost: self.prefs.pinned_topmost,
                 gsi_connected: self.gsi_connected,
                 vision_ready: self.dota_found,
@@ -210,9 +237,7 @@ impl AppState {
                 unlocked_heroes: &self.prefs.rpg_unlocked_heroes,
                 only_unlocked: self.rpg_only_unlocked,
                 chosen_allies: &self.rpg_chosen_allies,
-                live_scene: self.rpg_live_scene,
-                shop_decisions: &self.rpg_shop_decisions,
-                recommend_reroll: self.rpg_shop_reroll,
+                shop_result: self.rpg_shop_result.as_ref(),
                 trio_summary: &self.rpg_trio_summary,
                 status_toast: self.status_toast.as_deref(),
                 hover_pos: self.hover_pos,
@@ -372,11 +397,12 @@ impl AppState {
 
     fn toggle_collapse(&mut self) {
         if self.mode_router.current == AppMode::RpgGuide {
-            self.rpg_form = match self.rpg_form {
-                RpgHudForm::Expanded => RpgHudForm::CollapsedCapsule,
-                RpgHudForm::CollapsedCapsule | RpgHudForm::ShopStrip => RpgHudForm::Expanded,
-            };
-            self.prefs.collapsed = self.rpg_form == RpgHudForm::CollapsedCapsule;
+            self.rpg_collapsed = !self.rpg_collapsed;
+            self.rpg_manual_collapse = self.rpg_collapsed;
+            if self.rpg_collapsed {
+                self.rpg_popover = RpgPopover::None;
+            }
+            self.prefs.collapsed = self.rpg_collapsed;
         } else {
             self.prefs.collapsed = !self.prefs.collapsed;
         }
@@ -433,6 +459,7 @@ impl AppState {
                 .on_gsi(snap.custom_game_name.as_deref(), snap.phase);
             if let Some(ref rpg) = snap.rpg_state {
                 self.rpg_tracker.sync_from_gsi(rpg, &self.rpg_catalog);
+                self.sync_rpg_phase();
             }
             if mode_changed {
                 let is_rpg = self.mode_router.current == AppMode::RpgGuide;
@@ -509,78 +536,76 @@ impl AppState {
                     ov.clear_and_hide(&self.gfx);
                 }
                 self.rpg_live_scene = RpgScreenScene::Combat;
-                self.rpg_shop_decisions.clear();
-                self.rpg_shop_reroll = false;
+                self.rpg_shop_result = None;
                 self.rpg_trio_summary.clear();
+                self.sync_rpg_phase();
                 continue;
             }
 
             self.dota_found = true;
             self.rpg_live_scene = upd.scene;
+            self.sync_rpg_phase();
 
             match upd.scene {
                 RpgScreenScene::Combat => {
                     if let Some(ref mut ov) = self.rpg_overlay {
                         ov.clear_and_hide(&self.gfx);
                     }
-                    self.rpg_shop_decisions.clear();
-                    self.rpg_shop_reroll = false;
+                    self.rpg_shop_result = None;
                     self.rpg_trio_summary.clear();
                 }
                 RpgScreenScene::Shop(_) => {
                     self.rpg_trio_summary.clear();
-                    let res = solve_shop(
-                        &self.rpg_catalog,
-                        &self.rpg_tracker,
-                        &upd.shop_cards,
-                        self.rpg_tracker.gold,
-                        self.rpg_catalog.catalog.reroll_base_cost,
-                    );
-                    self.rpg_shop_decisions = res.decisions;
-                    self.rpg_shop_reroll = res.recommend_reroll;
-                    let reroll_hint = if res.recommend_reroll {
-                        upd.reroll_rect
-                    } else {
-                        None
-                    };
-                    if let Some(ref mut ov) = self.rpg_overlay {
-                        ov.update(
-                            &self.gfx,
-                            upd.client_origin.0,
-                            upd.client_origin.1,
-                            upd.client_size.0,
-                            upd.client_size.1,
-                            &res.badges,
-                            reroll_hint,
+                    if let Some(ref board) = upd.shop_board {
+                        let res = solve_shop_v2(
+                            &self.rpg_catalog,
+                            &self.rpg_tracker,
+                            board,
+                            self.rpg_tracker.gold,
+                            self.rpg_catalog.catalog.reroll_base_cost,
                         );
+                        if let Some(ref mut ov) = self.rpg_overlay {
+                            ov.update(
+                                &self.gfx,
+                                upd.client_origin.0,
+                                upd.client_origin.1,
+                                upd.client_size.0,
+                                upd.client_size.1,
+                                &res.badges,
+                                None,
+                            );
+                        }
+                        self.rpg_shop_result = Some(res);
                     }
                 }
                 RpgScreenScene::TrioPopup => {
-                    self.rpg_shop_decisions.clear();
-                    self.rpg_shop_reroll = false;
-                    let decisions = solve_trio(&self.rpg_catalog, &self.rpg_tracker, &upd.trio_cards);
+                    self.rpg_shop_result = None;
+                    let decisions =
+                        solve_trio(&self.rpg_catalog, &self.rpg_tracker, &upd.trio_cards);
                     self.rpg_trio_summary = decisions
                         .iter()
                         .map(|d| {
-                            let zh_name = upd
-                                .trio_cards
-                                .iter()
-                                .find(|c| c.slot_idx == d.slot_idx)
+                            let card = upd.trio_cards.iter().find(|c| c.slot_idx == d.slot_idx);
+                            let (zh_name, icon_id) = card
                                 .and_then(|c| c.id.as_deref())
                                 .and_then(|id| {
                                     self.rpg_catalog
                                         .souvenir(id)
-                                        .map(|s| s.zh_name.clone())
+                                        .map(|s| (s.zh_name.clone(), Some(s.icon_id)))
                                         .or_else(|| {
-                                            self.rpg_catalog.affix(id).map(|a| a.zh_name.clone())
+                                            self.rpg_catalog
+                                                .affix(id)
+                                                .map(|a| (a.zh_name.clone(), Some(a.icon_id)))
                                         })
                                 })
-                                .unwrap_or_else(|| "未识清".into());
+                                .unwrap_or_else(|| ("未识清纪念品".into(), None));
                             RpgTrioSummaryRow {
                                 slot_idx: d.slot_idx,
                                 zh_name,
+                                icon_id,
                                 badge_text: d.badge_text.clone(),
                                 reason: d.reason.clone(),
+                                curse_note: d.curse_note.clone(),
                                 rank: d.rank,
                             }
                         })
@@ -838,6 +863,25 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         return;
                     }
                     app.hover_pos = Some((dx, dy));
+                    if app.mode_router.current == AppMode::RpgGuide
+                        && !app.rpg_collapsed
+                        && matches!(app.rpg_popover, RpgPopover::None | RpgPopover::SlotRecipe(_))
+                    {
+                        let mut hov_slot = None;
+                        for (idx, &sr) in app.rpg_hits.build_slot_rects.iter().enumerate() {
+                            if point_in_rect(dx, dy, sr) {
+                                hov_slot = Some(idx as u8);
+                                break;
+                            }
+                        }
+                        if let Some(idx) = hov_slot {
+                            app.rpg_popover = RpgPopover::SlotRecipe(idx);
+                        } else if matches!(app.rpg_popover, RpgPopover::SlotRecipe(_))
+                            && !point_in_rect(dx, dy, app.rpg_hits.popover_rect)
+                        {
+                            app.rpg_popover = RpgPopover::None;
+                        }
+                    }
                     app.render();
                 }
             });
@@ -878,21 +922,139 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             app.render();
                             return;
                         }
+                        if point_in_rect(dx, dy, rh.btn_tool_drawer) {
+                            app.rpg_popover = if app.rpg_popover == RpgPopover::ToolDrawer {
+                                RpgPopover::None
+                            } else {
+                                RpgPopover::ToolDrawer
+                            };
+                            app.render();
+                            return;
+                        }
                         if point_in_rect(dx, dy, rh.btn_clear) {
                             app.rpg_tracker.reset();
+                            app.rpg_phase_router.reset();
+                            app.rpg_popover = RpgPopover::None;
                             app.rpg_chosen_allies.clear();
-                            app.rpg_shop_decisions.clear();
+                            app.rpg_shop_result = None;
+                            app.rpg_trio_summary.clear();
+                            app.rpg_collapsed = false;
+                            app.rpg_manual_collapse = false;
                             app.mode_router.reset_manual_lock();
+                            app.apply_window_size();
+                            app.render();
+                            return;
+                        }
+
+                        // Handle active secondary popover interactions first; clicking outside dismisses
+                        if app.rpg_popover != RpgPopover::None {
+                            match app.rpg_popover {
+                                RpgPopover::RouteSwitch => {
+                                    for (r, aid) in &rh.popover_route_rows {
+                                        if point_in_rect(dx, dy, *r) {
+                                            app.rpg_tracker
+                                                .manual_select_archetype(aid, &app.rpg_catalog);
+                                            app.rpg_popover = RpgPopover::None;
+                                            app.render();
+                                            return;
+                                        }
+                                    }
+                                    if point_in_rect(dx, dy, rh.popover_btn_pin_route) {
+                                        app.rpg_tracker.toggle_pin(&app.rpg_catalog);
+                                        app.render();
+                                        return;
+                                    }
+                                }
+                                RpgPopover::ToolDrawer => {
+                                    if point_in_rect(dx, dy, rh.drawer_tab_souv) {
+                                        app.rpg_drawer_section = ToolDrawerSection::ManualSouvenir;
+                                        app.render();
+                                        return;
+                                    }
+                                    if point_in_rect(dx, dy, rh.drawer_tab_affix) {
+                                        app.rpg_drawer_section = ToolDrawerSection::ManualAffix;
+                                        app.render();
+                                        return;
+                                    }
+                                    if point_in_rect(dx, dy, rh.drawer_tab_pool) {
+                                        app.rpg_drawer_section = ToolDrawerSection::HeroPool;
+                                        app.render();
+                                        return;
+                                    }
+                                    if point_in_rect(dx, dy, rh.drawer_btn_diff) {
+                                        app.prefs.rpg_difficulty_tier =
+                                            if app.prefs.rpg_difficulty_tier >= 5 { 4 } else { 5 };
+                                        save_prefs(&app.prefs);
+                                        app.render();
+                                        return;
+                                    }
+                                    if point_in_rect(dx, dy, rh.drawer_btn_refresh) {
+                                        app.trigger_rpg_catalog_refresh();
+                                        return;
+                                    }
+                                    for (r, id, is_souv) in &rh.drawer_manual_items {
+                                        if point_in_rect(dx, dy, *r) {
+                                            if *is_souv {
+                                                if app.rpg_tracker.owned_souvenirs.contains(id) {
+                                                    app.rpg_tracker
+                                                        .manual_remove_souvenir(id, &app.rpg_catalog);
+                                                } else {
+                                                    app.rpg_tracker
+                                                        .manual_add_souvenir(id, &app.rpg_catalog);
+                                                }
+                                            } else if app.rpg_tracker.owned_affixes.contains(id) {
+                                                app.rpg_tracker
+                                                    .manual_remove_affix(id, &app.rpg_catalog);
+                                            } else {
+                                                app.rpg_tracker
+                                                    .manual_add_affix(id, &app.rpg_catalog);
+                                            }
+                                            app.render();
+                                            return;
+                                        }
+                                    }
+                                    for &(r, hid) in &rh.drawer_hero_cells {
+                                        if point_in_rect(dx, dy, r) {
+                                            if !app.prefs.rpg_unlocked_heroes.remove(&hid) {
+                                                app.prefs.rpg_unlocked_heroes.insert(hid);
+                                            }
+                                            save_prefs(&app.prefs);
+                                            app.render();
+                                            return;
+                                        }
+                                    }
+                                }
+                                RpgPopover::SlotRecipe(_) | RpgPopover::None => {}
+                            }
+
+                            // Allow clicking another 6-slot cell while SlotRecipe is open
+                            for (idx, &sr) in rh.build_slot_rects.iter().enumerate() {
+                                if point_in_rect(dx, dy, sr) {
+                                    let target = RpgPopover::SlotRecipe(idx as u8);
+                                    app.rpg_popover = if app.rpg_popover == target {
+                                        RpgPopover::None
+                                    } else {
+                                        target
+                                    };
+                                    app.render();
+                                    return;
+                                }
+                            }
+
+                            if !point_in_rect(dx, dy, rh.popover_rect) {
+                                app.rpg_popover = RpgPopover::None;
+                                app.render();
+                            }
+                            return;
+                        }
+
+                        if point_in_rect(dx, dy, rh.btn_route_switch) {
+                            app.rpg_popover = RpgPopover::RouteSwitch;
                             app.render();
                             return;
                         }
                         if point_in_rect(dx, dy, rh.btn_toggle_pin_route) {
                             app.rpg_tracker.toggle_pin(&app.rpg_catalog);
-                            app.render();
-                            return;
-                        }
-                        if point_in_rect(dx, dy, rh.btn_cycle_route) {
-                            app.rpg_tracker.cycle_archetype(&app.rpg_catalog);
                             app.render();
                             return;
                         }
@@ -906,52 +1068,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             app.render();
                             return;
                         }
-                        if point_in_rect(dx, dy, rh.tabs[0]) {
-                            app.rpg_tab = RpgPanelTab::BuildRoute;
-                            app.render();
-                            return;
-                        }
-                        if point_in_rect(dx, dy, rh.tabs[1]) {
-                            app.rpg_tab = RpgPanelTab::ManualEntry;
-                            app.render();
-                            return;
-                        }
-                        if point_in_rect(dx, dy, rh.tabs[2]) {
-                            app.rpg_tab = RpgPanelTab::HeroPick;
-                            app.render();
-                            return;
-                        }
-                        if point_in_rect(dx, dy, rh.btn_manual_cat_souv) {
-                            app.rpg_manual_cat = ManualCategory::Souvenir;
-                            app.render();
-                            return;
-                        }
-                        if point_in_rect(dx, dy, rh.btn_manual_cat_affix) {
-                            app.rpg_manual_cat = ManualCategory::Affix;
-                            app.render();
-                            return;
-                        }
-                        for (r, id, cat) in &rh.manual_items {
-                            if point_in_rect(dx, dy, *r) {
-                                match cat {
-                                    ManualCategory::Souvenir => {
-                                        if app.rpg_tracker.owned_souvenirs.contains(id) {
-                                            app.rpg_tracker.manual_remove_souvenir(id, &app.rpg_catalog);
-                                        } else {
-                                            app.rpg_tracker.manual_add_souvenir(id, &app.rpg_catalog);
-                                        }
-                                    }
-                                    ManualCategory::Affix => {
-                                        if app.rpg_tracker.owned_affixes.contains(id) {
-                                            app.rpg_tracker.manual_remove_affix(id, &app.rpg_catalog);
-                                        } else {
-                                            app.rpg_tracker.manual_add_affix(id, &app.rpg_catalog);
-                                        }
-                                    }
-                                }
+                        for (idx, &sr) in rh.build_slot_rects.iter().enumerate() {
+                            if point_in_rect(dx, dy, sr) {
+                                app.rpg_popover = RpgPopover::SlotRecipe(idx as u8);
                                 app.render();
                                 return;
                             }
+                        }
+                        for &(r, _slot_idx) in &rh.trio_manual_pick_btns {
+                            if point_in_rect(dx, dy, r) {
+                                app.rpg_drawer_section = ToolDrawerSection::ManualSouvenir;
+                                app.rpg_popover = RpgPopover::ToolDrawer;
+                                app.render();
+                                return;
+                            }
+                        }
+                        if point_in_rect(dx, dy, rh.btn_open_manual_entry) {
+                            app.rpg_drawer_section = ToolDrawerSection::ManualSouvenir;
+                            app.rpg_popover = RpgPopover::ToolDrawer;
+                            app.render();
+                            return;
                         }
                         if point_in_rect(dx, dy, rh.btn_only_unlocked) {
                             app.rpg_only_unlocked = !app.rpg_only_unlocked;
@@ -959,17 +1095,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             return;
                         }
                         if point_in_rect(dx, dy, rh.btn_difficulty_toggle) {
-                            app.prefs.rpg_difficulty_tier = if app.prefs.rpg_difficulty_tier >= 5 { 4 } else { 5 };
+                            app.prefs.rpg_difficulty_tier =
+                                if app.prefs.rpg_difficulty_tier >= 5 { 4 } else { 5 };
                             save_prefs(&app.prefs);
                             app.render();
                             return;
                         }
-                        for &(r, hid) in &rh.unlocked_hero_cells {
-                            if point_in_rect(dx, dy, r) {
-                                if !app.prefs.rpg_unlocked_heroes.remove(&hid) {
-                                    app.prefs.rpg_unlocked_heroes.insert(hid);
+                        if point_in_rect(dx, dy, rh.btn_manage_pool) {
+                            app.rpg_drawer_section = ToolDrawerSection::HeroPool;
+                            app.rpg_popover = RpgPopover::ToolDrawer;
+                            app.render();
+                            return;
+                        }
+                        for (idx, &ar) in rh.ally_slots.iter().enumerate() {
+                            if point_in_rect(dx, dy, ar) {
+                                if idx < app.rpg_chosen_allies.len() {
+                                    app.rpg_chosen_allies.remove(idx);
                                 }
-                                save_prefs(&app.prefs);
                                 app.render();
                                 return;
                             }
@@ -977,7 +1119,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         for &(r, hid) in &rh.pick_rec_rows {
                             if point_in_rect(dx, dy, r) {
                                 app.rpg_tracker.set_hero(hid, &app.rpg_catalog);
-                                app.rpg_tab = RpgPanelTab::BuildRoute;
+                                app.sync_rpg_phase();
                                 app.render();
                                 return;
                             }
@@ -987,10 +1129,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             app.rpg_rescan_signal.trigger();
                             app.status_toast = Some("已重扫".into());
                             app.render();
-                            return;
-                        }
-                        if point_in_rect(dx, dy, rh.btn_refresh_rpg) {
-                            app.trigger_rpg_catalog_refresh();
                             return;
                         }
                         return;
@@ -1188,6 +1326,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let vk = wparam.0 as u16;
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
+                    if app.mode_router.current == AppMode::RpgGuide {
+                        if vk == VK_ESCAPE.0 && app.rpg_popover != RpgPopover::None {
+                            app.rpg_popover = RpgPopover::None;
+                            app.render();
+                        }
+                        return;
+                    }
                     if !app.search_active {
                         return;
                     }
@@ -1469,15 +1614,16 @@ pub fn run_app() -> Result<(), String> {
         mode_router: ModeRouter::default(),
         rpg_catalog,
         rpg_tracker: BuildTracker::new(),
+        rpg_phase_router: RpgPhaseRouter::new(),
+        rpg_popover: RpgPopover::None,
+        rpg_drawer_section: ToolDrawerSection::ManualSouvenir,
+        rpg_collapsed: false,
+        rpg_manual_collapse: false,
         rpg_hits: RpgUiHitMap::default(),
-        rpg_form: RpgHudForm::Expanded,
-        rpg_tab: RpgPanelTab::BuildRoute,
-        rpg_manual_cat: ManualCategory::Souvenir,
         rpg_only_unlocked: true,
         rpg_chosen_allies: Vec::new(),
         rpg_live_scene: RpgScreenScene::Combat,
-        rpg_shop_decisions: Vec::new(),
-        rpg_shop_reroll: false,
+        rpg_shop_result: None,
         rpg_trio_summary: Vec::new(),
         rpg_cat_rx,
         rpg_cat_tx,
@@ -1679,36 +1825,8 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
         })?;
     }
 
-    // (D) Mode 2 RPG Verification Renders (Expanded, Shop Strip, Collapsed Capsule)
+    // (D) Mode 2 v2.0 4-State Phase-Driven Verification Renders (HeroPick, TrioDecision, ShopDecision, CombatCompact)
     let rpg_catalog = load_rpg_catalog();
-    let mut rpg_tracker = BuildTracker::new();
-    let demo_hero_id = rpg_catalog
-        .catalog
-        .heroes
-        .first()
-        .map(|h| h.hero_id)
-        .unwrap_or(104);
-    rpg_tracker.set_hero(demo_hero_id, &rpg_catalog);
-    rpg_tracker.set_round(7);
-    rpg_tracker.gold = 1280;
-    rpg_tracker.toggle_pin(&rpg_catalog);
-
-    let demo_decisions = vec![
-        ShopDecision {
-            slot_idx: 0,
-            action: ShopAction::FinishNow,
-            badge_text: "合!".into(),
-            reason: "即合古董".into(),
-            target_item_id: None,
-        },
-        ShopDecision {
-            slot_idx: 1,
-            action: ShopAction::BuyOrder(1),
-            badge_text: "买 1".into(),
-            reason: "核心增伤".into(),
-            target_item_id: None,
-        },
-    ];
     let unlocked: std::collections::HashSet<u16> = rpg_catalog
         .catalog
         .heroes
@@ -1717,13 +1835,138 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
         .map(|h| h.hero_id)
         .collect();
 
+    // D1: HeroPick
+    let empty_tracker = BuildTracker::new();
+    {
+        let st = RpgUiRenderState {
+            catalog: &rpg_catalog,
+            tracker: &empty_tracker,
+            phase: RpgPhaseView::HeroPick,
+            collapsed: false,
+            popover: RpgPopover::None,
+            drawer_section: ToolDrawerSection::ManualSouvenir,
+            pinned_topmost: true,
+            gsi_connected: true,
+            vision_ready: true,
+            difficulty_tier: 5,
+            unlocked_heroes: &unlocked,
+            only_unlocked: true,
+            chosen_allies: &[5],
+            shop_result: None,
+            trio_summary: &[],
+            status_toast: None,
+            hover_pos: None,
+        };
+        gfx.render_offscreen_png(
+            &out_dir.join("rpg_v2_hero_pick.png"),
+            RPG_SIDEBAR_W,
+            RPG_SIDEBAR_H,
+            dpi,
+            |dc| {
+                let _ = render_rpg_ui(dc, &gfx, &st);
+            },
+        )?;
+    }
+
+    // D2..D4: Hoodwink (123) Round 2, 1,206 gold, Boots of Speed owned
+    let mut rpg_tracker = BuildTracker::new();
+    rpg_tracker.set_hero(123, &rpg_catalog);
+    rpg_tracker.manual_select_archetype("hoodwink_acorn", &rpg_catalog);
+    rpg_tracker.set_round(2);
+    rpg_tracker.gold = 1206;
+    rpg_tracker.owned_items.push("item_boots".into());
+
+    let demo_board_layout = shop_board_layout(1280, 720);
+    let demo_shop_res = {
+        use crate::core::rpg::shop_solver::{
+            AffixPolarity, AffixRarity, ComponentCardKind, ShopAugmentObs, ShopBoardObservation,
+            ShopColumnObs, ShopComponentObs, ShopExtraLifeObs, ShopFlashDealObs, ShopRerollObs,
+        };
+        let obs = ShopBoardObservation {
+            columns: vec![ShopColumnObs {
+                col_idx: 0,
+                header_rect: demo_board_layout.columns[0].header_rect,
+                pin_rect: demo_board_layout.columns[0].pin_rect,
+                item_id: Some("item_dragon_lance".into()),
+                icon_confidence: 0.96,
+                total_price: Some(2110),
+                price_confidence: 0.96,
+                components: vec![
+                    ShopComponentObs {
+                        col_idx: 0,
+                        row_idx: 0,
+                        kind: ComponentCardKind::Affixed,
+                        card_rect: demo_board_layout.columns[0].stack_rect,
+                        item_id: Some("item_blade_of_alacrity".into()),
+                        icon_confidence: 0.96,
+                        price: Some(1000),
+                        base_price: Some(1000),
+                        price_confidence: 0.96,
+                        is_owned: false,
+                        has_discount: false,
+                        affix_polarity: AffixPolarity::NegativeCurse,
+                        affix_text: Some("力量: -3".into()),
+                    },
+                    ShopComponentObs {
+                        col_idx: 0,
+                        row_idx: 1,
+                        kind: ComponentCardKind::Affixed,
+                        card_rect: demo_board_layout.columns[0].stack_rect,
+                        item_id: Some("item_belt_of_strength".into()),
+                        icon_confidence: 0.96,
+                        price: Some(560),
+                        base_price: Some(450),
+                        price_confidence: 0.96,
+                        is_owned: false,
+                        has_discount: true,
+                        affix_polarity: AffixPolarity::Positive(AffixRarity::Common),
+                        affix_text: Some("密林奔走 加成持续时间: +1.5".into()),
+                    },
+                ],
+            }],
+            augment: Some(ShopAugmentObs {
+                card_rect: demo_board_layout.augment.card_rect,
+                pin_rect: demo_board_layout.augment.pin_rect,
+                positive_text: Some("野地奇袭 作用范围: +65".into()),
+                rarity: Some(AffixRarity::Common),
+                curse_text: Some("攻击速度: -5".into()),
+                price: Some(500),
+                price_confidence: 0.96,
+            }),
+            flash_deals: vec![ShopFlashDealObs {
+                deal_idx: 1,
+                card_rect: demo_board_layout.flash_deals[1].card_rect,
+                item_id: Some("item_aghanims_shard".into()),
+                icon_confidence: 0.96,
+                price: Some(1120),
+                original_price: Some(1400),
+                price_confidence: 0.96,
+                has_discount: true,
+            }],
+            extra_life: Some(ShopExtraLifeObs {
+                card_rect: demo_board_layout.extra_life.card_rect,
+                price: Some(800),
+                price_confidence: 0.96,
+            }),
+            reroll: Some(ShopRerollObs {
+                button_rect: demo_board_layout.reroll_rect,
+                free_rerolls: 1,
+                paid_cost: None,
+            }),
+            visual_gold: Some(1206),
+        };
+        solve_shop_v2(&rpg_catalog, &rpg_tracker, &obs, 1206, 150)
+    };
+
+    // D2: ShopDecision
     {
         let st = RpgUiRenderState {
             catalog: &rpg_catalog,
             tracker: &rpg_tracker,
-            form: RpgHudForm::Expanded,
-            active_tab: RpgPanelTab::BuildRoute,
-            manual_cat: ManualCategory::Souvenir,
+            phase: RpgPhaseView::ShopDecision,
+            collapsed: false,
+            popover: RpgPopover::None,
+            drawer_section: ToolDrawerSection::ManualSouvenir,
             pinned_topmost: true,
             gsi_connected: true,
             vision_ready: true,
@@ -1731,24 +1974,60 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             unlocked_heroes: &unlocked,
             only_unlocked: true,
             chosen_allies: &[],
-            live_scene: RpgScreenScene::Shop(ShopLayoutMode::Cols4),
-            shop_decisions: &demo_decisions,
-            recommend_reroll: false,
+            shop_result: Some(&demo_shop_res),
             trio_summary: &[],
             status_toast: None,
             hover_pos: None,
         };
-        gfx.render_offscreen_png(&out_dir.join("rpg_expanded.png"), EXPANDED_W, EXPANDED_H, dpi, |dc| {
-            let _ = render_rpg_ui(dc, &gfx, &st);
-        })?;
+        gfx.render_offscreen_png(
+            &out_dir.join("rpg_v2_shop_decision.png"),
+            RPG_SIDEBAR_W,
+            RPG_SIDEBAR_H,
+            dpi,
+            |dc| {
+                let _ = render_rpg_ui(dc, &gfx, &st);
+            },
+        )?;
     }
+
+    // D3: TrioDecision
+    let demo_trio = vec![
+        RpgTrioSummaryRow {
+            slot_idx: 0,
+            zh_name: "强效散射橡果".into(),
+            icon_id: rpg_catalog.catalog.souvenirs.first().map(|s| s.icon_id),
+            badge_text: "主推".into(),
+            reason: "契合核心流派".into(),
+            curse_note: Some("代价 · 减全属性".into()),
+            rank: crate::core::rpg::shop_solver::TrioRank::Primary,
+        },
+        RpgTrioSummaryRow {
+            slot_idx: 1,
+            zh_name: "疾风迅步".into(),
+            icon_id: rpg_catalog.catalog.souvenirs.get(1).map(|s| s.icon_id),
+            badge_text: "备选".into(),
+            reason: "稳定补战力".into(),
+            curse_note: Some("代价 · 减最大生命".into()),
+            rank: crate::core::rpg::shop_solver::TrioRank::Secondary,
+        },
+        RpgTrioSummaryRow {
+            slot_idx: 2,
+            zh_name: "未识清纪念品".into(),
+            icon_id: None,
+            badge_text: "?".into(),
+            reason: "未识清".into(),
+            curse_note: None,
+            rank: crate::core::rpg::shop_solver::TrioRank::Uncertain,
+        },
+    ];
     {
         let st = RpgUiRenderState {
             catalog: &rpg_catalog,
             tracker: &rpg_tracker,
-            form: RpgHudForm::ShopStrip,
-            active_tab: RpgPanelTab::BuildRoute,
-            manual_cat: ManualCategory::Souvenir,
+            phase: RpgPhaseView::TrioDecision,
+            collapsed: false,
+            popover: RpgPopover::None,
+            drawer_section: ToolDrawerSection::ManualSouvenir,
             pinned_topmost: true,
             gsi_connected: true,
             vision_ready: true,
@@ -1756,24 +2035,31 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             unlocked_heroes: &unlocked,
             only_unlocked: true,
             chosen_allies: &[],
-            live_scene: RpgScreenScene::Shop(ShopLayoutMode::Cols4),
-            shop_decisions: &demo_decisions,
-            recommend_reroll: false,
-            trio_summary: &[],
+            shop_result: None,
+            trio_summary: &demo_trio,
             status_toast: None,
             hover_pos: None,
         };
-        gfx.render_offscreen_png(&out_dir.join("rpg_shop_strip.png"), SHOP_STRIP_W, SHOP_STRIP_H, dpi, |dc| {
-            let _ = render_rpg_ui(dc, &gfx, &st);
-        })?;
+        gfx.render_offscreen_png(
+            &out_dir.join("rpg_v2_trio.png"),
+            RPG_SIDEBAR_W,
+            RPG_SIDEBAR_H,
+            dpi,
+            |dc| {
+                let _ = render_rpg_ui(dc, &gfx, &st);
+            },
+        )?;
     }
+
+    // D4: CombatCompact Collapsed Capsule
     {
         let st = RpgUiRenderState {
             catalog: &rpg_catalog,
             tracker: &rpg_tracker,
-            form: RpgHudForm::CollapsedCapsule,
-            active_tab: RpgPanelTab::BuildRoute,
-            manual_cat: ManualCategory::Souvenir,
+            phase: RpgPhaseView::CombatCompact,
+            collapsed: true,
+            popover: RpgPopover::None,
+            drawer_section: ToolDrawerSection::ManualSouvenir,
             pinned_topmost: true,
             gsi_connected: true,
             vision_ready: true,
@@ -1781,63 +2067,36 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             unlocked_heroes: &unlocked,
             only_unlocked: true,
             chosen_allies: &[],
-            live_scene: RpgScreenScene::Shop(ShopLayoutMode::Cols4),
-            shop_decisions: &demo_decisions,
-            recommend_reroll: false,
+            shop_result: None,
             trio_summary: &[],
             status_toast: None,
             hover_pos: None,
         };
-        gfx.render_offscreen_png(&out_dir.join("rpg_collapsed.png"), COLLAPSED_W, COLLAPSED_H, dpi, |dc| {
-            let _ = render_rpg_ui(dc, &gfx, &st);
-        })?;
+        gfx.render_offscreen_png(
+            &out_dir.join("rpg_v2_combat_capsule.png"),
+            COLLAPSED_W,
+            COLLAPSED_H,
+            dpi,
+            |dc| {
+                let _ = render_rpg_ui(dc, &gfx, &st);
+            },
+        )?;
     }
+
     // (E) Mode 2 In-Place Click-Through Overlay Badges Demo Capture (1280x720 synthetic dark shop canvas)
     {
-        let layout = shop_grid_layout(1280, 720, ShopLayoutMode::Cols4);
-        let demo_badges = vec![
-            OverlayBadge {
-                rect: layout.slots[0].card_rect,
-                highlight_card: true,
-                style: OverlayBadgeStyle::EmeraldFinish,
-                action_label: "合!".into(),
-                short_reason: "即合古董".into(),
+        gfx.render_offscreen_png(
+            &out_dir.join("rpg_v2_overlay_badges.png"),
+            1280.0,
+            720.0,
+            96.0,
+            |dc| {
+                unsafe {
+                    dc.Clear(Some(&rgba(11, 13, 16, 1.0)));
+                }
+                render_overlay_badges(dc, &gfx, &demo_shop_res.badges, None, 1.0, 1.0);
             },
-            OverlayBadge {
-                rect: layout.slots[1].card_rect,
-                highlight_card: false,
-                style: OverlayBadgeStyle::BronzePrimary,
-                action_label: "买 1".into(),
-                short_reason: "核心增伤".into(),
-            },
-            OverlayBadge {
-                rect: layout.slots[2].card_rect,
-                highlight_card: false,
-                style: OverlayBadgeStyle::BronzePrimary,
-                action_label: "买 2".into(),
-                short_reason: "古董配件".into(),
-            },
-            OverlayBadge {
-                rect: layout.slots[3].card_rect,
-                highlight_card: false,
-                style: OverlayBadgeStyle::BronzeLock,
-                action_label: "锁 -350g".into(),
-                short_reason: "先锁差钱".into(),
-            },
-            OverlayBadge {
-                rect: layout.slots[6].card_rect,
-                highlight_card: false,
-                style: OverlayBadgeStyle::IronUncertain,
-                action_label: "?".into(),
-                short_reason: "未识清".into(),
-            },
-        ];
-        gfx.render_offscreen_png(&out_dir.join("rpg_overlay_badges.png"), 1280.0, 720.0, 96.0, |dc| {
-            unsafe {
-                dc.Clear(Some(&rgba(11, 13, 16, 1.0)));
-            }
-            render_overlay_badges(dc, &gfx, &demo_badges, Some(layout.reroll_rect), 1.0, 1.0);
-        })?;
+        )?;
     }
 
     Ok(())

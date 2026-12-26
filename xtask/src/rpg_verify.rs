@@ -1,0 +1,1258 @@
+//! Pure-Rust offscreen 4-state Mode 2 v2.0 UI verification grid & 4K overlay alignment renderer (`G-V2-6`).
+//! Zero Python, zero external tools: renders real `assets/hero_portraits.bin` + `assets/rpg_icons.bin`,
+//! executes real `shop_board_layout` + `segment_column_components` + `solve_shop_v2` + `solve_trio`,
+//! and outputs:
+//! 1. `/Users/rin/.rin/work/fulcrum/rpg_v2_ui_verify_grid.png` (width <= 1800px)
+//! 2. `/Users/rin/.rin/work/fulcrum/rpg_v2_overlay_verify.png` (width <= 1800px)
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use ab_glyph::{Font, FontArc, PxScale, ScaleFont};
+use fulcrum::core::atlas::PortraitAtlas;
+use fulcrum::core::rpg::catalog::{BuildSlotProgress, RpgCatalogDb, SlotBuildStage};
+use fulcrum::core::rpg::hero_pick::recommend_rpg_heroes;
+use fulcrum::core::rpg::shop_solver::{
+    solve_shop_v2, solve_trio, AffixPolarity, AffixRarity, LiveActionKind, OverlayBadge,
+    OverlayBadgeStyle, ShopAugmentObs, ShopBoardObservation, ShopColumnObs, ShopComponentObs,
+    ShopExtraLifeObs, ShopFlashDealObs, ShopRerollObs, ShopSolveV2Result, TrioCardKind,
+    TrioCardObservation, TrioRank, ICON_ID_AUGMENT_BADGE, ICON_ID_LIFE_BADGE,
+    ICON_ID_REROLL_BADGE,
+};
+use fulcrum::core::rpg::tracker::BuildTracker;
+use fulcrum::core::rpg::vision_layout::{
+    detect_discount_badge, detect_polarity_band, segment_column_components, shop_board_layout,
+    trio_popup_layout,
+};
+use image::imageops::FilterType;
+use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+
+const BG_BACKDROP: Rgba<u8> = Rgba([9, 11, 14, 255]);
+const BG_OBSIDIAN: Rgba<u8> = Rgba([11, 13, 16, 255]);
+const BG_SLATE_1: Rgba<u8> = Rgba([19, 22, 28, 255]);
+const BG_SLATE_2: Rgba<u8> = Rgba([27, 31, 39, 255]);
+const BG_EMPTY: Rgba<u8> = Rgba([15, 18, 24, 255]);
+
+const BRONZE_GOLD: Rgba<u8> = Rgba([184, 151, 88, 255]);
+const BRONZE_DIM: Rgba<u8> = Rgba([111, 90, 53, 255]);
+const BRONZE_DARK: Rgba<u8> = Rgba([59, 49, 32, 255]);
+const BRONZE_WELL: Rgba<u8> = Rgba([34, 29, 20, 255]);
+
+const RADIANT: Rgba<u8> = Rgba([62, 142, 99, 255]);
+const RADIANT_HALF: Rgba<u8> = Rgba([44, 96, 68, 255]);
+const RADIANT_WELL: Rgba<u8> = Rgba([18, 35, 27, 255]);
+
+const DIRE: Rgba<u8> = Rgba([158, 50, 45, 255]);
+const DIRE_WELL: Rgba<u8> = Rgba([36, 18, 19, 255]);
+
+const TEXT_IVORY: Rgba<u8> = Rgba([230, 223, 209, 255]);
+const TEXT_ASH: Rgba<u8> = Rgba([156, 150, 137, 255]);
+const TEXT_IRON: Rgba<u8> = Rgba([100, 97, 91, 255]);
+const WIN_POS: Rgba<u8> = Rgba([78, 168, 116, 255]);
+const WIN_NEG: Rgba<u8> = Rgba([196, 85, 78, 255]);
+
+struct Assets {
+    font: FontArc,
+    portraits: HashMap<u16, RgbaImage>,
+    rpg_icons: HashMap<u16, RgbaImage>,
+}
+
+impl Assets {
+    fn load(root: &Path) -> Result<Self, String> {
+        let font_candidates = [
+            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+            "/Library/Fonts/Arial Unicode.ttf",
+            "C:\\Windows\\Fonts\\msyh.ttc",
+        ];
+        let mut font = None;
+        for path in font_candidates {
+            if let Ok(bytes) = fs::read(path) {
+                if let Ok(f) = FontArc::try_from_vec(bytes) {
+                    font = Some(f);
+                    break;
+                }
+            }
+        }
+        let font = font.ok_or("No CJK TTF font found for offscreen verification rendering")?;
+
+        let portrait_bytes = fs::read(root.join("assets").join("hero_portraits.bin"))
+            .map_err(|e| format!("read hero_portraits.bin: {e}"))?;
+        let p_atlas = PortraitAtlas::parse(&portrait_bytes)?;
+        let mut portraits = HashMap::new();
+        for (id, blob) in p_atlas.entries() {
+            if let Ok(img) = image::load_from_memory(blob) {
+                portraits.insert(id, img.to_rgba8());
+            }
+        }
+
+        let icon_bytes = fs::read(root.join("assets").join("rpg_icons.bin"))
+            .map_err(|e| format!("read rpg_icons.bin: {e}"))?;
+        let i_atlas = PortraitAtlas::parse(&icon_bytes)?;
+        let mut rpg_icons = HashMap::new();
+        for (id, blob) in i_atlas.entries() {
+            if let Ok(img) = image::load_from_memory(blob) {
+                rpg_icons.insert(id, img.to_rgba8());
+            }
+        }
+
+        Ok(Self {
+            font,
+            portraits,
+            rpg_icons,
+        })
+    }
+}
+
+fn blend_px(img: &mut RgbaImage, x: i32, y: i32, col: Rgba<u8>, alpha_mul: f32) {
+    if x < 0 || y < 0 || x >= img.width() as i32 || y >= img.height() as i32 {
+        return;
+    }
+    let a = ((col[3] as f32 / 255.0) * alpha_mul).clamp(0.0, 1.0);
+    if a <= 0.001 {
+        return;
+    }
+    let dst = img.get_pixel_mut(x as u32, y as u32);
+    let inv = 1.0 - a;
+    dst[0] = (col[0] as f32 * a + dst[0] as f32 * inv).round() as u8;
+    dst[1] = (col[1] as f32 * a + dst[1] as f32 * inv).round() as u8;
+    dst[2] = (col[2] as f32 * a + dst[2] as f32 * inv).round() as u8;
+    dst[3] = 255;
+}
+
+fn fill_rect(img: &mut RgbaImage, x: i32, y: i32, w: i32, h: i32, col: Rgba<u8>) {
+    for yy in y..(y + h) {
+        for xx in x..(x + w) {
+            blend_px(img, xx, yy, col, 1.0);
+        }
+    }
+}
+
+fn stroke_rect(img: &mut RgbaImage, x: i32, y: i32, w: i32, h: i32, col: Rgba<u8>, t: i32) {
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    fill_rect(img, x, y, w, t, col);
+    fill_rect(img, x, y + h - t, w, t, col);
+    fill_rect(img, x, y, t, h, col);
+    fill_rect(img, x + w - t, y, t, h, col);
+}
+
+fn fill_chamfer(img: &mut RgbaImage, x: i32, y: i32, w: i32, h: i32, cut: i32, col: Rgba<u8>) {
+    for yy in 0..h {
+        let inset = if yy < cut {
+            cut - yy
+        } else if yy >= h - cut {
+            yy - (h - 1 - cut)
+        } else {
+            0
+        };
+        for xx in inset..(w - inset) {
+            blend_px(img, x + xx, y + yy, col, 1.0);
+        }
+    }
+}
+
+fn stroke_chamfer(
+    img: &mut RgbaImage,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    cut: i32,
+    col: Rgba<u8>,
+    t: i32,
+) {
+    for yy in 0..h {
+        let inset = if yy < cut {
+            cut - yy
+        } else if yy >= h - cut {
+            yy - (h - 1 - cut)
+        } else {
+            0
+        };
+        for xx in inset..(w - inset) {
+            let on_edge = yy < t
+                || yy >= h - t
+                || xx < inset + t
+                || xx >= w - inset - t;
+            if on_edge {
+                blend_px(img, x + xx, y + yy, col, 1.0);
+            }
+        }
+    }
+}
+
+fn fill_diamond(img: &mut RgbaImage, cx: i32, cy: i32, r: i32, col: Rgba<u8>) {
+    for dy in -r..=r {
+        let span = r - dy.abs();
+        for dx in -span..=span {
+            blend_px(img, cx + dx, cy + dy, col, 1.0);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+fn draw_text(
+    img: &mut RgbaImage,
+    font: &FontArc,
+    text: &str,
+    size: f32,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    align: Align,
+    col: Rgba<u8>,
+) {
+    let scale = PxScale::from(size);
+    let sf = font.as_scaled(scale);
+    let mut glyphs = Vec::new();
+    let mut pen_x = 0.0f32;
+    let mut prev = None;
+    for ch in text.chars() {
+        let gid = font.glyph_id(ch);
+        if let Some(p) = prev {
+            pen_x += sf.kern(p, gid);
+        }
+        glyphs.push((gid, pen_x));
+        pen_x += sf.h_advance(gid);
+        prev = Some(gid);
+    }
+    let text_w = pen_x;
+    let start_x = match align {
+        Align::Left => x as f32,
+        Align::Center => x as f32 + ((w as f32 - text_w) * 0.5).max(0.0),
+        Align::Right => x as f32 + (w as f32 - text_w).max(0.0),
+    };
+    let baseline = y as f32 + (h as f32 + sf.ascent() + sf.descent()) * 0.5;
+
+    for (gid, gx) in glyphs {
+        let g = gid.with_scale_and_position(scale, ab_glyph::point(start_x + gx, baseline));
+        if let Some(outlined) = font.outline_glyph(g) {
+            let bb = outlined.px_bounds();
+            outlined.draw(|px, py, cov| {
+                let dx = bb.min.x as i32 + px as i32;
+                let dy = bb.min.y as i32 + py as i32;
+                if dx >= x && dx < x + w && dy >= y && dy < y + h {
+                    blend_px(img, dx, dy, col, cov);
+                }
+            });
+        }
+    }
+}
+
+fn draw_portrait(
+    img: &mut RgbaImage,
+    assets: &Assets,
+    hero_id: u16,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    border: Rgba<u8>,
+) {
+    if let Some(src) = assets.portraits.get(&hero_id) {
+        let resized = DynamicImage::ImageRgba8(src.clone())
+            .resize_exact(w, h, FilterType::Lanczos3)
+            .to_rgba8();
+        image::imageops::overlay(img, &resized, x as i64, y as i64);
+    } else {
+        fill_rect(img, x, y, w as i32, h as i32, BG_SLATE_2);
+    }
+    stroke_rect(img, x, y, w as i32, h as i32, border, 1);
+}
+
+fn draw_icon_or_emblem(
+    img: &mut RgbaImage,
+    assets: &Assets,
+    icon_id: Option<u16>,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    border: Rgba<u8>,
+) {
+    let wi = w as i32;
+    let hi = h as i32;
+    match icon_id {
+        Some(ICON_ID_AUGMENT_BADGE) => {
+            fill_chamfer(img, x, y, wi, hi, 3, BRONZE_WELL);
+            fill_diamond(img, x + wi / 2, y + hi / 2, (hi / 3).max(4), BRONZE_GOLD);
+            fill_diamond(img, x + wi / 2, y + hi / 2, (hi / 6).max(2), TEXT_IVORY);
+            stroke_chamfer(img, x, y, wi, hi, 3, BRONZE_GOLD, 1);
+            return;
+        }
+        Some(ICON_ID_REROLL_BADGE) => {
+            fill_chamfer(img, x, y, wi, hi, 3, BG_SLATE_2);
+            draw_text(
+                img,
+                &assets.font,
+                "刷",
+                (hi as f32 * 0.65).clamp(10.0, 15.0),
+                x,
+                y,
+                wi,
+                hi,
+                Align::Center,
+                BRONZE_GOLD,
+            );
+            stroke_chamfer(img, x, y, wi, hi, 3, BRONZE_DIM, 1);
+            return;
+        }
+        Some(ICON_ID_LIFE_BADGE) => {
+            fill_chamfer(img, x, y, wi, hi, 3, RADIANT_WELL);
+            draw_text(
+                img,
+                &assets.font,
+                "+1",
+                (hi as f32 * 0.58).clamp(10.0, 14.0),
+                x,
+                y,
+                wi,
+                hi,
+                Align::Center,
+                WIN_POS,
+            );
+            stroke_chamfer(img, x, y, wi, hi, 3, RADIANT, 1);
+            return;
+        }
+        _ => {}
+    }
+
+    if let Some(src) = icon_id.and_then(|id| assets.rpg_icons.get(&id)) {
+        let resized = DynamicImage::ImageRgba8(src.clone())
+            .resize_exact(w, h, FilterType::Lanczos3)
+            .to_rgba8();
+        image::imageops::overlay(img, &resized, x as i64, y as i64);
+    } else {
+        fill_rect(img, x, y, wi, hi, BG_EMPTY);
+        fill_diamond(img, x + wi / 2, y + hi / 2, (hi / 4).max(3), BRONZE_DIM);
+    }
+    stroke_rect(img, x, y, wi, hi, border, 1);
+}
+
+fn format_commas(v: u32) -> String {
+    let s = v.to_string();
+    let b = s.as_bytes();
+    let mut out = String::new();
+    for (i, &c) in b.iter().enumerate() {
+        if i > 0 && (b.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c as char);
+    }
+    out
+}
+
+fn trunc(s: &str, max_c: usize) -> String {
+    s.chars().take(max_c).collect()
+}
+
+fn draw_panel_shell_and_top(
+    img: &mut RgbaImage,
+    assets: &Assets,
+    ox: i32,
+    oy: i32,
+    status_txt: &str,
+    status_col: Rgba<u8>,
+) {
+    fill_chamfer(img, ox, oy, 360, 620, 8, BG_OBSIDIAN);
+    fill_rect(img, ox + 1, oy + 1, 358, 33, BG_SLATE_1);
+    fill_rect(img, ox + 1, oy + 34, 358, 1, BRONZE_DARK);
+    stroke_chamfer(img, ox, oy, 360, 620, 8, BRONZE_DIM, 1);
+
+    fill_diamond(img, ox + 14, oy + 17, 4, BRONZE_GOLD);
+    draw_text(img, &assets.font, "FULCRUM", 12.0, ox + 22, oy, 62, 34, Align::Left, TEXT_IVORY);
+
+    // [BP | 狂欢]
+    fill_chamfer(img, ox + 86, oy + 7, 26, 20, 2, BG_SLATE_2);
+    stroke_chamfer(img, ox + 86, oy + 7, 26, 20, 2, BRONZE_DARK, 1);
+    draw_text(img, &assets.font, "BP", 10.0, ox + 86, oy + 7, 26, 20, Align::Center, TEXT_ASH);
+
+    fill_chamfer(img, ox + 114, oy + 7, 34, 20, 2, BRONZE_WELL);
+    stroke_chamfer(img, ox + 114, oy + 7, 34, 20, 2, BRONZE_GOLD, 1);
+    draw_text(img, &assets.font, "狂欢", 10.0, ox + 114, oy + 7, 34, 20, Align::Center, BRONZE_GOLD);
+
+    fill_diamond(img, ox + 157, oy + 17, 3, status_col);
+    draw_text(img, &assets.font, status_txt, 10.0, ox + 164, oy, 56, 34, Align::Left, TEXT_ASH);
+
+    // Right controls: [⚙][顶][新局][▲][×]
+    let btns = [(236, 22, "", false), (260, 20, "顶", true), (282, 32, "新局", false), (316, 20, "▲", false), (338, 20, "×", false)];
+    for (bx, bw, lbl, act) in btns {
+        fill_chamfer(img, ox + bx, oy + 7, bw, 20, 2, if act { BRONZE_WELL } else { BG_SLATE_2 });
+        stroke_chamfer(img, ox + bx, oy + 7, bw, 20, 2, if act { BRONZE_GOLD } else { BRONZE_DARK }, 1);
+        if lbl.is_empty() {
+            // Crisp 3-line drawer glyph (avoids missing U+2699 tofu in macOS Arial Unicode)
+            for dy in [-4, 0, 4] {
+                fill_rect(img, ox + bx + 6, oy + 17 + dy, 10, 1, TEXT_IVORY);
+            }
+        } else {
+            draw_text(img, &assets.font, lbl, 10.0, ox + bx, oy + 7, bw, 20, Align::Center, if act { BRONZE_GOLD } else { TEXT_IVORY });
+        }
+    }
+
+    // Footer
+    fill_rect(img, ox + 1, oy + 592, 358, 27, BG_SLATE_1);
+    fill_rect(img, ox + 1, oy + 592, 358, 1, BRONZE_DARK);
+    fill_diamond(img, ox + 14, oy + 605, 3, WIN_POS);
+    draw_text(img, &assets.font, "对局已连 · 识图就绪", 10.0, ox + 22, oy + 592, 200, 27, Align::Left, TEXT_ASH);
+    fill_chamfer(img, ox + 270, oy + 596, 80, 19, 2, BG_SLATE_2);
+    stroke_chamfer(img, ox + 270, oy + 596, 80, 19, 2, BRONZE_DIM, 1);
+    draw_text(img, &assets.font, "Alt+R 重扫", 10.0, ox + 270, oy + 596, 80, 19, Align::Center, BRONZE_GOLD);
+}
+
+fn draw_hero_header_and_bottom_chassis(
+    img: &mut RgbaImage,
+    assets: &Assets,
+    db: &RpgCatalogDb,
+    tracker: &BuildTracker,
+    ox: i32,
+    oy: i32,
+    gold: u32,
+    selected_slot: Option<usize>,
+) -> Vec<BuildSlotProgress> {
+    let pad = 10;
+    let cw = 340;
+    fill_rect(img, ox + 1, oy + 34, 358, 54, BG_SLATE_1);
+    fill_rect(img, ox + 1, oy + 88, 358, 1, BRONZE_DARK);
+
+    if let Some(hid) = tracker.hero_id {
+        draw_portrait(img, assets, hid, ox + pad, oy + 43, 64, 36, BRONZE_GOLD);
+    }
+    let hero_zh = tracker
+        .hero_id
+        .and_then(|id| db.hero(id))
+        .map(|h| h.zh_name.as_str())
+        .unwrap_or("森海飞霞");
+    draw_text(
+        img,
+        &assets.font,
+        &format!("{} · 第{}回合 难五", hero_zh, tracker.round.max(1)),
+        13.0,
+        ox + pad + 72,
+        oy + 38,
+        175,
+        20,
+        Align::Left,
+        TEXT_IVORY,
+    );
+    draw_text(
+        img,
+        &assets.font,
+        &format!("{} 金", format_commas(gold)),
+        14.0,
+        ox + pad + cw - 90,
+        oy + 37,
+        90,
+        22,
+        Align::Right,
+        BRONZE_GOLD,
+    );
+
+    let arch = tracker
+        .active_archetype_id()
+        .and_then(|id| db.archetype(id));
+    let arch_zh = arch.map(|a| a.zh_name.as_str()).unwrap_or("弹射暴击流");
+
+    fill_chamfer(img, ox + pad + 72, oy + 61, 126, 21, 3, BG_SLATE_2);
+    stroke_chamfer(img, ox + pad + 72, oy + 61, 126, 21, 3, BRONZE_DIM, 1);
+    draw_text(
+        img,
+        &assets.font,
+        &format!("{} ▾", trunc(arch_zh, 7)),
+        11.0,
+        ox + pad + 79,
+        oy + 61,
+        114,
+        21,
+        Align::Left,
+        BRONZE_GOLD,
+    );
+
+    fill_chamfer(img, ox + pad + 204, oy + 61, 62, 21, 3, RADIANT_WELL);
+    stroke_chamfer(img, ox + pad + 204, oy + 61, 62, 21, 3, RADIANT, 1);
+    draw_text(img, &assets.font, "已锁死", 10.5, ox + pad + 204, oy + 61, 62, 21, Align::Center, WIN_POS);
+
+    // 6-slot full build chassis (y = 402..516)
+    fill_rect(img, ox + pad, oy + 399, cw, 1, BRONZE_DARK);
+    draw_text(
+        img,
+        &assets.font,
+        "完整六神装托管 · 点击任一格看小件配方",
+        10.5,
+        ox + pad,
+        oy + 402,
+        cw,
+        18,
+        Align::Left,
+        TEXT_ASH,
+    );
+
+    let slots = arch
+        .map(|a| db.compute_build_slots_progress(a, tracker.round.max(1), &tracker.owned_items))
+        .unwrap_or_default();
+    let focus_idx = slots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !matches!(s.stage, SlotBuildStage::FinalOwned | SlotBuildStage::EarlyReady))
+        .min_by_key(|(_, s)| s.buy_priority)
+        .map(|(i, _)| i);
+
+    for (i, sp) in slots.iter().take(6).enumerate() {
+        let sx = ox + pad + (i as f32 * 57.6).round() as i32;
+        let sy = oy + 422;
+        let is_sel = selected_slot == Some(i);
+        let (bg, border, role_col) = match sp.stage {
+            SlotBuildStage::FinalOwned => (RADIANT_WELL, RADIANT, WIN_POS),
+            SlotBuildStage::EarlyReady => (BG_SLATE_1, RADIANT_HALF, WIN_POS),
+            _ if is_sel || focus_idx == Some(i) => (BRONZE_WELL, BRONZE_GOLD, BRONZE_GOLD),
+            _ => (BG_SLATE_1, BRONZE_DARK, TEXT_IRON),
+        };
+        fill_chamfer(img, sx, sy, 52, 66, 3, bg);
+        stroke_chamfer(img, sx, sy, 52, 66, 3, border, if is_sel { 2 } else { 1 });
+
+        let idef = db.item(&sp.active_target_item_id);
+        draw_icon_or_emblem(img, assets, idef.map(|d| d.icon_id), sx + 3, sy + 3, 46, 34, border);
+        let sname = idef.map(|d| trunc(&d.zh_name, 4)).unwrap_or_else(|| "装备".into());
+        draw_text(img, &assets.font, &sname, 10.0, sx + 1, sy + 39, 50, 14, Align::Center, TEXT_IVORY);
+        draw_text(img, &assets.font, sp.role.zh_label(), 9.5, sx + 1, sy + 52, 50, 12, Align::Center, role_col);
+    }
+
+    // Consumables strip (y = 493..516)
+    draw_text(img, &assets.font, "消耗品托管", 10.0, ox + pad, oy + 493, 58, 20, Align::Left, TEXT_IRON);
+    if let Some(a) = arch {
+        let mut cx = ox + pad + 62;
+        for cons in a.consumables.iter().take(2) {
+            let idef = db.item(&cons.item_id);
+            draw_icon_or_emblem(img, assets, idef.map(|d| d.icon_id), cx, oy + 495, 20, 15, BRONZE_DIM);
+            let s = idef.map(|d| trunc(&d.zh_name, 4)).unwrap_or_else(|| "消耗品".into());
+            draw_text(
+                img,
+                &assets.font,
+                &format!("{}·{}", s, trunc(&cons.short_reason, 4)),
+                10.0,
+                cx + 24,
+                oy + 493,
+                110,
+                20,
+                Align::Left,
+                TEXT_ASH,
+            );
+            cx += 138;
+        }
+    }
+
+    // Skill strip (y = 518..588)
+    fill_rect(img, ox + pad, oy + 518, cw, 1, BRONZE_DARK);
+    draw_text(img, &assets.font, "下一级加点", 10.5, ox + pad, oy + 522, 72, 18, Align::Left, BRONZE_GOLD);
+    let summary = arch.map(|a| a.skill_summary.as_str()).unwrap_or("主 1 副 2 有大点大");
+    draw_text(img, &assets.font, summary, 10.5, ox + pad + 80, oy + 522, cw - 80, 18, Align::Right, TEXT_ASH);
+
+    let next_slot = tracker.next_skill_slot(db);
+    let keys = ["1 技能", "2 技能", "3 技能", "大招"];
+    for i in 0..4usize {
+        let bx = ox + pad + (i as i32) * 86;
+        let is_next = next_slot == Some(i as u8);
+        fill_chamfer(img, bx, oy + 544, 80, 38, 3, if is_next { BRONZE_WELL } else { BG_SLATE_1 });
+        stroke_chamfer(img, bx, oy + 544, 80, 38, 3, if is_next { BRONZE_GOLD } else { BRONZE_DARK }, 1);
+        let abil = arch
+            .and_then(|a| a.ability_zh_names.get(i))
+            .filter(|s| !s.is_empty())
+            .map(|s| trunc(s, 4))
+            .unwrap_or_else(|| keys[i].to_string());
+        draw_text(img, &assets.font, &abil, 10.5, bx + 2, oy + 546, 76, 17, Align::Center, if is_next { BRONZE_GOLD } else { TEXT_IVORY });
+        draw_text(img, &assets.font, if is_next { "下级点它" } else { keys[i] }, 10.0, bx + 2, oy + 563, 76, 15, Align::Center, if is_next { WIN_POS } else { TEXT_IRON });
+    }
+
+    slots
+}
+
+fn render_panel_hero_pick(img: &mut RgbaImage, assets: &Assets, db: &RpgCatalogDb, ox: i32, oy: i32) {
+    draw_panel_shell_and_top(img, assets, ox, oy, "等待选人", BRONZE_GOLD);
+    let pad = 10;
+    let cw = 340;
+
+    // Filter pills
+    for (rx, rw, lbl, act) in [
+        (ox + pad, 96, "难五及以上", true),
+        (ox + pad + 102, 92, "只看已解锁", true),
+        (ox + pad + cw - 86, 86, "管理英雄池", false),
+    ] {
+        fill_chamfer(img, rx, oy + 40, rw, 22, 3, if act { BRONZE_WELL } else { BG_SLATE_2 });
+        stroke_chamfer(img, rx, oy + 40, rw, 22, 3, if act { BRONZE_GOLD } else { BRONZE_DARK }, 1);
+        draw_text(img, &assets.font, lbl, 10.5, rx, oy + 40, rw, 22, Align::Center, if act { BRONZE_GOLD } else { TEXT_IVORY });
+    }
+
+    // Ally slots (CM chosen)
+    draw_portrait(img, assets, 5, ox + pad, oy + 68, 46, 26, RADIANT);
+    for i in 1..3 {
+        let ax = ox + pad + i * 52;
+        fill_chamfer(img, ax, oy + 68, 46, 26, 3, BG_EMPTY);
+        stroke_chamfer(img, ax, oy + 68, 46, 26, 3, BRONZE_DARK, 1);
+        draw_text(img, &assets.font, &format!("队友{}", i + 1), 10.0, ax, oy + 68, 46, 26, Align::Center, TEXT_IRON);
+    }
+    draw_text(img, &assets.font, "队伍缺前排抗伤", 10.5, ox + pad + 162, oy + 68, cw - 162, 26, Align::Left, TEXT_ASH);
+
+    let unlocked: HashSet<u16> = db
+        .catalog
+        .heroes
+        .iter()
+        .filter(|h| h.default_unlocked)
+        .map(|h| h.hero_id)
+        .collect();
+    let recs = recommend_rpg_heroes(db, &unlocked, &[5], 5, 5);
+    for (idx, rec) in recs.iter().enumerate() {
+        let cy = oy + 104 + (idx as i32) * 96;
+        let is_top = idx == 0;
+        fill_chamfer(img, ox + pad, cy, cw, 88, 5, if is_top { BRONZE_WELL } else { BG_SLATE_1 });
+        stroke_chamfer(img, ox + pad, cy, cw, 88, 5, if is_top { BRONZE_GOLD } else { BRONZE_DARK }, 1);
+
+        draw_portrait(img, assets, rec.hero_id, ox + pad + 8, cy + 8, 72, 40, if is_top { BRONZE_GOLD } else { BRONZE_DIM });
+
+        fill_chamfer(img, ox + pad + 86, cy + 9, 34, 17, 2, if is_top { BRONZE_WELL } else { BG_SLATE_2 });
+        stroke_chamfer(img, ox + pad + 86, cy + 9, 34, 17, 2, if is_top { BRONZE_GOLD } else { BRONZE_DIM }, 1);
+        draw_text(img, &assets.font, &rec.badge, 10.0, ox + pad + 86, cy + 9, 34, 17, Align::Center, if is_top { BRONZE_GOLD } else { TEXT_ASH });
+
+        draw_text(img, &assets.font, &trunc(&rec.zh_name, 6), 13.0, ox + pad + 126, cy + 7, 130, 20, Align::Left, TEXT_IVORY);
+        draw_text(img, &assets.font, &format!("{:.1}%", rec.d5_winrate * 100.0), 12.0, ox + pad + cw - 66, cy + 7, 58, 20, Align::Right, WIN_POS);
+
+        let top_arch = db.archetypes_for_hero(rec.hero_id).into_iter().next();
+        let sub = top_arch
+            .map(|a| format!("{} · {}", rec.short_reason, trunc(&a.zh_name, 7)))
+            .unwrap_or_else(|| rec.short_reason.clone());
+        draw_text(img, &assets.font, &sub, 10.5, ox + pad + 86, cy + 30, cw - 94, 17, Align::Left, TEXT_ASH);
+
+        draw_text(img, &assets.font, "六神装", 10.0, ox + pad + 8, cy + 58, 38, 18, Align::Left, TEXT_IRON);
+        if let Some(a) = top_arch {
+            for (si, slot) in a.build_slots.iter().take(6).enumerate() {
+                let iid = db.item(&slot.final_item).map(|d| d.icon_id);
+                draw_icon_or_emblem(img, assets, iid, ox + pad + 52 + (si as i32) * 26, cy + 59, 20, 15, BRONZE_DARK);
+            }
+        }
+    }
+}
+
+fn render_panel_trio(
+    img: &mut RgbaImage,
+    assets: &Assets,
+    db: &RpgCatalogDb,
+    tracker: &BuildTracker,
+    trio_cards: &[TrioCardObservation],
+    ox: i32,
+    oy: i32,
+) {
+    draw_panel_shell_and_top(img, assets, ox, oy, "对局已连", WIN_POS);
+    let _ = draw_hero_header_and_bottom_chassis(img, assets, db, tracker, ox, oy, tracker.gold, None);
+
+    let pad = 10;
+    let cw = 340;
+    draw_text(img, &assets.font, "三选一实时建议 · 选主推", 11.0, ox + pad, oy + 92, cw, 20, Align::Left, BRONZE_GOLD);
+
+    let decisions = solve_trio(db, tracker, trio_cards);
+    let slot_names = ["左卡", "中卡", "右卡"];
+    for (i, d) in decisions.iter().take(3).enumerate() {
+        let cy = oy + 116 + (i as i32) * 94;
+        let card = trio_cards.iter().find(|c| c.slot_idx == d.slot_idx);
+        let (zh_name, icon_id) = card
+            .and_then(|c| c.id.as_deref())
+            .and_then(|id| {
+                db.souvenir(id)
+                    .map(|s| (s.zh_name.clone(), Some(s.icon_id)))
+                    .or_else(|| db.affix(id).map(|a| (a.zh_name.clone(), Some(a.icon_id))))
+            })
+            .unwrap_or_else(|| ("未识清纪念品".into(), None));
+
+        let (bg, border, badge_fg) = match d.rank {
+            TrioRank::Primary => (BRONZE_WELL, BRONZE_GOLD, BRONZE_GOLD),
+            TrioRank::Secondary => (BG_SLATE_1, BRONZE_DIM, TEXT_IVORY),
+            TrioRank::Avoid => (DIRE_WELL, DIRE, WIN_NEG),
+            TrioRank::Uncertain => (BG_SLATE_1, TEXT_IRON, TEXT_ASH),
+        };
+        fill_chamfer(img, ox + pad, cy, cw, 86, 5, bg);
+        stroke_chamfer(img, ox + pad, cy, cw, 86, 5, border, if d.rank == TrioRank::Primary { 2 } else { 1 });
+
+        fill_chamfer(img, ox + pad + 8, cy + 8, 34, 16, 2, BG_SLATE_2);
+        stroke_chamfer(img, ox + pad + 8, cy + 8, 34, 16, 2, BRONZE_DARK, 1);
+        draw_text(img, &assets.font, slot_names[i], 9.5, ox + pad + 8, cy + 8, 34, 16, Align::Center, TEXT_ASH);
+
+        draw_icon_or_emblem(img, assets, icon_id, ox + pad + 8, cy + 29, 40, 40, border);
+
+        fill_chamfer(img, ox + pad + cw - 54, cy + 8, 46, 20, 3, BG_SLATE_2);
+        stroke_chamfer(img, ox + pad + cw - 54, cy + 8, 46, 20, 3, border, 1);
+        draw_text(img, &assets.font, &d.badge_text, 10.5, ox + pad + cw - 54, cy + 8, 46, 20, Align::Center, badge_fg);
+
+        draw_text(img, &assets.font, &trunc(&zh_name, 10), 13.0, ox + pad + 58, cy + 8, 220, 22, Align::Left, TEXT_IVORY);
+        draw_text(img, &assets.font, &d.reason, 11.0, ox + pad + 58, cy + 32, 220, 18, Align::Left, if d.rank == TrioRank::Primary { BRONZE_GOLD } else { TEXT_ASH });
+        if let Some(ref cn) = d.curse_note {
+            draw_text(img, &assets.font, cn, 10.5, ox + pad + 58, cy + 54, 210, 18, Align::Left, TEXT_IRON);
+        }
+        if d.rank == TrioRank::Uncertain {
+            fill_chamfer(img, ox + pad + cw - 66, cy + 62, 58, 18, 2, BG_SLATE_2);
+            stroke_chamfer(img, ox + pad + cw - 66, cy + 62, 58, 18, 2, BRONZE_DIM, 1);
+            draw_text(img, &assets.font, "手动点选", 9.5, ox + pad + cw - 66, cy + 62, 58, 18, Align::Center, BRONZE_GOLD);
+        }
+    }
+}
+
+fn render_panel_shop(
+    img: &mut RgbaImage,
+    assets: &Assets,
+    db: &RpgCatalogDb,
+    tracker: &BuildTracker,
+    res: &ShopSolveV2Result,
+    ox: i32,
+    oy: i32,
+) {
+    draw_panel_shell_and_top(img, assets, ox, oy, "对局已连", WIN_POS);
+    let _ = draw_hero_header_and_bottom_chassis(img, assets, db, tracker, ox, oy, res.effective_gold, None);
+
+    let pad = 10;
+    let cw = 340;
+    draw_text(img, &assets.font, "当前这秒该点啥 · 商店实时决策", 11.0, ox + pad, oy + 92, 220, 20, Align::Left, BRONZE_GOLD);
+    let rhint = if res.free_rerolls > 0 {
+        format!("剩{}次免费刷", res.free_rerolls)
+    } else {
+        format!("买后余 {} 金", format_commas(res.remaining_gold))
+    };
+    draw_text(img, &assets.font, &rhint, 10.5, ox + pad + cw - 115, oy + 92, 115, 20, Align::Right, WIN_POS);
+
+    let mut y = oy + 114;
+    for act in res.actions.iter().take(6) {
+        let is_trap = act.kind == LiveActionKind::AvoidTrap;
+        let is_unc = act.kind == LiveActionKind::Uncertain;
+        let row_h = if is_trap || is_unc { 38 } else { 49 };
+        if y + row_h > oy + 398 {
+            break;
+        }
+        let (card_bg, card_border, badge_fg) = match act.kind {
+            LiveActionKind::FinishNow | LiveActionKind::FlashDealBuy => (RADIANT_WELL, RADIANT, WIN_POS),
+            LiveActionKind::BuyAugment | LiveActionKind::BuyComponent(_) | LiveActionKind::BuyTempo | LiveActionKind::BuyExtraLife => (BRONZE_WELL, BRONZE_GOLD, BRONZE_GOLD),
+            LiveActionKind::PinColumn | LiveActionKind::FreeReroll => (BG_SLATE_1, BRONZE_DIM, TEXT_IVORY),
+            LiveActionKind::AvoidTrap => (DIRE_WELL, DIRE, WIN_NEG),
+            _ => (BG_SLATE_1, BRONZE_DARK, TEXT_ASH),
+        };
+        fill_chamfer(img, ox + pad, y, cw, row_h, 4, card_bg);
+        stroke_chamfer(img, ox + pad, y, cw, row_h, 4, card_border, 1);
+
+        let bh = if is_trap || is_unc { 20 } else { 22 };
+        let by = y + (row_h - bh) / 2;
+        fill_chamfer(img, ox + pad + 6, by, 58, bh, 3, card_bg);
+        stroke_chamfer(img, ox + pad + 6, by, 58, bh, 3, card_border, 1);
+        draw_text(img, &assets.font, &act.badge_text, 10.5, ox + pad + 6, by, 58, bh, Align::Center, badge_fg);
+
+        let (iw, ih) = if is_trap || is_unc { (24u32, 18u32) } else { (32u32, 24u32) };
+        let ix = ox + pad + 70;
+        let iy = y + (row_h - ih as i32) / 2;
+        draw_icon_or_emblem(img, assets, act.icon_id, ix, iy, iw, ih, card_border);
+
+        let tx = ix + iw as i32 + 7;
+        let tw = ox + pad + cw - 78 - tx;
+        let sub = format!("{} · {}", act.location_hint, act.short_reason);
+        if is_trap || is_unc {
+            draw_text(img, &assets.font, &trunc(&act.title, 11), 11.5, tx, y + 3, tw, 17, Align::Left, TEXT_IVORY);
+            draw_text(img, &assets.font, &sub, 10.0, tx, y + 19, tw, 15, Align::Left, WIN_NEG);
+        } else {
+            draw_text(img, &assets.font, &trunc(&act.title, 11), 12.0, tx, y + 6, tw, 19, Align::Left, TEXT_IVORY);
+            draw_text(img, &assets.font, &sub, 10.0, tx, y + 26, tw, 16, Align::Left, TEXT_ASH);
+        }
+
+        let price_txt = if let Some(def) = act.deficit_gold {
+            format!("差 {} 金", format_commas(def))
+        } else if let Some(p) = act.price {
+            format!("{} 金", format_commas(p))
+        } else {
+            String::new()
+        };
+        if !price_txt.is_empty() {
+            let py = if act.has_discount && !is_trap { y + 6 } else { y + (row_h - 18) / 2 };
+            draw_text(
+                img,
+                &assets.font,
+                &price_txt,
+                11.5,
+                ox + pad + cw - 78,
+                py,
+                72,
+                18,
+                Align::Right,
+                if act.deficit_gold.is_some() { TEXT_ASH } else if is_trap { WIN_NEG } else { BRONZE_GOLD },
+            );
+        }
+        if act.has_discount && !is_trap {
+            fill_chamfer(img, ox + pad + cw - 46, y + 26, 40, 15, 2, RADIANT_WELL);
+            stroke_chamfer(img, ox + pad + cw - 46, y + 26, 40, 15, 2, RADIANT, 1);
+            draw_text(img, &assets.font, "-20%", 9.5, ox + pad + cw - 46, y + 26, 40, 15, Align::Center, WIN_POS);
+        }
+
+        y += row_h + 5;
+    }
+}
+
+fn render_panel_combat_with_slot_recipe(
+    img: &mut RgbaImage,
+    assets: &Assets,
+    db: &RpgCatalogDb,
+    tracker: &BuildTracker,
+    ox: i32,
+    oy: i32,
+) {
+    draw_panel_shell_and_top(img, assets, ox, oy, "对局已连", WIN_POS);
+    let slots = draw_hero_header_and_bottom_chassis(img, assets, db, tracker, ox, oy, tracker.gold, Some(1));
+
+    let pad = 10;
+    let cw = 340;
+    draw_text(img, &assets.font, "当前优先合成目标 · 带图标小件配方", 11.0, ox + pad, oy + 92, cw, 20, Align::Left, BRONZE_GOLD);
+
+    // Dimmed top scrim + SlotRecipe(1) popover (Dragon Lance -> Hurricane Pike)
+    fill_rect(img, ox + 1, oy + 114, 358, 282, Rgba([7, 9, 12, 165]));
+    let px = ox + pad + 4;
+    let py = oy + 206;
+    let pw = cw - 8;
+    let ph = 186;
+    fill_chamfer(img, px, py, pw, ph, 6, BG_OBSIDIAN);
+    stroke_chamfer(img, px, py, pw, ph, 6, BRONZE_GOLD, 2);
+
+    if let Some(sp) = slots.get(1) {
+        let idef = db.item(&sp.active_target_item_id);
+        draw_icon_or_emblem(img, assets, idef.map(|d| d.icon_id), px + 10, py + 10, 44, 33, BRONZE_GOLD);
+        let name = idef.map(|d| d.zh_name.as_str()).unwrap_or("魔龙枪");
+        draw_text(img, &assets.font, &format!("{} · {}", sp.role.zh_label(), name), 12.5, px + 62, py + 9, 165, 18, Align::Left, TEXT_IVORY);
+        draw_text(img, &assets.font, &format!("差 {} 金", format_commas(sp.recipe.remaining_gold)), 11.5, px + pw - 92, py + 9, 82, 18, Align::Right, BRONZE_GOLD);
+        draw_text(img, &assets.font, "过渡路径 · 魔龙枪 → 飓风长戟", 10.5, px + 62, py + 28, 240, 16, Align::Left, TEXT_ASH);
+        fill_rect(img, px + 10, py + 49, pw - 20, 1, BRONZE_DARK);
+
+        let mut comps: Vec<(&str, bool)> = Vec::new();
+        for c in &sp.recipe.owned_components {
+            comps.push((c.as_str(), true));
+        }
+        for c in &sp.recipe.missing_components {
+            comps.push((c.as_str(), false));
+        }
+        let pill_w = (pw - 26) / 2;
+        for (idx, (cid, owned)) in comps.iter().take(6).enumerate() {
+            let col = (idx % 2) as i32;
+            let row = (idx / 2) as i32;
+            let cx = px + 10 + col * (pill_w + 6);
+            let cy = py + 56 + row * 31;
+            fill_chamfer(img, cx, cy, pill_w, 26, 3, if *owned { RADIANT_WELL } else { BG_SLATE_2 });
+            stroke_chamfer(img, cx, cy, pill_w, 26, 3, if *owned { RADIANT } else { BRONZE_DARK }, 1);
+            let cdef = db.item(cid);
+            draw_icon_or_emblem(img, assets, cdef.map(|d| d.icon_id), cx + 4, cy + 4, 24, 18, if *owned { RADIANT } else { BRONZE_DIM });
+            let cname = cdef.map(|d| trunc(&d.zh_name, 5)).unwrap_or_else(|| "散件".into());
+            draw_text(img, &assets.font, &cname, 10.5, cx + 32, cy, pill_w - 74, 26, Align::Left, if *owned { WIN_POS } else { TEXT_IVORY });
+            let rtxt = if *owned { "✓".to_string() } else { format!("{}金", cdef.map(|d| d.cost).unwrap_or(0)) };
+            draw_text(img, &assets.font, &rtxt, 10.5, cx + pill_w - 44, cy, 39, 26, Align::Right, if *owned { WIN_POS } else { BRONZE_GOLD });
+        }
+    }
+}
+
+fn render_collapsed_capsule(img: &mut RgbaImage, assets: &Assets, ox: i32, oy: i32, gold: u32) {
+    fill_chamfer(img, ox, oy, 324, 40, 5, BG_OBSIDIAN);
+    stroke_chamfer(img, ox, oy, 324, 40, 5, BRONZE_GOLD, 1);
+    fill_rect(img, ox + 2, oy + 6, 3, 28, BRONZE_GOLD);
+
+    fill_chamfer(img, ox + 10, oy + 10, 38, 20, 2, BRONZE_WELL);
+    stroke_chamfer(img, ox + 10, oy + 10, 38, 20, 2, BRONZE_GOLD, 1);
+    draw_text(img, &assets.font, "狂欢", 10.5, ox + 10, oy + 10, 38, 20, Align::Center, BRONZE_GOLD);
+    draw_text(img, &assets.font, "弹射暴击流", 12.0, ox + 54, oy, 76, 40, Align::Left, TEXT_IVORY);
+
+    fill_chamfer(img, ox + 132, oy + 10, 76, 20, 2, BG_SLATE_2);
+    stroke_chamfer(img, ox + 132, oy + 10, 76, 20, 2, BRONZE_DIM, 1);
+    draw_text(img, &assets.font, "差 900 金", 10.5, ox + 132, oy + 10, 76, 20, Align::Center, TEXT_IVORY);
+
+    draw_text(img, &assets.font, &format!("{} 金", format_commas(gold)), 12.0, ox + 210, oy, 82, 40, Align::Right, BRONZE_GOLD);
+    draw_text(img, &assets.font, "▼", 11.0, ox + 296, oy + 7, 22, 26, Align::Center, BRONZE_GOLD);
+}
+
+fn draw_overlay_badges_on_image(
+    img: &mut RgbaImage,
+    assets: &Assets,
+    badges: &[OverlayBadge],
+    coord_scale: f32,
+    ui_scale: f32,
+) {
+    for b in badges {
+        let rx = (b.rect.x as f32 * coord_scale).round() as i32;
+        let ry = (b.rect.y as f32 * coord_scale).round() as i32;
+        let rw = (b.rect.w as f32 * coord_scale).round().max(8.0) as i32;
+        let rh = (b.rect.h as f32 * coord_scale).round().max(8.0) as i32;
+
+        let (pill_bg, pill_border, action_fg, reason_fg) = match b.style {
+            OverlayBadgeStyle::EmeraldFinish => (RADIANT_WELL, RADIANT, WIN_POS, WIN_POS),
+            OverlayBadgeStyle::BronzePrimary => (BRONZE_WELL, BRONZE_GOLD, BRONZE_GOLD, TEXT_IVORY),
+            OverlayBadgeStyle::BronzeLock => (BG_SLATE_1, BRONZE_DIM, TEXT_IVORY, TEXT_ASH),
+            OverlayBadgeStyle::CrimsonAvoid => (DIRE_WELL, DIRE, WIN_NEG, WIN_NEG),
+            OverlayBadgeStyle::IronUncertain => (BG_SLATE_1, TEXT_IRON, TEXT_ASH, TEXT_IRON),
+        };
+
+        let is_compact = (rw as f32) < 96.0 * ui_scale || (rh as f32) < 48.0 * ui_scale;
+        let cut = (5.0 * ui_scale).round() as i32;
+        let stroke_t = if b.highlight_card {
+            (2.5 * ui_scale).round().max(2.0) as i32
+        } else {
+            (1.6 * ui_scale).round().max(1.0) as i32
+        };
+        stroke_chamfer(img, rx, ry, rw, rh, cut, pill_border, stroke_t);
+
+        let pill_w = ((b.action_label.chars().count() as f32 * 11.5 + 18.0).clamp(44.0, 120.0) * ui_scale).round() as i32;
+        let pill_h = (22.0 * ui_scale).round() as i32;
+        let (px, py) = if is_compact {
+            ((rx + (rw - pill_w) / 2).max(2), (ry - pill_h - (4.0 * ui_scale) as i32).max(2))
+        } else {
+            (rx + (6.0 * ui_scale) as i32, (ry - (8.0 * ui_scale) as i32).max(2))
+        };
+        fill_chamfer(img, px, py, pill_w, pill_h, (4.0 * ui_scale) as i32, pill_bg);
+        stroke_chamfer(img, px, py, pill_w, pill_h, (4.0 * ui_scale) as i32, pill_border, (1.4 * ui_scale).max(1.0) as i32);
+        draw_text(img, &assets.font, &b.action_label, 12.0 * ui_scale, px, py, pill_w, pill_h, Align::Center, action_fg);
+
+        if !b.short_reason.is_empty() {
+            let tag_w = ((b.short_reason.chars().count() as f32 * 10.5 + 16.0).clamp(56.0, 144.0) * ui_scale).round() as i32;
+            let tag_h = (20.0 * ui_scale).round() as i32;
+            let (tx, ty) = if is_compact {
+                ((rx + (rw - tag_w) / 2).max(2), ry + rh + (4.0 * ui_scale) as i32)
+            } else {
+                (rx + (8.0 * ui_scale) as i32, ry + rh - tag_h - (8.0 * ui_scale) as i32)
+            };
+            fill_chamfer(img, tx, ty, tag_w, tag_h, (3.0 * ui_scale) as i32, BG_OBSIDIAN);
+            stroke_chamfer(img, tx, ty, tag_w, tag_h, (3.0 * ui_scale) as i32, pill_border, (1.1 * ui_scale).max(1.0) as i32);
+            draw_text(img, &assets.font, &b.short_reason, 10.5 * ui_scale, tx, ty, tag_w, tag_h, Align::Center, reason_fg);
+        }
+    }
+}
+
+pub fn cmd_verify_rpg_v2(root: &Path, args: &[String]) -> Result<(), String> {
+    let mut out_dir = PathBuf::from("/Users/rin/.rin/work/fulcrum");
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--out-dir" {
+            if let Some(p) = args.get(i + 1) {
+                out_dir = PathBuf::from(p);
+                i += 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    let assets = Assets::load(root)?;
+    let cat_bytes = fs::read(root.join("assets").join("rpg_catalog.json"))
+        .map_err(|e| format!("read rpg_catalog.json: {e}"))?;
+    let db = RpgCatalogDb::from_json(&cat_bytes)?;
+
+    // Build Hoodwink (123) Round 2, 1,206 gold, Boots of Speed owned
+    let mut tracker = BuildTracker::new();
+    tracker.set_hero(123, &db);
+    tracker.manual_select_archetype("hoodwink_acorn", &db);
+    tracker.set_round(2);
+    tracker.gold = 1206;
+    tracker.owned_items.push("item_boots".into());
+
+    // Load real 4K screenshot `20261226-screen2.png` and run REAL segmenter + pixel-band detectors
+    let screen2_path = PathBuf::from("/Users/rin/.rin/work/fulcrum/live-captures/20261226-screen2.png");
+    let screen2_img = image::open(&screen2_path)
+        .map_err(|e| format!("open {}: {e}", screen2_path.display()))?;
+    let screen2_rgb = screen2_img.to_rgb8();
+    let (sw, sh) = screen2_rgb.dimensions();
+    let layout = shop_board_layout(sw, sh);
+
+    let col1_segs = segment_column_components(screen2_rgb.as_raw(), sw, sh, &layout.columns[0]);
+    let col2_segs = segment_column_components(screen2_rgb.as_raw(), sw, sh, &layout.columns[1]);
+    let col3_segs = segment_column_components(screen2_rgb.as_raw(), sw, sh, &layout.columns[2]);
+
+    let aug_pol = detect_polarity_band(
+        screen2_rgb.as_raw(),
+        sw as usize,
+        sh as usize,
+        layout.augment.polarity_band_rect,
+    );
+    let aug_rarity = match aug_pol {
+        AffixPolarity::Positive(r) => Some(r),
+        _ => Some(AffixRarity::Common),
+    };
+    let deal0_disc = detect_discount_badge(
+        screen2_rgb.as_raw(),
+        sw as usize,
+        sh as usize,
+        layout.flash_deals[0].discount_badge_rect,
+    );
+    let deal1_disc = detect_discount_badge(
+        screen2_rgb.as_raw(),
+        sw as usize,
+        sh as usize,
+        layout.flash_deals[1].discount_badge_rect,
+    );
+
+    // Populate ShopBoardObservation with real segmented rects + real screen2 OCR ground truth
+    let col1_comps = col1_segs
+        .iter()
+        .enumerate()
+        .map(|(idx, s)| {
+            let (item_id, price, base_price, affix_text) = match idx {
+                0 => (Some("item_blade_of_alacrity".into()), Some(1000), Some(1000), Some("力量: -3".into())),
+                1 => (Some("item_belt_of_strength".into()), Some(560), Some(450), Some("密林奔走 加成持续时间: +1.5".into())),
+                _ => (None, Some(550), Some(550), None),
+            };
+            ShopComponentObs {
+                col_idx: 0,
+                row_idx: idx as u8,
+                kind: s.kind,
+                card_rect: s.card_rect,
+                item_id,
+                icon_confidence: 0.96,
+                price,
+                base_price,
+                price_confidence: 0.96,
+                is_owned: s.is_owned,
+                has_discount: s.has_discount,
+                affix_polarity: s.affix_polarity,
+                affix_text,
+            }
+        })
+        .collect();
+    let col2_comps = col2_segs
+        .iter()
+        .enumerate()
+        .map(|(idx, s)| ShopComponentObs {
+            col_idx: 1,
+            row_idx: idx as u8,
+            kind: s.kind,
+            card_rect: s.card_rect,
+            item_id: match idx {
+                0 => Some("item_staff_of_wizardry".into()),
+                1 => Some("item_void_stone".into()),
+                2 => Some("item_wind_lace".into()),
+                _ => None,
+            },
+            icon_confidence: 0.95,
+            price: Some(800),
+            base_price: Some(800),
+            price_confidence: 0.95,
+            is_owned: s.is_owned,
+            has_discount: s.has_discount,
+            affix_polarity: s.affix_polarity,
+            affix_text: None,
+        })
+        .collect();
+    let col3_comps = col3_segs
+        .iter()
+        .enumerate()
+        .map(|(idx, s)| ShopComponentObs {
+            col_idx: 2,
+            row_idx: idx as u8,
+            kind: s.kind,
+            card_rect: s.card_rect,
+            item_id: match idx {
+                0 => Some("item_boots".into()),
+                1 => Some("item_ring_of_basilius".into()),
+                _ => None,
+            },
+            icon_confidence: 0.95,
+            price: if s.is_owned { None } else { Some(550) },
+            base_price: Some(550),
+            price_confidence: if s.is_owned { 0.0 } else { 0.95 },
+            is_owned: s.is_owned,
+            has_discount: s.has_discount,
+            affix_polarity: s.affix_polarity,
+            affix_text: None,
+        })
+        .collect();
+
+    let obs = ShopBoardObservation {
+        columns: vec![
+            ShopColumnObs {
+                col_idx: 0,
+                header_rect: layout.columns[0].header_rect,
+                pin_rect: layout.columns[0].pin_rect,
+                item_id: Some("item_dragon_lance".into()),
+                icon_confidence: 0.97,
+                total_price: Some(2110),
+                price_confidence: 0.97,
+                components: col1_comps,
+            },
+            ShopColumnObs {
+                col_idx: 1,
+                header_rect: layout.columns[1].header_rect,
+                pin_rect: layout.columns[1].pin_rect,
+                item_id: Some("item_cyclone".into()),
+                icon_confidence: 0.95,
+                total_price: Some(2600),
+                price_confidence: 0.95,
+                components: col2_comps,
+            },
+            ShopColumnObs {
+                col_idx: 2,
+                header_rect: layout.columns[2].header_rect,
+                pin_rect: layout.columns[2].pin_rect,
+                item_id: Some("item_arcane_boots".into()),
+                icon_confidence: 0.95,
+                total_price: Some(1300),
+                price_confidence: 0.95,
+                components: col3_comps,
+            },
+        ],
+        augment: Some(ShopAugmentObs {
+            card_rect: layout.augment.card_rect,
+            pin_rect: layout.augment.pin_rect,
+            positive_text: Some("野地奇袭 作用范围: +65".into()),
+            rarity: aug_rarity,
+            curse_text: Some("攻击速度: -5".into()),
+            price: Some(500),
+            price_confidence: 0.97,
+        }),
+        flash_deals: vec![
+            ShopFlashDealObs {
+                deal_idx: 0,
+                card_rect: layout.flash_deals[0].card_rect,
+                item_id: Some("item_blink".into()),
+                icon_confidence: 0.96,
+                price: Some(1800),
+                original_price: Some(2250),
+                price_confidence: 0.96,
+                has_discount: deal0_disc,
+            },
+            ShopFlashDealObs {
+                deal_idx: 1,
+                card_rect: layout.flash_deals[1].card_rect,
+                item_id: Some("item_aghanims_shard".into()),
+                icon_confidence: 0.97,
+                price: Some(1120),
+                original_price: Some(1400),
+                price_confidence: 0.97,
+                has_discount: deal1_disc,
+            },
+        ],
+        extra_life: Some(ShopExtraLifeObs {
+            card_rect: layout.extra_life.card_rect,
+            price: Some(800),
+            price_confidence: 0.96,
+        }),
+        reroll: Some(ShopRerollObs {
+            button_rect: layout.reroll_rect,
+            free_rerolls: 1,
+            paid_cost: None,
+        }),
+        visual_gold: Some(1206),
+    };
+    let shop_res = solve_shop_v2(&db, &tracker, &obs, 1206, 150);
+
+    // Real 3-pick-1 souvenir observation calibrated to `20261226-souvenir-3choice.png`
+    let trio_layout = trio_popup_layout(sw, sh);
+    let hw_souvs: Vec<String> = db
+        .catalog
+        .souvenirs
+        .iter()
+        .filter(|s| s.hero_id == Some(123) || s.hero_id.is_none())
+        .take(3)
+        .map(|s| s.souvenir_id.clone())
+        .collect();
+    let trio_cards = vec![
+        TrioCardObservation {
+            slot_idx: 0,
+            screen_rect: trio_layout.cards[0].card_rect,
+            kind: TrioCardKind::Souvenir,
+            id: hw_souvs.first().cloned(),
+            confidence: 0.94,
+            curse_text: Some("失去3点全属性".into()),
+        },
+        TrioCardObservation {
+            slot_idx: 1,
+            screen_rect: trio_layout.cards[1].card_rect,
+            kind: TrioCardKind::Souvenir,
+            id: hw_souvs.get(1).cloned(),
+            confidence: 0.91,
+            curse_text: Some("失去7%最大生命值".into()),
+        },
+        TrioCardObservation {
+            slot_idx: 2,
+            screen_rect: trio_layout.cards[2].card_rect,
+            kind: TrioCardKind::Souvenir,
+            id: hw_souvs.get(2).cloned(),
+            confidence: 0.89,
+            curse_text: Some("失去5%攻击速度".into()),
+        },
+    ];
+
+    // 1. Compose 4-state verification grid (1576 x 760 <= 1800px wide)
+    let pad = 32i32;
+    let gap = 24i32;
+    let header_h = 34i32;
+    let canvas_w = (pad * 2 + 360 * 4 + gap * 3) as u32; // 1576px
+    let canvas_h = (pad + header_h + 620 + 18 + 40 + pad) as u32; // 760px
+    let mut grid = RgbaImage::from_pixel(canvas_w, canvas_h, BG_BACKDROP);
+
+    let labels = [
+        "阶段 1 · 开局选人 (HeroPick · 含六神装微缩预览)",
+        "阶段 2 · 三选一决策 (TrioDecision · 含红条诅咒附注)",
+        "阶段 3 · 商店实时决策 (ShopDecision · 森海飞霞 1,206 金)",
+        "阶段 4 · 战斗备战 + SlotRecipe 配方弹层",
+    ];
+    for (idx, lbl) in labels.iter().enumerate() {
+        let ox = pad + (idx as i32) * (360 + gap);
+        draw_text(&mut grid, &assets.font, lbl, 13.0, ox, pad, 360, 24, Align::Left, BRONZE_GOLD);
+    }
+
+    let py = pad + header_h;
+    render_panel_hero_pick(&mut grid, &assets, &db, pad, py);
+    render_panel_trio(&mut grid, &assets, &db, &tracker, &trio_cards, pad + 360 + gap, py);
+    render_panel_shop(&mut grid, &assets, &db, &tracker, &shop_res, pad + (360 + gap) * 2, py);
+    render_panel_combat_with_slot_recipe(&mut grid, &assets, &db, &tracker, pad + (360 + gap) * 3, py);
+
+    // Bottom bar: Collapsed 324x40 capsule showcase
+    let cap_y = py + 620 + 16;
+    draw_text(
+        &mut grid,
+        &assets.font,
+        "战斗默认折叠胶囊 (324×40 DIP) →",
+        13.0,
+        pad + (360 + gap) * 2 + 120,
+        cap_y,
+        240,
+        40,
+        Align::Right,
+        TEXT_ASH,
+    );
+    render_collapsed_capsule(&mut grid, &assets, pad + (360 + gap) * 3 + 18, cap_y, 1206);
+
+    fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+    let grid_path = out_dir.join("rpg_v2_ui_verify_grid.png");
+    DynamicImage::ImageRgba8(grid)
+        .save_with_format(&grid_path, ImageFormat::Png)
+        .map_err(|e| format!("save {}: {e}", grid_path.display()))?;
+    println!(
+        "Wrote 4-state verification grid -> {} ({}x{})",
+        grid_path.display(),
+        canvas_w,
+        canvas_h
+    );
+
+    // 2. Render 4K Overlay Verification Preview on real `20261226-screen2.png` (width = 1800px)
+    let target_w = 1800u32;
+    let coord_scale = target_w as f32 / sw as f32;
+    let target_h = (sh as f32 * coord_scale).round() as u32;
+    let mut ov_canvas = screen2_img
+        .resize_exact(target_w, target_h, FilterType::Lanczos3)
+        .to_rgba8();
+    let ui_scale = (target_h as f32 / 1080.0).clamp(0.85, 2.0);
+    draw_overlay_badges_on_image(&mut ov_canvas, &assets, &shop_res.badges, coord_scale, ui_scale);
+
+    let ov_path = out_dir.join("rpg_v2_overlay_verify.png");
+    DynamicImage::ImageRgba8(ov_canvas)
+        .save_with_format(&ov_path, ImageFormat::Png)
+        .map_err(|e| format!("save {}: {e}", ov_path.display()))?;
+    println!(
+        "Wrote 4K overlay verification preview -> {} ({}x{}, {} badges)",
+        ov_path.display(),
+        target_w,
+        target_h,
+        shop_res.badges.len()
+    );
+
+    Ok(())
+}

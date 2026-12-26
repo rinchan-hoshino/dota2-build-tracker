@@ -85,6 +85,12 @@ impl<'a> PortraitAtlas<'a> {
         let &(start, end) = self.index.get(&hero_id)?;
         Some(&self.raw[start..end])
     }
+
+    pub fn entries(&self) -> impl Iterator<Item = (u16, &'a [u8])> + '_ {
+        self.index
+            .iter()
+            .map(|(&id, &(start, end))| (id, &self.raw[start..end]))
+    }
 }
 
 /// Encode `(hero_id, image_bytes)` pairs into an `FPA1` binary atlas.

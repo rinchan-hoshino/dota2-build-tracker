@@ -10,7 +10,10 @@ use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::DataWriter;
 
-use crate::core::rpg::vision_layout::{parse_price_text, repair_zh_ocr_text};
+use crate::core::rpg::vision_layout::{
+    parse_price_text, parse_price_with_base, parse_reroll_text, parse_visual_gold,
+    repair_zh_ocr_text,
+};
 
 pub struct OfflineOcr {
     zh_engine: Option<OcrEngine>,
@@ -121,6 +124,60 @@ impl OfflineOcr {
         let zh = self.zh_engine.as_ref()?;
         let raw = Self::recognize_with(zh, rgb, w, h)?;
         parse_price_text(&raw)
+    }
+
+    /// Read both final price and optional base/original price (e.g. `450 ▲ 560` or `1,400 ▼ 1,120`).
+    pub fn read_price_with_base_rgb24(
+        &self,
+        rgb: &[u8],
+        w: u32,
+        h: u32,
+    ) -> Option<(u32, Option<u32>, f32)> {
+        if let Some(en) = self.en_engine.as_ref() {
+            if let Some(raw) = Self::recognize_with(en, rgb, w, h) {
+                if let Some(parsed) = parse_price_with_base(&raw) {
+                    return Some(parsed);
+                }
+            }
+        }
+        let zh = self.zh_engine.as_ref()?;
+        let raw = Self::recognize_with(zh, rgb, w, h)?;
+        parse_price_with_base(&raw)
+    }
+
+    /// Read bottom-center reroll button (`刷新商店免费 (1)` vs paid cost).
+    pub fn read_reroll_rgb24(&self, rgb: &[u8], w: u32, h: u32) -> Option<(u8, Option<u32>)> {
+        if let Some(zh) = self.zh_engine.as_ref() {
+            if let Some(raw) = Self::recognize_with(zh, rgb, w, h) {
+                let (free, paid) = parse_reroll_text(&raw);
+                if free > 0 || paid.is_some() {
+                    return Some((free, paid));
+                }
+            }
+        }
+        if let Some(en) = self.en_engine.as_ref() {
+            if let Some(raw) = Self::recognize_with(en, rgb, w, h) {
+                let (free, paid) = parse_reroll_text(&raw);
+                if free > 0 || paid.is_some() {
+                    return Some((free, paid));
+                }
+            }
+        }
+        None
+    }
+
+    /// Read bottom-center visual gold counter as GSI-disconnected read-only fallback.
+    pub fn read_visual_gold_rgb24(&self, rgb: &[u8], w: u32, h: u32) -> Option<u32> {
+        if let Some(en) = self.en_engine.as_ref() {
+            if let Some(raw) = Self::recognize_with(en, rgb, w, h) {
+                if let Some(v) = parse_visual_gold(&raw) {
+                    return Some(v);
+                }
+            }
+        }
+        let zh = self.zh_engine.as_ref()?;
+        let raw = Self::recognize_with(zh, rgb, w, h)?;
+        parse_visual_gold(&raw)
     }
 }
 

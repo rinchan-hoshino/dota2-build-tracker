@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+ab_glyph = "0.2"
 fulcrum = { path = ".." }
 ico = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

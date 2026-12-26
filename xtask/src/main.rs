@@ -1,5 +1,6 @@
 mod meta_zh;
 mod rpg_data;
+mod rpg_verify;
 mod rpg_zh;
 
 use std::collections::HashSet;
@@ -31,7 +32,8 @@ fn usage() {
          \x20 cargo run -p xtask -- fetch-rpg-data [--from-cache <dir>]\n\
          \x20 cargo run -p xtask -- build-rpg-icons [--quality <60..98>] [--offline]\n\
          \x20 cargo run -p xtask -- package [--exe <path/to/fulcrum.exe>] [--out <dir>]\n\
-         \x20 cargo run -p xtask -- stitch-verify <ap.png> <cm.png> <pill.png> <out.png>"
+         \x20 cargo run -p xtask -- stitch-verify <ap.png> <cm.png> <pill.png> <out.png>\n\
+         \x20 cargo run -p xtask -- verify-rpg-v2 [--out-dir <dir>]"
     );
 }
 
@@ -50,6 +52,7 @@ fn main() {
         "build-rpg-icons" => rpg_data::cmd_build_rpg_icons(&repo_root(), &args[1..]),
         "package" => cmd_package(&args[1..]),
         "stitch-verify" => cmd_stitch_verify(&args[1..]),
+        "verify-rpg-v2" => rpg_verify::cmd_verify_rpg_v2(&repo_root(), &args[1..]),
         _ => {
             usage();
             Err(format!("Unknown subcommand: {cmd}"))

@@ -246,37 +246,63 @@ pub fn render_overlay_badges(
             }
         };
 
-        // Optional 2px chamfered card highlight frame (used on `合!` and 3-pick-1 `主推`)
-        if b.highlight_card {
-            stroke_chamfer_rect(dc, gfx, card_r, 6.0 * ui_scale, pill_border, 2.2 * ui_scale);
+        // Small target rects (e.g. column pin button or narrow reroll button) get a crisp frame
+        // and non-overlapping callout pills placed neatly above/below without clamping panics.
+        let is_compact_target = rw < 96.0 * ui_scale || rh < 48.0 * ui_scale;
+
+        // Optional 2px chamfered card highlight frame (used on `合!`, `特惠必拿`, `买强化`, and `主推`)
+        if b.highlight_card || is_compact_target {
+            let stroke_w = if b.highlight_card { 2.2 } else { 1.6 } * ui_scale;
+            stroke_chamfer_rect(dc, gfx, card_r, 5.0 * ui_scale, pill_border, stroke_w);
         } else if matches!(b.style, OverlayBadgeStyle::CrimsonAvoid) {
-            stroke_chamfer_rect(dc, gfx, card_r, 5.0 * ui_scale, DIRE, 1.2 * ui_scale);
+            stroke_chamfer_rect(dc, gfx, card_r, 5.0 * ui_scale, DIRE, 1.3 * ui_scale);
         }
 
-        // Top-left compact action badge (`合!`, `买 1`, `锁 -350g`, `主推`, `?`)
-        let pill_w = ((b.action_label.chars().count() as f32 * 10.5 + 18.0).clamp(36.0, 108.0)) * ui_scale;
+        // Top-left (or above-target for compact pin/reroll buttons) action badge
+        let pill_w =
+            ((b.action_label.chars().count() as f32 * 10.5 + 18.0).clamp(38.0, 116.0)) * ui_scale;
         let pill_h = 22.0 * ui_scale;
+        let (pill_x, pill_y) = if is_compact_target {
+            (
+                (rx + (rw - pill_w) * 0.5).max(2.0),
+                (ry - pill_h - 4.0 * ui_scale).max(2.0),
+            )
+        } else {
+            (rx + 6.0 * ui_scale, (ry - 8.0 * ui_scale).max(2.0))
+        };
         let pill_r = D2D_RECT_F {
-            left: rx + 6.0 * ui_scale,
-            top: (ry - 8.0 * ui_scale).max(2.0),
-            right: rx + 6.0 * ui_scale + pill_w,
-            bottom: (ry - 8.0 * ui_scale).max(2.0) + pill_h,
+            left: pill_x,
+            top: pill_y,
+            right: pill_x + pill_w,
+            bottom: pill_y + pill_h,
         };
         fill_chamfer_rect(dc, gfx, pill_r, 4.0 * ui_scale, pill_bg);
         stroke_chamfer_rect(dc, gfx, pill_r, 4.0 * ui_scale, pill_border, 1.2 * ui_scale);
         draw_text_simple(dc, gfx, &b.action_label, &fmt_action, pill_r, action_fg);
 
-        // Bottom-left compact obsidian short-reason tag (<= 8 chars, never covers bottom-right price)
+        // Compact obsidian short-reason tag (<= 8 chars, never covers bottom-right price)
         if !b.short_reason.is_empty() {
-            let tag_w = ((b.short_reason.chars().count() as f32 * 10.0 + 16.0)
-                .clamp(52.0, (rw / ui_scale.max(0.5)) * 0.62))
-                * ui_scale;
+            let desired_w = (b.short_reason.chars().count() as f32 * 10.0 + 16.0).clamp(52.0, 136.0);
+            let max_w = if is_compact_target {
+                136.0
+            } else {
+                ((rw / ui_scale.max(0.5)) * 0.68).max(56.0)
+            };
+            let tag_w = desired_w.min(max_w) * ui_scale;
             let tag_h = 20.0 * ui_scale;
+            let (tag_x, tag_y) = if is_compact_target {
+                (
+                    (rx + (rw - tag_w) * 0.5).max(2.0),
+                    ry + rh + 4.0 * ui_scale,
+                )
+            } else {
+                (rx + 8.0 * ui_scale, ry + rh - tag_h - 8.0 * ui_scale)
+            };
             let tag_r = D2D_RECT_F {
-                left: rx + 8.0 * ui_scale,
-                top: ry + rh - tag_h - 8.0 * ui_scale,
-                right: rx + 8.0 * ui_scale + tag_w,
-                bottom: ry + rh - 8.0 * ui_scale,
+                left: tag_x,
+                top: tag_y,
+                right: tag_x + tag_w,
+                bottom: tag_y + tag_h,
             };
             fill_chamfer_rect(dc, gfx, tag_r, 3.0 * ui_scale, reason_bg);
             stroke_chamfer_rect(dc, gfx, tag_r, 3.0 * ui_scale, pill_border, 1.0 * ui_scale);
