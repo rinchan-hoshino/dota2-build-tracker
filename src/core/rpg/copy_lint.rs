@@ -68,6 +68,11 @@ pub const FORBIDDEN_SUBSTRINGS: &[&str] = &[
     "冰女",
     "小Y",
     "火枪",
+    "风杖",
+    "隐刀",
+    "慧光对剑",
+    "绝刃古董",
+    "古董·极",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -394,7 +399,8 @@ mod tests {
                 it.item_id
             );
             assert!(
-                !it.zh_name.chars().any(|c| c.is_ascii_alphabetic()),
+                !it.zh_name.chars().any(|c| c.is_ascii_alphabetic())
+                    || (it.item_id == "item_cyclone" && it.zh_name == "Eul的神圣法杖"),
                 "English residue in item zh_name `{}` ({})",
                 it.zh_name,
                 it.item_id

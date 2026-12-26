@@ -404,7 +404,7 @@ fn render_collapsed_capsule(
                     let short_item = st
                         .catalog
                         .item(&s.active_target_item_id)
-                        .map(|d| truncate_chars(&d.zh_name, 3))
+                        .map(|d| truncate_chars(&d.zh_name, 5))
                         .unwrap_or_else(|| "目标".into());
                     let ready = s.recipe.remaining_gold == 0;
                     let txt = if ready {
@@ -420,7 +420,7 @@ fn render_collapsed_capsule(
         })
         .unwrap_or_else(|| ("等待开局".into(), false));
 
-    let def_r = rect(108.0, 10.0, 110.0, 20.0);
+    let def_r = rect(106.0, 10.0, 128.0, 20.0);
     fill_chamfer_rect(
         dc,
         gfx,
@@ -456,7 +456,7 @@ fn render_collapsed_capsule(
         gfx,
         &gold_txt,
         &f_right,
-        rect(220.0, 0.0, 74.0, COLLAPSED_H),
+        rect(236.0, 0.0, 58.0, COLLAPSED_H),
         BRONZE_GOLD,
     );
 
@@ -1164,7 +1164,7 @@ fn render_shop_decision_stage(
         let price_w = 72.0f32;
         let text_w = (pad + cw - price_w - 6.0 - text_x).max(120.0);
 
-        let title_str = truncate_chars(&act.title, 11);
+        let title_str = truncate_chars(&act.title, 13);
         let sub_str = format!("{} · {}", act.location_hint, act.short_reason);
         if is_trap || is_unc {
             draw_text_simple(

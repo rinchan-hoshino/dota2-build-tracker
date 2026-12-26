@@ -202,12 +202,12 @@ pub fn shop_grid_layout(win_w: u32, win_h: u32, mode: ShopLayoutMode) -> ShopGri
         let mut slots = Vec::with_capacity(8);
 
         // Slots 0..2: Columns 1..3 main finished item header cards
-        let col_xs = [0.193, 0.350, 0.508];
+        let col_xs = [0.1945, 0.3525, 0.5100];
         for (i, &cx) in col_xs.iter().enumerate() {
-            let card_rect = norm_rect(vx, vy, vw, vh, cx, 0.102, 0.140, 0.158, win_w, win_h);
-            let title_rect = norm_rect(vx, vy, vw, vh, cx + 0.017, 0.108, 0.106, 0.032, win_w, win_h);
-            let icon_rect = norm_rect(vx, vy, vw, vh, cx + 0.049, 0.163, 0.042, 0.058, win_w, win_h);
-            let price_rect = norm_rect(vx, vy, vw, vh, cx + 0.021, 0.226, 0.098, 0.028, win_w, win_h);
+            let card_rect = norm_rect(vx, vy, vw, vh, cx, 0.104, 0.136, 0.152, win_w, win_h);
+            let title_rect = norm_rect(vx, vy, vw, vh, cx + 0.015, 0.1058, 0.106, 0.0342, win_w, win_h);
+            let icon_rect = norm_rect(vx, vy, vw, vh, cx + 0.0478, 0.1702, 0.0405, 0.0506, win_w, win_h);
+            let price_rect = norm_rect(vx, vy, vw, vh, cx + 0.018, 0.2260, 0.100, 0.0280, win_w, win_h);
             slots.push(ShopSlotRects {
                 slot_idx: i as u8,
                 card_rect,
@@ -218,12 +218,12 @@ pub fn shop_grid_layout(win_w: u32, win_h: u32, mode: ShopLayoutMode) -> ShopGri
         }
 
         // Slots 3..4: Column 4 `限时特惠` (2 discounted standalone items)
-        let deal_ys = [0.318, 0.415];
+        let deal_ys = [0.3182, 0.4147];
         for (i, &dy) in deal_ys.iter().enumerate() {
-            let card_rect = norm_rect(vx, vy, vw, vh, 0.665, dy, 0.142, 0.084, win_w, win_h);
-            let icon_rect = norm_rect(vx, vy, vw, vh, 0.673, dy + 0.011, 0.031, 0.042, win_w, win_h);
-            let title_rect = norm_rect(vx, vy, vw, vh, 0.707, dy + 0.012, 0.094, 0.032, win_w, win_h);
-            let price_rect = norm_rect(vx, vy, vw, vh, 0.707, dy + 0.052, 0.094, 0.027, win_w, win_h);
+            let card_rect = norm_rect(vx, vy, vw, vh, 0.6670, dy, 0.1400, 0.0825, win_w, win_h);
+            let icon_rect = norm_rect(vx, vy, vw, vh, 0.6755, dy + 0.0140, 0.0310, 0.0388, win_w, win_h);
+            let title_rect = norm_rect(vx, vy, vw, vh, 0.7090, dy + 0.0120, 0.0940, 0.0320, win_w, win_h);
+            let price_rect = norm_rect(vx, vy, vw, vh, 0.6800, dy + 0.0550, 0.1200, 0.0270, win_w, win_h);
             slots.push(ShopSlotRects {
                 slot_idx: (3 + i) as u8,
                 card_rect,
@@ -233,12 +233,12 @@ pub fn shop_grid_layout(win_w: u32, win_h: u32, mode: ShopLayoutMode) -> ShopGri
             });
         }
 
-        // Slots 5..7: Columns 1..3 top component row (y = 0.264..0.332)
+        // Slots 5..7: Columns 1..3 top component row (y = 0.264..0.324)
         for (i, &cx) in col_xs.iter().enumerate() {
-            let card_rect = norm_rect(vx, vy, vw, vh, cx, 0.264, 0.140, 0.068, win_w, win_h);
-            let icon_rect = norm_rect(vx, vy, vw, vh, cx + 0.006, 0.273, 0.033, 0.046, win_w, win_h);
-            let title_rect = norm_rect(vx, vy, vw, vh, cx + 0.042, 0.271, 0.092, 0.024, win_w, win_h);
-            let price_rect = norm_rect(vx, vy, vw, vh, cx + 0.042, 0.296, 0.092, 0.024, win_w, win_h);
+            let card_rect = norm_rect(vx, vy, vw, vh, cx, 0.264, 0.136, 0.060, win_w, win_h);
+            let icon_rect = norm_rect(vx, vy, vw, vh, cx + 0.0048, 0.2720, 0.0308, 0.0392, win_w, win_h);
+            let title_rect = norm_rect(vx, vy, vw, vh, cx + 0.038, 0.2690, 0.094, 0.0195, win_w, win_h);
+            let price_rect = norm_rect(vx, vy, vw, vh, cx + 0.038, 0.2905, 0.094, 0.0245, win_w, win_h);
             slots.push(ShopSlotRects {
                 slot_idx: (5 + i) as u8,
                 card_rect,
@@ -366,7 +366,7 @@ pub fn shop_board_layout(win_w: u32, win_h: u32) -> ShopBoardLayout {
             header_rect: norm_rect(vx, vy, vw, vh, cx, 0.104, cw, 0.152, win_w, win_h),
             title_rect: norm_rect(vx, vy, vw, vh, cx + 0.015, 0.1058, 0.106, 0.0342, win_w, win_h),
             pin_rect: norm_rect(vx, vy, vw, vh, cx + 0.056, 0.1380, 0.024, 0.0220, win_w, win_h),
-            icon_rect: norm_rect(vx, vy, vw, vh, cx + 0.047, 0.1630, 0.042, 0.0580, win_w, win_h),
+            icon_rect: norm_rect(vx, vy, vw, vh, cx + 0.0478, 0.1702, 0.0405, 0.0506, win_w, win_h),
             price_rect: norm_rect(vx, vy, vw, vh, cx + 0.018, 0.2260, 0.100, 0.0280, win_w, win_h),
             stack_rect: norm_rect(vx, vy, vw, vh, cx, 0.260, cw, 0.525, win_w, win_h),
         };
@@ -394,9 +394,9 @@ pub fn shop_board_layout(win_w: u32, win_h: u32) -> ShopBoardLayout {
         flash_deals[i] = ShopFlashDealLayout {
             deal_idx: i as u8,
             card_rect: norm_rect(vx, vy, vw, vh, 0.6670, dy, 0.1400, 0.0825, win_w, win_h),
-            icon_rect: norm_rect(vx, vy, vw, vh, 0.6730, dy + 0.0108, 0.0310, 0.0420, win_w, win_h),
-            title_rect: norm_rect(vx, vy, vw, vh, 0.7070, dy + 0.0118, 0.0940, 0.0320, win_w, win_h),
-            price_rect: norm_rect(vx, vy, vw, vh, 0.7070, dy + 0.0518, 0.0940, 0.0270, win_w, win_h),
+            icon_rect: norm_rect(vx, vy, vw, vh, 0.6755, dy + 0.0140, 0.0310, 0.0388, win_w, win_h),
+            title_rect: norm_rect(vx, vy, vw, vh, 0.7090, dy + 0.0120, 0.0940, 0.0320, win_w, win_h),
+            price_rect: norm_rect(vx, vy, vw, vh, 0.6800, dy + 0.0550, 0.1200, 0.0270, win_w, win_h),
             discount_badge_rect: norm_rect(
                 vx,
                 vy,
@@ -432,6 +432,7 @@ pub fn shop_board_layout(win_w: u32, win_h: u32) -> ShopBoardLayout {
 }
 
 /// Deterministic pixel-band polarity classifier for affix/augment cards (Spec §4.2).
+/// Thresholds handle both full-brightness affordable cards and dimmed (~40% darker) unaffordable cards.
 pub fn detect_polarity_band(
     frame_rgb: &[u8],
     fw: usize,
@@ -439,37 +440,37 @@ pub fn detect_polarity_band(
     band_rect: PixelRect,
 ) -> AffixPolarity {
     let green_frac = region_color_fraction(frame_rgb, fw, fh, band_rect, |r, g, b| {
-        g > r.saturating_add(24) && g > b.saturating_add(18) && g >= 60
+        g > r.saturating_add(16) && g > b.saturating_add(12) && g >= 38
     });
-    if green_frac >= 0.50 {
+    if green_frac >= 0.40 {
         return AffixPolarity::Positive(AffixRarity::Common);
     }
 
     let red_frac = region_color_fraction(frame_rgb, fw, fh, band_rect, |r, g, b| {
-        r > g.saturating_add(45) && r > b.saturating_add(45) && r >= 95
+        r > g.saturating_add(28) && r > b.saturating_add(28) && r >= 65
     });
-    if red_frac >= 0.50 {
+    if red_frac >= 0.40 {
         return AffixPolarity::NegativeCurse;
     }
 
     let blue_frac = region_color_fraction(frame_rgb, fw, fh, band_rect, |r, g, b| {
-        b > r.saturating_add(30) && b > g.saturating_add(10) && b >= 85
+        b > r.saturating_add(24) && b > g.saturating_add(8) && b >= 65
     });
-    if blue_frac >= 0.45 {
+    if blue_frac >= 0.40 {
         return AffixPolarity::Positive(AffixRarity::Rare);
     }
 
     let purple_frac = region_color_fraction(frame_rgb, fw, fh, band_rect, |r, g, b| {
-        r >= 75 && b >= 95 && g < r.saturating_sub(20)
+        r >= 60 && b >= 75 && g < r.saturating_sub(15)
     });
-    if purple_frac >= 0.45 {
+    if purple_frac >= 0.40 {
         return AffixPolarity::Positive(AffixRarity::Epic);
     }
 
     let gold_frac = region_color_fraction(frame_rgb, fw, fh, band_rect, |r, g, b| {
-        r >= 145 && g >= 110 && b < 75
+        r >= 115 && g >= 85 && b < 60
     });
-    if gold_frac >= 0.45 {
+    if gold_frac >= 0.40 {
         return AffixPolarity::Positive(AffixRarity::Legendary);
     }
 
@@ -608,10 +609,10 @@ pub fn segment_column_components(
             vy,
             vw,
             vh,
-            cx + 0.006,
-            ny_top + 0.009,
-            0.033,
-            (nh - 0.014).clamp(0.028, 0.044),
+            cx + 0.0048,
+            ny_top + 0.0080,
+            0.0308,
+            (nh - 0.014).clamp(0.028, 0.0392),
             win_w,
             win_h,
         );
@@ -620,10 +621,10 @@ pub fn segment_column_components(
             vy,
             vw,
             vh,
-            cx + 0.042,
-            ny_top + 0.007,
-            0.088,
-            0.024,
+            cx + 0.038,
+            ny_top + 0.006,
+            0.094,
+            0.0185,
             win_w,
             win_h,
         );
@@ -632,10 +633,10 @@ pub fn segment_column_components(
             vy,
             vw,
             vh,
-            cx + 0.042,
-            ny_top + 0.031,
-            0.088,
-            0.024,
+            cx + 0.038,
+            ny_top + 0.0255,
+            0.094,
+            0.0245,
             win_w,
             win_h,
         );
@@ -672,13 +673,35 @@ pub fn segment_column_components(
                     vw,
                     vh,
                     cx + 0.008,
-                    (ny_bot - 0.025).max(ny_top),
+                    (ny_bot - 0.027).max(ny_top),
                     0.120,
-                    0.020,
+                    0.017,
                     win_w,
                     win_h,
                 );
-                let pol = detect_polarity_band(frame_rgb, fw, fh, band_r);
+                let mut pol = detect_polarity_band(frame_rgb, fw, fh, band_r);
+                if pol == AffixPolarity::None {
+                    // Dual-affix card (positive rarity band + crimson Eldritch curse bar at bottom):
+                    // detect the dark-crimson curse row (r > g + 16 && r > b + 14 && r >= 48)
+                    let curse_row_r = norm_rect(
+                        vx,
+                        vy,
+                        vw,
+                        vh,
+                        cx + 0.006,
+                        (ny_bot - 0.026).max(ny_top),
+                        0.124,
+                        0.021,
+                        win_w,
+                        win_h,
+                    );
+                    let crimson_frac = region_color_fraction(frame_rgb, fw, fh, curse_row_r, |r, g, b| {
+                        r > g.saturating_add(16) && r > b.saturating_add(14) && r >= 48
+                    });
+                    if crimson_frac >= 0.30 {
+                        pol = AffixPolarity::NegativeCurse;
+                    }
+                }
                 (Some(text_r), Some(band_r), pol)
             } else {
                 (None, None, AffixPolarity::None)
@@ -715,10 +738,201 @@ pub fn segment_column_components(
     out
 }
 
-/// Parse both final price and optional base/original price from `"450 ▲ 560"` or `"1,400 ▼ 1,120"`.
+/// Extract a single clean integer price token (25..=25000) from a segment without dual-price splitting.
+fn parse_single_price_segment(trimmed: &str) -> Option<(u32, f32)> {
+    if trimmed.is_empty() || trimmed.len() > 24 {
+        return None;
+    }
+
+    let mut digits = String::new();
+    let mut noise_chars = 0usize;
+    let mut started_digits = false;
+    let mut ended_digits = false;
+    let mut saw_currency_hint = false;
+    let mut after_thousands_sep = false;
+
+    for ch in trimmed.chars() {
+        if ch.is_ascii_digit() {
+            if ended_digits {
+                return None;
+            }
+            started_digits = true;
+            after_thousands_sep = false;
+            digits.push(ch);
+        } else if ch == ',' || ch == '.' || ch == '，' {
+            if !started_digits || ended_digits {
+                noise_chars += 1;
+            } else {
+                after_thousands_sep = true;
+            }
+        } else if ch.is_whitespace() {
+            if started_digits && !after_thousands_sep {
+                ended_digits = true;
+            }
+        } else if matches!(ch, 'g' | 'G' | '金' | '币') {
+            saw_currency_hint = true;
+            if started_digits {
+                ended_digits = true;
+            }
+            after_thousands_sep = false;
+        } else {
+            noise_chars += 1;
+            after_thousands_sep = false;
+            if started_digits {
+                ended_digits = true;
+            }
+        }
+    }
+
+    if digits.is_empty() || digits.len() > 5 {
+        return None;
+    }
+    if noise_chars > 1 {
+        return None;
+    }
+
+    let value: u32 = digits.parse().ok()?;
+    if !(25..=25_000).contains(&value) {
+        return None;
+    }
+
+    let mut conf = 0.96f32;
+    if noise_chars == 1 {
+        conf -= 0.12;
+    }
+    if saw_currency_hint {
+        conf = (conf + 0.02).min(0.99);
+    }
+    Some((value, conf))
+}
+
+/// Try to parse a dual-segment Dark Carnival shop price when Windows OCR swallows or misreads
+/// the `▼` / `▲` arrow (e.g. `"1,000 800"`, `"1,600 1,850"`, `"1,000 v 800"`, `"505 V 404"`).
+/// Validates that the right-hand final price is within Dark Carnival's plausible discount/markup
+/// range (`0.50x ..= 1.85x` of the left-hand original price), rejecting unrelated disjoint numbers
+/// like `"120 350"`.
+fn try_parse_dual_price_segments(trimmed: &str) -> Option<(u32, u32, f32)> {
+    // Extract contiguous numeric tokens (digits + internal `,`/`.`/`，`) and verify what sits between them
+    let bytes = trimmed.as_bytes();
+    let chars: Vec<(usize, char)> = trimmed.char_indices().collect();
+    let mut num_spans: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i].1.is_ascii_digit() {
+            let start = chars[i].0;
+            let mut end = start + chars[i].1.len_utf8();
+            i += 1;
+            while i < chars.len() {
+                let (byte_idx, c) = chars[i];
+                if c.is_ascii_digit() {
+                    end = byte_idx + c.len_utf8();
+                    i += 1;
+                } else if matches!(c, ',' | '.' | '，') {
+                    // Look ahead for digit (skipping optional single space after comma)
+                    let next_digit = chars.get(i + 1).is_some_and(|(_, nc)| nc.is_ascii_digit())
+                        || (chars.get(i + 1).is_some_and(|(_, nc)| nc.is_whitespace())
+                            && chars.get(i + 2).is_some_and(|(_, nc)| nc.is_ascii_digit()));
+                    if next_digit {
+                        i += 1;
+                        if i < chars.len() && chars[i].1.is_whitespace() {
+                            i += 1;
+                        }
+                    } else {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            num_spans.push((start, end));
+        } else {
+            i += 1;
+        }
+    }
+
+    if num_spans.len() != 2 {
+        return None;
+    }
+
+    let (s0, e0) = num_spans[0];
+    let (s1, e1) = num_spans[1];
+    let between = trimmed[e0..s1].trim();
+    let after = trimmed[e1..].trim();
+    let before = trimmed[..s0].trim();
+
+    // Reject if there is heavy non-price junk before or after the two numbers
+    if before.chars().count() > 1 {
+        return None;
+    }
+    let after_non_currency = after
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, 'g' | 'G' | '金' | '币'))
+        .count();
+    if after_non_currency > 1 {
+        return None;
+    }
+
+    // Separator between the two numbers must be empty (whitespace only) or a short arrow/glyph misread
+    let sep_ok = between.is_empty()
+        || between == "->"
+        || (between.chars().count() <= 2
+            && between.chars().all(|c| {
+                matches!(
+                    c,
+                    '▼' | '↓'
+                        | '▲'
+                        | '↑'
+                        | '→'
+                        | '▾'
+                        | '▴'
+                        | '▽'
+                        | '△'
+                        | '▶'
+                        | 'v'
+                        | 'V'
+                        | '^'
+                        | 'A'
+                        | 'Y'
+                        | '>'
+                        | '-'
+                        | '~'
+                        | '/'
+                        | '|'
+                        | '·'
+                        | '•'
+                )
+            }));
+    if !sep_ok {
+        return None;
+    }
+
+    let _ = bytes;
+    let (base, _) = parse_single_price_segment(&trimmed[s0..e0])?;
+    let (cur, _) = parse_single_price_segment(&trimmed[s1..e1])?;
+
+    // Plausible Dark Carnival discount (-20% .. -50%) or affix markup (+5% .. +85%)
+    let ratio = cur as f32 / base as f32;
+    if !(0.50..=1.85).contains(&ratio) {
+        return None;
+    }
+
+    let conf = if between.is_empty() { 0.88 } else { 0.92 };
+    Some((cur, base, conf))
+}
+
+/// Parse both final price and optional base/original price from `"450 ▲ 560"`, `"1,400 ▼ 1,120"`,
+/// or OCR-swallowed dual prices like `"1,000 800"`, `"1,600 1,850"`, `"505 v 404"`.
 pub fn parse_price_with_base(raw: &str) -> Option<(u32, Option<u32>, f32)> {
     let repaired = repair_zh_ocr_text(raw);
     let trimmed = repaired.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('?')
+        || trimmed.contains('？')
+        || trimmed.contains("未知")
+        || trimmed.contains("已拥有")
+    {
+        return None;
+    }
     for sep in ['▼', '↓', '▲', '↑', '→'] {
         if let Some((lhs, rhs)) = trimmed.rsplit_once(sep) {
             let (cur, conf) = parse_price_text(rhs)?;
@@ -726,11 +940,20 @@ pub fn parse_price_with_base(raw: &str) -> Option<(u32, Option<u32>, f32)> {
             return Some((cur, base, conf));
         }
     }
+    if let Some((lhs, rhs)) = trimmed.rsplit_once("->") {
+        let (cur, conf) = parse_price_text(rhs)?;
+        let base = parse_price_text(lhs).map(|(v, _)| v);
+        return Some((cur, base, conf));
+    }
+    if let Some((cur, base, conf)) = try_parse_dual_price_segments(trimmed) {
+        return Some((cur, Some(base), conf));
+    }
     let (cur, conf) = parse_price_text(trimmed)?;
     Some((cur, None, conf))
 }
 
-/// Parse bottom-center reroll button text: `"刷新商店免费 (1)"` -> `(1, None)`, `"刷新商店 150"` -> `(0, Some(150))`.
+/// Parse bottom-center reroll button text: `"刷新商店免费 (1)"` -> `(1, None)`,
+/// `"刷新商店 50"` -> `(0, Some(50))`, `"刷新商店 150"` -> `(0, Some(150))`.
 pub fn parse_reroll_text(raw: &str) -> (u8, Option<u32>) {
     let repaired = repair_zh_ocr_text(raw);
     let t = repaired.trim();
@@ -747,7 +970,29 @@ pub fn parse_reroll_text(raw: &str) -> (u8, Option<u32>) {
         let n = digits.parse::<u8>().unwrap_or(1).max(1);
         return (n, None);
     }
-    let paid = parse_price_text(t).map(|(v, _)| v);
+
+    // Strip known button prefixes ("刷新商店", "刷新", "Reroll Shop", "Reroll") and punctuation
+    let mut rest = t;
+    for prefix in ["刷新商店", "刷新", "商店"] {
+        if let Some((_, after)) = rest.split_once(prefix) {
+            rest = after;
+            break;
+        }
+    }
+    let lower = rest.to_ascii_lowercase();
+    for ascii_prefix in ["reroll shop", "reroll", "refresh"] {
+        if let Some(pos) = lower.find(ascii_prefix) {
+            rest = &rest[pos + ascii_prefix.len()..];
+            break;
+        }
+    }
+    let cleaned = rest
+        .trim()
+        .trim_start_matches(|c: char| matches!(c, ':' | '：' | '-' | '·' | '(' | '（'))
+        .trim_end_matches(|c: char| matches!(c, ')' | '）'))
+        .trim();
+
+    let paid = parse_price_text(cleaned).map(|(v, _)| v);
     (0, paid)
 }
 
@@ -788,29 +1033,31 @@ pub fn trio_popup_layout(win_w: u32, win_h: u32) -> TrioPopupLayout {
     for i in 0..3 {
         let cx = start_x + (i as f64) * (card_w + gap_x);
         let card_rect = norm_rect(vx, vy, vw, vh, cx, start_y, card_w, card_h, win_w, win_h);
-        // Circular souvenir icon sits centered at top of card (y ≈ 0.283..0.394)
+        // Circular souvenir icon sits centered at top of card (y ≈ 0.286..0.363, square in 16:9)
+        let icon_h = card_h * 0.192;
+        let icon_w = icon_h * (9.0 / 16.0);
         let icon_rect = norm_rect(
             vx,
             vy,
             vw,
             vh,
-            cx + card_w * 0.25,
-            start_y + card_h * 0.02,
-            card_w * 0.50,
-            card_h * 0.275,
+            cx + (card_w - icon_w) * 0.5,
+            start_y + card_h * 0.026,
+            icon_w,
+            icon_h,
             win_w,
             win_h,
         );
-        // Chinese souvenir title sits cleanly beneath the icon (y ≈ 0.397..0.439)
+        // Chinese souvenir title sits cleanly beneath the circular icon and above description (y ≈ 0.368..0.396)
         let title_rect = norm_rect(
             vx,
             vy,
             vw,
             vh,
             cx + card_w * 0.08,
-            start_y + card_h * 0.300,
+            start_y + card_h * 0.230,
             card_w * 0.84,
-            card_h * 0.105,
+            card_h * 0.068,
             win_w,
             win_h,
         );
@@ -1085,17 +1332,21 @@ pub fn parse_price_text(raw: &str) -> Option<(u32, f32)> {
         return None;
     }
 
-    // Reject strings containing explicit unknown/error markers
-    if trimmed.contains('?') || trimmed.contains('？') || trimmed.contains("未知") {
+    // Reject strings containing explicit unknown/owned/error markers
+    if trimmed.contains('?')
+        || trimmed.contains('？')
+        || trimmed.contains("未知")
+        || trimmed.contains("已拥有")
+    {
         return None;
     }
 
-    // Strip real Dark Carnival prefix labels ("总计: 2,110", "总计：2,600", "Total: 1,500")
+    // Strip real Dark Carnival prefix labels ("总计: 2,110", "总计：2,600", "总计 2,000", "Total: 1,500")
     for prefix in [
         "总计：", "总计:", "总计", "计：", "计:", "价格：", "价格:", "Total:", "total:",
     ] {
         if let Some((_, rest)) = trimmed.split_once(prefix) {
-            trimmed = rest.trim();
+            trimmed = rest.trim().trim_start_matches([':', '：']).trim();
             break;
         }
     }
@@ -1111,67 +1362,12 @@ pub fn parse_price_text(raw: &str) -> Option<(u32, f32)> {
         trimmed = rhs.trim();
     }
 
-    if trimmed.is_empty() || trimmed.len() > 24 {
-        return None;
+    // Handle OCR-swallowed or misread dual-segment prices ("1,000 800", "1,600 1,850", "505 v 404")
+    if let Some((cur, _base, conf)) = try_parse_dual_price_segments(trimmed) {
+        return Some((cur, conf));
     }
 
-    let mut digits = String::new();
-    let mut noise_chars = 0usize;
-    let mut started_digits = false;
-    let mut ended_digits = false;
-    let mut saw_currency_hint = false;
-
-    for ch in trimmed.chars() {
-        if ch.is_ascii_digit() {
-            if ended_digits {
-                // Two disjoint numbers (e.g. "120 350") => ambiguous OCR line
-                return None;
-            }
-            started_digits = true;
-            digits.push(ch);
-        } else if ch == ',' || ch == '.' || ch == '，' {
-            // Thousand separator only valid inside digit run
-            if !started_digits || ended_digits {
-                noise_chars += 1;
-            }
-        } else if ch.is_whitespace() {
-            if started_digits {
-                ended_digits = true;
-            }
-        } else if matches!(ch, 'g' | 'G' | '金' | '币') {
-            saw_currency_hint = true;
-            if started_digits {
-                ended_digits = true;
-            }
-        } else {
-            noise_chars += 1;
-            if started_digits {
-                ended_digits = true;
-            }
-        }
-    }
-
-    if digits.is_empty() || digits.len() > 5 {
-        return None;
-    }
-    if noise_chars > 1 {
-        return None;
-    }
-
-    let value: u32 = digits.parse().ok()?;
-    // Plausible Dark Carnival shop item price range: 25..=25000 gold
-    if !(25..=25_000).contains(&value) {
-        return None;
-    }
-
-    let mut conf = 0.96f32;
-    if noise_chars == 1 {
-        conf -= 0.12;
-    }
-    if saw_currency_hint {
-        conf = (conf + 0.02).min(0.99);
-    }
-    Some((value, conf))
+    parse_single_price_segment(trimmed)
 }
 
 fn normalize_title_for_match(raw: &str) -> String {
@@ -1308,9 +1504,7 @@ pub fn match_shop_item_by_title(db: &RpgCatalogDb, raw_title: &str) -> Option<(S
     None
 }
 
-/// Safe OCR title fallback for 3-pick-1 souvenir/affix cards when icon NCC is below threshold.
-/// Returns `None` on any ambiguous or unclear OCR string.
-pub fn match_trio_by_title(
+fn match_trio_single_line(
     db: &RpgCatalogDb,
     raw_title: &str,
 ) -> Option<(TrioCardKind, String, f32)> {
@@ -1372,6 +1566,21 @@ pub fn match_trio_by_title(
     }
 
     None
+}
+
+/// Safe OCR title fallback for 3-pick-1 souvenir/affix cards when icon NCC is below threshold.
+/// Tries the first non-empty OCR line before the full text so any stray description bleed never
+/// breaks exact title matching. Returns `None` on any ambiguous or unclear OCR string.
+pub fn match_trio_by_title(
+    db: &RpgCatalogDb,
+    raw_title: &str,
+) -> Option<(TrioCardKind, String, f32)> {
+    for line in raw_title.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if let Some(hit) = match_trio_single_line(db, line) {
+            return Some(hit);
+        }
+    }
+    match_trio_single_line(db, raw_title)
 }
 
 #[cfg(test)]
@@ -1658,12 +1867,33 @@ mod tests {
         let db = RpgCatalogDb::from_json(cat_bytes).expect("catalog parse");
         let matcher = RpgIconMatcher::from_atlas_and_catalog(icon_bytes, &db).expect("matcher init");
 
-        // 1. Real Dark Carnival shop price formats (prefix "总计:" & discount arrow "▼"/"▲")
+        // 1. Real Dark Carnival shop price formats (prefix "总计:" & discount arrow "▼"/"▲" + swallowed arrow + reroll)
         assert_eq!(parse_price_text("总计: 2,110").map(|(v, _)| v), Some(2110));
         assert_eq!(parse_price_text("总计：2,600").map(|(v, _)| v), Some(2600));
+        assert_eq!(parse_price_text("总计: 2,000").map(|(v, _)| v), Some(2000));
+        assert_eq!(parse_price_text("总计：4,550").map(|(v, _)| v), Some(4550));
+        assert_eq!(parse_price_text("总计 950").map(|(v, _)| v), Some(950));
+        assert_eq!(parse_price_text("已拥有"), None);
+        assert_eq!(parse_price_with_base("已拥有"), None);
         assert_eq!(parse_price_text("2,250 ▼ 1,800").map(|(v, _)| v), Some(1800));
         assert_eq!(parse_price_text("1,400 ▼ 1,120").map(|(v, _)| v), Some(1120));
         assert_eq!(parse_price_text("450 ▲ 560").map(|(v, _)| v), Some(560));
+        assert_eq!(parse_price_with_base("1,000 ▼ 800").map(|(c, b, _)| (c, b)), Some((800, Some(1000))));
+        assert_eq!(parse_price_with_base("1,000 800").map(|(c, b, _)| (c, b)), Some((800, Some(1000))));
+        assert_eq!(parse_price_with_base("1,000 v 800").map(|(c, b, _)| (c, b)), Some((800, Some(1000))));
+        assert_eq!(parse_price_with_base("1,600 1,850").map(|(c, b, _)| (c, b)), Some((1850, Some(1600))));
+        assert_eq!(parse_price_with_base("1,600 ^ 1,850").map(|(c, b, _)| (c, b)), Some((1850, Some(1600))));
+        assert_eq!(parse_price_with_base("505 404").map(|(c, b, _)| (c, b)), Some((404, Some(505))));
+        assert_eq!(parse_price_text("1,000 800").map(|(v, _)| v), Some(800));
+        assert_eq!(parse_price_text("1,600 1,850").map(|(v, _)| v), Some(1850));
+        assert_eq!(parse_price_text("505 404").map(|(v, _)| v), Some(404));
+        assert_eq!(parse_price_text("120 350"), None);
+        assert_eq!(parse_reroll_text("刷新商店 50"), (0, Some(50)));
+        assert_eq!(parse_reroll_text("↻ 刷新商店 50"), (0, Some(50)));
+        assert_eq!(parse_reroll_text("刷新商店 150"), (0, Some(150)));
+        assert_eq!(parse_reroll_text("Reroll 50"), (0, Some(50)));
+        assert_eq!(parse_reroll_text("刷新商店免费 (1)"), (1, None));
+        assert_eq!(parse_reroll_text("???"), (0, None));
 
         // 2. Real Dota 2 Simplified Chinese display names (including official aliases + 1-char OCR fuzzy)
         assert_eq!(
@@ -1753,6 +1983,39 @@ mod tests {
         assert_eq!(decs[0].curse_note.as_deref(), Some("代价 · 减最大生命"));
         assert!(lint_trio_decisions(&decs).is_empty());
 
+        // 3b. Lina live-capture souvenir trio regression (`基恩信标`, `最亮核心`, `巫毒法杖`)
+        {
+            let lina_titles = [
+                ("基恩信标", "item_dark_carnival_relic_deploy_turrets"),
+                ("最亮核心\n光击阵命中时发射火球", "item_dark_carnival_relic_brightest_core"),
+                ("巫 毒 法 杖", "item_dark_carnival_relic_death_ward"),
+            ];
+            let lina_curses = ["失去7%最大魔法值。", "失去7%最大生命值。", "失去6%基础攻击力。"];
+            let mut lina_tracker = BuildTracker::new();
+            lina_tracker.set_hero(25, &db); // 莉娜
+            let mut lina_obs = Vec::with_capacity(3);
+            for (i, ((raw_t, expected_id), curse)) in
+                lina_titles.iter().zip(lina_curses.iter()).enumerate()
+            {
+                let (kind, id, conf) = match_trio_by_title(&db, raw_t)
+                    .unwrap_or_else(|| panic!("must match Lina souvenir `{raw_t}`"));
+                assert_eq!(kind, TrioCardKind::Souvenir);
+                assert_eq!(id, *expected_id);
+                lina_obs.push(TrioCardObservation {
+                    slot_idx: i as u8,
+                    screen_rect: trio_layout.cards[i].card_rect,
+                    kind,
+                    id: Some(id),
+                    confidence: conf,
+                    curse_text: Some((*curse).to_string()),
+                });
+            }
+            let lina_decs = solve_trio(&db, &lina_tracker, &lina_obs);
+            assert_eq!(lina_decs.len(), 3);
+            assert_eq!(lina_decs[1].rank, TrioRank::Primary);
+            assert!(lint_trio_decisions(&lina_decs).is_empty());
+        }
+
         // 4. Deterministic synthetic dark-green wood Trio fixture (always runs in CI)
         {
             let (cw, ch) = (1920u32, 1080u32);
@@ -1775,6 +2038,102 @@ mod tests {
         }
 
         // 5. Real 4K live capture verification (when present on developer workstation)
+        let live_lina_shop = Path::new("/Users/rin/.rin/work/fulcrum/live-captures/20261226-shop-lina-miss.png");
+        if live_lina_shop.exists() {
+            let img = image::open(live_lina_shop).expect("open lina shop png").to_rgb8();
+            let (w, h) = img.dimensions();
+            let fw = w as usize;
+            let fh = h as usize;
+            let raw = img.as_raw();
+            let scene = detect_rpg_scene(raw, w, h, &matcher);
+            assert_eq!(scene, RpgScreenScene::Shop(ShopLayoutMode::Cols4));
+            let board = shop_board_layout(w, h);
+
+            let match_icon = |rect: PixelRect| -> Option<(String, f32)> {
+                let sub = crop_rgb24(raw, fw, fh, rect)?;
+                let feat = crate::core::vision::IconFeature::from_rgb24(
+                    &sub,
+                    rect.w as usize,
+                    rect.h as usize,
+                )?;
+                matcher
+                    .match_item_icon(&feat, ICON_CONFIDENCE_THRESHOLD)
+                    .map(|(id, s)| (id.to_string(), s))
+            };
+
+            // Verify all 3 column headers match cleanly via NCC alone (>= 0.72)
+            let expected_headers = ["item_force_staff", "item_black_king_bar", "item_phase_boots"];
+            for (col, expected) in board.columns.iter().zip(expected_headers.iter()) {
+                let got = match_icon(col.icon_rect);
+                eprintln!("[lina-miss] col {} header => {:?}", col.col_idx, got);
+                assert_eq!(
+                    got.as_ref().map(|(id, _)| id.as_str()),
+                    Some(*expected),
+                    "Col {} header icon must match {expected}, got {got:?}",
+                    col.col_idx
+                );
+            }
+
+            // Col 0: 魔力法杖 (-20% Plain), 毛毛帽 (Plain), 卷轴 (Scroll)
+            let s0 = segment_column_components(raw, w, h, &board.columns[0]);
+            assert_eq!(s0.len(), 3);
+            assert_eq!(s0[0].kind, ComponentCardKind::Plain);
+            assert!(s0[0].has_discount);
+            assert_eq!(match_icon(s0[0].icon_rect).as_ref().map(|(id, _)| id.as_str()), Some("item_staff_of_wizardry"));
+            assert_eq!(s0[1].kind, ComponentCardKind::Plain);
+            assert_eq!(match_icon(s0[1].icon_rect).as_ref().map(|(id, _)| id.as_str()), Some("item_fluffy_hat"));
+            assert_eq!(s0[2].kind, ComponentCardKind::Scroll);
+
+            // Col 1: 秘银锤 (Affixed + Eldritch curse), 食人魔之斧 (Affixed positive), 卷轴 (Scroll)
+            let s1 = segment_column_components(raw, w, h, &board.columns[1]);
+            assert_eq!(s1.len(), 3);
+            assert_eq!(s1[0].kind, ComponentCardKind::Affixed);
+            assert_eq!(s1[0].affix_polarity, AffixPolarity::NegativeCurse);
+            assert_eq!(match_icon(s1[0].icon_rect).as_ref().map(|(id, _)| id.as_str()), Some("item_mithril_hammer"));
+            assert_eq!(s1[1].kind, ComponentCardKind::Affixed);
+            assert_eq!(s1[1].affix_polarity, AffixPolarity::Positive(AffixRarity::Common));
+            assert_eq!(match_icon(s1[1].icon_rect).as_ref().map(|(id, _)| id.as_str()), Some("item_ogre_axe"));
+            assert_eq!(s1[2].kind, ComponentCardKind::Scroll);
+
+            // Col 2: 速度之靴 (owned), 锁子甲 (Plain), 攻击之爪 (Plain)
+            let s2 = segment_column_components(raw, w, h, &board.columns[2]);
+            assert_eq!(s2.len(), 3);
+            assert_eq!(s2[0].kind, ComponentCardKind::Plain);
+            assert!(s2[0].is_owned);
+            assert_eq!(s2[1].kind, ComponentCardKind::Plain);
+            assert_eq!(match_icon(s2[1].icon_rect).as_ref().map(|(id, _)| id.as_str()), Some("item_chainmail"));
+            assert_eq!(s2[2].kind, ComponentCardKind::Plain);
+            assert_eq!(match_icon(s2[2].icon_rect).as_ref().map(|(id, _)| id.as_str()), Some("item_blades_of_attack"));
+
+            // Col 4: Augment (Rare blue band) + Flash Deal 0 (怨灵系带 -20%)
+            let aug_pol = detect_polarity_band(raw, fw, fh, board.augment.polarity_band_rect);
+            assert_eq!(aug_pol, AffixPolarity::Positive(AffixRarity::Rare));
+            assert!(detect_discount_badge(raw, fw, fh, board.flash_deals[0].discount_badge_rect));
+            assert_eq!(
+                match_icon(board.flash_deals[0].icon_rect).as_ref().map(|(id, _)| id.as_str()),
+                Some("item_wraith_band")
+            );
+
+            // Verify pure augment skill name extraction (no glued `光击阵C` / `光击阵COOLDOWN`)
+            let lina_arch = db.archetype("lina_fiery_crit");
+            assert_eq!(
+                crate::core::rpg::shop_solver::extract_augment_skill_name(
+                    Some("光击阵COOLDOWN: -12%\nMANA COST: -6%"),
+                    lina_arch,
+                )
+                .as_deref(),
+                Some("光击阵")
+            );
+            assert_eq!(
+                crate::core::rpg::shop_solver::extract_augment_skill_name(
+                    Some("光击阵C"),
+                    None,
+                )
+                .as_deref(),
+                Some("光击阵")
+            );
+        }
+
         let live_trio = Path::new("/Users/rin/.rin/work/fulcrum/live-captures/20261226-souvenir-3choice.png");
         if live_trio.exists() {
             let img = image::open(live_trio).expect("open live trio png").to_rgb8();

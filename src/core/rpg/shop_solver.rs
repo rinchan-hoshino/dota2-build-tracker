@@ -676,6 +676,54 @@ pub fn skill_affix_bonus(
     util_v
 }
 
+/// Extract a clean Chinese ability name from Column 4 augment positive OCR text,
+/// preventing glued ASCII stat lines like `"光击阵COOLDOWN: -12%"` or `"光击阵C"`.
+/// Prioritizes matching the active archetype's official `ability_zh_names`, then falls back
+/// to stripping trailing ASCII letters, digits, and punctuation from the first line.
+pub fn extract_augment_skill_name(
+    positive_text: Option<&str>,
+    arch: Option<&ArchetypePlan>,
+) -> Option<String> {
+    let raw = positive_text?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+
+    // 1. Prefer exact match against the active hero's official Chinese ability names
+    if let Some(plan) = arch {
+        let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+        for abil_name in &plan.ability_zh_names {
+            if !abil_name.is_empty()
+                && (raw.contains(abil_name.as_str()) || compact.contains(abil_name.as_str()))
+            {
+                return Some(abil_name.clone());
+            }
+        }
+    }
+
+    // 2. Fallback: take the first non-empty line and strip any glued ASCII / digits / symbols
+    let first_line = raw.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let mut clean = String::new();
+    for ch in first_line.chars() {
+        if ch.is_ascii_alphanumeric()
+            || matches!(
+                ch,
+                ':' | '：' | '+' | '-' | '%' | '/' | '(' | ')' | '（' | '）' | '.' | ',' | '，'
+            )
+        {
+            break;
+        }
+        if !ch.is_whitespace() {
+            clean.push(ch);
+        }
+    }
+    if clean.chars().count() >= 2 {
+        Some(clean)
+    } else {
+        None
+    }
+}
+
 /// Match an augment's positive Chinese text against the active archetype's 4 abilities
 /// and return the corresponding official ability `icon_id` if present (nonzero).
 pub fn match_ability_icon_id(text: Option<&str>, arch: Option<&ArchetypePlan>) -> Option<u16> {
@@ -1481,11 +1529,7 @@ pub fn solve_shop_v2(
             let ev_aug =
                 (42.0 + pos_bonus - scroll_premium_pen - eff_cur_pen - price_pen).clamp(-50.0, 95.0);
 
-            let aug_title = aug
-                .positive_text
-                .as_deref()
-                .and_then(|s| s.split_whitespace().next())
-                .filter(|s| !s.is_empty())
+            let aug_title = extract_augment_skill_name(aug.positive_text.as_deref(), active_arch)
                 .map(|s| format!("右上强化 · {s}"))
                 .unwrap_or_else(|| "右上强化".into());
             let aug_icon_id = match_ability_icon_id(aug.positive_text.as_deref(), active_arch)

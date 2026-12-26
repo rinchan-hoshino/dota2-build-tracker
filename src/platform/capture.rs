@@ -586,7 +586,7 @@ fn scan_shop_board_v2(
     });
     let (free_rerolls, paid_cost) = crop_rgb24(frame_rgb, fw, fh, layout.reroll_rect)
         .and_then(|sub| ocr.read_reroll_rgb24(&sub, layout.reroll_rect.w, layout.reroll_rect.h))
-        .unwrap_or((0, Some(catalog.catalog.reroll_base_cost)));
+        .unwrap_or((0, None));
     let reroll = Some(ShopRerollObs {
         button_rect: layout.reroll_rect,
         free_rerolls,

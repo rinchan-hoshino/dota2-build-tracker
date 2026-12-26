@@ -2166,7 +2166,7 @@ fn render_v21_panel1_bp(img: &mut RgbaImage, assets: &Assets, ox: i32, oy: i32) 
     }
 
     // Filter row with ★ 常用
-    draw_text(img, &assets.font, "己方推荐选用 · 100% 官方英雄名", 11.0, ox + 12, oy + 196, 260, 22, Align::Left, BRONZE_GOLD);
+    draw_text(img, &assets.font, "己方推荐选用", 11.0, ox + 12, oy + 196, 260, 22, Align::Left, BRONZE_GOLD);
     fill_chamfer(img, ox + 382, oy + 196, 66, 20, 3, BRONZE_WELL);
     stroke_chamfer(img, ox + 382, oy + 196, 66, 20, 3, BRONZE_GOLD, 1);
     draw_text(img, &assets.font, "★ 常用", 9.5, ox + 382, oy + 196, 66, 20, Align::Center, BRONZE_GOLD);
@@ -2363,7 +2363,8 @@ fn render_v21_rpg_shop(
         stroke_chamfer(img, ox + pad + 49, y + 6, bw, 17, 2, bdr, 1);
         draw_text(img, &assets.font, &act.badge_text, 9.5, ox + pad + 49, y + 6, bw, 17, Align::Center, b_fg);
 
-        draw_text(img, &assets.font, &trunc(&act.title, 9), 11.5, ox + pad + 54 + bw, y + 5, 130, 19, Align::Left, PARCHMENT_IVORY);
+        let title_w = if act.price.is_some() { 136 } else { 172 };
+        draw_text(img, &assets.font, &trunc(&act.title, 13), 11.0, ox + pad + 54 + bw, y + 5, title_w, 19, Align::Left, PARCHMENT_IVORY);
         let sub = format!("{} · {}", act.location_hint, act.short_reason);
         draw_text(img, &assets.font, &trunc(&sub, 16), 9.5, ox + pad + 49, y + 25, 196, 16, Align::Left, WARM_ASH);
 
@@ -2673,4 +2674,76 @@ pub fn cmd_verify_v21(root: &Path, args: &[String]) -> Result<(), String> {
         canvas_h
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod trio_capture_tests {
+    use super::*;
+    use fulcrum::core::rpg::vision_layout::{
+        detect_rpg_scene, match_trio_by_title, trio_popup_layout, RpgScreenScene,
+    };
+    use fulcrum::core::vision::RpgIconMatcher;
+
+    #[test]
+    fn lina_trio_live_capture_title_band_and_matching_regression() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let cat_bytes = fs::read(root.join("assets/rpg_catalog.json")).unwrap();
+        let db = RpgCatalogDb::from_json(&cat_bytes).unwrap();
+
+        for (title, expected_id) in [
+            ("基恩信标", "item_dark_carnival_relic_deploy_turrets"),
+            ("最亮核心", "item_dark_carnival_relic_brightest_core"),
+            ("巫毒法杖", "item_dark_carnival_relic_death_ward"),
+        ] {
+            let (kind, id, _) = match_trio_by_title(&db, title)
+                .unwrap_or_else(|| panic!("must match souvenir `{title}`"));
+            assert_eq!(kind, TrioCardKind::Souvenir);
+            assert_eq!(id, expected_id);
+        }
+
+        let path =
+            Path::new("/Users/rin/.rin/work/fulcrum/live-captures/20261226-souvenir-lina-miss.png");
+        if !path.is_file() {
+            return;
+        }
+        let img = image::open(path).unwrap().to_rgb8();
+        let (cw, ch) = img.dimensions();
+        let rgb = img.as_raw();
+        let icon_bytes = fs::read(root.join("assets/rpg_icons.bin")).unwrap();
+        let matcher = RpgIconMatcher::from_atlas_and_catalog(&icon_bytes, &db).unwrap();
+        assert_eq!(
+            detect_rpg_scene(rgb, cw, ch, &matcher),
+            RpgScreenScene::TrioPopup
+        );
+
+        let layout = trio_popup_layout(cw, ch);
+        for (ci, card) in layout.cards.iter().enumerate() {
+            let tr = card.title_rect;
+            let mut bright = 0usize;
+            let mut total = 0usize;
+            let mut max_luma = 0u8;
+            for y in tr.y..(tr.y + tr.h).min(ch) {
+                for x in tr.x..(tr.x + tr.w).min(cw) {
+                    let i = ((y as usize) * (cw as usize) + (x as usize)) * 3;
+                    let luma = ((rgb[i] as u32 * 299
+                        + rgb[i + 1] as u32 * 587
+                        + rgb[i + 2] as u32 * 114)
+                        / 1000) as u8;
+                    if luma > max_luma {
+                        max_luma = luma;
+                    }
+                    if luma >= 150 {
+                        bright += 1;
+                    }
+                    total += 1;
+                }
+            }
+            let frac = bright as f64 / total.max(1) as f64;
+            assert!(
+                max_luma >= 200 && frac >= 0.015,
+                "card {ci} title_rect {:?} missed bright title text (max_luma={max_luma}, frac={frac:.4})",
+                tr
+            );
+        }
+    }
 }
