@@ -42,6 +42,7 @@ pub enum RpgPopover {
     RouteSwitch,
     SlotRecipe(u8),
     ToolDrawer,
+    AllyPick(u8),
 }
 
 /// Deterministic single-frame phase view resolver (Spec §2.1).

@@ -21,15 +21,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
     GetWindowLongW, GetWindowRect, KillTimer, LoadCursorW, LoadIconW, PostMessageW,
-    PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongW,
-    SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HTTRANSPARENT,
-    HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, IDI_APPLICATION, MSG,
-    SM_CXSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WM_APP, WM_CHAR, WM_COMMAND, WM_DESTROY,
-    WM_DPICHANGED, WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONUP, WM_SETICON, WM_TIMER,
-    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer,
+    SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos, ShowWindow, TranslateMessage,
+    CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG,
+    ICON_SMALL, IDC_ARROW, IDI_APPLICATION, MSG, SM_CXSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
+    WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CHAR, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_HOTKEY,
+    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONUP, WM_SETICON, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::core::engine::{recommend, DraftReport};
@@ -49,11 +49,14 @@ use crate::core::rpg::{ModeRouter, RpgPhaseRouter, RpgPhaseView, RpgPopover};
 use crate::core::search::{search_heroes, SearchHit};
 use crate::core::ui_nav::{TopBarAction, GSI_LAUNCH_OPTION};
 use crate::core::updater::UpdateState;
-use crate::core::vision::RpgIconMatcher;
-use crate::platform::capture::{
-    spawn_rpg_vision_scanner, spawn_vision_scanner, RpgRescanSignal, RpgVisionUpdate, VisionUpdate,
-    WM_APP_RPG_VISION_UPDATE, WM_APP_VISION_UPDATE,
+use crate::core::vision::{
+    build_hero_templates_from_atlas, scan_rpg_party_heroes, RpgIconMatcher,
 };
+use crate::platform::capture::{
+    scan_shop_board_v2, scan_trio_popup_v2, spawn_rpg_vision_scanner, spawn_vision_scanner,
+    RpgRescanSignal, RpgVisionUpdate, VisionUpdate, WM_APP_RPG_VISION_UPDATE, WM_APP_VISION_UPDATE,
+};
+use crate::platform::ocr::OfflineOcr;
 use crate::platform::d2d::{point_in_rect, rgba, DCompTarget, GraphicsEngine};
 use crate::platform::gsi_server::{spawn_gsi_server, WM_APP_GSI_UPDATE};
 use crate::platform::overlay::{render_overlay_badges, OverlayWindow};
@@ -197,23 +200,8 @@ impl AppState {
         let next = self
             .rpg_phase_router
             .update(self.rpg_tracker.hero_id, self.rpg_live_scene);
-        if next != prev {
-            match next {
-                RpgPhaseView::HeroPick | RpgPhaseView::ShopDecision | RpgPhaseView::TrioDecision => {
-                    if !self.rpg_manual_collapse && self.rpg_collapsed {
-                        self.rpg_collapsed = false;
-                        self.apply_window_size();
-                    }
-                }
-                RpgPhaseView::CombatCompact => {
-                    if matches!(prev, RpgPhaseView::ShopDecision | RpgPhaseView::TrioDecision) {
-                        self.rpg_collapsed = true;
-                        self.rpg_manual_collapse = false;
-                        self.rpg_popover = RpgPopover::None;
-                        self.apply_window_size();
-                    }
-                }
-            }
+        if next != prev && next == RpgPhaseView::CombatCompact {
+            self.rpg_popover = RpgPopover::None;
         }
     }
 
@@ -656,22 +644,14 @@ impl AppState {
 
             apply_gsi_snapshot(&mut self.draft, &snap);
 
-            // Auto expand during hero selection / strategy; auto collapse when game starts (Mode 1)
-            if self.mode_router.current == AppMode::DraftBp {
-                if in_hero_sel && !matches!(prev_phase, GamePhase::HeroSelection | GamePhase::StrategyTime) {
-                    if self.prefs.collapsed {
-                        self.prefs.collapsed = false;
-                        self.apply_window_size();
-                    }
-                    self.visible = true;
-                    unsafe {
-                        let _ = ShowWindow(self.hwnd, SW_SHOW);
-                    }
-                } else if snap.phase == GamePhase::InGame && prev_phase != GamePhase::InGame {
-                    if !self.prefs.collapsed {
-                        self.prefs.collapsed = true;
-                        self.apply_window_size();
-                    }
+            // Auto show during hero selection / strategy; never auto-collapse into a pill
+            if self.mode_router.current == AppMode::DraftBp
+                && in_hero_sel
+                && !matches!(prev_phase, GamePhase::HeroSelection | GamePhase::StrategyTime)
+            {
+                self.visible = true;
+                unsafe {
+                    let _ = ShowWindow(self.hwnd, SW_SHOW);
                 }
             }
             self.recompute();
@@ -721,6 +701,20 @@ impl AppState {
             }
 
             self.dota_found = true;
+            if let Some(self_hid) = upd.party_heroes[0] {
+                if self.rpg_tracker.hero_id.is_none() && self.rpg_catalog.hero(self_hid).is_some() {
+                    self.rpg_tracker.set_hero(self_hid, &self.rpg_catalog);
+                }
+            }
+            let detected_allies: Vec<u16> = upd.party_heroes[1..4]
+                .iter()
+                .flatten()
+                .copied()
+                .filter(|&hid| Some(hid) != self.rpg_tracker.hero_id)
+                .collect();
+            if !detected_allies.is_empty() {
+                self.rpg_chosen_allies = detected_allies;
+            }
             self.rpg_live_scene = upd.scene;
             self.sync_rpg_phase();
 
@@ -1344,6 +1338,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                         }
                                     }
                                 }
+                                RpgPopover::AllyPick(_) => {
+                                    for &(r, hid) in &rh.ally_pick_cells {
+                                        if point_in_rect(dx, dy, r) {
+                                            if !app.rpg_chosen_allies.contains(&hid)
+                                                && app.rpg_chosen_allies.len() < 3
+                                            {
+                                                app.rpg_chosen_allies.push(hid);
+                                            }
+                                            app.rpg_popover = RpgPopover::None;
+                                            app.render();
+                                            return;
+                                        }
+                                    }
+                                }
                                 RpgPopover::SlotRecipe(_) | RpgPopover::None => {}
                             }
 
@@ -1431,6 +1439,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             if point_in_rect(dx, dy, ar) {
                                 if idx < app.rpg_chosen_allies.len() {
                                     app.rpg_chosen_allies.remove(idx);
+                                } else {
+                                    app.rpg_popover = RpgPopover::AllyPick(idx as u8);
                                 }
                                 app.render();
                                 return;
@@ -1763,6 +1773,9 @@ fn create_main_window(
         )
         .map_err(|e| format!("CreateWindowExW failed: {e}"))?;
 
+        // Prevent Fulcrum's own sidebar from being captured by GDI BitBlt when scanning Dota 2
+        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+
         if !hicon.0.is_null() {
             let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(hicon.0 as isize));
             let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(hicon.0 as isize));
@@ -1788,6 +1801,9 @@ fn create_main_window(
 
 pub fn run_app() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
+    if let Some(pos) = args.iter().position(|a| a == "--self-test-vision") {
+        return run_headless_vision_self_test(&args[pos + 1..]);
+    }
     if let Some(pos) = args.iter().position(|a| a == "--demo-capture") {
         let out_dir = args
             .get(pos + 1)
@@ -1877,11 +1893,15 @@ pub fn run_app() -> Result<(), String> {
     let (gsi_tx, gsi_rx) = mpsc::channel();
     spawn_gsi_server(hwnd.0 as isize, db.clone(), gsi_tx);
 
+    let hero_templates = Arc::new(build_hero_templates_from_atlas(
+        crate::platform::EMBEDDED_PORTRAIT_ATLAS,
+    ));
+
     let hero_selection_flag = Arc::new(AtomicBool::new(false));
     let (vis_tx, vision_rx) = mpsc::channel();
     spawn_vision_scanner(
         hwnd.0 as isize,
-        Arc::new(Vec::new()),
+        hero_templates.clone(),
         hero_selection_flag.clone(),
         vis_tx,
     );
@@ -1904,6 +1924,7 @@ pub fn run_app() -> Result<(), String> {
             hwnd.0 as isize,
             rpg_catalog.clone(),
             Arc::new(matcher),
+            hero_templates,
             rpg_mode_flag.clone(),
             rpg_rescan_signal.clone(),
             rpg_vis_tx,
@@ -2487,5 +2508,218 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
         )?;
     }
 
+    Ok(())
+}
+
+/// Pure headless WIC PNG -> RGB24 decoder (zero window creation, zero GUI).
+fn decode_png_file_wic_rgb24(path: &std::path::Path) -> Result<(u32, u32, Vec<u8>), String> {
+    use windows::Win32::Foundation::GENERIC_READ;
+    use windows::Win32::Graphics::Imaging::{
+        CLSID_WICImagingFactory, GUID_WICPixelFormat24bppRGB, IWICImagingFactory,
+        WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+    };
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                .map_err(|e| format!("WIC factory: {e}"))?;
+        let wide = to_wide_null(&path.to_string_lossy());
+        let decoder = factory
+            .CreateDecoderFromFilename(
+                PCWSTR(wide.as_ptr()),
+                None,
+                GENERIC_READ,
+                WICDecodeMetadataCacheOnDemand,
+            )
+            .map_err(|e| format!("WIC decode {}: {e}", path.display()))?;
+        let frame = decoder.GetFrame(0).map_err(|e| format!("WIC GetFrame: {e}"))?;
+        let mut w = 0u32;
+        let mut h = 0u32;
+        frame
+            .GetSize(&mut w, &mut h)
+            .map_err(|e| format!("WIC GetSize: {e}"))?;
+
+        let conv = factory
+            .CreateFormatConverter()
+            .map_err(|e| format!("WIC CreateFormatConverter: {e}"))?;
+        conv.Initialize(
+            &frame,
+            &GUID_WICPixelFormat24bppRGB,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )
+        .map_err(|e| format!("WIC Convert: {e}"))?;
+
+        let stride = w * 3;
+        let mut rgb = vec![0u8; (stride as usize) * (h as usize)];
+        conv.CopyPixels(std::ptr::null(), stride, &mut rgb)
+            .map_err(|e| format!("WIC CopyPixels: {e}"))?;
+        Ok((w, h, rgb))
+    }
+}
+
+/// Pure headless Windows production vision pipeline self-test (`--self-test-vision <png...> [--out <json>]`).
+/// Creates zero windows and exercises the exact production `OfflineOcr`, `scan_shop_board_v2`,
+/// `scan_trio_popup_v2`, `scan_rpg_party_heroes`, and `detect_rpg_scene`.
+fn run_headless_vision_self_test(args: &[String]) -> Result<(), String> {
+    use crate::core::rpg::vision_layout::detect_rpg_scene;
+    use std::time::Instant;
+
+    let mut png_paths: Vec<PathBuf> = Vec::new();
+    let mut out_path: Option<PathBuf> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        if args[i] == "--out" {
+            if let Some(p) = args.get(i + 1) {
+                out_path = Some(PathBuf::from(p));
+                i += 2;
+                continue;
+            }
+        }
+        png_paths.push(PathBuf::from(&args[i]));
+        i += 1;
+    }
+
+    let catalog = load_rpg_catalog();
+    let matcher = RpgIconMatcher::from_atlas_and_catalog(
+        crate::platform::EMBEDDED_RPG_ICONS_ATLAS,
+        &catalog,
+    )?;
+    let hero_templates = build_hero_templates_from_atlas(crate::platform::EMBEDDED_PORTRAIT_ATLAS);
+    let ocr = OfflineOcr::new();
+
+    let mut reports = Vec::new();
+    for path in &png_paths {
+        let t0 = Instant::now();
+        let (w, h, rgb) = decode_png_file_wic_rgb24(path)?;
+        let scene = detect_rpg_scene(&rgb, w, h, &matcher);
+        let party = scan_rpg_party_heroes(&rgb, w, h, &hero_templates, 0.50);
+
+        let mut shop_json = serde_json::Value::Null;
+        let mut trio_json = serde_json::Value::Null;
+
+        match scene {
+            RpgScreenScene::Shop(_) => {
+                let board = scan_shop_board_v2(&rgb, w, h, &catalog, &matcher, &ocr);
+                let cols_json: Vec<serde_json::Value> = board
+                    .columns
+                    .iter()
+                    .map(|c| {
+                        let comps: Vec<serde_json::Value> = c
+                            .components
+                            .iter()
+                            .map(|comp| {
+                                serde_json::json!({
+                                    "row": comp.row_idx,
+                                    "kind": format!("{:?}", comp.kind),
+                                    "item_id": comp.item_id,
+                                    "zh_name": comp.item_id.as_deref().and_then(|id| catalog.item(id)).map(|it| it.zh_name.as_str()),
+                                    "price": comp.price,
+                                    "base_price": comp.base_price,
+                                    "is_owned": comp.is_owned,
+                                    "has_discount": comp.has_discount,
+                                    "affix_text": comp.affix_text,
+                                })
+                            })
+                            .collect();
+                        serde_json::json!({
+                            "col": c.col_idx,
+                            "item_id": c.item_id,
+                            "zh_name": c.item_id.as_deref().and_then(|id| catalog.item(id)).map(|it| it.zh_name.as_str()),
+                            "total_price": c.total_price,
+                            "components": comps,
+                        })
+                    })
+                    .collect();
+                let deals_json: Vec<serde_json::Value> = board
+                    .flash_deals
+                    .iter()
+                    .map(|d| {
+                        serde_json::json!({
+                            "deal": d.deal_idx,
+                            "item_id": d.item_id,
+                            "zh_name": d.item_id.as_deref().and_then(|id| catalog.item(id)).map(|it| it.zh_name.as_str()),
+                            "price": d.price,
+                            "original_price": d.original_price,
+                            "has_discount": d.has_discount,
+                        })
+                    })
+                    .collect();
+                let aug_json = board.augment.as_ref().map(|a| {
+                    serde_json::json!({
+                        "positive_text": a.positive_text,
+                        "curse_text": a.curse_text,
+                        "price": a.price,
+                        "rarity": a.rarity.map(|r| format!("{r:?}")),
+                    })
+                });
+                let life_json = board.extra_life.as_ref().map(|l| l.price);
+                let reroll_json = board.reroll.as_ref().map(|r| {
+                    serde_json::json!({
+                        "free_rerolls": r.free_rerolls,
+                        "paid_cost": r.paid_cost,
+                    })
+                });
+                shop_json = serde_json::json!({
+                    "columns": cols_json,
+                    "augment": aug_json,
+                    "flash_deals": deals_json,
+                    "extra_life_price": life_json,
+                    "visual_gold": board.visual_gold,
+                    "reroll": reroll_json,
+                });
+            }
+            RpgScreenScene::TrioPopup => {
+                let cards = scan_trio_popup_v2(&rgb, w, h, &catalog, &matcher, &ocr);
+                trio_json = serde_json::Value::Array(
+                    cards
+                        .iter()
+                        .map(|c| {
+                            let zh_name = c.id.as_deref().and_then(|id| {
+                                catalog
+                                    .souvenir(id)
+                                    .map(|s| s.zh_name.as_str())
+                                    .or_else(|| catalog.affix(id).map(|a| a.zh_name.as_str()))
+                            });
+                            serde_json::json!({
+                                "slot": c.slot_idx,
+                                "kind": format!("{:?}", c.kind),
+                                "id": c.id,
+                                "zh_name": zh_name,
+                                "confidence": c.confidence,
+                                "curse_text": c.curse_text,
+                            })
+                        })
+                        .collect(),
+                );
+            }
+            RpgScreenScene::Combat => {}
+        }
+
+        reports.push(serde_json::json!({
+            "file": path.file_name().and_then(|s| s.to_str()).unwrap_or(""),
+            "width": w,
+            "height": h,
+            "elapsed_ms": t0.elapsed().as_millis(),
+            "ocr_available": ocr.is_available(),
+            "hero_templates": hero_templates.len(),
+            "scene": format!("{scene:?}"),
+            "party_heroes": party,
+            "shop": shop_json,
+            "trio": trio_json,
+        }));
+    }
+
+    let output = serde_json::to_string_pretty(&reports).map_err(|e| e.to_string())?;
+    if let Some(p) = out_path {
+        std::fs::write(&p, &output).map_err(|e| format!("write {}: {e}", p.display()))?;
+    }
+    println!("{output}");
     Ok(())
 }

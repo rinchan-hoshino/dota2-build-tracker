@@ -520,6 +520,22 @@ pub struct HeroTemplate {
     pub feature: PortraitFeature,
 }
 
+/// Build all Mode 1 / Mode 2 hero portrait NCC templates from the embedded `FPA1` portrait atlas.
+pub fn build_hero_templates_from_atlas(atlas_bytes: &[u8]) -> Vec<HeroTemplate> {
+    let Ok(atlas) = crate::core::atlas::PortraitAtlas::parse(atlas_bytes) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(atlas.len());
+    for (hero_id, jpeg_bytes) in atlas.entries() {
+        if let Some((w, h, rgb)) = decode_jpeg_rgb24(jpeg_bytes) {
+            if let Some(feature) = PortraitFeature::from_rgb24(&rgb, w, h) {
+                out.push(HeroTemplate { hero_id, feature });
+            }
+        }
+    }
+    out
+}
+
 /// Match a captured slot feature against all hero templates.
 pub fn match_slot(
     slot: &PortraitFeature,
@@ -620,6 +636,66 @@ pub fn scan_draft_header(
     }
 
     res
+}
+
+/// Compute the 4 top-left Dark Carnival Act II party hero portrait slots:
+/// `[0]` = local player (larger left portrait), `[1..4]` = 3 teammates (uniform strip to the right).
+/// Calibrated to 16:9 live Dark Carnival captures (cropping slightly above the bottom heart icons).
+pub fn rpg_party_slot_rects(win_w: u32, win_h: u32) -> [PixelRect; 4] {
+    let eff_w = ((win_h as f64) * 16.0 / 9.0).min(win_w as f64);
+    let x_offset = ((win_w as f64) - eff_w) * 0.5;
+    let h = win_h as f64;
+
+    let make = |nx: f64, ny: f64, nw: f64, nh: f64| PixelRect {
+        x: (x_offset + eff_w * nx).round().max(0.0) as u32,
+        y: (h * ny).round().max(0.0) as u32,
+        w: (eff_w * nw).round().max(8.0) as u32,
+        h: (h * nh).round().max(6.0) as u32,
+    };
+
+    // Slot 0 (Self): larger 16:9 portrait right of top-left menu icons (cropped inside HP bar & hearts)
+    let self_rect = make(0.0865, 0.0125, 0.0490, 0.0445);
+    // Slots 1..3 (Allies): 3 uniform portraits to the right of Self (cropped inside HP bar & hearts)
+    let ally_w = 0.0350;
+    let ally_h = 0.0320;
+    let ally_y = 0.0108;
+    let ally_x0 = 0.1375;
+    let ally_stride = 0.0394;
+
+    [
+        self_rect,
+        make(ally_x0, ally_y, ally_w, ally_h),
+        make(ally_x0 + ally_stride, ally_y, ally_w, ally_h),
+        make(ally_x0 + ally_stride * 2.0, ally_y, ally_w, ally_h),
+    ]
+}
+
+/// Pure deterministic Dark Carnival top-left party portrait scanner.
+/// Returns `[self_hero_id, ally1_id, ally2_id, ally3_id]`.
+pub fn scan_rpg_party_heroes(
+    frame_rgb: &[u8],
+    win_w: u32,
+    win_h: u32,
+    templates: &[HeroTemplate],
+    min_score: f32,
+) -> [Option<u16>; 4] {
+    let mut out = [None; 4];
+    if templates.is_empty() {
+        return out;
+    }
+    let fw = win_w as usize;
+    let fh = win_h as usize;
+    let rects = rpg_party_slot_rects(win_w, win_h);
+    for (i, sr) in rects.iter().enumerate() {
+        if let Some(sub) = crop_rgb24(frame_rgb, fw, fh, *sr) {
+            if let Some(feat) = PortraitFeature::from_rgb24(&sub, sr.w as usize, sr.h as usize) {
+                if let Some((hid, _)) = match_slot(&feat, templates, min_score) {
+                    out[i] = Some(hid);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Lightweight Valve VPK v1/v2 directory header verifier & hero-portrait path scanner.
@@ -804,5 +880,64 @@ mod tests {
         assert_eq!(res.picks[5], Some(2));
         assert_eq!(res.picks[1], None);
         assert_eq!(res.bans, vec![3]);
+    }
+
+    #[test]
+    fn embedded_portrait_atlas_builds_templates_and_matches_draft_header() {
+        let atlas_bytes = include_bytes!("../../assets/hero_portraits.bin");
+        let templates = build_hero_templates_from_atlas(atlas_bytes);
+        assert!(
+            templates.len() >= 100,
+            "expected >= 100 hero templates from embedded atlas, got {}",
+            templates.len()
+        );
+
+        let atlas = crate::core::atlas::PortraitAtlas::parse(atlas_bytes).unwrap();
+        let (fw, fh) = (1920u32, 1080u32);
+        let mut frame = vec![18u8; (fw as usize) * (fh as usize) * 3];
+        let pick_rects = top_bar_slot_rects(fw, fh);
+
+        // Blit 4 real hero portraits into Radiant slots 0..2 and Dire slots 5..7
+        let sample_ids: Vec<u16> = templates.iter().take(4).map(|t| t.hero_id).collect();
+        let target_slots = [0usize, 1, 5, 6];
+        for (&hid, &slot_idx) in sample_ids.iter().zip(target_slots.iter()) {
+            let jpeg = atlas.get(hid).expect("atlas entry");
+            let (sw, sh, rgb) = decode_jpeg_rgb24(jpeg).expect("decode");
+            let r = pick_rects[slot_idx];
+            for y in 0..r.h as usize {
+                let sy = ((y * sh) / r.h as usize).min(sh - 1);
+                for x in 0..r.w as usize {
+                    let sx = ((x * sw) / r.w as usize).min(sw - 1);
+                    let si = (sy * sw + sx) * 3;
+                    let di = ((r.y as usize + y) * fw as usize + (r.x as usize + x)) * 3;
+                    frame[di..di + 3].copy_from_slice(&rgb[si..si + 3]);
+                }
+            }
+        }
+
+        let res = scan_draft_header(&frame, fw, fh, &templates, 0.72);
+        for (&hid, &slot_idx) in sample_ids.iter().zip(target_slots.iter()) {
+            assert_eq!(res.picks[slot_idx], Some(hid), "slot {slot_idx} mismatch");
+        }
+    }
+
+    #[test]
+    fn rpg_party_scanner_detects_live_party_portraits() {
+        let path = std::path::Path::new(
+            "/Users/rin/.rin/work/fulcrum/live-captures/20261226-weird-build-lina.png",
+        );
+        if !path.is_file() {
+            return;
+        }
+        let img = image::open(path).expect("open png").to_rgb8();
+        let (w, h) = img.dimensions();
+        let templates =
+            build_hero_templates_from_atlas(include_bytes!("../../assets/hero_portraits.bin"));
+        let party = scan_rpg_party_heroes(img.as_raw(), w, h, &templates, 0.50);
+        // Lina (25), Marci (136), Sniper (35), Spirit Breaker (71)
+        assert_eq!(party[0], Some(25), "slot 0 must be Lina (25)");
+        assert_eq!(party[1], Some(136), "slot 1 must be Marci (136)");
+        assert_eq!(party[2], Some(35), "slot 2 must be Sniper (35)");
+        assert_eq!(party[3], Some(71), "slot 3 must be Spirit Breaker (71)");
     }
 }

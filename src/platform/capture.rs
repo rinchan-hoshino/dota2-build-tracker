@@ -1,19 +1,14 @@
 use crate::core::rpg::catalog::RpgCatalogDb;
-use crate::core::rpg::shop_solver::{
-    AffixPolarity, ComponentCardKind, ShopAugmentObs, ShopBoardObservation, ShopColumnObs,
-    ShopComponentObs, ShopExtraLifeObs, ShopFlashDealObs, ShopRerollObs, TrioCardKind,
-    TrioCardObservation, ICON_CONFIDENCE_THRESHOLD,
-};
+use crate::core::rpg::shop_solver::{ShopBoardObservation, TrioCardObservation};
 use crate::core::rpg::vision_layout::{
-    detect_discount_badge, detect_polarity_band, detect_rpg_scene, match_shop_item_by_title,
-    match_trio_by_title, segment_column_components, shop_board_layout, trio_popup_layout,
-    RpgScreenScene,
+    assemble_shop_board_from_ocr, assemble_trio_from_ocr, detect_rpg_scene, shop_board_layout,
+    shop_ocr_panel_rect, trio_ocr_panel_rect, trio_popup_layout, RpgScreenScene,
 };
 use crate::core::vision::{
-    crop_rgb24, scan_draft_header, top_bar_ban_rects, top_bar_slot_rects, HeroTemplate,
-    IconFeature, PixelRect, RpgIconKind, RpgIconMatcher,
+    scan_draft_header, scan_rpg_party_heroes, top_bar_ban_rects, top_bar_slot_rects, HeroTemplate,
+    PixelRect, RpgIconMatcher,
 };
-use crate::platform::ocr::OfflineOcr;
+use crate::platform::ocr::{OcrLang, OfflineOcr};
 use crate::platform::to_wide_null;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -328,6 +323,7 @@ pub struct RpgVisionUpdate {
     pub scene: RpgScreenScene,
     pub shop_board: Option<ShopBoardObservation>,
     pub trio_cards: Vec<TrioCardObservation>,
+    pub party_heroes: [Option<u16>; 4],
 }
 
 /// Fast FNV-1a stride hash over a panel ROI to skip redundant OCR/NCC scans when pixels are unchanged.
@@ -360,36 +356,10 @@ fn hash_roi_rgb24(frame_rgb: &[u8], fw: usize, fh: usize, rect: PixelRect) -> u6
     h
 }
 
-fn match_item_icon_or_title(
-    frame_rgb: &[u8],
-    fw: usize,
-    fh: usize,
-    icon_rect: PixelRect,
-    title_rect: PixelRect,
-    catalog: &RpgCatalogDb,
-    matcher: &RpgIconMatcher,
-    ocr: &OfflineOcr,
-) -> (Option<String>, f32) {
-    if let Some(sub) = crop_rgb24(frame_rgb, fw, fh, icon_rect) {
-        if let Some(feat) =
-            IconFeature::from_rgb24(&sub, icon_rect.w as usize, icon_rect.h as usize)
-        {
-            if let Some((id, score)) = matcher.match_item_icon(&feat, ICON_CONFIDENCE_THRESHOLD) {
-                return (Some(id.to_string()), score);
-            }
-        }
-    }
-    if let Some((fb_id, fb_conf)) = crop_rgb24(frame_rgb, fw, fh, title_rect)
-        .and_then(|sub| ocr.read_text_rgb24(&sub, title_rect.w, title_rect.h))
-        .and_then(|txt| match_shop_item_by_title(catalog, &txt))
-    {
-        return (Some(fb_id), fb_conf);
-    }
-    (None, 0.0)
-}
-
-/// Full v2 4-column Dark Carnival shop board observation extractor (Spec §4.1–§4.3).
-fn scan_shop_board_v2(
+/// Full v2.2 4-column Dark Carnival shop board observation extractor:
+/// Runs exactly 2 whole-panel WinRT OCR passes (`zh-Hans-CN` raw + `en-US` invert_luma)
+/// with `OcrWord.BoundingRect` spatial slotting and dynamic purple-wood segmentation.
+pub fn scan_shop_board_v2(
     frame_rgb: &[u8],
     cw: u32,
     ch: u32,
@@ -397,210 +367,25 @@ fn scan_shop_board_v2(
     matcher: &RpgIconMatcher,
     ocr: &OfflineOcr,
 ) -> ShopBoardObservation {
-    let fw = cw as usize;
-    let fh = ch as usize;
-    let layout = shop_board_layout(cw, ch);
+    let roi = shop_ocr_panel_rect(cw, ch);
+    let zh_lines = ocr.recognize_lines_in_rect(frame_rgb, cw, ch, roi, OcrLang::ZhHans, false);
+    let en_lines = ocr.recognize_lines_in_rect(frame_rgb, cw, ch, roi, OcrLang::EnUs, true);
+    assemble_shop_board_from_ocr(frame_rgb, cw, ch, &zh_lines, &en_lines, catalog, matcher)
+}
 
-    // 1. Columns 1..3 (headers + variable-height component stacks)
-    let mut columns = Vec::with_capacity(3);
-    for col in &layout.columns {
-        let (col_item_id, col_icon_conf) = match_item_icon_or_title(
-            frame_rgb,
-            fw,
-            fh,
-            col.icon_rect,
-            col.title_rect,
-            catalog,
-            matcher,
-            ocr,
-        );
-        let (total_price, price_conf) = crop_rgb24(frame_rgb, fw, fh, col.price_rect)
-            .and_then(|sub| ocr.read_price_rgb24(&sub, col.price_rect.w, col.price_rect.h))
-            .map(|(p, c)| (Some(p), c))
-            .unwrap_or((None, 0.0));
-
-        let segmented = segment_column_components(frame_rgb, cw, ch, col);
-        let mut components = Vec::with_capacity(segmented.len());
-        for seg in segmented {
-            if seg.is_owned || seg.kind == ComponentCardKind::Scroll {
-                components.push(ShopComponentObs {
-                    col_idx: seg.col_idx,
-                    row_idx: seg.row_idx,
-                    kind: seg.kind,
-                    card_rect: seg.card_rect,
-                    item_id: None,
-                    icon_confidence: 0.0,
-                    price: None,
-                    base_price: None,
-                    price_confidence: 0.0,
-                    is_owned: seg.is_owned,
-                    has_discount: seg.has_discount,
-                    affix_polarity: seg.affix_polarity,
-                    affix_text: None,
-                });
-                continue;
-            }
-
-            let (item_id, icon_conf) = match_item_icon_or_title(
-                frame_rgb,
-                fw,
-                fh,
-                seg.icon_rect,
-                seg.title_rect,
-                catalog,
-                matcher,
-                ocr,
-            );
-            let (price, base_price, p_conf) = crop_rgb24(frame_rgb, fw, fh, seg.price_rect)
-                .and_then(|sub| {
-                    ocr.read_price_with_base_rgb24(&sub, seg.price_rect.w, seg.price_rect.h)
-                })
-                .map(|(p, b, c)| (Some(p), b, c))
-                .unwrap_or((None, None, 0.0));
-            let affix_text = seg
-                .affix_text_rect
-                .and_then(|r| {
-                    crop_rgb24(frame_rgb, fw, fh, r)
-                        .and_then(|sub| ocr.read_text_rgb24(&sub, r.w, r.h))
-                });
-
-            components.push(ShopComponentObs {
-                col_idx: seg.col_idx,
-                row_idx: seg.row_idx,
-                kind: seg.kind,
-                card_rect: seg.card_rect,
-                item_id,
-                icon_confidence: icon_conf,
-                price,
-                base_price,
-                price_confidence: p_conf,
-                is_owned: false,
-                has_discount: seg.has_discount,
-                affix_polarity: seg.affix_polarity,
-                affix_text,
-            });
-        }
-
-        columns.push(ShopColumnObs {
-            col_idx: col.col_idx,
-            header_rect: col.header_rect,
-            pin_rect: col.pin_rect,
-            is_pinned: false,
-            item_id: col_item_id,
-            icon_confidence: col_icon_conf,
-            total_price,
-            price_confidence: price_conf,
-            components,
-        });
-    }
-
-    // 2. Column 4 Top Augment
-    let aug_layout = layout.augment;
-    let aug_pol = detect_polarity_band(frame_rgb, fw, fh, aug_layout.polarity_band_rect);
-    let aug_rarity = match aug_pol {
-        AffixPolarity::Positive(r) => Some(r),
-        _ => None,
-    };
-    let aug_pos = crop_rgb24(frame_rgb, fw, fh, aug_layout.positive_rect).and_then(|sub| {
-        ocr.read_text_rgb24(&sub, aug_layout.positive_rect.w, aug_layout.positive_rect.h)
-    });
-    let aug_curse = crop_rgb24(frame_rgb, fw, fh, aug_layout.curse_rect).and_then(|sub| {
-        ocr.read_text_rgb24(&sub, aug_layout.curse_rect.w, aug_layout.curse_rect.h)
-    });
-    let (aug_price, aug_p_conf) = crop_rgb24(frame_rgb, fw, fh, aug_layout.price_rect)
-        .and_then(|sub| ocr.read_price_rgb24(&sub, aug_layout.price_rect.w, aug_layout.price_rect.h))
-        .map(|(p, c)| (Some(p), c))
-        .unwrap_or((None, 0.0));
-    let augment = if aug_price.is_some() || aug_pos.is_some() || aug_rarity.is_some() {
-        Some(ShopAugmentObs {
-            card_rect: aug_layout.card_rect,
-            pin_rect: aug_layout.pin_rect,
-            is_pinned: false,
-            positive_text: aug_pos,
-            rarity: aug_rarity,
-            curse_text: aug_curse,
-            price: aug_price,
-            price_confidence: aug_p_conf,
-        })
-    } else {
-        None
-    };
-
-    // 3. Column 4 Middle Flash Deals (x2)
-    let mut flash_deals = Vec::with_capacity(2);
-    for deal in &layout.flash_deals {
-        let has_discount = detect_discount_badge(frame_rgb, fw, fh, deal.discount_badge_rect);
-        let (item_id, icon_conf) = match_item_icon_or_title(
-            frame_rgb,
-            fw,
-            fh,
-            deal.icon_rect,
-            deal.title_rect,
-            catalog,
-            matcher,
-            ocr,
-        );
-        let (price, original_price, p_conf) = crop_rgb24(frame_rgb, fw, fh, deal.price_rect)
-            .and_then(|sub| {
-                ocr.read_price_with_base_rgb24(&sub, deal.price_rect.w, deal.price_rect.h)
-            })
-            .map(|(p, b, c)| (Some(p), b, c))
-            .unwrap_or((None, None, 0.0));
-        if item_id.is_some() || price.is_some() {
-            flash_deals.push(ShopFlashDealObs {
-                deal_idx: deal.deal_idx,
-                card_rect: deal.card_rect,
-                item_id,
-                icon_confidence: icon_conf,
-                price,
-                original_price,
-                price_confidence: p_conf,
-                has_discount,
-            });
-        }
-    }
-
-    // 4. Column 4 Bottom Extra Life
-    let life_layout = layout.extra_life;
-    let (life_price, life_p_conf) = crop_rgb24(frame_rgb, fw, fh, life_layout.price_rect)
-        .and_then(|sub| {
-            ocr.read_price_rgb24(&sub, life_layout.price_rect.w, life_layout.price_rect.h)
-        })
-        .map(|(p, c)| (Some(p), c))
-        .unwrap_or((None, 0.0));
-    let extra_life = life_price.map(|p| ShopExtraLifeObs {
-        card_rect: life_layout.card_rect,
-        price: Some(p),
-        price_confidence: life_p_conf,
-        current_lives: None,
-        max_lives: None,
-    });
-
-    // 5. Bottom-center visual gold & reroll button
-    let visual_gold = crop_rgb24(frame_rgb, fw, fh, layout.visual_gold_rect).and_then(|sub| {
-        ocr.read_visual_gold_rgb24(
-            &sub,
-            layout.visual_gold_rect.w,
-            layout.visual_gold_rect.h,
-        )
-    });
-    let (free_rerolls, paid_cost) = crop_rgb24(frame_rgb, fw, fh, layout.reroll_rect)
-        .and_then(|sub| ocr.read_reroll_rgb24(&sub, layout.reroll_rect.w, layout.reroll_rect.h))
-        .unwrap_or((0, None));
-    let reroll = Some(ShopRerollObs {
-        button_rect: layout.reroll_rect,
-        free_rerolls,
-        paid_cost,
-    });
-
-    ShopBoardObservation {
-        columns,
-        augment,
-        flash_deals,
-        extra_life,
-        reroll,
-        visual_gold,
-    }
+/// Full v2.2 3-pick-1 souvenir/affix popup extractor:
+/// Runs exactly 1 whole-popup `zh-Hans-CN` WinRT OCR pass with 3-column spatial slotting.
+pub fn scan_trio_popup_v2(
+    frame_rgb: &[u8],
+    cw: u32,
+    ch: u32,
+    catalog: &RpgCatalogDb,
+    matcher: &RpgIconMatcher,
+    ocr: &OfflineOcr,
+) -> Vec<TrioCardObservation> {
+    let roi = trio_ocr_panel_rect(cw, ch);
+    let zh_lines = ocr.recognize_lines_in_rect(frame_rgb, cw, ch, roi, OcrLang::ZhHans, false);
+    assemble_trio_from_ocr(frame_rgb, cw, ch, &zh_lines, catalog, matcher)
 }
 
 /// Background Mode 2 passive RPG vision scanner:
@@ -613,6 +398,7 @@ pub fn spawn_rpg_vision_scanner(
     hwnd_raw: isize,
     catalog: Arc<RpgCatalogDb>,
     matcher: Arc<RpgIconMatcher>,
+    hero_templates: Arc<Vec<HeroTemplate>>,
     rpg_mode_active: Arc<AtomicBool>,
     rescan_signal: Arc<RpgRescanSignal>,
     tx: Sender<RpgVisionUpdate>,
@@ -623,6 +409,7 @@ pub fn spawn_rpg_vision_scanner(
         let mut last_scene = RpgScreenScene::Combat;
         let mut last_fg = false;
         let mut last_panel_hash: Option<u64> = None;
+        let mut last_party: [Option<u16>; 4] = [None; 4];
 
         loop {
             let sleep_ms = match (rpg_mode_active.load(Ordering::Relaxed), last_scene) {
@@ -647,6 +434,7 @@ pub fn spawn_rpg_vision_scanner(
                         scene: RpgScreenScene::Combat,
                         shop_board: None,
                         trio_cards: Vec::new(),
+                        party_heroes: [None; 4],
                     });
                     unsafe {
                         let _ = PostMessageW(
@@ -673,6 +461,7 @@ pub fn spawn_rpg_vision_scanner(
                         scene: RpgScreenScene::Combat,
                         shop_board: None,
                         trio_cards: Vec::new(),
+                        party_heroes: [None; 4],
                     });
                     unsafe {
                         let _ = PostMessageW(
@@ -704,6 +493,7 @@ pub fn spawn_rpg_vision_scanner(
                         scene: RpgScreenScene::Combat,
                         shop_board: None,
                         trio_cards: Vec::new(),
+                        party_heroes: [None; 4],
                     });
                     unsafe {
                         let _ = PostMessageW(
@@ -735,6 +525,12 @@ pub fn spawn_rpg_vision_scanner(
                 continue;
             };
 
+            let party_heroes = scan_rpg_party_heroes(&frame_rgb, cw, ch, &hero_templates, 0.50);
+            let party_changed = party_heroes != last_party && party_heroes.iter().any(|p| p.is_some());
+            if party_changed {
+                last_party = party_heroes;
+            }
+
             let scene = detect_rpg_scene(&frame_rgb, cw, ch, &matcher);
             let prev_scene = last_scene;
             last_fg = true;
@@ -754,6 +550,7 @@ pub fn spawn_rpg_vision_scanner(
             };
 
             if !manual_rescan
+                && !party_changed
                 && scene == prev_scene
                 && panel_hash.is_some()
                 && panel_hash == last_panel_hash
@@ -770,63 +567,10 @@ pub fn spawn_rpg_vision_scanner(
                     )),
                     Vec::new(),
                 ),
-                RpgScreenScene::TrioPopup => {
-                    let layout = trio_popup_layout(cw, ch);
-                    let hits = matcher.scan_trio_icons(
-                        &frame_rgb,
-                        cw,
-                        ch,
-                        &layout,
-                        ICON_CONFIDENCE_THRESHOLD,
-                    );
-                    let mut cards = Vec::with_capacity(3);
-                    for ((slot_idx, matched, mut conf), slot) in
-                        hits.into_iter().zip(layout.cards.iter())
-                    {
-                        let (mut kind, mut id) = match matched {
-                            Some((RpgIconKind::Affix, id)) => (TrioCardKind::Affix, Some(id)),
-                            Some((_, id)) => (TrioCardKind::Souvenir, Some(id)),
-                            None => (TrioCardKind::Souvenir, None),
-                        };
-                        // Safe OCR title fallback if icon NCC was below threshold
-                        if id.is_none() {
-                            if let Some((fb_kind, fb_id, fb_conf)) = crop_rgb24(
-                                &frame_rgb,
-                                cw as usize,
-                                ch as usize,
-                                slot.title_rect,
-                            )
-                            .and_then(|sub| {
-                                ocr.read_text_rgb24(&sub, slot.title_rect.w, slot.title_rect.h)
-                            })
-                            .and_then(|txt| match_trio_by_title(&catalog, &txt))
-                            {
-                                kind = fb_kind;
-                                id = Some(fb_id);
-                                conf = fb_conf;
-                            }
-                        }
-                        // Bottom red-bar curse OCR (Spec §4.1.E)
-                        let curse_text = crop_rgb24(
-                            &frame_rgb,
-                            cw as usize,
-                            ch as usize,
-                            slot.curse_rect,
-                        )
-                        .and_then(|sub| {
-                            ocr.read_text_rgb24(&sub, slot.curse_rect.w, slot.curse_rect.h)
-                        });
-                        cards.push(TrioCardObservation {
-                            slot_idx,
-                            screen_rect: slot.card_rect,
-                            kind,
-                            id,
-                            confidence: conf,
-                            curse_text,
-                        });
-                    }
-                    (None, cards)
-                }
+                RpgScreenScene::TrioPopup => (
+                    None,
+                    scan_trio_popup_v2(&frame_rgb, cw, ch, &catalog, &matcher, &ocr),
+                ),
             };
 
             let _ = tx.send(RpgVisionUpdate {
@@ -836,6 +580,7 @@ pub fn spawn_rpg_vision_scanner(
                 scene,
                 shop_board,
                 trio_cards,
+                party_heroes,
             });
             unsafe {
                 let _ = PostMessageW(

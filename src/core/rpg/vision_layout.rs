@@ -4,9 +4,11 @@
 
 use crate::core::rpg::catalog::RpgCatalogDb;
 use crate::core::rpg::shop_solver::{
-    AffixPolarity, AffixRarity, ComponentCardKind, TrioCardKind, ICON_CONFIDENCE_THRESHOLD,
+    AffixPolarity, AffixRarity, ComponentCardKind, ShopAugmentObs, ShopBoardObservation,
+    ShopColumnObs, ShopComponentObs, ShopExtraLifeObs, ShopFlashDealObs, ShopRerollObs,
+    TrioCardKind, TrioCardObservation, ICON_CONFIDENCE_THRESHOLD,
 };
-use crate::core::vision::{crop_rgb24, PixelRect, RpgIconMatcher};
+use crate::core::vision::{crop_rgb24, IconFeature, PixelRect, RpgIconKind, RpgIconMatcher};
 
 /// Shop grid column mode (3-column or 4-column layout).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -740,7 +742,12 @@ pub fn segment_column_components(
 
 /// Extract a single clean integer price token (25..=25000) from a segment without dual-price splitting.
 fn parse_single_price_segment(trimmed: &str) -> Option<(u32, f32)> {
-    if trimmed.is_empty() || trimmed.len() > 24 {
+    let cleaned = trimmed
+        .trim()
+        .trim_start_matches(|c: char| matches!(c, '•' | '·' | '°' | '©' | '®' | '|' | ',' | '，'))
+        .trim_end_matches(|c: char| matches!(c, '•' | '·' | '°' | '©' | '®' | '|' | '.' | ',' | '，'))
+        .trim();
+    if cleaned.is_empty() || cleaned.len() > 24 {
         return None;
     }
 
@@ -751,7 +758,7 @@ fn parse_single_price_segment(trimmed: &str) -> Option<(u32, f32)> {
     let mut saw_currency_hint = false;
     let mut after_thousands_sep = false;
 
-    for ch in trimmed.chars() {
+    for ch in cleaned.chars() {
         if ch.is_ascii_digit() {
             if ended_digits {
                 return None;
@@ -806,77 +813,11 @@ fn parse_single_price_segment(trimmed: &str) -> Option<(u32, f32)> {
     Some((value, conf))
 }
 
-/// Try to parse a dual-segment Dark Carnival shop price when Windows OCR swallows or misreads
-/// the `▼` / `▲` arrow (e.g. `"1,000 800"`, `"1,600 1,850"`, `"1,000 v 800"`, `"505 V 404"`).
-/// Validates that the right-hand final price is within Dark Carnival's plausible discount/markup
-/// range (`0.50x ..= 1.85x` of the left-hand original price), rejecting unrelated disjoint numbers
-/// like `"120 350"`.
-fn try_parse_dual_price_segments(trimmed: &str) -> Option<(u32, u32, f32)> {
-    // Extract contiguous numeric tokens (digits + internal `,`/`.`/`，`) and verify what sits between them
-    let bytes = trimmed.as_bytes();
-    let chars: Vec<(usize, char)> = trimmed.char_indices().collect();
-    let mut num_spans: Vec<(usize, usize)> = Vec::new();
-    let mut i = 0usize;
-    while i < chars.len() {
-        if chars[i].1.is_ascii_digit() {
-            let start = chars[i].0;
-            let mut end = start + chars[i].1.len_utf8();
-            i += 1;
-            while i < chars.len() {
-                let (byte_idx, c) = chars[i];
-                if c.is_ascii_digit() {
-                    end = byte_idx + c.len_utf8();
-                    i += 1;
-                } else if matches!(c, ',' | '.' | '，') {
-                    // Look ahead for digit (skipping optional single space after comma)
-                    let next_digit = chars.get(i + 1).is_some_and(|(_, nc)| nc.is_ascii_digit())
-                        || (chars.get(i + 1).is_some_and(|(_, nc)| nc.is_whitespace())
-                            && chars.get(i + 2).is_some_and(|(_, nc)| nc.is_ascii_digit()));
-                    if next_digit {
-                        i += 1;
-                        if i < chars.len() && chars[i].1.is_whitespace() {
-                            i += 1;
-                        }
-                    } else {
-                        break;
-                    }
-                } else {
-                    break;
-                }
-            }
-            num_spans.push((start, end));
-        } else {
-            i += 1;
-        }
-    }
-
-    if num_spans.len() != 2 {
-        return None;
-    }
-
-    let (s0, e0) = num_spans[0];
-    let (s1, e1) = num_spans[1];
-    let between = trimmed[e0..s1].trim();
-    let after = trimmed[e1..].trim();
-    let before = trimmed[..s0].trim();
-
-    // Reject if there is heavy non-price junk before or after the two numbers
-    if before.chars().count() > 1 {
-        return None;
-    }
-    let after_non_currency = after
-        .chars()
-        .filter(|c| !c.is_whitespace() && !matches!(c, 'g' | 'G' | '金' | '币'))
-        .count();
-    if after_non_currency > 1 {
-        return None;
-    }
-
-    // Separator between the two numbers must be empty (whitespace only) or a short arrow/glyph misread
-    let sep_ok = between.is_empty()
-        || between == "->"
-        || (between.chars().count() <= 2
-            && between.chars().all(|c| {
+fn is_arrow_sep_token(tok: &str) -> bool {
+    tok == "->"
+        || (!tok.is_empty()
+            && tok.chars().count() <= 2
+            && tok.chars().all(|c| {
                 matches!(
                     c,
                     '▼' | '↓'
@@ -901,30 +842,124 @@ fn try_parse_dual_price_segments(trimmed: &str) -> Option<(u32, u32, f32)> {
                         | '·'
                         | '•'
                 )
-            }));
-    if !sep_ok {
+            }))
+}
+
+fn looks_like_strikethrough_price(tok: &str) -> bool {
+    let digit_cnt = tok.chars().filter(|c| c.is_ascii_digit()).count();
+    let has_strike_noise = tok.chars().any(|c| {
+        matches!(
+            c,
+            '-' | '一' | '~' | '/' | 'j' | 'J' | 'l' | 'I' | '+' | '=' | '_' | '—'
+        )
+    });
+    digit_cnt >= 2 && has_strike_noise && tok.chars().count() <= 12
+}
+
+/// Try to parse a dual-segment Dark Carnival shop price when Windows OCR swallows or misreads
+/// the `▼` / `▲` arrow or garbles the left strikethrough price (e.g. `"1,000 800"`, `"250 500"`,
+/// `"4400 v 1,120"`, `"4-600 A 1,850"`, `"4j000 1,120"`, `"2一250 ▼ 1,800"`).
+/// Always extracts the rightmost clean final price while rejecting unrelated disjoint numbers
+/// like `"120 350"`.
+fn try_parse_dual_price_segments(trimmed: &str) -> Option<(u32, Option<u32>, f32)> {
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    if tokens.len() < 2 {
         return None;
     }
 
-    let _ = bytes;
-    let (base, _) = parse_single_price_segment(&trimmed[s0..e0])?;
-    let (cur, _) = parse_single_price_segment(&trimmed[s1..e1])?;
+    // Check if the rightmost token (or last 2 tokens if separated by currency like "1,120 金") is a clean price
+    let (rhs_str, lhs_tokens) = if tokens.len() >= 3
+        && matches!(tokens[tokens.len() - 1], "g" | "G" | "金" | "币" | "金币")
+    {
+        (
+            format!("{} {}", tokens[tokens.len() - 2], tokens[tokens.len() - 1]),
+            &tokens[..tokens.len() - 2],
+        )
+    } else {
+        (
+            tokens[tokens.len() - 1].to_string(),
+            &tokens[..tokens.len() - 1],
+        )
+    };
 
-    // Plausible Dark Carnival discount (-20% .. -50%) or affix markup (+5% .. +85%)
-    let ratio = cur as f32 / base as f32;
-    if !(0.50..=1.85).contains(&ratio) {
+    let (cur, rhs_conf) = parse_single_price_segment(&rhs_str)?;
+    if lhs_tokens.is_empty() {
         return None;
     }
 
-    let conf = if between.is_empty() { 0.88 } else { 0.92 };
-    Some((cur, base, conf))
+    // Case A: Explicit or misread arrow/glyph separator immediately before the rightmost final price
+    // e.g. "4400 v 1,120", "4-600 A 1,850", "1,600 ^ 1,850", "250 ▲ 500", "2,250 7 1,800"
+    let last_lhs = lhs_tokens[lhs_tokens.len() - 1];
+    if (is_arrow_sep_token(last_lhs) || last_lhs.chars().count() <= 2) && lhs_tokens.len() >= 2 {
+        let base_str = lhs_tokens[..lhs_tokens.len() - 1].join(" ");
+        let base_clean = parse_single_price_segment(&base_str)
+            .map(|(v, _)| v)
+            .filter(|&b| {
+                let ratio = cur as f32 / b as f32;
+                (0.30..=2.50).contains(&ratio)
+            });
+        // Require the left side to contain at least 2 digits (prevents matching stray "v 500" prose)
+        if base_str.chars().filter(|c| c.is_ascii_digit()).count() >= 2 {
+            return Some((cur, base_clean, rhs_conf.min(0.92)));
+        }
+    }
+
+    // Case B: Arrow swallowed (2 tokens: "<left> <right>")
+    if lhs_tokens.len() == 1 {
+        let lhs = lhs_tokens[0];
+        if let Some((base, _)) = parse_single_price_segment(lhs) {
+            let ratio = cur as f32 / base as f32;
+            // Plausible Dark Carnival discount (-50%) through 2.0x scroll/affix markup (+100%)
+            // Rejects unrelated disjoint numbers like "120 350" (ratio 2.92).
+            if (0.45..=2.10).contains(&ratio) {
+                return Some((cur, Some(base), 0.88));
+            }
+            return None;
+        }
+        // Left token is a garbled strikethrough price (e.g. "4j000 1,120", "4-600 1,850", "2一250 1,800")
+        if looks_like_strikethrough_price(lhs) {
+            return Some((cur, None, 0.90));
+        }
+        // Left token is a single coin-icon glyph misread (e.g. "o 1,000", "• 500", "® 1,800")
+        if lhs.chars().count() == 1 && !lhs.chars().all(|c| c.is_ascii_digit()) {
+            return Some((cur, None, 0.90));
+        }
+        // Left token has a fused trailing arrow glyph (e.g. "2,250v 1,800", "250A 500")
+        let stripped_lhs = lhs.trim_end_matches(|c: char| !c.is_ascii_digit());
+        if stripped_lhs.len() < lhs.len()
+            && stripped_lhs.chars().filter(|c| c.is_ascii_digit()).count() >= 2
+        {
+            let base_clean = parse_single_price_segment(stripped_lhs)
+                .map(|(v, _)| v)
+                .filter(|&b| (0.30..=2.50).contains(&(cur as f32 / b as f32)));
+            return Some((cur, base_clean, 0.90));
+        }
+    }
+
+    None
+}
+
+/// Strip garbled colon prefix (e.g. `",äi+: 4,550•"` from `en-US` OCR reading `"总计: 4,550"`).
+fn strip_colon_prefix(s: &str) -> &str {
+    for sep in [':', '：'] {
+        if let Some((lhs, rhs)) = s.rsplit_once(sep) {
+            let rhs_t = rhs.trim();
+            // Ensure left side doesn't look like a timestamp ("12:34")
+            let lhs_all_digits = !lhs.trim().is_empty() && lhs.trim().chars().all(|c| c.is_ascii_digit());
+            if !lhs_all_digits && !rhs_t.is_empty() {
+                return rhs_t;
+            }
+        }
+    }
+    s
 }
 
 /// Parse both final price and optional base/original price from `"450 ▲ 560"`, `"1,400 ▼ 1,120"`,
+/// `"250 ▲ 500"`, `"4400 v 1,120"`, `"4-600 A 1,850"`, `",äi+: 4,550•"`,
 /// or OCR-swallowed dual prices like `"1,000 800"`, `"1,600 1,850"`, `"505 v 404"`.
 pub fn parse_price_with_base(raw: &str) -> Option<(u32, Option<u32>, f32)> {
     let repaired = repair_zh_ocr_text(raw);
-    let trimmed = repaired.trim();
+    let trimmed = strip_colon_prefix(repaired.trim()).trim();
     if trimmed.is_empty()
         || trimmed.contains('?')
         || trimmed.contains('？')
@@ -936,29 +971,36 @@ pub fn parse_price_with_base(raw: &str) -> Option<(u32, Option<u32>, f32)> {
     for sep in ['▼', '↓', '▲', '↑', '→'] {
         if let Some((lhs, rhs)) = trimmed.rsplit_once(sep) {
             let (cur, conf) = parse_price_text(rhs)?;
-            let base = parse_price_text(lhs).map(|(v, _)| v);
+            let base = parse_price_text(lhs)
+                .map(|(v, _)| v)
+                .filter(|&b| (0.30..=2.50).contains(&(cur as f32 / b as f32)));
             return Some((cur, base, conf));
         }
     }
     if let Some((lhs, rhs)) = trimmed.rsplit_once("->") {
         let (cur, conf) = parse_price_text(rhs)?;
-        let base = parse_price_text(lhs).map(|(v, _)| v);
+        let base = parse_price_text(lhs)
+            .map(|(v, _)| v)
+            .filter(|&b| (0.30..=2.50).contains(&(cur as f32 / b as f32)));
         return Some((cur, base, conf));
     }
     if let Some((cur, base, conf)) = try_parse_dual_price_segments(trimmed) {
-        return Some((cur, Some(base), conf));
+        return Some((cur, base, conf));
     }
     let (cur, conf) = parse_price_text(trimmed)?;
     Some((cur, None, conf))
 }
 
 /// Parse bottom-center reroll button text: `"刷新商店免费 (1)"` -> `(1, None)`,
-/// `"刷新商店 50"` -> `(0, Some(50))`, `"刷新商店 150"` -> `(0, Some(150))`.
+/// `"刷新商店 50"` -> `(0, Some(50))`, `"刷新商店 150"` -> `(0, Some(150))`,
+/// or `en-US` OCR of the reroll button like `"M# 50"` -> `(0, Some(50))`.
 pub fn parse_reroll_text(raw: &str) -> (u8, Option<u32>) {
     let repaired = repair_zh_ocr_text(raw);
     let t = repaired.trim();
+    if t.is_empty() || t.contains('?') || t.contains('？') {
+        return (0, None);
+    }
     if t.contains("免费") || t.to_ascii_lowercase().contains("free") {
-        // Extract first small integer inside parentheses or trailing digits
         let mut digits = String::new();
         for ch in t.chars() {
             if ch.is_ascii_digit() {
@@ -971,7 +1013,6 @@ pub fn parse_reroll_text(raw: &str) -> (u8, Option<u32>) {
         return (n, None);
     }
 
-    // Strip known button prefixes ("刷新商店", "刷新", "Reroll Shop", "Reroll") and punctuation
     let mut rest = t;
     for prefix in ["刷新商店", "刷新", "商店"] {
         if let Some((_, after)) = rest.split_once(prefix) {
@@ -989,11 +1030,23 @@ pub fn parse_reroll_text(raw: &str) -> (u8, Option<u32>) {
     let cleaned = rest
         .trim()
         .trim_start_matches(|c: char| matches!(c, ':' | '：' | '-' | '·' | '(' | '（'))
-        .trim_end_matches(|c: char| matches!(c, ')' | '）'))
+        .trim_end_matches(|c: char| matches!(c, ')' | '）' | '•' | '·'))
         .trim();
 
-    let paid = parse_price_text(cleaned).map(|(v, _)| v);
-    (0, paid)
+    if let Some((v, _)) = parse_price_text(cleaned) {
+        if (25..=2000).contains(&v) {
+            return (0, Some(v));
+        }
+    }
+    // Fallback for `en-US` invert_luma OCR where Chinese "刷新商店" is garbled before the clean trailing cost "50"
+    if let Some(last_tok) = t.split_whitespace().last() {
+        if let Some((v, _)) = parse_single_price_segment(last_tok) {
+            if (25..=2000).contains(&v) {
+                return (0, Some(v));
+            }
+        }
+    }
+    (0, None)
 }
 
 /// Parse bottom-center visual gold bar (e.g. `"1,206"` or `"0"` -> `Some(1206)`).
@@ -1342,13 +1395,19 @@ pub fn parse_price_text(raw: &str) -> Option<(u32, f32)> {
     }
 
     // Strip real Dark Carnival prefix labels ("总计: 2,110", "总计：2,600", "总计 2,000", "Total: 1,500")
+    // or garbled en-US prefixes before colon (",äi+: 4,550•")
+    let mut matched_prefix = false;
     for prefix in [
         "总计：", "总计:", "总计", "计：", "计:", "价格：", "价格:", "Total:", "total:",
     ] {
         if let Some((_, rest)) = trimmed.split_once(prefix) {
             trimmed = rest.trim().trim_start_matches([':', '：']).trim();
+            matched_prefix = true;
             break;
         }
+    }
+    if !matched_prefix {
+        trimmed = strip_colon_prefix(trimmed);
     }
 
     // Handle real Dark Carnival discount/price-change arrows ("2,250 ▼ 1,800" -> "1,800")
@@ -1362,7 +1421,7 @@ pub fn parse_price_text(raw: &str) -> Option<(u32, f32)> {
         trimmed = rhs.trim();
     }
 
-    // Handle OCR-swallowed or misread dual-segment prices ("1,000 800", "1,600 1,850", "505 v 404")
+    // Handle OCR-swallowed or misread dual-segment prices ("1,000 800", "250 500", "4400 v 1,120", "4-600 A 1,850")
     if let Some((cur, _base, conf)) = try_parse_dual_price_segments(trimmed) {
         return Some((cur, conf));
     }
@@ -1490,9 +1549,21 @@ pub fn match_shop_item_by_title(db: &RpgCatalogDb, raw_title: &str) -> Option<(S
     // 4. Safe unique 1-char fuzzy match for >= 4-char OCR strings (tolerates 1 misread CJK char)
     if norm.chars().count() >= 4 {
         let mut fuzzy_hits: Vec<&str> = Vec::new();
+        for &(alias, item_id) in OFFICIAL_ZH_ITEM_ALIASES {
+            if alias.chars().count() >= 4
+                && db.item(item_id).is_some()
+                && edit_distance_bounded(&norm, alias, 1) <= 1
+                && !fuzzy_hits.contains(&item_id)
+            {
+                fuzzy_hits.push(item_id);
+            }
+        }
         for it in &db.catalog.items {
             let zn = normalize_title_for_match(&it.zh_name);
-            if zn.chars().count() >= 4 && edit_distance_bounded(&norm, &zn, 1) <= 1 {
+            if zn.chars().count() >= 4
+                && edit_distance_bounded(&norm, &zn, 1) <= 1
+                && !fuzzy_hits.contains(&it.item_id.as_str())
+            {
                 fuzzy_hits.push(it.item_id.as_str());
             }
         }
@@ -1581,6 +1652,788 @@ pub fn match_trio_by_title(
         }
     }
     match_trio_single_line(db, raw_title)
+}
+
+/// Cross-platform OCR word bounding box in full-frame pixel coordinates.
+#[derive(Debug, Clone)]
+pub struct OcrWordBox {
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// Cross-platform OCR line with constituent word boxes in full-frame pixel coordinates.
+#[derive(Debug, Clone)]
+pub struct OcrLineBox {
+    pub text: String,
+    pub words: Vec<OcrWordBox>,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// Full-panel crop rectangle covering all 4 shop columns plus bottom visual gold & reroll button
+/// so the entire shop requires only 2 `RecognizeAsync` calls (`zh-Hans-CN` raw + `en-US` invert_luma).
+pub fn shop_ocr_panel_rect(win_w: u32, win_h: u32) -> PixelRect {
+    let (vx, vy, vw, vh) = virtual_16_9_bounds(win_w, win_h);
+    norm_rect(vx, vy, vw, vh, 0.175, 0.085, 0.648, 0.775, win_w, win_h)
+}
+
+/// Full-popup crop rectangle covering all 3 souvenir/affix cards for single-pass `zh-Hans-CN` OCR.
+pub fn trio_ocr_panel_rect(win_w: u32, win_h: u32) -> PixelRect {
+    let (vx, vy, vw, vh) = virtual_16_9_bounds(win_w, win_h);
+    norm_rect(vx, vy, vw, vh, 0.330, 0.265, 0.506, 0.435, win_w, win_h)
+}
+
+/// Extract text lines whose word centers fall inside `rect` (expanded by `pad_x`, `pad_y`).
+/// Operates at word-box granularity so WinRT lines spanning two adjacent shop columns never bleed.
+pub fn extract_text_lines_in_rect(
+    lines: &[OcrLineBox],
+    rect: PixelRect,
+    pad_x: f32,
+    pad_y: f32,
+) -> Vec<String> {
+    let x0 = rect.x as f32 - pad_x;
+    let y0 = rect.y as f32 - pad_y;
+    let x1 = (rect.x + rect.w) as f32 + pad_x;
+    let y1 = (rect.y + rect.h) as f32 + pad_y;
+
+    let mut picked: Vec<OcrWordBox> = Vec::new();
+    for line in lines {
+        if line.words.is_empty() {
+            let cx = line.x + line.w * 0.5;
+            let cy = line.y + line.h * 0.5;
+            if cx >= x0 && cx <= x1 && cy >= y0 && cy <= y1 && !line.text.trim().is_empty() {
+                picked.push(OcrWordBox {
+                    text: line.text.clone(),
+                    x: line.x,
+                    y: line.y,
+                    w: line.w,
+                    h: line.h,
+                });
+            }
+        } else {
+            for w in &line.words {
+                let cx = w.x + w.w * 0.5;
+                let cy = w.y + w.h * 0.5;
+                if cx >= x0 && cx <= x1 && cy >= y0 && cy <= y1 && !w.text.trim().is_empty() {
+                    picked.push(w.clone());
+                }
+            }
+        }
+    }
+
+    if picked.is_empty() {
+        return Vec::new();
+    }
+
+    picked.sort_by(|a, b| {
+        let ay = a.y + a.h * 0.5;
+        let by = b.y + b.h * 0.5;
+        ay.partial_cmp(&by).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    // Cluster into horizontal visual rows
+    let mut rows: Vec<Vec<OcrWordBox>> = Vec::new();
+    for word in picked {
+        let wy = word.y + word.h * 0.5;
+        if let Some(last_row) = rows.last_mut() {
+            let ref_w = &last_row[0];
+            let ry = ref_w.y + ref_w.h * 0.5;
+            let tol = ref_w.h.max(word.h).max(8.0) * 0.58;
+            if (wy - ry).abs() <= tol {
+                last_row.push(word);
+                continue;
+            }
+        }
+        rows.push(vec![word]);
+    }
+
+    rows.into_iter()
+        .map(|mut row| {
+            row.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal));
+            row.into_iter()
+                .map(|w| w.text)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
+}
+
+/// Dynamic purple-wood gap segmentation result for Column 4 (`强化` + `限时特惠` + `额外生命`),
+/// handling 2-line Augment text pushing Flash Deals downward by 10–21px.
+#[derive(Debug, Clone)]
+pub struct Column4Segmented {
+    pub augment: ShopAugmentLayout,
+    pub flash_deals: Vec<ShopFlashDealLayout>,
+    pub extra_life: ShopExtraLifeLayout,
+}
+
+pub fn segment_column4_cards(frame_rgb: &[u8], win_w: u32, win_h: u32) -> Column4Segmented {
+    let base = shop_board_layout(win_w, win_h);
+    let fw = win_w as usize;
+    let fh = win_h as usize;
+    if win_w < 640 || win_h < 360 || frame_rgb.len() < fw * fh * 3 {
+        return Column4Segmented {
+            augment: base.augment,
+            flash_deals: base.flash_deals.to_vec(),
+            extra_life: base.extra_life,
+        };
+    }
+
+    let (vx, vy, vw, vh) = virtual_16_9_bounds(win_w, win_h);
+    let is_purple_wood = |r: u8, g: u8, b: u8| {
+        b >= r && r >= g && (20..=85).contains(&b) && g <= 58 && b.saturating_sub(g) >= 5
+    };
+
+    let cx = 0.6670;
+    let cw = 0.1400;
+    let x_start = (vx + vw * (cx + 0.006)).round().clamp(0.0, (win_w - 1) as f64) as usize;
+    let x_end = (vx + vw * (cx + cw - 0.006))
+        .round()
+        .clamp((x_start + 1) as f64, win_w as f64) as usize;
+    let y_start = (vy + vh * 0.125).round().clamp(0.0, (win_h - 1) as f64) as usize;
+    let y_end = (vy + vh * 0.795)
+        .round()
+        .clamp((y_start + 1) as f64, win_h as f64) as usize;
+
+    let mut non_wood_rows: Vec<bool> = Vec::with_capacity(y_end - y_start);
+    let step_x = ((x_end - x_start) / 48).max(1);
+    for y in y_start..y_end {
+        let mut wood = 0usize;
+        let mut total = 0usize;
+        let mut x = x_start;
+        while x < x_end {
+            let idx = (y * fw + x) * 3;
+            if is_purple_wood(frame_rgb[idx], frame_rgb[idx + 1], frame_rgb[idx + 2]) {
+                wood += 1;
+            }
+            total += 1;
+            x += step_x;
+        }
+        let frac = if total > 0 {
+            wood as f32 / total as f32
+        } else {
+            1.0
+        };
+        non_wood_rows.push(frac < 0.55);
+    }
+
+    let mut raw_spans: Vec<(f64, f64)> = Vec::new();
+    let mut cur_start: Option<usize> = None;
+    for (i, &is_card) in non_wood_rows.iter().enumerate() {
+        if is_card {
+            if cur_start.is_none() {
+                cur_start = Some(y_start + i);
+            }
+        } else if let Some(s) = cur_start.take() {
+            let e = y_start + i;
+            let ny_top = (s as f64 - vy) / vh;
+            let ny_bot = (e as f64 - vy) / vh;
+            if ny_bot - ny_top >= 0.045 {
+                raw_spans.push((ny_top, ny_bot));
+            }
+        }
+    }
+    if let Some(s) = cur_start {
+        let e = y_end;
+        let ny_top = (s as f64 - vy) / vh;
+        let ny_bot = (e as f64 - vy) / vh;
+        if ny_bot - ny_top >= 0.045 {
+            raw_spans.push((ny_top, ny_bot));
+        }
+    }
+
+    let mut augment = base.augment;
+    let mut flash_deals = Vec::with_capacity(2);
+    let mut extra_life = base.extra_life;
+
+    for (ny_top, ny_bot) in raw_spans {
+        let nh = ny_bot - ny_top;
+        if ny_top < 0.20 && nh >= 0.11 {
+            // Dynamic Augment card (supports 1-line or 2-line positive text)
+            let card_rect = norm_rect(vx, vy, vw, vh, cx, ny_top, cw, nh, win_w, win_h);
+            let positive_rect =
+                norm_rect(vx, vy, vw, vh, cx + 0.004, ny_top + 0.004, cw - 0.008, nh * 0.48, win_w, win_h);
+            let polarity_band_rect = norm_rect(
+                vx,
+                vy,
+                vw,
+                vh,
+                cx + 0.006,
+                ny_top + nh * 0.48,
+                cw - 0.012,
+                0.021,
+                win_w,
+                win_h,
+            );
+            let curse_rect = norm_rect(
+                vx,
+                vy,
+                vw,
+                vh,
+                cx + 0.004,
+                ny_top + nh * 0.56,
+                cw - 0.008,
+                nh * 0.24,
+                win_w,
+                win_h,
+            );
+            let price_rect = norm_rect(
+                vx,
+                vy,
+                vw,
+                vh,
+                cx + 0.006,
+                (ny_bot - 0.028).max(ny_top + nh * 0.76),
+                cw - 0.012,
+                0.026,
+                win_w,
+                win_h,
+            );
+            augment = ShopAugmentLayout {
+                pin_rect: base.augment.pin_rect,
+                card_rect,
+                positive_rect,
+                polarity_band_rect,
+                curse_rect,
+                price_rect,
+            };
+        } else if (0.28..=0.62).contains(&ny_top) && (0.055..=0.125).contains(&nh) && flash_deals.len() < 2 {
+            let deal_idx = flash_deals.len() as u8;
+            let card_rect = norm_rect(vx, vy, vw, vh, cx, ny_top, cw, nh, win_w, win_h);
+            let icon_rect = norm_rect(
+                vx,
+                vy,
+                vw,
+                vh,
+                cx + 0.0085,
+                ny_top + 0.012,
+                0.0310,
+                (nh - 0.024).clamp(0.030, 0.042),
+                win_w,
+                win_h,
+            );
+            let title_rect = norm_rect(
+                vx,
+                vy,
+                vw,
+                vh,
+                cx + 0.040,
+                ny_top + 0.006,
+                0.096,
+                nh * 0.48,
+                win_w,
+                win_h,
+            );
+            let price_rect = norm_rect(
+                vx,
+                vy,
+                vw,
+                vh,
+                cx + 0.010,
+                ny_top + nh * 0.52,
+                0.126,
+                nh * 0.46,
+                win_w,
+                win_h,
+            );
+            let discount_badge_rect = norm_rect(
+                vx,
+                vy,
+                vw,
+                vh,
+                cx + cw - 0.044,
+                (ny_top - 0.006).max(0.0),
+                0.044,
+                0.024,
+                win_w,
+                win_h,
+            );
+            flash_deals.push(ShopFlashDealLayout {
+                deal_idx,
+                card_rect,
+                icon_rect,
+                title_rect,
+                price_rect,
+                discount_badge_rect,
+            });
+        } else if ny_top >= 0.64 && nh >= 0.06 {
+            let card_rect = norm_rect(vx, vy, vw, vh, cx, ny_top, cw, nh, win_w, win_h);
+            let price_rect = norm_rect(
+                vx,
+                vy,
+                vw,
+                vh,
+                cx + 0.006,
+                (ny_bot - 0.032).max(ny_top + nh * 0.60),
+                cw - 0.012,
+                0.030,
+                win_w,
+                win_h,
+            );
+            extra_life = ShopExtraLifeLayout {
+                card_rect,
+                price_rect,
+            };
+        }
+    }
+
+    if flash_deals.is_empty() {
+        flash_deals = base.flash_deals.to_vec();
+    }
+
+    Column4Segmented {
+        augment,
+        flash_deals,
+        extra_life,
+    }
+}
+
+/// OCR-first item identification with icon NCC strictly as auxiliary fallback (never overwrites OCR).
+fn match_item_ocr_first(
+    frame_rgb: &[u8],
+    fw: usize,
+    fh: usize,
+    icon_rect: PixelRect,
+    title_rect: PixelRect,
+    zh_lines: &[OcrLineBox],
+    catalog: &RpgCatalogDb,
+    matcher: &RpgIconMatcher,
+) -> (Option<String>, f32) {
+    let pad_x = (title_rect.w as f32 * 0.06).clamp(2.0, 12.0);
+    let pad_y = (title_rect.h as f32 * 0.20).clamp(2.0, 10.0);
+    let lines = extract_text_lines_in_rect(zh_lines, title_rect, pad_x, pad_y);
+    for line in &lines {
+        if let Some((id, conf)) = match_shop_item_by_title(catalog, line) {
+            return (Some(id), conf);
+        }
+    }
+    if lines.len() > 1 {
+        let joined = lines.join("");
+        if let Some((id, conf)) = match_shop_item_by_title(catalog, &joined) {
+            return (Some(id), conf);
+        }
+    }
+    // Auxiliary icon NCC cross-check only when OCR missed
+    if let Some(sub) = crop_rgb24(frame_rgb, fw, fh, icon_rect) {
+        if let Some(feat) =
+            IconFeature::from_rgb24(&sub, icon_rect.w as usize, icon_rect.h as usize)
+        {
+            if let Some((id, score)) = matcher.match_item_icon(&feat, ICON_CONFIDENCE_THRESHOLD) {
+                return (Some(id.to_string()), score);
+            }
+        }
+    }
+    (None, 0.0)
+}
+
+fn extract_price_from_dual_ocr(
+    en_lines: &[OcrLineBox],
+    zh_lines: &[OcrLineBox],
+    rect: PixelRect,
+    with_base: bool,
+) -> (Option<u32>, Option<u32>, f32) {
+    let pad_x = (rect.w as f32 * 0.05).clamp(2.0, 10.0);
+    let pad_y = (rect.h as f32 * 0.22).clamp(2.0, 10.0);
+
+    // Check zh_lines first for explicit "已拥有" so we never parse stray numbers on owned cards
+    let zh_hits = extract_text_lines_in_rect(zh_lines, rect, pad_x, pad_y);
+    if zh_hits.iter().any(|l| repair_zh_ocr_text(l).contains("已拥有")) {
+        return (None, None, 0.0);
+    }
+
+    // Pass 2 (`en-US` invert_luma) primary for clean rightmost final prices
+    let en_hits = extract_text_lines_in_rect(en_lines, rect, pad_x, pad_y);
+    for line in en_hits.iter().rev() {
+        if with_base {
+            if let Some((cur, base, conf)) = parse_price_with_base(line) {
+                return (Some(cur), base, conf);
+            }
+        } else if let Some((cur, conf)) = parse_price_text(line) {
+            return (Some(cur), None, conf);
+        }
+    }
+    if en_hits.len() > 1 {
+        let joined = en_hits.join(" ");
+        if with_base {
+            if let Some((cur, base, conf)) = parse_price_with_base(&joined) {
+                return (Some(cur), base, conf);
+            }
+        } else if let Some((cur, conf)) = parse_price_text(&joined) {
+            return (Some(cur), None, conf);
+        }
+    }
+
+    // Fallback to Pass 1 (`zh-Hans-CN`) if `en-US` missed
+    for line in zh_hits.iter().rev() {
+        if with_base {
+            if let Some((cur, base, conf)) = parse_price_with_base(line) {
+                return (Some(cur), base, conf);
+            }
+        } else if let Some((cur, conf)) = parse_price_text(line) {
+            return (Some(cur), None, conf);
+        }
+    }
+    (None, None, 0.0)
+}
+
+/// Pure cross-platform whole-panel dual-engine OCR spatial slotting assembler for Dark Carnival shop.
+/// Uses Pass 1 (`zh-Hans-CN` raw) for Chinese item titles, affixes, curses, owned markers, and free rerolls,
+/// and Pass 2 (`en-US` invert_luma) for rightmost final prices, totals, visual gold, and paid reroll cost.
+pub fn assemble_shop_board_from_ocr(
+    frame_rgb: &[u8],
+    cw: u32,
+    ch: u32,
+    zh_lines: &[OcrLineBox],
+    en_lines: &[OcrLineBox],
+    catalog: &RpgCatalogDb,
+    matcher: &RpgIconMatcher,
+) -> ShopBoardObservation {
+    let fw = cw as usize;
+    let fh = ch as usize;
+    let layout = shop_board_layout(cw, ch);
+
+    // 1. Columns 1..3 (headers + dynamically segmented component stacks)
+    let mut columns = Vec::with_capacity(3);
+    for col in &layout.columns {
+        let (col_item_id, col_icon_conf) = match_item_ocr_first(
+            frame_rgb,
+            fw,
+            fh,
+            col.icon_rect,
+            col.title_rect,
+            zh_lines,
+            catalog,
+            matcher,
+        );
+        let (total_price, _, price_conf) =
+            extract_price_from_dual_ocr(en_lines, zh_lines, col.price_rect, false);
+
+        let segmented = segment_column_components(frame_rgb, cw, ch, col);
+        let mut components = Vec::with_capacity(segmented.len());
+        for seg in segmented {
+            let card_zh = extract_text_lines_in_rect(zh_lines, seg.card_rect, 4.0, 2.0);
+            let ocr_owned = card_zh
+                .iter()
+                .any(|l| repair_zh_ocr_text(l).contains("已拥有"));
+            let is_owned = seg.is_owned || ocr_owned;
+
+            if is_owned || seg.kind == ComponentCardKind::Scroll {
+                components.push(ShopComponentObs {
+                    col_idx: seg.col_idx,
+                    row_idx: seg.row_idx,
+                    kind: seg.kind,
+                    card_rect: seg.card_rect,
+                    item_id: None,
+                    icon_confidence: 0.0,
+                    price: None,
+                    base_price: None,
+                    price_confidence: 0.0,
+                    is_owned,
+                    has_discount: seg.has_discount,
+                    affix_polarity: seg.affix_polarity,
+                    affix_text: None,
+                });
+                continue;
+            }
+
+            let (item_id, icon_conf) = match_item_ocr_first(
+                frame_rgb,
+                fw,
+                fh,
+                seg.icon_rect,
+                seg.title_rect,
+                zh_lines,
+                catalog,
+                matcher,
+            );
+            let (price, base_price, p_conf) =
+                extract_price_from_dual_ocr(en_lines, zh_lines, seg.price_rect, true);
+
+            // For affixed component cards, capture all zh lines below the price row (full skill affix + curse)
+            let affix_text = if seg.kind == ComponentCardKind::Affixed {
+                let affix_y0 = (seg.price_rect.y + seg.price_rect.h).min(seg.card_rect.y + seg.card_rect.h);
+                let affix_h = (seg.card_rect.y + seg.card_rect.h).saturating_sub(affix_y0);
+                if affix_h > 4 {
+                    let full_affix_rect = PixelRect {
+                        x: seg.card_rect.x,
+                        y: affix_y0,
+                        w: seg.card_rect.w,
+                        h: affix_h,
+                    };
+                    let lines = extract_text_lines_in_rect(zh_lines, full_affix_rect, 4.0, 4.0);
+                    if lines.is_empty() {
+                        None
+                    } else {
+                        Some(
+                            lines
+                                .into_iter()
+                                .map(|l| repair_zh_ocr_text(&l))
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                        )
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            components.push(ShopComponentObs {
+                col_idx: seg.col_idx,
+                row_idx: seg.row_idx,
+                kind: seg.kind,
+                card_rect: seg.card_rect,
+                item_id,
+                icon_confidence: icon_conf,
+                price,
+                base_price,
+                price_confidence: p_conf,
+                is_owned: false,
+                has_discount: seg.has_discount,
+                affix_polarity: seg.affix_polarity,
+                affix_text,
+            });
+        }
+
+        columns.push(ShopColumnObs {
+            col_idx: col.col_idx,
+            header_rect: col.header_rect,
+            pin_rect: col.pin_rect,
+            is_pinned: false,
+            item_id: col_item_id,
+            icon_confidence: col_icon_conf,
+            total_price,
+            price_confidence: price_conf,
+            components,
+        });
+    }
+
+    // 2. Column 4 dynamically segmented cards (Augment + Flash Deals + Extra Life)
+    let col4 = segment_column4_cards(frame_rgb, cw, ch);
+    let aug_layout = col4.augment;
+    let aug_pol = detect_polarity_band(frame_rgb, fw, fh, aug_layout.polarity_band_rect);
+    let aug_rarity = match aug_pol {
+        AffixPolarity::Positive(r) => Some(r),
+        _ => None,
+    };
+    let aug_pos_lines = extract_text_lines_in_rect(zh_lines, aug_layout.positive_rect, 4.0, 4.0);
+    let aug_pos = if aug_pos_lines.is_empty() {
+        None
+    } else {
+        Some(
+            aug_pos_lines
+                .into_iter()
+                .map(|l| repair_zh_ocr_text(&l))
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
+    };
+    let aug_curse_lines = extract_text_lines_in_rect(zh_lines, aug_layout.curse_rect, 4.0, 4.0);
+    let aug_curse = if aug_curse_lines.is_empty() {
+        None
+    } else {
+        Some(
+            aug_curse_lines
+                .into_iter()
+                .map(|l| repair_zh_ocr_text(&l))
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
+    };
+    let (aug_price, _, aug_p_conf) =
+        extract_price_from_dual_ocr(en_lines, zh_lines, aug_layout.price_rect, false);
+    let augment = if aug_price.is_some() || aug_pos.is_some() || aug_rarity.is_some() {
+        Some(ShopAugmentObs {
+            card_rect: aug_layout.card_rect,
+            pin_rect: aug_layout.pin_rect,
+            is_pinned: false,
+            positive_text: aug_pos,
+            rarity: aug_rarity,
+            curse_text: aug_curse,
+            price: aug_price,
+            price_confidence: aug_p_conf,
+        })
+    } else {
+        None
+    };
+
+    // 3. Column 4 Flash Deals (x2, dynamically positioned beneath Augment)
+    let mut flash_deals = Vec::with_capacity(col4.flash_deals.len());
+    for deal in &col4.flash_deals {
+        let has_discount = detect_discount_badge(frame_rgb, fw, fh, deal.discount_badge_rect);
+        let (item_id, icon_conf) = match_item_ocr_first(
+            frame_rgb,
+            fw,
+            fh,
+            deal.icon_rect,
+            deal.title_rect,
+            zh_lines,
+            catalog,
+            matcher,
+        );
+        let (price, original_price, p_conf) =
+            extract_price_from_dual_ocr(en_lines, zh_lines, deal.price_rect, true);
+        if item_id.is_some() || price.is_some() {
+            flash_deals.push(ShopFlashDealObs {
+                deal_idx: deal.deal_idx,
+                card_rect: deal.card_rect,
+                item_id,
+                icon_confidence: icon_conf,
+                price,
+                original_price,
+                price_confidence: p_conf,
+                has_discount,
+            });
+        }
+    }
+
+    // 4. Column 4 Extra Life
+    let life_layout = col4.extra_life;
+    let (life_price, _, life_p_conf) =
+        extract_price_from_dual_ocr(en_lines, zh_lines, life_layout.price_rect, false);
+    let extra_life = life_price.map(|p| ShopExtraLifeObs {
+        card_rect: life_layout.card_rect,
+        price: Some(p),
+        price_confidence: life_p_conf,
+        current_lives: None,
+        max_lives: None,
+    });
+
+    // 5. Bottom-center visual gold & reroll button
+    let gold_en = extract_text_lines_in_rect(en_lines, layout.visual_gold_rect, 6.0, 6.0);
+    let visual_gold = gold_en
+        .iter()
+        .find_map(|l| parse_visual_gold(l))
+        .or_else(|| {
+            extract_text_lines_in_rect(zh_lines, layout.visual_gold_rect, 6.0, 6.0)
+                .iter()
+                .find_map(|l| parse_visual_gold(l))
+        });
+
+    let reroll_zh = extract_text_lines_in_rect(zh_lines, layout.reroll_rect, 6.0, 6.0).join(" ");
+    let reroll_en = extract_text_lines_in_rect(en_lines, layout.reroll_rect, 6.0, 6.0).join(" ");
+    let (free_rerolls, paid_cost) = {
+        let (zf, zp) = parse_reroll_text(&reroll_zh);
+        if zf > 0 {
+            (zf, None)
+        } else {
+            let (ef, ep) = parse_reroll_text(&reroll_en);
+            if ef > 0 {
+                (ef, None)
+            } else {
+                (0, ep.or(zp))
+            }
+        }
+    };
+    let reroll = Some(ShopRerollObs {
+        button_rect: layout.reroll_rect,
+        free_rerolls,
+        paid_cost,
+    });
+
+    ShopBoardObservation {
+        columns,
+        augment,
+        flash_deals,
+        extra_life,
+        reroll,
+        visual_gold,
+    }
+}
+
+/// Pure cross-platform single-pass whole-popup `zh-Hans-CN` OCR spatial slotting assembler
+/// for 3-pick-1 souvenir/affix popups. OCR title match is primary (solving circular-mask icon NCC
+/// failure); icon NCC is strictly auxiliary fallback.
+pub fn assemble_trio_from_ocr(
+    frame_rgb: &[u8],
+    cw: u32,
+    ch: u32,
+    zh_lines: &[OcrLineBox],
+    catalog: &RpgCatalogDb,
+    matcher: &RpgIconMatcher,
+) -> Vec<TrioCardObservation> {
+    let layout = trio_popup_layout(cw, ch);
+    let mut cards = Vec::with_capacity(3);
+
+    for slot in &layout.cards {
+        // 1. Primary: title zone OCR spatial slotting
+        let title_pad_y = (slot.title_rect.h as f32 * 0.45).clamp(4.0, 24.0);
+        let title_lines = extract_text_lines_in_rect(zh_lines, slot.title_rect, 8.0, title_pad_y);
+        let mut matched = title_lines
+            .iter()
+            .find_map(|l| match_trio_by_title(catalog, l));
+
+        // Secondary: scan top 55% of card if title shifted slightly
+        if matched.is_none() {
+            let top_half = PixelRect {
+                x: slot.card_rect.x,
+                y: slot.card_rect.y,
+                w: slot.card_rect.w,
+                h: (slot.card_rect.h * 55) / 100,
+            };
+            let top_lines = extract_text_lines_in_rect(zh_lines, top_half, 4.0, 4.0);
+            matched = top_lines
+                .iter()
+                .find_map(|l| match_trio_by_title(catalog, l));
+        }
+
+        let (kind, id, confidence) = if let Some((k, id, c)) = matched {
+            (k, Some(id), c)
+        } else {
+            // Auxiliary icon NCC fallback only if OCR missed
+            let ncc = crop_rgb24(frame_rgb, cw as usize, ch as usize, slot.icon_rect)
+                .and_then(|sub| {
+                    IconFeature::from_rgb24(
+                        &sub,
+                        slot.icon_rect.w as usize,
+                        slot.icon_rect.h as usize,
+                    )
+                })
+                .and_then(|feat| matcher.match_trio_icon(&feat, ICON_CONFIDENCE_THRESHOLD));
+            match ncc {
+                Some((RpgIconKind::Affix, id, conf)) => (TrioCardKind::Affix, Some(id.to_string()), conf),
+                Some((_, id, conf)) => (TrioCardKind::Souvenir, Some(id.to_string()), conf),
+                None => (TrioCardKind::Souvenir, None, 0.0),
+            }
+        };
+
+        // 2. Bottom red-bar curse text (expanded slightly upward/downward for 1–2 line curses)
+        let curse_rect = PixelRect {
+            x: slot.card_rect.x,
+            y: slot.card_rect.y + (slot.card_rect.h * 72) / 100,
+            w: slot.card_rect.w,
+            h: (slot.card_rect.h * 28) / 100,
+        };
+        let curse_lines = extract_text_lines_in_rect(zh_lines, curse_rect, 4.0, 4.0);
+        let curse_text = if curse_lines.is_empty() {
+            None
+        } else {
+            Some(
+                curse_lines
+                    .into_iter()
+                    .map(|l| repair_zh_ocr_text(&l))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        };
+
+        cards.push(TrioCardObservation {
+            slot_idx: slot.slot_idx,
+            screen_rect: slot.card_rect,
+            kind,
+            id,
+            confidence,
+            curse_text,
+        });
+    }
+
+    cards
 }
 
 #[cfg(test)]
@@ -2494,5 +3347,54 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn v22_rightmost_final_price_and_whole_panel_spatial_slotting() {
+        // Real WinRT strikethrough / 2.0x markup / garbled prefix cases from ownerwin diagnostics
+        assert_eq!(parse_price_with_base("250 ▲ 500").map(|(c, b, _)| (c, b)), Some((500, Some(250))));
+        assert_eq!(parse_price_with_base("250 500").map(|(c, b, _)| (c, b)), Some((500, Some(250))));
+        assert_eq!(parse_price_with_base("4400 v 1,120").map(|(c, _, _)| c), Some(1120));
+        assert_eq!(parse_price_with_base("4-600 A 1,850").map(|(c, _, _)| c), Some(1850));
+        assert_eq!(parse_price_with_base("4j000 1,120").map(|(c, _, _)| c), Some(1120));
+        assert_eq!(parse_price_with_base("2一250 ▼ 1,800").map(|(c, _, _)| c), Some(1800));
+        assert_eq!(parse_price_text(",äi+: 4,550•").map(|(c, _)| c), Some(4550));
+        assert_eq!(parse_reroll_text("M# 50"), (0, Some(50)));
+        // Rejection invariants still hold
+        assert_eq!(parse_price_text("120 350"), None);
+        assert_eq!(parse_price_text("已拥有"), None);
+        assert_eq!(parse_price_with_base("已拥有"), None);
+
+        // Word-level spatial slotting must split a merged cross-column WinRT OcrLine cleanly
+        let layout = shop_board_layout(3840, 2160);
+        let c0 = layout.columns[0].title_rect;
+        let c1 = layout.columns[1].title_rect;
+        let merged_line = OcrLineBox {
+            text: "魔龙枪 狂战斧".into(),
+            x: c0.x as f32,
+            y: c0.y as f32,
+            w: (c1.x + c1.w - c0.x) as f32,
+            h: c0.h as f32,
+            words: vec![
+                OcrWordBox {
+                    text: "魔龙枪".into(),
+                    x: c0.x as f32 + 10.0,
+                    y: c0.y as f32 + 4.0,
+                    w: 120.0,
+                    h: 32.0,
+                },
+                OcrWordBox {
+                    text: "狂战斧".into(),
+                    x: c1.x as f32 + 10.0,
+                    y: c1.y as f32 + 4.0,
+                    w: 120.0,
+                    h: 32.0,
+                },
+            ],
+        };
+        let got0 = extract_text_lines_in_rect(&[merged_line.clone()], c0, 4.0, 4.0);
+        let got1 = extract_text_lines_in_rect(&[merged_line], c1, 4.0, 4.0);
+        assert_eq!(got0, vec!["魔龙枪".to_string()]);
+        assert_eq!(got1, vec!["狂战斧".to_string()]);
     }
 }

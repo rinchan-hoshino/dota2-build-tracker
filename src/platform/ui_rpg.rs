@@ -142,6 +142,7 @@ pub struct RpgUiHitMap {
     pub drawer_btn_check_update: D2D_RECT_F,
     pub drawer_manual_items: Vec<(D2D_RECT_F, String, bool)>, // (rect, id, is_souvenir)
     pub drawer_hero_cells: Vec<(D2D_RECT_F, u16)>,
+    pub ally_pick_cells: Vec<(D2D_RECT_F, u16)>,
 }
 
 pub struct RpgUiRenderState<'a> {
@@ -609,6 +610,9 @@ fn render_sidebar_panel(
         }
         RpgPopover::ToolDrawer => {
             render_tool_drawer_popover(dc, gfx, st, &mut hits, pad, cw);
+        }
+        RpgPopover::AllyPick(slot_idx) => {
+            render_ally_pick_popover(dc, gfx, st, slot_idx, &mut hits, pad, cw);
         }
     }
 
@@ -2493,6 +2497,120 @@ fn render_footer(
     );
     stroke_chamfer_rect(dc, gfx, hits.btn_rescan, 2.5, BRONZE_DIM, 0.8);
     draw_text_simple(dc, gfx, "Alt+R 重新识别", &f_btn, hits.btn_rescan, BRONZE_GOLD);
+}
+
+/// Popover 4: `AllyPick` — pick a teammate hero for the specified ally slot in HeroPick view.
+fn render_ally_pick_popover(
+    dc: &ID2D1DeviceContext,
+    gfx: &GraphicsEngine,
+    st: &RpgUiRenderState<'_>,
+    slot_idx: u8,
+    hits: &mut RpgUiHitMap,
+    pad: f32,
+    cw: f32,
+) {
+    fill_rect(
+        dc,
+        rect(1.0, 34.0, RPG_SIDEBAR_W - 2.0, RPG_SIDEBAR_H - 35.0),
+        BG_SCRIM,
+    );
+
+    let pr = rect(pad + 4.0, 98.0, cw - 8.0, 480.0);
+    hits.popover_rect = pr;
+    fill_chamfer_rect(dc, gfx, pr, 6.0, BG_OBSIDIAN);
+    stroke_chamfer_rect(dc, gfx, pr, 6.0, BRONZE_GOLD, 1.2);
+
+    let Ok(f_title) = gfx.create_text_format(
+        11.0,
+        DWRITE_FONT_WEIGHT_BOLD,
+        DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    ) else {
+        return;
+    };
+    let Ok(f_micro) = gfx.create_text_format(
+        8.5,
+        DWRITE_FONT_WEIGHT_NORMAL,
+        DWRITE_TEXT_ALIGNMENT_CENTER,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    ) else {
+        return;
+    };
+
+    let title = format!("选择队友 {} 英雄", slot_idx + 1);
+    draw_text_simple(
+        dc,
+        gfx,
+        &title,
+        &f_title,
+        rect(pr.left + 12.0, pr.top + 8.0, pr.right - pr.left - 24.0, 22.0),
+        BRONZE_GOLD,
+    );
+
+    let cols = 4usize;
+    let gap = 5.0f32;
+    let inner_w = (pr.right - pr.left) - 20.0;
+    let cell_w = (inner_w - gap * ((cols - 1) as f32)) / (cols as f32);
+    let cell_h = 48.0f32;
+    let start_x = pr.left + 10.0;
+    let start_y = pr.top + 36.0;
+
+    for (idx, h) in st.catalog.catalog.heroes.iter().enumerate() {
+        let col = idx % cols;
+        let row = idx / cols;
+        let cx = start_x + (col as f32) * (cell_w + gap);
+        let cy = start_y + (row as f32) * (cell_h + gap);
+        if cy + cell_h > pr.bottom - 8.0 {
+            break;
+        }
+        let cr = rect(cx, cy, cell_w, cell_h);
+        let chosen = st.chosen_allies.contains(&h.hero_id);
+        let is_hov = hovered(cr, st.hover_pos);
+
+        fill_chamfer_rect(
+            dc,
+            gfx,
+            cr,
+            3.0,
+            if chosen {
+                BRONZE_WELL
+            } else if is_hov {
+                BG_SLATE_HOVER
+            } else {
+                BG_SLATE_2
+            },
+        );
+        stroke_chamfer_rect(
+            dc,
+            gfx,
+            cr,
+            3.0,
+            if chosen {
+                RADIANT
+            } else if is_hov {
+                BRONZE_GOLD
+            } else {
+                BRONZE_DARK
+            },
+            0.85,
+        );
+
+        let port_r = rect(cx + 4.0, cy + 3.0, cell_w - 8.0, 27.0);
+        if !draw_hero_portrait(dc, gfx, h.hero_id, port_r, false) {
+            fill_rect(dc, port_r, BG_EMPTY_SLOT);
+        }
+        draw_text_simple(
+            dc,
+            gfx,
+            &h.zh_name,
+            &f_micro,
+            rect(cx + 2.0, cy + 31.0, cell_w - 4.0, 15.0),
+            if chosen { BRONZE_GOLD } else { TEXT_IVORY },
+        );
+        hits.ally_pick_cells.push((cr, h.hero_id));
+    }
 }
 
 /// Popover 1: `RouteSwitch` — switch or lock archetype for current hero.
