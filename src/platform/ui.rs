@@ -1,8 +1,8 @@
 use crate::core::engine::DraftReport;
 use crate::core::gsi::GamePhase;
 use crate::core::model::{
-    AppMode, DraftAction, DraftMode, DraftState, HeroDb, OpacityPreset, Side, SlotTarget,
-    SyncSource, ROLE_NAMES,
+    DraftAction, DraftMode, DraftState, HeroDb, OpacityPreset, Side, SlotTarget, SyncSource,
+    ROLE_NAMES,
 };
 use crate::core::search::SearchHit;
 use crate::core::ui_nav::{
@@ -61,8 +61,6 @@ const ROMAN_SLOTS: [&str; 5] = ["I", "II", "III", "IV", "V"];
 pub struct UiHitMap {
     pub top_bar: TopBarLayout,
     pub drag_bar: D2D_RECT_F,
-    pub btn_app_bp: D2D_RECT_F,
-    pub btn_app_rpg: D2D_RECT_F,
     pub btn_update: D2D_RECT_F,
     pub btn_mode: D2D_RECT_F,
     pub btn_click_through: D2D_RECT_F,
@@ -235,7 +233,7 @@ fn render_collapsed(
     let alpha = st
         .opacity_preset
         .surface_alphas(st.click_through, st.alt_temp_interactive);
-    let top_bar = TopBarLayout::collapsed(AppMode::DraftBp);
+    let top_bar = TopBarLayout::collapsed();
     hits.top_bar = top_bar.clone();
     let bounds = rect(0.5, 0.5, COLLAPSED_W - 1.0, COLLAPSED_H - 1.0);
     fill_chamfer_rect(dc, gfx, bounds, 5.0, with_alpha(BG_OBSIDIAN, alpha.bg_alpha));
@@ -484,7 +482,7 @@ fn render_expanded(
 
     // 1. Top Header Bar (y: 0..34) driven by unified `TopBarLayout`
     let update_badge = st.update_state.short_badge_label();
-    let top_bar = TopBarLayout::expanded(AppMode::DraftBp, update_badge.is_some());
+    let top_bar = TopBarLayout::expanded(update_badge.is_some());
     hits.top_bar = top_bar.clone();
 
     // Forged bronze balance mini-emblem
@@ -499,32 +497,16 @@ fn render_expanded(
         gfx,
         "FULCRUM",
         &f_brand,
-        rect(pad + 17.0, 2.0, 62.0, 32.0),
+        rect(pad + 17.0, 2.0, 66.0, 32.0),
         TEXT_IVORY,
     );
 
-    // Compact AppMode dual-mode toggle: [排位 BP | 迷乱奇境]
-    hits.btn_app_bp = nav_to_d2d(top_bar.btn_app_bp.unwrap());
-    hits.btn_app_rpg = nav_to_d2d(top_bar.btn_app_rpg.unwrap());
-    fill_chamfer_rect(dc, gfx, hits.btn_app_bp, 2.5, bronze_well);
-    stroke_chamfer_rect(dc, gfx, hits.btn_app_bp, 2.5, BRONZE_GOLD, 0.8);
-    draw_text_simple(dc, gfx, "排位 BP", &f_micro, hits.btn_app_bp, BRONZE_GOLD);
-
-    let rpg_bg = if hovered(hits.btn_app_rpg, st.hover_pos) {
-        bg_slate_hover
-    } else {
-        bg_obsidian
-    };
-    fill_chamfer_rect(dc, gfx, hits.btn_app_rpg, 2.5, rpg_bg);
-    stroke_chamfer_rect(dc, gfx, hits.btn_app_rpg, 2.5, BRONZE_DARK, 0.8);
-    draw_text_simple(dc, gfx, "迷乱奇境", &f_micro, hits.btn_app_rpg, TEXT_ASH);
-
-    // Compact live sync chamfered indicator (tightens slightly only when update micro-badge is lit)
-    let (sync_label, sync_short, sync_dot, sync_fg, sync_bg, sync_bdr) = match st.draft.sync_source {
-        SyncSource::GsiSpectator => ("观战同步", "已连接", WIN_POS, WIN_POS, radiant_well, RADIANT),
-        SyncSource::VisionAuto => ("自动识别同步", "识别", BRONZE_GOLD, BRONZE_GOLD, bronze_well, BRONZE_DIM),
-        SyncSource::GsiPlayer => ("选人同步", "已连接", WIN_POS, WIN_POS, radiant_well, RADIANT),
-        SyncSource::Waiting => ("等待选人", "等待", TEXT_IRON, TEXT_ASH, bg_slate_2, BRONZE_DARK),
+    // Compact live sync chamfered indicator
+    let (sync_label, sync_dot, sync_fg, sync_bg, sync_bdr) = match st.draft.sync_source {
+        SyncSource::GsiSpectator => ("观战同步", WIN_POS, WIN_POS, radiant_well, RADIANT),
+        SyncSource::VisionAuto => ("自动识别同步", BRONZE_GOLD, BRONZE_GOLD, bronze_well, BRONZE_DIM),
+        SyncSource::GsiPlayer => ("选人同步", WIN_POS, WIN_POS, radiant_well, RADIANT),
+        SyncSource::Waiting => ("等待选人", TEXT_IRON, TEXT_ASH, bg_slate_2, BRONZE_DARK),
     };
     if let Some(sr) = top_bar.sync_rect {
         let sync_r = nav_to_d2d(sr);
@@ -534,7 +516,7 @@ fn render_expanded(
         draw_text_simple(
             dc,
             gfx,
-            if update_badge.is_some() { sync_short } else { sync_label },
+            sync_label,
             &f_sm,
             rect(sync_r.left + 15.0, sync_r.top, sr.width() - 17.0, 19.0),
             sync_fg,

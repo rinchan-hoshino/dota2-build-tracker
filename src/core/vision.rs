@@ -84,22 +84,19 @@ pub fn top_bar_ban_rects(win_w: u32, win_h: u32) -> [PixelRect; 10] {
     out
 }
 
-/// Compact color (RGB) + color histogram + luminance gradient signature for fast NCC matching.
-/// Generalized across Mode 1 (16:9 hero portraits) and Mode 2 (4:3/square RPG item, souvenir, and affix icons).
+/// Compact color (RGB) + color histogram + luminance gradient signature for fast NCC matching
+/// of 16:9 hero portraits in the Dota 2 top draft bar and ban strip.
 #[derive(Debug, Clone)]
-pub struct IconFeature {
+pub struct PortraitFeature {
     pub rgb_norm: Vec<f32>,   // FEAT_LEN * 3 zero-mean unit-norm
     pub grad_norm: Vec<f32>,  // FEAT_LEN * 2 zero-mean unit-norm
     pub hist_norm: [f32; HIST_BINS],
     pub luma_std: f32,        // Low std => empty/dark/blurred slot
-    pub red_slash_ratio: f32, // Fraction of strong-red diagonal slash pixels (Mode 1 ban indicator)
+    pub red_slash_ratio: f32, // Fraction of strong-red diagonal slash pixels (ban indicator)
     pub saturation_mean: f32, // Low saturation + red slash => grayscale banned portrait
 }
 
-/// Backward-compatible alias for Mode 1 hero portrait features.
-pub type PortraitFeature = IconFeature;
-
-impl IconFeature {
+impl PortraitFeature {
     /// Extract feature from tightly packed RGB24 buffer of size `w * h * 3`.
     pub fn from_rgb24(rgb: &[u8], w: usize, h: usize) -> Option<Self> {
         if w < 4 || h < 4 || rgb.len() < w * h * 3 {
@@ -239,48 +236,6 @@ impl IconFeature {
             0.55 * c_dot + 0.30 * g_dot + 0.15 * h_dot
         }
     }
-
-    /// Language-agnostic icon NCC for Mode 2 RPG shop/trio cards (no ban-slash branch).
-    pub fn icon_ncc(&self, other: &Self) -> f32 {
-        let mut c_dot = 0.0f32;
-        for (a, b) in self.rgb_norm.iter().zip(&other.rgb_norm) {
-            c_dot += a * b;
-        }
-        let mut g_dot = 0.0f32;
-        for (a, b) in self.grad_norm.iter().zip(&other.grad_norm) {
-            g_dot += a * b;
-        }
-        let mut h_dot = 0.0f32;
-        for (a, b) in self.hist_norm.iter().zip(&other.hist_norm) {
-            h_dot += a * b;
-        }
-        0.55 * c_dot + 0.35 * g_dot + 0.10 * h_dot
-    }
-}
-
-/// Kind of RPG icon stored in `RpgIconMatcher`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RpgIconKind {
-    Item,
-    Souvenir,
-    Affix,
-}
-
-#[derive(Debug, Clone)]
-pub struct RpgIconTemplate {
-    pub id: String,
-    pub icon_id: u16,
-    pub kind: RpgIconKind,
-    pub feature: IconFeature,
-}
-
-/// Prebuilt in-memory NCC template matcher for Mode 2 RPG shop items, souvenirs, and affixes.
-/// Built from embedded `assets/rpg_icons.bin` (`FPA1`) + `RpgCatalogDb`.
-#[derive(Debug, Clone)]
-pub struct RpgIconMatcher {
-    pub items: Vec<RpgIconTemplate>,
-    pub souvenirs: Vec<RpgIconTemplate>,
-    pub affixes: Vec<RpgIconTemplate>,
 }
 
 /// Decode a JPEG blob into tightly packed RGB24 bytes `(width, height, rgb24)`.
@@ -299,201 +254,6 @@ pub fn decode_jpeg_rgb24(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
         return None;
     }
     Some((w, h, pixels))
-}
-
-impl RpgIconMatcher {
-    /// Build in-memory feature library from `assets/rpg_icons.bin` and `RpgCatalogDb`.
-    pub fn from_atlas_and_catalog(
-        atlas_bytes: &[u8],
-        db: &crate::core::rpg::catalog::RpgCatalogDb,
-    ) -> Result<Self, String> {
-        let atlas = crate::core::atlas::PortraitAtlas::parse(atlas_bytes)?;
-
-        let mut items = Vec::with_capacity(db.catalog.items.len());
-        for it in &db.catalog.items {
-            if let Some(jpeg) = atlas.get(it.icon_id) {
-                if let Some((w, h, rgb)) = decode_jpeg_rgb24(jpeg) {
-                    if let Some(feature) = IconFeature::from_rgb24(&rgb, w, h) {
-                        items.push(RpgIconTemplate {
-                            id: it.item_id.clone(),
-                            icon_id: it.icon_id,
-                            kind: RpgIconKind::Item,
-                            feature,
-                        });
-                    }
-                }
-            }
-        }
-
-        let mut souvenirs = Vec::with_capacity(db.catalog.souvenirs.len());
-        for s in &db.catalog.souvenirs {
-            if let Some(jpeg) = atlas.get(s.icon_id) {
-                if let Some((w, h, rgb)) = decode_jpeg_rgb24(jpeg) {
-                    if let Some(feature) = IconFeature::from_rgb24(&rgb, w, h) {
-                        souvenirs.push(RpgIconTemplate {
-                            id: s.souvenir_id.clone(),
-                            icon_id: s.icon_id,
-                            kind: RpgIconKind::Souvenir,
-                            feature,
-                        });
-                    }
-                }
-            }
-        }
-
-        let mut affixes = Vec::with_capacity(db.catalog.affixes.len());
-        for a in &db.catalog.affixes {
-            if let Some(jpeg) = atlas.get(a.icon_id) {
-                if let Some((w, h, rgb)) = decode_jpeg_rgb24(jpeg) {
-                    if let Some(feature) = IconFeature::from_rgb24(&rgb, w, h) {
-                        affixes.push(RpgIconTemplate {
-                            id: a.affix_id.clone(),
-                            icon_id: a.icon_id,
-                            kind: RpgIconKind::Affix,
-                            feature,
-                        });
-                    }
-                }
-            }
-        }
-
-        Ok(Self {
-            items,
-            souvenirs,
-            affixes,
-        })
-    }
-
-    pub fn total_templates(&self) -> usize {
-        self.items.len() + self.souvenirs.len() + self.affixes.len()
-    }
-
-    /// Match a captured shop item icon feature against all item templates.
-    /// Honestly returns `None` when luminance variance is too low (occluded/blurred/empty)
-    /// or best NCC score falls below `min_score` (default `0.72`).
-    pub fn match_item_icon(&self, slot: &IconFeature, min_score: f32) -> Option<(&str, f32)> {
-        if slot.luma_std < 0.055 || self.items.is_empty() {
-            return None;
-        }
-        let mut best_idx = 0usize;
-        let mut best_score = f32::NEG_INFINITY;
-        let mut second_score = f32::NEG_INFINITY;
-
-        for (i, t) in self.items.iter().enumerate() {
-            let s = slot.icon_ncc(&t.feature);
-            if s > best_score {
-                second_score = best_score;
-                best_score = s;
-                best_idx = i;
-            } else if s > second_score {
-                second_score = s;
-            }
-        }
-
-        let margin_ok = self.items.len() == 1 || (best_score - second_score) >= 0.025 || best_score >= 0.92;
-        if best_score >= min_score && margin_ok {
-            Some((self.items[best_idx].id.as_str(), best_score))
-        } else {
-            None
-        }
-    }
-
-    /// Match a captured 3-pick-1 souvenir/affix icon feature.
-    /// Honestly returns `None` below `min_score` (default `0.72`) or on low-contrast occlusion.
-    pub fn match_trio_icon(
-        &self,
-        slot: &IconFeature,
-        min_score: f32,
-    ) -> Option<(RpgIconKind, &str, f32)> {
-        if slot.luma_std < 0.055 || (self.souvenirs.is_empty() && self.affixes.is_empty()) {
-            return None;
-        }
-        let mut best: Option<(RpgIconKind, &str, f32)> = None;
-        let mut second_score = f32::NEG_INFINITY;
-
-        for t in self.souvenirs.iter().chain(self.affixes.iter()) {
-            let s = slot.icon_ncc(&t.feature);
-            let cur_best = best.map(|b| b.2).unwrap_or(f32::NEG_INFINITY);
-            if s > cur_best {
-                second_score = cur_best;
-                best = Some((t.kind, t.id.as_str(), s));
-            } else if s > second_score {
-                second_score = s;
-            }
-        }
-
-        if let Some((kind, id, score)) = best {
-            let margin_ok = (score - second_score) >= 0.025 || score >= 0.92;
-            if score >= min_score && margin_ok {
-                return Some((kind, id, score));
-            }
-        }
-        None
-    }
-
-    /// Scan all item icon ROIs in a full RGB24 frame for a given shop grid layout.
-    pub fn scan_shop_icons(
-        &self,
-        frame_rgb: &[u8],
-        win_w: u32,
-        win_h: u32,
-        layout: &crate::core::rpg::vision_layout::ShopGridLayout,
-        min_score: f32,
-    ) -> Vec<(u8, Option<String>, f32)> {
-        let fw = win_w as usize;
-        let fh = win_h as usize;
-        let mut out = Vec::with_capacity(layout.slots.len());
-        for slot in &layout.slots {
-            let mut matched = None;
-            let mut conf = 0.0f32;
-            if let Some(sub) = crop_rgb24(frame_rgb, fw, fh, slot.icon_rect) {
-                if let Some(feat) = IconFeature::from_rgb24(
-                    &sub,
-                    slot.icon_rect.w as usize,
-                    slot.icon_rect.h as usize,
-                ) {
-                    if let Some((id, score)) = self.match_item_icon(&feat, min_score) {
-                        matched = Some(id.to_string());
-                        conf = score;
-                    }
-                }
-            }
-            out.push((slot.slot_idx, matched, conf));
-        }
-        out
-    }
-
-    /// Scan all 3 card icon ROIs in a full RGB24 frame for a 3-pick-1 popup layout.
-    pub fn scan_trio_icons(
-        &self,
-        frame_rgb: &[u8],
-        win_w: u32,
-        win_h: u32,
-        layout: &crate::core::rpg::vision_layout::TrioPopupLayout,
-        min_score: f32,
-    ) -> Vec<(u8, Option<(RpgIconKind, String)>, f32)> {
-        let fw = win_w as usize;
-        let fh = win_h as usize;
-        let mut out = Vec::with_capacity(3);
-        for card in &layout.cards {
-            let mut matched = None;
-            let mut conf = 0.0f32;
-            if let Some(sub) = crop_rgb24(frame_rgb, fw, fh, card.icon_rect) {
-                if let Some(feat) = IconFeature::from_rgb24(
-                    &sub,
-                    card.icon_rect.w as usize,
-                    card.icon_rect.h as usize,
-                ) {
-                    if let Some((kind, id, score)) = self.match_trio_icon(&feat, min_score) {
-                        matched = Some((kind, id.to_string()));
-                        conf = score;
-                    }
-                }
-            }
-            out.push((card.slot_idx, matched, conf));
-        }
-        out
-    }
 }
 
 fn normalize_zero_mean(v: &mut [f32]) {
@@ -520,7 +280,7 @@ pub struct HeroTemplate {
     pub feature: PortraitFeature,
 }
 
-/// Build all Mode 1 / Mode 2 hero portrait NCC templates from the embedded `FPA1` portrait atlas.
+/// Build all hero portrait NCC templates from the embedded `FPA1` portrait atlas.
 pub fn build_hero_templates_from_atlas(atlas_bytes: &[u8]) -> Vec<HeroTemplate> {
     let Ok(atlas) = crate::core::atlas::PortraitAtlas::parse(atlas_bytes) else {
         return Vec::new();
@@ -636,66 +396,6 @@ pub fn scan_draft_header(
     }
 
     res
-}
-
-/// Compute the 4 top-left Dark Carnival Act II party hero portrait slots:
-/// `[0]` = local player (larger left portrait), `[1..4]` = 3 teammates (uniform strip to the right).
-/// Calibrated to 16:9 live Dark Carnival captures (cropping slightly above the bottom heart icons).
-pub fn rpg_party_slot_rects(win_w: u32, win_h: u32) -> [PixelRect; 4] {
-    let eff_w = ((win_h as f64) * 16.0 / 9.0).min(win_w as f64);
-    let x_offset = ((win_w as f64) - eff_w) * 0.5;
-    let h = win_h as f64;
-
-    let make = |nx: f64, ny: f64, nw: f64, nh: f64| PixelRect {
-        x: (x_offset + eff_w * nx).round().max(0.0) as u32,
-        y: (h * ny).round().max(0.0) as u32,
-        w: (eff_w * nw).round().max(8.0) as u32,
-        h: (h * nh).round().max(6.0) as u32,
-    };
-
-    // Slot 0 (Self): larger 16:9 portrait right of top-left menu icons (cropped inside HP bar & hearts)
-    let self_rect = make(0.0865, 0.0125, 0.0490, 0.0445);
-    // Slots 1..3 (Allies): 3 uniform portraits to the right of Self (cropped inside HP bar & hearts)
-    let ally_w = 0.0350;
-    let ally_h = 0.0320;
-    let ally_y = 0.0108;
-    let ally_x0 = 0.1375;
-    let ally_stride = 0.0394;
-
-    [
-        self_rect,
-        make(ally_x0, ally_y, ally_w, ally_h),
-        make(ally_x0 + ally_stride, ally_y, ally_w, ally_h),
-        make(ally_x0 + ally_stride * 2.0, ally_y, ally_w, ally_h),
-    ]
-}
-
-/// Pure deterministic Dark Carnival top-left party portrait scanner.
-/// Returns `[self_hero_id, ally1_id, ally2_id, ally3_id]`.
-pub fn scan_rpg_party_heroes(
-    frame_rgb: &[u8],
-    win_w: u32,
-    win_h: u32,
-    templates: &[HeroTemplate],
-    min_score: f32,
-) -> [Option<u16>; 4] {
-    let mut out = [None; 4];
-    if templates.is_empty() {
-        return out;
-    }
-    let fw = win_w as usize;
-    let fh = win_h as usize;
-    let rects = rpg_party_slot_rects(win_w, win_h);
-    for (i, sr) in rects.iter().enumerate() {
-        if let Some(sub) = crop_rgb24(frame_rgb, fw, fh, *sr) {
-            if let Some(feat) = PortraitFeature::from_rgb24(&sub, sr.w as usize, sr.h as usize) {
-                if let Some((hid, _)) = match_slot(&feat, templates, min_score) {
-                    out[i] = Some(hid);
-                }
-            }
-        }
-    }
-    out
 }
 
 /// Lightweight Valve VPK v1/v2 directory header verifier & hero-portrait path scanner.
@@ -919,25 +619,5 @@ mod tests {
         for (&hid, &slot_idx) in sample_ids.iter().zip(target_slots.iter()) {
             assert_eq!(res.picks[slot_idx], Some(hid), "slot {slot_idx} mismatch");
         }
-    }
-
-    #[test]
-    fn rpg_party_scanner_detects_live_party_portraits() {
-        let path = std::path::Path::new(
-            "/Users/rin/.rin/work/fulcrum/live-captures/20261226-weird-build-lina.png",
-        );
-        if !path.is_file() {
-            return;
-        }
-        let img = image::open(path).expect("open png").to_rgb8();
-        let (w, h) = img.dimensions();
-        let templates =
-            build_hero_templates_from_atlas(include_bytes!("../../assets/hero_portraits.bin"));
-        let party = scan_rpg_party_heroes(img.as_raw(), w, h, &templates, 0.50);
-        // Lina (25), Marci (136), Sniper (35), Spirit Breaker (71)
-        assert_eq!(party[0], Some(25), "slot 0 must be Lina (25)");
-        assert_eq!(party[1], Some(136), "slot 1 must be Marci (136)");
-        assert_eq!(party[2], Some(35), "slot 2 must be Sniper (35)");
-        assert_eq!(party[3], Some(71), "slot 3 must be Spirit Breaker (71)");
     }
 }

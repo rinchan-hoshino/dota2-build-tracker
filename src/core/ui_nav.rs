@@ -1,11 +1,11 @@
 //! Cross-platform top-bar navigation geometry, button-first hit testing,
-//! and unified GSI launch-option banner visibility rules.
+//! unified GSI launch-option banner visibility rules, and desktop shell / tray state machine.
 
-use crate::core::model::AppMode;
+use crate::core::model::OpacityPreset;
+use crate::core::updater::{UpdateState, CURRENT_VERSION};
 
-/// Shared expanded/collapsed logical DIP dimensions used by both Mode 1 and Mode 2.
+/// Expanded and collapsed logical DIP dimensions for the Fulcrum BP HUD.
 pub const DRAFT_WINDOW_W: f32 = 460.0;
-pub const RPG_WINDOW_W: f32 = 360.0;
 pub const COLLAPSED_WINDOW_W: f32 = 324.0;
 pub const COLLAPSED_WINDOW_H: f32 = 40.0;
 pub const TOP_BAR_H: f32 = 34.0;
@@ -64,12 +64,10 @@ impl NavRect {
     }
 }
 
-/// Interactive actions exposed by the unified top bar.
+/// Interactive actions exposed by the top header bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TopBarAction {
-    SwitchAppMode(AppMode),
     TriggerUpdate,
-    ToggleToolDrawer,
     ToggleDraftMode,
     ToggleClickThrough,
     TogglePin,
@@ -82,15 +80,11 @@ pub enum TopBarAction {
 /// Complete, non-overlapping geometry of the top header bar (expanded or collapsed).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TopBarLayout {
-    pub mode: AppMode,
     pub collapsed: bool,
     pub width: f32,
     pub height: f32,
-    pub btn_app_bp: Option<NavRect>,
-    pub btn_app_rpg: Option<NavRect>,
     pub sync_rect: Option<NavRect>,
     pub btn_update: Option<NavRect>,
-    pub btn_tool_drawer: Option<NavRect>,
     pub btn_draft_mode: Option<NavRect>,
     pub btn_click_through: Option<NavRect>,
     pub btn_pin: Option<NavRect>,
@@ -102,46 +96,11 @@ pub struct TopBarLayout {
 }
 
 impl TopBarLayout {
-    /// Compute the unified expanded top-bar layout for Mode 1 (`DraftBp`) or Mode 2 (`RpgGuide`).
-    pub fn expanded(mode: AppMode, has_update_badge: bool) -> Self {
-        match mode {
-            AppMode::DraftBp => Self::expanded_draft(has_update_badge),
-            AppMode::RpgGuide => Self::expanded_rpg(has_update_badge),
-        }
-    }
-
-    /// Compute the collapsed mini-capsule top-bar layout (shared by both modes).
-    pub fn collapsed(mode: AppMode) -> Self {
-        let btn_collapse = NavRect::new(COLLAPSED_WINDOW_W - 28.0, 7.0, 22.0, 26.0);
-        let drag = NavRect::new(0.0, 0.0, btn_collapse.left - 2.0, COLLAPSED_WINDOW_H);
-        Self {
-            mode,
-            collapsed: true,
-            width: COLLAPSED_WINDOW_W,
-            height: COLLAPSED_WINDOW_H,
-            btn_app_bp: None,
-            btn_app_rpg: None,
-            sync_rect: None,
-            btn_update: None,
-            btn_tool_drawer: None,
-            btn_draft_mode: None,
-            btn_click_through: None,
-            btn_pin: None,
-            btn_clear: None,
-            btn_collapse,
-            btn_close: None,
-            drag_segments: vec![drag],
-        }
-    }
-
-    fn expanded_draft(has_update_badge: bool) -> Self {
+    /// Compute the expanded top-bar layout.
+    pub fn expanded(has_update_badge: bool) -> Self {
         let pad = 10.0f32;
         let btn_y = 7.0f32;
         let btn_h = 21.0f32;
-
-        // Mode switcher: [排位 BP | 迷乱奇境] formal pills
-        let btn_app_bp = NavRect::new(92.0, 7.5, 44.0, 20.0); // 92..136
-        let btn_app_rpg = NavRect::new(btn_app_bp.right + 1.0, 7.5, 48.0, 20.0); // 137..185
 
         // Right controls: [AP/CM] [穿透] [置顶] [重置] [▴] [×] (strictly right-aligned with 2px gaps)
         let btn_close = NavRect::new(DRAFT_WINDOW_W - pad - 20.0, btn_y, 20.0, btn_h); // 430..450
@@ -151,40 +110,37 @@ impl TopBarLayout {
         let btn_click_through = NavRect::new(btn_pin.left - 30.0, btn_y, 28.0, btn_h); // 318..346
         let btn_draft_mode = NavRect::new(btn_click_through.left - 28.0, btn_y, 26.0, btn_h); // 290..316
 
-        let gap_left = btn_app_rpg.right + 4.0; // 189
-        let gap_right = btn_draft_mode.left - 4.0; // 286 (97px available)
+        // Left area: emblem + FULCRUM wordmark (0..94), then live sync pill + optional update badge
+        let gap_left = 96.0f32;
+        let gap_right = btn_draft_mode.left - 6.0; // 284
         let (sync_rect, btn_update) = if has_update_badge {
-            let sr = NavRect::new(gap_left, 7.5, 44.0, 20.0); // 189..233
-            let upd_left = sr.right + 4.0; // 237
-            let upd_w = (gap_right - upd_left).max(0.0).min(49.0);
+            let sr = NavRect::new(gap_left, 7.5, 96.0, 20.0); // 96..192
+            let upd_left = sr.right + 6.0; // 198
+            let upd_w = (gap_right - upd_left).clamp(0.0, 68.0);
             (Some(sr), Some(NavRect::new(upd_left, btn_y, upd_w, btn_h)))
         } else {
-            (
-                Some(NavRect::new(gap_left, 7.5, (gap_right - gap_left).max(0.0), 20.0)),
-                None,
-            )
+            (Some(NavRect::new(gap_left, 7.5, 112.0, 20.0)), None)
         };
 
-        let mut drag_segments = vec![NavRect::new(0.0, 0.0, btn_app_bp.left - 2.0, TOP_BAR_H)];
-        let mid_left = match btn_update {
-            Some(u) => u.right + 2.0,
-            None => btn_app_rpg.right + 2.0,
-        };
-        let mid_right = btn_draft_mode.left - 2.0;
-        if mid_right > mid_left + 4.0 {
-            drag_segments.push(NavRect::new(mid_left, 0.0, mid_right - mid_left, TOP_BAR_H));
+        // Draggable segments cover the brand area and the open middle span without overlapping any button.
+        let mut drag_segments = Vec::new();
+        if let Some(upd) = btn_update {
+            drag_segments.push(NavRect::new(0.0, 0.0, upd.left - 2.0, TOP_BAR_H));
+            let mid_left = upd.right + 2.0;
+            let mid_right = btn_draft_mode.left - 2.0;
+            if mid_right > mid_left + 4.0 {
+                drag_segments.push(NavRect::new(mid_left, 0.0, mid_right - mid_left, TOP_BAR_H));
+            }
+        } else {
+            drag_segments.push(NavRect::new(0.0, 0.0, btn_draft_mode.left - 2.0, TOP_BAR_H));
         }
 
         Self {
-            mode: AppMode::DraftBp,
             collapsed: false,
             width: DRAFT_WINDOW_W,
             height: TOP_BAR_H,
-            btn_app_bp: Some(btn_app_bp),
-            btn_app_rpg: Some(btn_app_rpg),
             sync_rect,
             btn_update,
-            btn_tool_drawer: None,
             btn_draft_mode: Some(btn_draft_mode),
             btn_click_through: Some(btn_click_through),
             btn_pin: Some(btn_pin),
@@ -195,90 +151,31 @@ impl TopBarLayout {
         }
     }
 
-    fn expanded_rpg(has_update_badge: bool) -> Self {
-        let btn_y = 6.5f32;
-        let btn_h = 21.0f32;
-
-        // Mode switcher: [排位 BP | 迷乱奇境] formal pills
-        let btn_app_bp = NavRect::new(68.0, 7.0, 42.0, 20.0); // 68..110
-        let btn_app_rpg = NavRect::new(btn_app_bp.right + 1.0, 7.0, 46.0, 20.0); // 111..157
-
-        // Right controls: [⚙] [穿透] [置顶] [重置] [▴] [×]
-        let btn_close = NavRect::new(RPG_WINDOW_W - 24.0, btn_y, 18.0, btn_h); // 336..354
-        let btn_collapse = NavRect::new(btn_close.left - 20.0, btn_y, 18.0, btn_h); // 316..334
-        let btn_clear = NavRect::new(btn_collapse.left - 28.0, btn_y, 26.0, btn_h); // 288..314
-        let btn_pin = NavRect::new(btn_clear.left - 28.0, btn_y, 26.0, btn_h); // 260..286
-        let btn_click_through = NavRect::new(btn_pin.left - 28.0, btn_y, 26.0, btn_h); // 232..258
-        let btn_tool_drawer = NavRect::new(btn_click_through.left - 22.0, btn_y, 20.0, btn_h); // 210..230
-
-        let gap_left = btn_app_rpg.right + 3.0; // 160
-        let gap_right = btn_tool_drawer.left - 3.0; // 207 (47px available)
-        let (sync_rect, btn_update) = if has_update_badge {
-            (
-                None,
-                Some(NavRect::new(
-                    gap_left,
-                    7.0,
-                    (gap_right - gap_left).max(0.0),
-                    20.0,
-                )),
-            )
-        } else {
-            (
-                Some(NavRect::new(
-                    gap_left,
-                    0.0,
-                    (gap_right - gap_left).max(0.0),
-                    TOP_BAR_H,
-                )),
-                None,
-            )
-        };
-
-        let mut drag_segments = vec![NavRect::new(0.0, 0.0, btn_app_bp.left - 2.0, TOP_BAR_H)];
-        if btn_update.is_none() && gap_right > gap_left + 4.0 {
-            drag_segments.push(NavRect::new(
-                btn_app_rpg.right + 2.0,
-                0.0,
-                btn_tool_drawer.left - 2.0 - (btn_app_rpg.right + 2.0),
-                TOP_BAR_H,
-            ));
-        }
-
+    /// Compute the collapsed mini-capsule top-bar layout.
+    pub fn collapsed() -> Self {
+        let btn_collapse = NavRect::new(COLLAPSED_WINDOW_W - 28.0, 7.0, 22.0, 26.0);
+        let drag = NavRect::new(0.0, 0.0, btn_collapse.left - 2.0, COLLAPSED_WINDOW_H);
         Self {
-            mode: AppMode::RpgGuide,
-            collapsed: false,
-            width: RPG_WINDOW_W,
-            height: TOP_BAR_H,
-            btn_app_bp: Some(btn_app_bp),
-            btn_app_rpg: Some(btn_app_rpg),
-            sync_rect,
-            btn_update,
-            btn_tool_drawer: Some(btn_tool_drawer),
+            collapsed: true,
+            width: COLLAPSED_WINDOW_W,
+            height: COLLAPSED_WINDOW_H,
+            sync_rect: None,
+            btn_update: None,
             btn_draft_mode: None,
-            btn_click_through: Some(btn_click_through),
-            btn_pin: Some(btn_pin),
-            btn_clear: Some(btn_clear),
+            btn_click_through: None,
+            btn_pin: None,
+            btn_clear: None,
             btn_collapse,
-            btn_close: Some(btn_close),
-            drag_segments,
+            btn_close: None,
+            drag_segments: vec![drag],
         }
     }
 
     /// Return all interactive button rectangles (used by layout invariant tests).
     pub fn interactive_buttons(&self) -> Vec<(TopBarAction, NavRect)> {
-        let mut out = Vec::with_capacity(10);
-        if let Some(r) = self.btn_app_bp {
-            out.push((TopBarAction::SwitchAppMode(AppMode::DraftBp), r));
-        }
-        if let Some(r) = self.btn_app_rpg {
-            out.push((TopBarAction::SwitchAppMode(AppMode::RpgGuide), r));
-        }
+        let mut out = Vec::with_capacity(8);
         if let Some(r) = self.btn_update {
             out.push((TopBarAction::TriggerUpdate, r));
-        }
-        if let Some(r) = self.btn_tool_drawer {
-            out.push((TopBarAction::ToggleToolDrawer, r));
         }
         if let Some(r) = self.btn_draft_mode {
             out.push((TopBarAction::ToggleDraftMode, r));
@@ -315,32 +212,225 @@ impl TopBarLayout {
     }
 }
 
-/// Unified visibility rule for the `-gamestateintegration` launch-option prompt banner
-/// across both Mode 1 (`DraftBp`) and Mode 2 (`RpgGuide`).
+/// Unified visibility rule for the `-gamestateintegration` launch-option prompt banner.
 pub fn should_show_gsi_launch_banner(gsi_connected: bool, has_gsi_launch_opt: bool) -> bool {
     !gsi_connected && !has_gsi_launch_opt
+}
+
+/// System tray popup menu command IDs returned synchronously via `TPM_RETURNCMD | TPM_NONOTIFY`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+pub enum TrayCommand {
+    ToggleShow = 5001,
+    ToggleCollapse = 5002,
+    RefreshMeta = 5003,
+    ClearDraft = 5004,
+    Quit = 5005,
+    CheckUpdate = 5006,
+    ToggleClickThrough = 5007,
+    OpacityStandard = 5008,
+    OpacityLight = 5009,
+    OpacityTranslucent = 5010,
+}
+
+impl TrayCommand {
+    pub const fn id(self) -> usize {
+        self as usize
+    }
+
+    pub fn from_id(id: usize) -> Option<Self> {
+        match id {
+            5001 => Some(Self::ToggleShow),
+            5002 => Some(Self::ToggleCollapse),
+            5003 => Some(Self::RefreshMeta),
+            5004 => Some(Self::ClearDraft),
+            5005 => Some(Self::Quit),
+            5006 => Some(Self::CheckUpdate),
+            5007 => Some(Self::ToggleClickThrough),
+            5008 => Some(Self::OpacityStandard),
+            5009 => Some(Self::OpacityLight),
+            5010 => Some(Self::OpacityTranslucent),
+            _ => None,
+        }
+    }
+}
+
+/// Owned, lock-free snapshot copied out of `AppState` BEFORE opening the modal Win32 tray menu.
+/// Ensures `RefCell<Option<AppState>>` is never borrowed across `TrackPopupMenu`'s nested message loop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayMenuSnapshot {
+    pub visible: bool,
+    pub collapsed: bool,
+    pub click_through: bool,
+    pub opacity_preset: OpacityPreset,
+    pub update_label: String,
+}
+
+impl TrayMenuSnapshot {
+    pub fn build(
+        visible: bool,
+        collapsed: bool,
+        click_through: bool,
+        opacity_preset: OpacityPreset,
+        update_state: &UpdateState,
+    ) -> Self {
+        let update_label = match update_state {
+            UpdateState::Available(m) => {
+                format!("立即更新至 v{} (当前 v{CURRENT_VERSION})", m.version)
+            }
+            UpdateState::Downloading { .. } => format!(
+                "正在下载更新 {}% (当前 v{CURRENT_VERSION})",
+                update_state.progress_percent().unwrap_or(0)
+            ),
+            UpdateState::Checking => format!("正在检查更新 (当前 v{CURRENT_VERSION})"),
+            _ => format!("检查更新 (当前 v{CURRENT_VERSION})"),
+        };
+        Self {
+            visible,
+            collapsed,
+            click_through,
+            opacity_preset,
+            update_label,
+        }
+    }
+}
+
+/// Pure cross-platform desktop window shell state machine.
+/// Keeps click-through, Alt hold temporary takeover, manual-only collapse, and focus rules deterministic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowShellState {
+    pub visible: bool,
+    pub collapsed: bool,
+    pub click_through: bool,
+    pub alt_temp_interactive: bool,
+    pub dragging: bool,
+    pub search_active: bool,
+    pub pinned_topmost: bool,
+    pub opacity_preset: OpacityPreset,
+}
+
+impl Default for WindowShellState {
+    fn default() -> Self {
+        Self {
+            visible: true,
+            collapsed: false,
+            click_through: false,
+            alt_temp_interactive: false,
+            dragging: false,
+            search_active: false,
+            pinned_topmost: true,
+            opacity_preset: OpacityPreset::Standard,
+        }
+    }
+}
+
+impl WindowShellState {
+    /// True when mouse events should pass straight through the HUD to Dota 2.
+    pub fn effective_click_through(&self) -> bool {
+        self.click_through && !self.alt_temp_interactive
+    }
+
+    /// Never steal foreground focus from Dota 2 on normal clicks; only allow activation when typing in search.
+    pub fn should_activate_on_mouse(&self) -> bool {
+        self.search_active
+    }
+
+    /// Poll `Alt` key state while in click-through mode. Returns `true` if effective state changed.
+    pub fn on_alt_poll(&mut self, alt_down: bool) -> bool {
+        if !self.click_through {
+            if self.alt_temp_interactive {
+                self.alt_temp_interactive = false;
+                return true;
+            }
+            return false;
+        }
+        if self.dragging {
+            return false;
+        }
+        if alt_down != self.alt_temp_interactive {
+            self.alt_temp_interactive = alt_down;
+            return true;
+        }
+        false
+    }
+
+    /// Toggle click-through cleanly; always clears temporary Alt override and any stuck drag capture.
+    pub fn toggle_click_through(&mut self) {
+        self.click_through = !self.click_through;
+        self.alt_temp_interactive = false;
+        self.dragging = false;
+        if self.click_through {
+            self.search_active = false;
+        }
+    }
+
+    /// Manual-only collapse toggle (never triggered automatically by GSI or timers).
+    pub fn toggle_collapse(&mut self) {
+        self.collapsed = !self.collapsed;
+        self.search_active = false;
+        self.dragging = false;
+    }
+
+    /// Toggle window visibility cleanly.
+    pub fn toggle_visible(&mut self) {
+        self.visible = !self.visible;
+        if !self.visible {
+            self.search_active = false;
+            self.dragging = false;
+        }
+    }
+
+    /// Global `Alt+B` hotkey: show (and expand if collapsed), or hide if already visible & expanded.
+    pub fn on_toggle_hotkey(&mut self) {
+        if !self.visible {
+            self.visible = true;
+            self.collapsed = false;
+        } else if self.collapsed {
+            self.collapsed = false;
+        } else {
+            self.visible = false;
+            self.search_active = false;
+            self.dragging = false;
+        }
+    }
+
+    /// Secondary launch activation (`WM_APP_ACTIVATE`): always bring back visible & expanded.
+    pub fn on_activate_instance(&mut self) {
+        self.visible = true;
+        self.collapsed = false;
+        self.dragging = false;
+    }
+
+    /// GSI phase transition: auto-show when newly entering Hero Selection / Strategy; NEVER auto-collapse.
+    pub fn on_gsi_hero_selection(&mut self, newly_entered: bool) {
+        if newly_entered {
+            self.visible = true;
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
 
     fn assert_layout_invariants(layout: &TopBarLayout) {
         let buttons = layout.interactive_buttons();
         assert!(!buttons.is_empty());
 
-        // 1. Every button is non-empty and within [0..width, 0..height]
         for (act, r) in &buttons {
             assert!(!r.is_empty(), "empty button rect for {act:?}");
             assert!(
-                r.left >= 0.0 && r.right <= layout.width && r.top >= 0.0 && r.bottom <= layout.height,
+                r.left >= 0.0
+                    && r.right <= layout.width
+                    && r.top >= 0.0
+                    && r.bottom <= layout.height,
                 "button {act:?} out of bounds: {r:?} in {}x{}",
                 layout.width,
                 layout.height
             );
         }
 
-        // 2. Pairwise zero overlap between all interactive buttons
         for i in 0..buttons.len() {
             for j in (i + 1)..buttons.len() {
                 assert!(
@@ -354,7 +444,6 @@ mod tests {
             }
         }
 
-        // 3. Zero overlap between every interactive button and every drag segment
         for (act, br) in &buttons {
             for dr in &layout.drag_segments {
                 assert!(
@@ -364,7 +453,6 @@ mod tests {
             }
         }
 
-        // 4. Every button center hits its exact action, never DragWindow
         for (act, br) in &buttons {
             let (cx, cy) = br.center();
             assert_eq!(
@@ -374,7 +462,6 @@ mod tests {
             );
         }
 
-        // 5. Every drag segment center hits DragWindow
         for dr in &layout.drag_segments {
             let (cx, cy) = dr.center();
             assert_eq!(layout.hit_test(cx, cy), Some(TopBarAction::DragWindow));
@@ -382,43 +469,17 @@ mod tests {
     }
 
     #[test]
-    fn top_bar_zero_overlap_invariants_across_all_modes_and_states() {
-        for mode in [AppMode::DraftBp, AppMode::RpgGuide] {
-            for has_update in [false, true] {
-                let layout = TopBarLayout::expanded(mode, has_update);
-                assert_layout_invariants(&layout);
+    fn top_bar_zero_overlap_invariants_across_all_states() {
+        for has_update in [false, true] {
+            let layout = TopBarLayout::expanded(has_update);
+            assert_layout_invariants(&layout);
+            if has_update {
+                let (ux, uy) = layout.btn_update.expect("update btn").center();
+                assert_eq!(layout.hit_test(ux, uy), Some(TopBarAction::TriggerUpdate));
             }
-            let collapsed = TopBarLayout::collapsed(mode);
-            assert_layout_invariants(&collapsed);
         }
-    }
-
-    #[test]
-    fn bidirectional_mode_switch_bp_to_rpg_and_back_to_bp() {
-        let mut current = AppMode::DraftBp;
-
-        // Step 1: In BP mode, click RPG button -> switches to RpgGuide
-        let bp_bar = TopBarLayout::expanded(current, true);
-        let (rx, ry) = bp_bar.btn_app_rpg.expect("rpg btn in bp").center();
-        assert_eq!(
-            bp_bar.hit_test(rx, ry),
-            Some(TopBarAction::SwitchAppMode(AppMode::RpgGuide))
-        );
-        current = AppMode::RpgGuide;
-
-        // Step 2: In RpgGuide mode, click BP button -> MUST switch back to DraftBp (never DragWindow)
-        let rpg_bar = TopBarLayout::expanded(current, true);
-        let (bx, by) = rpg_bar.btn_app_bp.expect("bp btn in rpg").center();
-        assert_eq!(
-            rpg_bar.hit_test(bx, by),
-            Some(TopBarAction::SwitchAppMode(AppMode::DraftBp))
-        );
-        current = AppMode::DraftBp;
-        assert_eq!(current, AppMode::DraftBp);
-
-        // Also verify update badge in RpgGuide mode resolves to TriggerUpdate, not DragWindow
-        let (ux, uy) = rpg_bar.btn_update.expect("update btn in rpg").center();
-        assert_eq!(rpg_bar.hit_test(ux, uy), Some(TopBarAction::TriggerUpdate));
+        let collapsed = TopBarLayout::collapsed();
+        assert_layout_invariants(&collapsed);
     }
 
     #[test]
@@ -427,5 +488,128 @@ mod tests {
         assert!(!should_show_gsi_launch_banner(true, false));
         assert!(!should_show_gsi_launch_banner(false, true));
         assert!(!should_show_gsi_launch_banner(true, true));
+    }
+
+    #[test]
+    fn tray_snapshot_drops_refcell_borrow_before_modal_loop_allowing_reentrant_timer_and_gsi() {
+        let cell = RefCell::new(WindowShellState {
+            click_through: true,
+            ..WindowShellState::default()
+        });
+
+        // 1. Acquire brief read-only borrow ONLY to build the owned snapshot, then drop it immediately.
+        let snapshot = {
+            let st = cell.borrow();
+            TrayMenuSnapshot::build(
+                st.visible,
+                st.collapsed,
+                st.click_through,
+                st.opacity_preset,
+                &UpdateState::Idle,
+            )
+        };
+        assert!(snapshot.click_through);
+        assert!(snapshot.visible);
+        assert!(!snapshot.collapsed);
+
+        // 2. Simulate modal TrackPopupMenu(..., TPM_RETURNCMD | TPM_NONOTIFY):
+        //    While the popup menu is open, background WM_TIMER (Alt poll) and WM_APP_GSI_UPDATE
+        //    fire re-entrantly and call borrow_mut(). This MUST NOT panic!
+        let selected_cmd_id: usize = {
+            {
+                let mut st = cell.borrow_mut();
+                assert!(st.on_alt_poll(true));
+                assert!(!st.effective_click_through());
+            }
+            {
+                let mut st = cell.borrow_mut();
+                st.on_gsi_hero_selection(true);
+                assert!(st.on_alt_poll(false));
+                assert!(st.effective_click_through());
+            }
+            TrayCommand::ToggleClickThrough.id()
+        };
+
+        // 3. Menu closes and returns command synchronously; execute after modal loop finishes.
+        let cmd = TrayCommand::from_id(selected_cmd_id).expect("valid tray command");
+        assert_eq!(cmd, TrayCommand::ToggleClickThrough);
+        {
+            let mut st = cell.borrow_mut();
+            st.toggle_click_through();
+            assert!(!st.click_through);
+            assert!(!st.effective_click_through());
+        }
+    }
+
+    #[test]
+    fn click_through_never_locks_out_controls_and_never_auto_collapses() {
+        let mut st = WindowShellState::default();
+        assert!(!st.effective_click_through());
+        assert!(!st.should_activate_on_mouse());
+
+        // Enable click-through
+        st.toggle_click_through();
+        assert!(st.click_through);
+        assert!(st.effective_click_through());
+
+        // Holding Alt temporarily makes HUD interactive; releasing restores pass-through
+        assert!(st.on_alt_poll(true));
+        assert!(!st.effective_click_through());
+        assert!(st.on_alt_poll(false));
+        assert!(st.effective_click_through());
+
+        // GSI transitions never auto-collapse the window into a strip
+        st.on_gsi_hero_selection(true);
+        assert!(!st.collapsed);
+        st.on_gsi_hero_selection(false);
+        assert!(!st.collapsed);
+
+        // Hotkey Alt+B while visible & expanded hides; pressing again shows expanded
+        st.on_toggle_hotkey();
+        assert!(!st.visible);
+        assert!(!st.collapsed);
+        st.on_toggle_hotkey();
+        assert!(st.visible);
+        assert!(!st.collapsed);
+
+        // Manual collapse + Alt+B expands instead of staying stuck as a strip
+        st.toggle_collapse();
+        assert!(st.collapsed);
+        st.on_toggle_hotkey();
+        assert!(st.visible);
+        assert!(!st.collapsed);
+
+        // Toggling click-through off clears any stale Alt temp state and dragging
+        st.alt_temp_interactive = true;
+        st.dragging = true;
+        st.toggle_click_through();
+        assert!(!st.click_through);
+        assert!(!st.alt_temp_interactive);
+        assert!(!st.dragging);
+
+        // Only opening search allows mouse activation
+        st.search_active = true;
+        assert!(st.should_activate_on_mouse());
+    }
+
+    #[test]
+    fn tray_command_roundtrip_covers_all_menu_ids() {
+        let all = [
+            TrayCommand::ToggleShow,
+            TrayCommand::ToggleCollapse,
+            TrayCommand::RefreshMeta,
+            TrayCommand::ClearDraft,
+            TrayCommand::Quit,
+            TrayCommand::CheckUpdate,
+            TrayCommand::ToggleClickThrough,
+            TrayCommand::OpacityStandard,
+            TrayCommand::OpacityLight,
+            TrayCommand::OpacityTranslucent,
+        ];
+        for cmd in all {
+            assert_eq!(TrayCommand::from_id(cmd.id()), Some(cmd));
+        }
+        assert_eq!(TrayCommand::from_id(0), None);
+        assert_eq!(TrayCommand::from_id(9999), None);
     }
 }

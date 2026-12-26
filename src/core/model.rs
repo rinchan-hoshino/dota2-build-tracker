@@ -125,13 +125,6 @@ impl Side {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum AppMode {
-    #[default]
-    DraftBp,
-    RpgGuide,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum DraftMode {
     #[default]
     AllPick,
@@ -455,14 +448,6 @@ impl DraftState {
     }
 }
 
-fn default_rpg_difficulty() -> u8 {
-    5
-}
-
-fn default_rpg_rescan_hotkey() -> String {
-    "Alt+R".to_string()
-}
-
 fn default_click_through_hotkey() -> String {
     "Alt+T".to_string()
 }
@@ -598,19 +583,11 @@ pub struct UserPrefs {
     pub collapsed: bool,
     pub hotkey: String,
     #[serde(default)]
-    pub app_mode: AppMode,
-    #[serde(default)]
     pub click_through: bool,
     #[serde(default = "default_click_through_hotkey")]
     pub click_through_hotkey: String,
     #[serde(default)]
     pub opacity_preset: OpacityPreset,
-    #[serde(default)]
-    pub rpg_unlocked_heroes: HashSet<u16>,
-    #[serde(default = "default_rpg_difficulty")]
-    pub rpg_difficulty_tier: u8,
-    #[serde(default = "default_rpg_rescan_hotkey")]
-    pub rpg_rescan_hotkey: String,
 }
 
 impl Default for UserPrefs {
@@ -622,13 +599,9 @@ impl Default for UserPrefs {
             pinned_topmost: true,
             collapsed: false,
             hotkey: "Alt+B".to_string(),
-            app_mode: AppMode::DraftBp,
             click_through: false,
             click_through_hotkey: default_click_through_hotkey(),
             opacity_preset: OpacityPreset::Standard,
-            rpg_unlocked_heroes: HashSet::new(),
-            rpg_difficulty_tier: default_rpg_difficulty(),
-            rpg_rescan_hotkey: default_rpg_rescan_hotkey(),
         }
     }
 }
@@ -679,30 +652,29 @@ mod tests {
     }
 
     #[test]
-    fn legacy_prefs_json_deserializes_with_v21_and_rpg_defaults() {
+    fn legacy_prefs_json_with_old_rpg_fields_deserializes_cleanly() {
         let legacy = r#"{
             "comfort_heroes": [11, 29],
             "window_x": 100,
             "window_y": 200,
             "pinned_topmost": true,
             "collapsed": false,
-            "hotkey": "Alt+B"
+            "hotkey": "Alt+B",
+            "app_mode": "RpgGuide",
+            "rpg_unlocked_heroes": [1, 2],
+            "rpg_difficulty_tier": 5,
+            "rpg_rescan_hotkey": "Alt+R"
         }"#;
         let prefs: UserPrefs = serde_json::from_str(legacy).expect("legacy prefs should parse");
         assert!(prefs.comfort_heroes.contains(&11));
-        assert_eq!(prefs.app_mode, AppMode::DraftBp);
         assert!(!prefs.click_through);
         assert_eq!(prefs.click_through_hotkey, "Alt+T");
         assert_eq!(prefs.opacity_preset, OpacityPreset::Standard);
-        assert!(prefs.rpg_unlocked_heroes.is_empty());
-        assert_eq!(prefs.rpg_difficulty_tier, 5);
-        assert_eq!(prefs.rpg_rescan_hotkey, "Alt+R");
     }
 
     #[test]
-    fn user_prefs_roundtrip_preserves_mode_click_through_and_opacity() {
+    fn user_prefs_roundtrip_preserves_click_through_and_opacity() {
         let mut prefs = UserPrefs::default();
-        prefs.app_mode = AppMode::RpgGuide;
         prefs.click_through = true;
         prefs.click_through_hotkey = "Ctrl+Alt+T".to_string();
         prefs.opacity_preset = OpacityPreset::LightGlass;

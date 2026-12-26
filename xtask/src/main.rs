@@ -1,8 +1,5 @@
 mod cos_publish;
 mod meta_zh;
-mod rpg_data;
-mod rpg_verify;
-mod rpg_zh;
 
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -30,15 +27,10 @@ fn usage() {
          \x20 cargo run -p xtask -- build-icon [--input <1024px.png>]\n\
          \x20 cargo run -p xtask -- build-portraits [--quality <70..100>]\n\
          \x20 cargo run -p xtask -- fetch-meta\n\
-         \x20 cargo run -p xtask -- fetch-rpg-data [--from-cache <dir>]\n\
-         \x20 cargo run -p xtask -- build-rpg-icons [--quality <60..98>] [--offline]\n\
          \x20 cargo run -p xtask -- package [--exe <path/to/fulcrum.exe>] [--out <dir>]\n\
          \x20 cargo run -p xtask -- init-signing-key\n\
          \x20 cargo run -p xtask -- publish-cos --notes \"<release notes>\" [--exe <path>] [--out <dir>]\n\
-         \x20 cargo run -p xtask -- stitch-verify <ap.png> <cm.png> <pill.png> <out.png>\n\
-         \x20 cargo run -p xtask -- verify-rpg-v2 [--out-dir <dir>]\n\
-         \x20 cargo run -p xtask -- verify-updater [--out <path.png>]\n\
-         \x20 cargo run -p xtask -- verify-v21 [--out <path.png>]"
+         \x20 cargo run -p xtask -- stitch-verify <ap.png> <cm.png> <pill.png> <out.png>"
     );
 }
 
@@ -53,15 +45,10 @@ fn main() {
         "build-icon" => cmd_build_icon(&args[1..]),
         "build-portraits" => cmd_build_portraits(&args[1..]),
         "fetch-meta" => cmd_fetch_meta(),
-        "fetch-rpg-data" => rpg_data::cmd_fetch_rpg_data(&repo_root(), &args[1..]),
-        "build-rpg-icons" => rpg_data::cmd_build_rpg_icons(&repo_root(), &args[1..]),
         "package" => cmd_package(&args[1..]),
         "init-signing-key" => cos_publish::cmd_init_signing_key(),
         "publish-cos" => cos_publish::cmd_publish_cos(&repo_root(), &args[1..], cmd_package),
         "stitch-verify" => cmd_stitch_verify(&args[1..]),
-        "verify-rpg-v2" => rpg_verify::cmd_verify_rpg_v2(&repo_root(), &args[1..]),
-        "verify-updater" => rpg_verify::cmd_verify_updater(&repo_root(), &args[1..]),
-        "verify-v21" => rpg_verify::cmd_verify_v21(&repo_root(), &args[1..]),
         _ => {
             usage();
             Err(format!("Unknown subcommand: {cmd}"))

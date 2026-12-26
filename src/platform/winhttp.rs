@@ -13,13 +13,7 @@ use windows::Win32::Networking::WinHttp::{
 };
 
 use crate::core::model::MetaMatrix;
-use crate::core::rpg::catalog::{RpgCatalog, RPG_CATALOG_SCHEMA_VERSION};
-use crate::core::rpg::copy_lint::lint_catalog;
 use crate::platform::to_wide_null;
-
-/// Public read-only personal GitHub raw endpoint for incremental RPG catalog refresh.
-pub const DEFAULT_RPG_CATALOG_URL: &str =
-    "https://raw.githubusercontent.com/THE-cattail/fulcrum/main/assets/rpg_catalog.json";
 
 pub struct HttpResponse {
     pub status: u32,
@@ -355,31 +349,4 @@ pub fn refresh_hero_stats_incremental(base: &MetaMatrix) -> Result<MetaMatrix, S
     }
     updated.updated_at = "live-refreshed".to_string();
     Ok(updated)
-}
-
-/// Silently fetch an updated public `rpg_catalog.json`, validating `schema_version` and `copy_lint`.
-pub fn refresh_rpg_catalog_incremental(url: &str) -> Result<RpgCatalog, String> {
-    let resp = http_get(url, 12_000)?;
-    if resp.status != 200 {
-        return Err(format!("RPG catalog fetch returned HTTP {}", resp.status));
-    }
-    let catalog: RpgCatalog = serde_json::from_slice(&resp.body)
-        .map_err(|e| format!("Parse rpg_catalog.json failed: {e}"))?;
-    if catalog.schema_version != RPG_CATALOG_SCHEMA_VERSION {
-        return Err(format!(
-            "Unsupported rpg_catalog schema_version {}",
-            catalog.schema_version
-        ));
-    }
-    if catalog.heroes.is_empty() {
-        return Err("Empty rpg_catalog heroes".into());
-    }
-    let violations = lint_catalog(&catalog);
-    if !violations.is_empty() {
-        return Err(format!(
-            "Remote rpg_catalog failed copy_lint ({} violations)",
-            violations.len()
-        ));
-    }
-    Ok(catalog)
 }
