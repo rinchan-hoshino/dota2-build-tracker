@@ -110,10 +110,75 @@ fn norm_rect(
     PixelRect { x, y, w, h }
 }
 
-/// Compute normalized Dark Carnival shop grid ROIs (3-column or 4-column, 2 rows + reroll button).
-/// Matches the centered-left shop overlay geometry leaving the right companion strip clear.
+/// Compute normalized Dark Carnival shop ROIs.
+/// - `Cols4` matches the real 4-column Dark Carnival Act II shop layout (`20261226-screen2.png`):
+///   - Slots 0..2: Top finished items in Columns 1..3 (e.g. 魔龙枪 / EUL的神圣法杖 / 奥术鞋)
+///   - Slots 3..4: Column 4 `限时特惠` limited-time discounted deals (2 standalone items)
+///   - Slots 5..7: First component row beneath Columns 1..3
+///   - `reroll_rect`: Bottom-center `刷新商店` button
+/// - `Cols3` retains a clean 3×2 compact grid fallback.
 pub fn shop_grid_layout(win_w: u32, win_h: u32, mode: ShopLayoutMode) -> ShopGridLayout {
     let (vx, vy, vw, vh) = virtual_16_9_bounds(win_w, win_h);
+
+    if mode == ShopLayoutMode::Cols4 {
+        let panel_rect = norm_rect(vx, vy, vw, vh, 0.175, 0.085, 0.648, 0.740, win_w, win_h);
+        let mut slots = Vec::with_capacity(8);
+
+        // Slots 0..2: Columns 1..3 main finished item header cards
+        let col_xs = [0.193, 0.350, 0.508];
+        for (i, &cx) in col_xs.iter().enumerate() {
+            let card_rect = norm_rect(vx, vy, vw, vh, cx, 0.102, 0.140, 0.158, win_w, win_h);
+            let title_rect = norm_rect(vx, vy, vw, vh, cx + 0.017, 0.108, 0.106, 0.032, win_w, win_h);
+            let icon_rect = norm_rect(vx, vy, vw, vh, cx + 0.049, 0.163, 0.042, 0.058, win_w, win_h);
+            let price_rect = norm_rect(vx, vy, vw, vh, cx + 0.021, 0.226, 0.098, 0.028, win_w, win_h);
+            slots.push(ShopSlotRects {
+                slot_idx: i as u8,
+                card_rect,
+                icon_rect,
+                title_rect,
+                price_rect,
+            });
+        }
+
+        // Slots 3..4: Column 4 `限时特惠` (2 discounted standalone items)
+        let deal_ys = [0.318, 0.415];
+        for (i, &dy) in deal_ys.iter().enumerate() {
+            let card_rect = norm_rect(vx, vy, vw, vh, 0.665, dy, 0.142, 0.084, win_w, win_h);
+            let icon_rect = norm_rect(vx, vy, vw, vh, 0.673, dy + 0.011, 0.031, 0.042, win_w, win_h);
+            let title_rect = norm_rect(vx, vy, vw, vh, 0.707, dy + 0.012, 0.094, 0.032, win_w, win_h);
+            let price_rect = norm_rect(vx, vy, vw, vh, 0.707, dy + 0.052, 0.094, 0.027, win_w, win_h);
+            slots.push(ShopSlotRects {
+                slot_idx: (3 + i) as u8,
+                card_rect,
+                icon_rect,
+                title_rect,
+                price_rect,
+            });
+        }
+
+        // Slots 5..7: Columns 1..3 top component row (y = 0.264..0.332)
+        for (i, &cx) in col_xs.iter().enumerate() {
+            let card_rect = norm_rect(vx, vy, vw, vh, cx, 0.264, 0.140, 0.068, win_w, win_h);
+            let icon_rect = norm_rect(vx, vy, vw, vh, cx + 0.006, 0.273, 0.033, 0.046, win_w, win_h);
+            let title_rect = norm_rect(vx, vy, vw, vh, cx + 0.042, 0.271, 0.092, 0.024, win_w, win_h);
+            let price_rect = norm_rect(vx, vy, vw, vh, cx + 0.042, 0.296, 0.092, 0.024, win_w, win_h);
+            slots.push(ShopSlotRects {
+                slot_idx: (5 + i) as u8,
+                card_rect,
+                icon_rect,
+                title_rect,
+                price_rect,
+            });
+        }
+
+        let reroll_rect = norm_rect(vx, vy, vw, vh, 0.484, 0.806, 0.107, 0.036, win_w, win_h);
+        return ShopGridLayout {
+            mode,
+            panel_rect,
+            slots,
+            reroll_rect,
+        };
+    }
 
     let panel_rect = norm_rect(vx, vy, vw, vh, 0.045, 0.145, 0.670, 0.610, win_w, win_h);
     let cols = mode.cols();
@@ -197,16 +262,18 @@ pub fn shop_grid_layout(win_w: u32, win_h: u32, mode: ShopLayoutMode) -> ShopGri
     }
 }
 
-/// Compute normalized 3-pick-1 souvenir/affix/event popup ROIs (3 vertical cards).
+/// Compute normalized 3-pick-1 souvenir/affix/event popup ROIs (3 dark-green wood cards).
+/// Calibrated directly to live 4K Dark Carnival Act II screenshot (`20261226-souvenir-3choice.png`),
+/// where the NPC ("炸毛怪") stands on the left (`x ≈ 14%..33%`) and 3 vertical cards span `x ≈ 34.2%..82.5%`.
 pub fn trio_popup_layout(win_w: u32, win_h: u32) -> TrioPopupLayout {
     let (vx, vy, vw, vh) = virtual_16_9_bounds(win_w, win_h);
 
-    let panel_rect = norm_rect(vx, vy, vw, vh, 0.055, 0.210, 0.585, 0.575, win_w, win_h);
-    let card_w = 0.175;
-    let card_h = 0.455;
-    let gap_x = 0.018;
-    let start_x = 0.068;
-    let start_y = 0.295;
+    let panel_rect = norm_rect(vx, vy, vw, vh, 0.330, 0.265, 0.506, 0.430, win_w, win_h);
+    let card_w = 0.1535;
+    let card_h = 0.4050;
+    let gap_x = 0.0110;
+    let start_x = 0.3425;
+    let start_y = 0.2750;
 
     let mut cards = [TrioSlotRects {
         slot_idx: 0,
@@ -218,27 +285,29 @@ pub fn trio_popup_layout(win_w: u32, win_h: u32) -> TrioPopupLayout {
     for i in 0..3 {
         let cx = start_x + (i as f64) * (card_w + gap_x);
         let card_rect = norm_rect(vx, vy, vw, vh, cx, start_y, card_w, card_h, win_w, win_h);
+        // Circular souvenir icon sits centered at top of card (y ≈ 0.283..0.394)
         let icon_rect = norm_rect(
             vx,
             vy,
             vw,
             vh,
-            cx + card_w * 0.26,
-            start_y + card_h * 0.15,
-            card_w * 0.48,
-            card_h * 0.24,
+            cx + card_w * 0.25,
+            start_y + card_h * 0.02,
+            card_w * 0.50,
+            card_h * 0.275,
             win_w,
             win_h,
         );
+        // Chinese souvenir title sits cleanly beneath the icon (y ≈ 0.397..0.439)
         let title_rect = norm_rect(
             vx,
             vy,
             vw,
             vh,
-            cx + card_w * 0.10,
-            start_y + card_h * 0.43,
-            card_w * 0.80,
-            card_h * 0.12,
+            cx + card_w * 0.08,
+            start_y + card_h * 0.300,
+            card_w * 0.84,
+            card_h * 0.105,
             win_w,
             win_h,
         );
@@ -274,6 +343,119 @@ fn region_mean_luma(frame_rgb: &[u8], fw: usize, fh: usize, rect: PixelRect) -> 
     }
 }
 
+/// Fraction of pixels in `rect` matching a color predicate (sampled for speed).
+fn region_color_fraction<F>(
+    frame_rgb: &[u8],
+    fw: usize,
+    fh: usize,
+    rect: PixelRect,
+    pred: F,
+) -> f32
+where
+    F: Fn(u8, u8, u8) -> bool,
+{
+    let Some(sub) = crop_rgb24(frame_rgb, fw, fh, rect) else {
+        return 0.0;
+    };
+    if sub.is_empty() {
+        return 0.0;
+    }
+    let mut hits = 0usize;
+    let mut count = 0usize;
+    for px in sub.chunks_exact(3).step_by(7) {
+        if pred(px[0], px[1], px[2]) {
+            hits += 1;
+        }
+        count += 1;
+    }
+    if count == 0 {
+        0.0
+    } else {
+        hits as f32 / count as f32
+    }
+}
+
+/// Structural detector for the real Dark Carnival Act II 3-pick-1 souvenir screen:
+/// 3 symmetric dark-green wood cards (`g > r + 8 && g > b + 2`, `g in 18..=130`, `r <= 75`)
+/// separated by dark vertical gaps. Works even when custom souvenir art does not match
+/// synthetic fallback icon templates, allowing Windows offline OCR to read the Chinese titles.
+fn looks_like_trio_souvenir_cards(
+    frame_rgb: &[u8],
+    fw: usize,
+    fh: usize,
+    trio: &TrioPopupLayout,
+) -> bool {
+    let is_green_wood = |r: u8, g: u8, b: u8| {
+        g > r.saturating_add(8) && g > b.saturating_add(2) && (18..=130).contains(&g) && r <= 75
+    };
+
+    for card in &trio.cards {
+        let cr = card.card_rect;
+        // Sample the middle-lower wood body (below description text, above red curse bar)
+        let body = PixelRect {
+            x: cr.x + cr.w / 8,
+            y: cr.y + (cr.h * 52) / 100,
+            w: (cr.w * 3 / 4).max(1),
+            h: (cr.h * 34 / 100).max(1),
+        };
+        let frac = region_color_fraction(frame_rgb, fw, fh, body, is_green_wood);
+        if frac < 0.45 {
+            return false;
+        }
+    }
+
+    // Verify the two narrow vertical gaps between Card 0-1 and Card 1-2 are NOT green wood
+    for i in 0..2 {
+        let left_end = trio.cards[i].card_rect.x + trio.cards[i].card_rect.w;
+        let right_start = trio.cards[i + 1].card_rect.x;
+        if right_start > left_end + 2 {
+            let gap = PixelRect {
+                x: left_end + 1,
+                y: trio.cards[i].card_rect.y + trio.cards[i].card_rect.h / 2,
+                w: (right_start - left_end - 2).max(1),
+                h: (trio.cards[i].card_rect.h / 3).max(1),
+            };
+            let gap_green = region_color_fraction(frame_rgb, fw, fh, gap, is_green_wood);
+            if gap_green > 0.25 {
+                return false;
+            }
+        }
+    }
+
+    true
+}
+
+/// Structural detector for the real Dark Carnival Act II 4-column shop popup:
+/// dark-purple wood interior (`b >= r && r >= g && b in 20..=85 && g <= 60`) across the
+/// panel plus warm-tan header banners (`r > b + 5 && r >= 55 && g >= 40`) on at least 2 of
+/// the 3 main columns.
+fn looks_like_dark_carnival_shop(
+    frame_rgb: &[u8],
+    fw: usize,
+    fh: usize,
+    shop4: &ShopGridLayout,
+) -> bool {
+    let is_purple_wood = |r: u8, g: u8, b: u8| {
+        b >= r && r >= g && b.saturating_sub(g) >= 4 && (20..=85).contains(&b) && g <= 60
+    };
+    let is_header_banner = |r: u8, g: u8, b: u8| r > b.saturating_add(5) && r >= 55 && g >= 40;
+
+    let pr = shop4.panel_rect;
+    let purple_frac = region_color_fraction(frame_rgb, fw, fh, pr, is_purple_wood);
+    if purple_frac < 0.22 {
+        return false;
+    }
+
+    let mut banner_hits = 0usize;
+    for slot in shop4.slots.iter().take(3) {
+        let frac = region_color_fraction(frame_rgb, fw, fh, slot.title_rect, is_header_banner);
+        if frac >= 0.25 {
+            banner_hits += 1;
+        }
+    }
+    banner_hits >= 2
+}
+
 /// Classify whether the current Dota 2 frame displays the Dark Carnival Shop, a 3-pick-1 popup,
 /// or normal Combat (in which case overlay badges must be immediately hidden).
 pub fn detect_rpg_scene(
@@ -296,11 +478,24 @@ pub fn detect_rpg_scene(
     let shop_dark = region_mean_luma(frame_rgb, fw, fh, shop4.panel_rect) <= 0.34;
     let trio_dark = region_mean_luma(frame_rgb, fw, fh, trio.panel_rect) <= 0.34;
 
+    // 1. Structural detection for real Dark Carnival 3-pick-1 dark-green wood cards
+    if trio_dark && looks_like_trio_souvenir_cards(frame_rgb, fw, fh, &trio) {
+        return RpgScreenScene::TrioPopup;
+    }
+
     let mut shop4_hits = 0usize;
     let mut shop3_hits = 0usize;
     if shop_dark {
         let s4 = matcher.scan_shop_icons(frame_rgb, win_w, win_h, &shop4, ICON_CONFIDENCE_THRESHOLD);
         shop4_hits = s4.iter().filter(|(_, id, _)| id.is_some()).count();
+
+        // Structural detection for real Dark Carnival 4-column dark-purple wood shop
+        if shop4_hits >= 1 && looks_like_dark_carnival_shop(frame_rgb, fw, fh, &shop4) {
+            return RpgScreenScene::Shop(ShopLayoutMode::Cols4);
+        }
+        if looks_like_dark_carnival_shop(frame_rgb, fw, fh, &shop4) {
+            return RpgScreenScene::Shop(ShopLayoutMode::Cols4);
+        }
 
         let s3 = matcher.scan_shop_icons(frame_rgb, win_w, win_h, &shop3, ICON_CONFIDENCE_THRESHOLD);
         shop3_hits = s3.iter().filter(|(_, id, _)| id.is_some()).count();
@@ -312,7 +507,7 @@ pub fn detect_rpg_scene(
         trio_hits = tr.iter().filter(|(_, id, _)| id.is_some()).count();
     }
 
-    // Require >= 2 confident icon matches for Shop or >= 2 for TrioPopup to avoid combat false positives
+    // 2. Icon-NCC fallback detection (synthetic/non-standard themes & regression tests)
     if shop4_hits >= 2 || shop3_hits >= 2 || trio_hits >= 2 {
         if trio_hits >= 2 && trio_hits >= shop4_hits && trio_hits >= shop3_hits {
             return RpgScreenScene::TrioPopup;
@@ -326,17 +521,80 @@ pub fn detect_rpg_scene(
     RpgScreenScene::Combat
 }
 
+/// Repair common Windows `zh-Hans-CN` OCR artifacts:
+/// strips spaces adjacent to CJK glyphs and rejoins split radicals
+/// (`钅艮 -> 银`, `讠十 -> 计`, `氵去 -> 法`, etc.).
+pub fn repair_zh_ocr_text(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let is_cjk = |ch: Option<&char>| ch.is_some_and(|c| *c >= '\u{2e80}');
+    let mut joined = String::with_capacity(raw.len());
+    for (i, &ch) in chars.iter().enumerate() {
+        if ch.is_whitespace()
+            && (is_cjk(i.checked_sub(1).and_then(|k| chars.get(k))) || is_cjk(chars.get(i + 1)))
+        {
+            continue;
+        }
+        let mapped = match ch {
+            '\u{ff10}'..='\u{ff19}' => char::from(b'0' + (ch as u32 - 0xff10) as u8),
+            _ => ch,
+        };
+        joined.push(mapped);
+    }
+    for (broken, fixed) in [
+        ("讠十", "计"),
+        ("氵去", "法"),
+        ("氵肖", "消"),
+        ("亻方", "伤"),
+        ("亻害", "伤害"),
+        ("軎", "害"),
+        ("钅艮", "银"),
+        ("币艮", "银"),
+    ] {
+        if joined.contains(broken) {
+            joined = joined.replace(broken, fixed);
+        }
+    }
+    joined
+}
+
 /// Pure cross-platform shop price text parser with strict confidence scoring.
-/// Handles clean & noisy OCR formats: `"420"`, `"1,280g"`, `"380 金"`, `"1 250 G"`, `"420金"`.
+/// Handles clean, noisy, and real Dark Carnival shop OCR formats:
+/// `"420"`, `"1,280g"`, `"380 金"`, `"总计: 2,110"`, `"2,250 ▼ 1,800"`, `"450 ▲ 560"`.
 /// Returns `None` on empty, garbled, ambiguous, or implausible values (which forces `ShopAction::Uncertain` -> `?`).
 pub fn parse_price_text(raw: &str) -> Option<(u32, f32)> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 24 {
+    let repaired = repair_zh_ocr_text(raw);
+    let mut trimmed = repaired.trim();
+    if trimmed.is_empty() || trimmed.len() > 48 {
         return None;
     }
 
     // Reject strings containing explicit unknown/error markers
     if trimmed.contains('?') || trimmed.contains('？') || trimmed.contains("未知") {
+        return None;
+    }
+
+    // Strip real Dark Carnival prefix labels ("总计: 2,110", "总计：2,600", "Total: 1,500")
+    for prefix in [
+        "总计：", "总计:", "总计", "计：", "计:", "价格：", "价格:", "Total:", "total:",
+    ] {
+        if let Some((_, rest)) = trimmed.split_once(prefix) {
+            trimmed = rest.trim();
+            break;
+        }
+    }
+
+    // Handle real Dark Carnival discount/price-change arrows ("2,250 ▼ 1,800" -> "1,800")
+    for sep in ['▼', '↓', '▲', '↑', '→'] {
+        if let Some((_, rhs)) = trimmed.rsplit_once(sep) {
+            trimmed = rhs.trim();
+            break;
+        }
+    }
+    if let Some((_, rhs)) = trimmed.rsplit_once("->") {
+        trimmed = rhs.trim();
+    }
+
+    if trimmed.is_empty() || trimmed.len() > 24 {
         return None;
     }
 
@@ -400,19 +658,87 @@ pub fn parse_price_text(raw: &str) -> Option<(u32, f32)> {
 }
 
 fn normalize_title_for_match(raw: &str) -> String {
-    raw.chars()
+    repair_zh_ocr_text(raw)
+        .chars()
         .filter(|c| !c.is_whitespace() && !matches!(c, '·' | ':' | '：' | '-' | '_' | '\'' | '’'))
         .flat_map(|c| c.to_lowercase())
         .collect()
 }
 
+/// Bounded Levenshtein edit distance (returns `usize::MAX` if length diff > max_dist).
+fn edit_distance_bounded(a: &str, b: &str, max_dist: usize) -> usize {
+    let av: Vec<char> = a.chars().collect();
+    let bv: Vec<char> = b.chars().collect();
+    if av.len().abs_diff(bv.len()) > max_dist {
+        return usize::MAX;
+    }
+    let mut prev: Vec<usize> = (0..=bv.len()).collect();
+    let mut curr = vec![0usize; bv.len() + 1];
+    for (i, &ac) in av.iter().enumerate() {
+        curr[0] = i + 1;
+        let mut row_min = curr[0];
+        for (j, &bc) in bv.iter().enumerate() {
+            let cost = usize::from(ac != bc);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+            row_min = row_min.min(curr[j + 1]);
+        }
+        if row_min > max_dist {
+            return usize::MAX;
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[bv.len()]
+}
+
+/// Official Dota 2 Simplified Chinese display name aliases that differ from short catalog labels.
+const OFFICIAL_ZH_ITEM_ALIASES: &[(&str, &str)] = &[
+    ("eul的神圣法杖", "item_cyclone"),
+    ("奥术鞋", "item_arcane_boots"),
+    ("秘法鞋", "item_arcane_boots"),
+    ("阿哈利姆魔晶", "item_aghanims_shard"),
+    ("阿哈利姆神杖", "item_ultimate_scepter"),
+    ("闪烁匕首", "item_blink"),
+    ("速度之靴", "item_boots"),
+    ("动力鞋", "item_power_treads"),
+    ("相位鞋", "item_phase_boots"),
+    ("远行鞋", "item_travel_boots"),
+    ("代达罗斯之殇", "item_greater_crit"),
+    ("黑皇杖", "item_black_king_bar"),
+    ("散失之刃", "item_diffusal_blade"),
+    ("净魂之刃", "item_diffusal_blade"),
+    ("雷神之锤", "item_mjollnir"),
+    ("漩涡", "item_maelstrom"),
+    ("斯嘉蒂之眼", "item_skadi"),
+    ("强袭胸甲", "item_assault"),
+    ("希瓦的守护", "item_shivas_guard"),
+    ("血棘", "item_bloodthorn"),
+    ("紫怨", "item_orchid"),
+    ("虚灵之刃", "item_ethereal_blade"),
+    ("慧光", "item_kaya"),
+    ("散华", "item_sange"),
+    ("夜叉", "item_yasha"),
+    ("慧夜对剑", "item_yasha_and_kaya"),
+    ("散慧对剑", "item_kaya_and_sange"),
+    ("散夜对剑", "item_sange_and_yasha"),
+    ("枯萎之珠", "item_blight_stone"),
+    ("圣斧", "item_devastator"),
+    ("弗拉迪米尔的祭品", "item_vladmir"),
+];
+
 /// Safe OCR title fallback for shop items when icon NCC is below threshold (e.g. custom antiques).
-/// Strictly requires an exact or unique `>= 2`-char match against `RpgCatalogDb`; ambiguous or noisy
-/// OCR strings return `None` so the card honestly falls back to `?`.
+/// Strictly requires an exact, official alias, unique substring, or unique 1-char fuzzy match
+/// against `RpgCatalogDb`; ambiguous or noisy OCR strings return `None` so the card honestly falls back to `?`.
 pub fn match_shop_item_by_title(db: &RpgCatalogDb, raw_title: &str) -> Option<(String, f32)> {
     let norm = normalize_title_for_match(raw_title);
     if norm.chars().count() < 2 {
         return None;
+    }
+
+    // 0. Official Dota 2 Simplified Chinese display name aliases
+    for &(alias, item_id) in OFFICIAL_ZH_ITEM_ALIASES {
+        if norm == alias && db.item(item_id).is_some() {
+            return Some((item_id.to_string(), 0.90));
+        }
     }
 
     // 1. Exact Chinese name match (highest confidence)
@@ -445,6 +771,20 @@ pub fn match_shop_item_by_title(db: &RpgCatalogDb, raw_title: &str) -> Option<(S
         }
         if hits.len() == 1 {
             return Some((hits[0].to_string(), 0.82));
+        }
+    }
+
+    // 4. Safe unique 1-char fuzzy match for >= 4-char OCR strings (tolerates 1 misread CJK char)
+    if norm.chars().count() >= 4 {
+        let mut fuzzy_hits: Vec<&str> = Vec::new();
+        for it in &db.catalog.items {
+            let zn = normalize_title_for_match(&it.zh_name);
+            if zn.chars().count() >= 4 && edit_distance_bounded(&norm, &zn, 1) <= 1 {
+                fuzzy_hits.push(it.item_id.as_str());
+            }
+        }
+        if fuzzy_hits.len() == 1 {
+            return Some((fuzzy_hits[0].to_string(), 0.78));
         }
     }
 
@@ -491,6 +831,26 @@ pub fn match_trio_by_title(
         }
         if hits.len() == 1 {
             return Some((hits[0].0, hits[0].1.to_string(), 0.82));
+        }
+    }
+
+    // 3. Safe unique 1-char fuzzy match for >= 4-char OCR strings
+    if norm.chars().count() >= 4 {
+        let mut fuzzy_hits: Vec<(TrioCardKind, &str)> = Vec::new();
+        for s in &db.catalog.souvenirs {
+            let zn = normalize_title_for_match(&s.zh_name);
+            if zn.chars().count() >= 4 && edit_distance_bounded(&norm, &zn, 1) <= 1 {
+                fuzzy_hits.push((TrioCardKind::Souvenir, s.souvenir_id.as_str()));
+            }
+        }
+        for a in &db.catalog.affixes {
+            let zn = normalize_title_for_match(&a.zh_name);
+            if zn.chars().count() >= 4 && edit_distance_bounded(&norm, &zn, 1) <= 1 {
+                fuzzy_hits.push((TrioCardKind::Affix, a.affix_id.as_str()));
+            }
+        }
+        if fuzzy_hits.len() == 1 {
+            return Some((fuzzy_hits[0].0, fuzzy_hits[0].1.to_string(), 0.78));
         }
     }
 
@@ -768,6 +1128,151 @@ mod tests {
             ))
         );
         assert!(match_trio_by_title(&db, "模糊噪声").is_none());
+    }
+
+    /// Live 4K capture calibration & Hoodwink 3-pick-1 / 4-column Dark Carnival shop regression test.
+    #[test]
+    fn live_4k_dark_carnival_calibration_and_hoodwink_trio_recommendation() {
+        use crate::core::rpg::copy_lint::lint_trio_decisions;
+        use crate::core::rpg::shop_solver::{solve_trio, TrioCardObservation, TrioRank};
+
+        let cat_bytes = include_bytes!("../../../assets/rpg_catalog.json");
+        let icon_bytes = include_bytes!("../../../assets/rpg_icons.bin");
+        let db = RpgCatalogDb::from_json(cat_bytes).expect("catalog parse");
+        let matcher = RpgIconMatcher::from_atlas_and_catalog(icon_bytes, &db).expect("matcher init");
+
+        // 1. Real Dark Carnival shop price formats (prefix "总计:" & discount arrow "▼"/"▲")
+        assert_eq!(parse_price_text("总计: 2,110").map(|(v, _)| v), Some(2110));
+        assert_eq!(parse_price_text("总计：2,600").map(|(v, _)| v), Some(2600));
+        assert_eq!(parse_price_text("2,250 ▼ 1,800").map(|(v, _)| v), Some(1800));
+        assert_eq!(parse_price_text("1,400 ▼ 1,120").map(|(v, _)| v), Some(1120));
+        assert_eq!(parse_price_text("450 ▲ 560").map(|(v, _)| v), Some(560));
+
+        // 2. Real Dota 2 Simplified Chinese display names (including official aliases + 1-char OCR fuzzy)
+        assert_eq!(
+            match_shop_item_by_title(&db, "魔龙枪").map(|(id, _)| id),
+            Some("item_dragon_lance".to_string())
+        );
+        assert_eq!(
+            match_shop_item_by_title(&db, "EUL的神圣法杖").map(|(id, _)| id),
+            Some("item_cyclone".to_string())
+        );
+        assert_eq!(
+            match_shop_item_by_title(&db, "奥术鞋").map(|(id, _)| id),
+            Some("item_arcane_boots".to_string())
+        );
+        assert_eq!(
+            match_shop_item_by_title(&db, "闪烁匕首").map(|(id, _)| id),
+            Some("item_blink".to_string())
+        );
+        assert_eq!(
+            match_shop_item_by_title(&db, "阿哈利姆魔晶").map(|(id, _)| id),
+            Some("item_aghanims_shard".to_string())
+        );
+        assert_eq!(
+            match_shop_item_by_title(&db, "枯萎之珠").map(|(id, _)| id),
+            Some("item_blight_stone".to_string())
+        );
+        assert_eq!(
+            match_shop_item_by_title(&db, "圣斧").map(|(id, _)| id),
+            Some("item_devastator".to_string())
+        );
+        assert_eq!(
+            match_shop_item_by_title(&db, "弗拉迪米尔的祭品").map(|(id, _)| id),
+            Some("item_vladmir".to_string())
+        );
+
+        // 2b. Windows zh-Hans-CN OCR split-radical repair
+        assert_eq!(repair_zh_ocr_text("钅艮 夜 战 刃"), "银夜战刃");
+        assert_eq!(repair_zh_ocr_text("总 讠 十 ： 2 ， 450"), "总计：2，450");
+        assert_eq!(
+            parse_price_text("， 。 、 讠 十 ： 2 ， 450").map(|(v, _)| v),
+            Some(2450)
+        );
+        assert_eq!(
+            match_shop_item_by_title(&db, "EUL 的 神 圣 氵去 杖").map(|(id, _)| id),
+            Some("item_cyclone".to_string())
+        );
+        assert_eq!(
+            match_trio_by_title(&db, "钅艮 夜 战 刃").map(|(k, id, _)| (k, id)),
+            Some((
+                TrioCardKind::Souvenir,
+                "item_dark_carnival_relic_moon_glaive".to_string()
+            ))
+        );
+
+        // 3. Exact 3 souvenirs from live screenshot for Hoodwink (森海飞霞, hero_id=123)
+        let trio_layout = trio_popup_layout(3836, 2156);
+        let titles = ["维生素软糖", "种子连发器", "银夜战刃"];
+        let mut tracker = BuildTracker::new();
+        tracker.set_hero(123, &db); // 森海飞霞
+
+        let mut obs = Vec::with_capacity(3);
+        for (i, title) in titles.iter().enumerate() {
+            let (kind, id, conf) = match_trio_by_title(&db, title)
+                .unwrap_or_else(|| panic!("must match live souvenir title `{title}`"));
+            obs.push(TrioCardObservation {
+                slot_idx: i as u8,
+                screen_rect: trio_layout.cards[i].card_rect,
+                kind,
+                id: Some(id),
+                confidence: conf,
+            });
+        }
+        let decs = solve_trio(&db, &tracker, &obs);
+        assert_eq!(decs.len(), 3);
+        // Middle card: 种子连发器 (Hoodwink signature Acorn Shot) -> Primary (主推)
+        assert_eq!(decs[1].rank, TrioRank::Primary);
+        assert_eq!(decs[1].badge_text, "主推");
+        // Right card: 银夜战刃 (Moon Glaive bounce) -> Secondary (备选)
+        assert_eq!(decs[2].rank, TrioRank::Secondary);
+        assert_eq!(decs[2].badge_text, "备选");
+        // Left card: 维生素软糖 (STR zombie + -7% max HP) -> Avoid (避坑)
+        assert_eq!(decs[0].rank, TrioRank::Avoid);
+        assert_eq!(decs[0].badge_text, "避坑");
+        assert!(lint_trio_decisions(&decs).is_empty());
+
+        // 4. Deterministic synthetic dark-green wood Trio fixture (always runs in CI)
+        {
+            let (cw, ch) = (1920u32, 1080u32);
+            let mut frame = vec![10u8; (cw as usize) * (ch as usize) * 3];
+            let tl = trio_popup_layout(cw, ch);
+            for card in &tl.cards {
+                for y in card.card_rect.y..(card.card_rect.y + card.card_rect.h) {
+                    for x in card.card_rect.x..(card.card_rect.x + card.card_rect.w) {
+                        let idx = ((y as usize) * (cw as usize) + (x as usize)) * 3;
+                        frame[idx] = 24;
+                        frame[idx + 1] = 62;
+                        frame[idx + 2] = 51;
+                    }
+                }
+            }
+            assert_eq!(
+                detect_rpg_scene(&frame, cw, ch, &matcher),
+                RpgScreenScene::TrioPopup
+            );
+        }
+
+        // 5. Real 4K live capture verification (when present on developer workstation)
+        let live_trio = Path::new("/Users/rin/.rin/work/fulcrum/live-captures/20261226-souvenir-3choice.png");
+        if live_trio.exists() {
+            let img = image::open(live_trio).expect("open live trio png").to_rgb8();
+            let (w, h) = img.dimensions();
+            let scene = detect_rpg_scene(img.as_raw(), w, h, &matcher);
+            eprintln!("[live-trio {w}x{h}] detected scene = {scene:?}");
+            assert_eq!(scene, RpgScreenScene::TrioPopup);
+        }
+
+        let live_shop = Path::new("/Users/rin/.rin/work/fulcrum/live-captures/20261226-screen2.png");
+        if live_shop.exists() {
+            let img = image::open(live_shop).expect("open live shop png").to_rgb8();
+            let (w, h) = img.dimensions();
+            let scene = detect_rpg_scene(img.as_raw(), w, h, &matcher);
+            let shop4 = shop_grid_layout(w, h, ShopLayoutMode::Cols4);
+            let hits = matcher.scan_shop_icons(img.as_raw(), w, h, &shop4, ICON_CONFIDENCE_THRESHOLD);
+            eprintln!("[live-shop {w}x{h}] detected scene = {scene:?}, icon_hits = {hits:?}");
+            assert_eq!(scene, RpgScreenScene::Shop(ShopLayoutMode::Cols4));
+        }
     }
 
     /// G-P1-1: Static zero-ban compliance & zero-Python repository audit.

@@ -1,33 +1,62 @@
 //! Windows 10/11 native offline OCR wrapper (`Windows.Media.Ocr`) for reading
-//! Dark Carnival shop card prices and optional fallback titles.
-//! Zero cloud uploads, zero external model files. Any failure or low confidence
-//! strictly returns `None` so `shop_solver` renders `?` (`ShopAction::Uncertain`).
+//! Dark Carnival shop card prices and fallback titles.
+//! Uses dual engines (`zh-Hans-CN` for Chinese titles/items + `en-US` for clean digits/prices),
+//! with safe fallback to user profile languages and zero cloud uploads or external model files.
+//! Any failure or low confidence strictly returns `None` so `shop_solver` renders `?`.
 
+use windows::core::HSTRING;
+use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::DataWriter;
 
-use crate::core::rpg::vision_layout::parse_price_text;
+use crate::core::rpg::vision_layout::{parse_price_text, repair_zh_ocr_text};
 
 pub struct OfflineOcr {
-    engine: Option<OcrEngine>,
+    zh_engine: Option<OcrEngine>,
+    en_engine: Option<OcrEngine>,
+}
+
+fn try_create_language_engine(tags: &[&str]) -> Option<OcrEngine> {
+    for &tag in tags {
+        let Ok(lang) = Language::CreateLanguage(&HSTRING::from(tag)) else {
+            continue;
+        };
+        if OcrEngine::IsLanguageSupported(&lang).unwrap_or(false) {
+            if let Ok(engine) = OcrEngine::TryCreateFromLanguage(&lang) {
+                return Some(engine);
+            }
+        }
+    }
+    None
 }
 
 impl OfflineOcr {
-    /// Initialize Windows native offline OCR engine using user profile languages.
-    /// Gracefully degrades to `None` if Windows OCR is unavailable on the host.
+    /// Initialize dual Windows native offline OCR engines (`zh-Hans-CN` + `en-US`).
+    /// Gracefully falls back to default user profile languages if a language pack is missing,
+    /// and never panics when Windows OCR is unavailable.
     pub fn new() -> Self {
-        let engine = OcrEngine::TryCreateFromUserProfileLanguages().ok();
-        Self { engine }
+        let zh_engine = try_create_language_engine(&["zh-Hans-CN", "zh-Hans", "zh-CN"])
+            .or_else(|| OcrEngine::TryCreateFromUserProfileLanguages().ok());
+        let en_engine = try_create_language_engine(&["en-US", "en-GB"])
+            .or_else(|| {
+                if zh_engine.is_none() {
+                    OcrEngine::TryCreateFromUserProfileLanguages().ok()
+                } else {
+                    None
+                }
+            });
+        Self {
+            zh_engine,
+            en_engine,
+        }
     }
 
     pub fn is_available(&self) -> bool {
-        self.engine.is_some()
+        self.zh_engine.is_some() || self.en_engine.is_some()
     }
 
-    /// Run offline Windows OCR on a tightly packed RGB24 image buffer `(w, h)`.
-    pub fn read_text_rgb24(&self, rgb: &[u8], w: u32, h: u32) -> Option<String> {
-        let engine = self.engine.as_ref()?;
+    fn recognize_with(engine: &OcrEngine, rgb: &[u8], w: u32, h: u32) -> Option<String> {
         if w == 0 || h == 0 || rgb.len() < (w as usize) * (h as usize) * 3 {
             return None;
         }
@@ -64,9 +93,33 @@ impl OfflineOcr {
         }
     }
 
-    /// Read and strictly parse a shop card price ROI. Returns `None` on failure or low confidence.
+    /// Run offline Windows OCR on a tightly packed RGB24 image buffer `(w, h)`,
+    /// preferring `zh-Hans-CN` for Chinese titles and repairing split radicals.
+    pub fn read_text_rgb24(&self, rgb: &[u8], w: u32, h: u32) -> Option<String> {
+        let engine = self.zh_engine.as_ref().or(self.en_engine.as_ref())?;
+        let raw = Self::recognize_with(engine, rgb, w, h)?;
+        let repaired = repair_zh_ocr_text(&raw);
+        let trimmed = repaired.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    }
+
+    /// Read and strictly parse a shop card price ROI.
+    /// Prefers the `en-US` engine for clean digit/comma recognition, falling back to `zh-Hans-CN`.
+    /// Returns `None` on failure or low confidence.
     pub fn read_price_rgb24(&self, rgb: &[u8], w: u32, h: u32) -> Option<(u32, f32)> {
-        let raw = self.read_text_rgb24(rgb, w, h)?;
+        if let Some(en) = self.en_engine.as_ref() {
+            if let Some(raw) = Self::recognize_with(en, rgb, w, h) {
+                if let Some(parsed) = parse_price_text(&raw) {
+                    return Some(parsed);
+                }
+            }
+        }
+        let zh = self.zh_engine.as_ref()?;
+        let raw = Self::recognize_with(zh, rgb, w, h)?;
         parse_price_text(&raw)
     }
 }

@@ -403,7 +403,11 @@ pub fn spawn_rpg_vision_scanner(
             };
 
             let fg_hwnd = unsafe { GetForegroundWindow() };
-            let is_fg = fg_hwnd == dh && !unsafe { IsIconic(dh).as_bool() };
+            let self_hwnd = HWND(hwnd_raw as *mut _);
+            // Keep scanning when either Dota 2 OR Fulcrum itself is foreground (so clicking
+            // the Fulcrum sidebar or `Alt+R 重扫` never hides the overlay or skips scanning).
+            let is_fg =
+                (fg_hwnd == dh || fg_hwnd == self_hwnd) && !unsafe { IsIconic(dh).as_bool() };
             if !is_fg {
                 if last_fg {
                     last_fg = false;

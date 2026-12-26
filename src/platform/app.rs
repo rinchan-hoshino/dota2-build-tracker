@@ -63,8 +63,8 @@ use crate::platform::ui::{
     render_ui, UiHitMap, UiRenderState, COLLAPSED_H, COLLAPSED_W, EXPANDED_H, EXPANDED_W,
 };
 use crate::platform::ui_rpg::{
-    render_rpg_ui, ManualCategory, RpgHudForm, RpgPanelTab, RpgUiHitMap, RpgUiRenderState,
-    SHOP_STRIP_H, SHOP_STRIP_W,
+    render_rpg_ui, ManualCategory, RpgHudForm, RpgPanelTab, RpgTrioSummaryRow, RpgUiHitMap,
+    RpgUiRenderState, SHOP_STRIP_H, SHOP_STRIP_W,
 };
 use crate::platform::winhttp::{
     refresh_hero_stats_incremental, refresh_rpg_catalog_incremental, DEFAULT_RPG_CATALOG_URL,
@@ -120,7 +120,10 @@ struct AppState {
     rpg_manual_cat: ManualCategory,
     rpg_only_unlocked: bool,
     rpg_chosen_allies: Vec<u16>,
+    rpg_live_scene: RpgScreenScene,
     rpg_shop_decisions: Vec<ShopDecision>,
+    rpg_shop_reroll: bool,
+    rpg_trio_summary: Vec<RpgTrioSummaryRow>,
     rpg_cat_rx: Receiver<Result<RpgCatalog, String>>,
     rpg_cat_tx: mpsc::Sender<Result<RpgCatalog, String>>,
     rpg_vision_rx: Receiver<RpgVisionUpdate>,
@@ -207,7 +210,10 @@ impl AppState {
                 unlocked_heroes: &self.prefs.rpg_unlocked_heroes,
                 only_unlocked: self.rpg_only_unlocked,
                 chosen_allies: &self.rpg_chosen_allies,
+                live_scene: self.rpg_live_scene,
                 shop_decisions: &self.rpg_shop_decisions,
+                recommend_reroll: self.rpg_shop_reroll,
+                trio_summary: &self.rpg_trio_summary,
                 status_toast: self.status_toast.as_deref(),
                 hover_pos: self.hover_pos,
             };
@@ -502,9 +508,15 @@ impl AppState {
                 if let Some(ref mut ov) = self.rpg_overlay {
                     ov.clear_and_hide(&self.gfx);
                 }
+                self.rpg_live_scene = RpgScreenScene::Combat;
                 self.rpg_shop_decisions.clear();
+                self.rpg_shop_reroll = false;
+                self.rpg_trio_summary.clear();
                 continue;
             }
+
+            self.dota_found = true;
+            self.rpg_live_scene = upd.scene;
 
             match upd.scene {
                 RpgScreenScene::Combat => {
@@ -512,8 +524,11 @@ impl AppState {
                         ov.clear_and_hide(&self.gfx);
                     }
                     self.rpg_shop_decisions.clear();
+                    self.rpg_shop_reroll = false;
+                    self.rpg_trio_summary.clear();
                 }
                 RpgScreenScene::Shop(_) => {
+                    self.rpg_trio_summary.clear();
                     let res = solve_shop(
                         &self.rpg_catalog,
                         &self.rpg_tracker,
@@ -522,6 +537,7 @@ impl AppState {
                         self.rpg_catalog.catalog.reroll_base_cost,
                     );
                     self.rpg_shop_decisions = res.decisions;
+                    self.rpg_shop_reroll = res.recommend_reroll;
                     let reroll_hint = if res.recommend_reroll {
                         upd.reroll_rect
                     } else {
@@ -540,7 +556,35 @@ impl AppState {
                     }
                 }
                 RpgScreenScene::TrioPopup => {
+                    self.rpg_shop_decisions.clear();
+                    self.rpg_shop_reroll = false;
                     let decisions = solve_trio(&self.rpg_catalog, &self.rpg_tracker, &upd.trio_cards);
+                    self.rpg_trio_summary = decisions
+                        .iter()
+                        .map(|d| {
+                            let zh_name = upd
+                                .trio_cards
+                                .iter()
+                                .find(|c| c.slot_idx == d.slot_idx)
+                                .and_then(|c| c.id.as_deref())
+                                .and_then(|id| {
+                                    self.rpg_catalog
+                                        .souvenir(id)
+                                        .map(|s| s.zh_name.clone())
+                                        .or_else(|| {
+                                            self.rpg_catalog.affix(id).map(|a| a.zh_name.clone())
+                                        })
+                                })
+                                .unwrap_or_else(|| "未识清".into());
+                            RpgTrioSummaryRow {
+                                slot_idx: d.slot_idx,
+                                zh_name,
+                                badge_text: d.badge_text.clone(),
+                                reason: d.reason.clone(),
+                                rank: d.rank,
+                            }
+                        })
+                        .collect();
                     let badges: Vec<OverlayBadge> = decisions.into_iter().map(|d| d.badge).collect();
                     if let Some(ref mut ov) = self.rpg_overlay {
                         ov.update(
@@ -1431,7 +1475,10 @@ pub fn run_app() -> Result<(), String> {
         rpg_manual_cat: ManualCategory::Souvenir,
         rpg_only_unlocked: true,
         rpg_chosen_allies: Vec::new(),
+        rpg_live_scene: RpgScreenScene::Combat,
         rpg_shop_decisions: Vec::new(),
+        rpg_shop_reroll: false,
+        rpg_trio_summary: Vec::new(),
         rpg_cat_rx,
         rpg_cat_tx,
         rpg_vision_rx,
@@ -1684,7 +1731,10 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             unlocked_heroes: &unlocked,
             only_unlocked: true,
             chosen_allies: &[],
+            live_scene: RpgScreenScene::Shop(ShopLayoutMode::Cols4),
             shop_decisions: &demo_decisions,
+            recommend_reroll: false,
+            trio_summary: &[],
             status_toast: None,
             hover_pos: None,
         };
@@ -1706,7 +1756,10 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             unlocked_heroes: &unlocked,
             only_unlocked: true,
             chosen_allies: &[],
+            live_scene: RpgScreenScene::Shop(ShopLayoutMode::Cols4),
             shop_decisions: &demo_decisions,
+            recommend_reroll: false,
+            trio_summary: &[],
             status_toast: None,
             hover_pos: None,
         };
@@ -1728,7 +1781,10 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             unlocked_heroes: &unlocked,
             only_unlocked: true,
             chosen_allies: &[],
+            live_scene: RpgScreenScene::Shop(ShopLayoutMode::Cols4),
             shop_decisions: &demo_decisions,
+            recommend_reroll: false,
+            trio_summary: &[],
             status_toast: None,
             hover_pos: None,
         };
@@ -1780,7 +1836,7 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             unsafe {
                 dc.Clear(Some(&rgba(11, 13, 16, 1.0)));
             }
-            render_overlay_badges(dc, &gfx, &demo_badges, Some(layout.reroll_rect), 1.0);
+            render_overlay_badges(dc, &gfx, &demo_badges, Some(layout.reroll_rect), 1.0, 1.0);
         })?;
     }
 

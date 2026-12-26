@@ -3,7 +3,7 @@
 Fulcrum is released under the MIT License and incorporates or derives offline game metadata from the following public read-only sources:
 
 ## 1. Midway of Madness Plus (`umidsodikov/midway-of-madness-plus`)
-- **Usage**: Offline high-difficulty winrate statistics, item build statistics, and Dark Carnival Act II item/souvenir/affix localization tables used by `xtask fetch-rpg-data` to bake `assets/rpg_catalog.json`.
+- **Usage**: Offline high-difficulty winrate statistics, item build statistics, and Dark Carnival Act II item/souvenir/affix localization tables used by `xtask fetch-rpg-data` to bake `assets/rpg_catalog.json`; additionally inspired Windows `zh-Hans-CN` + `en-US` dual-engine offline OCR handling, CJK split-radical OCR repair patterns, and `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` overlay self-occlusion avoidance.
 - **License**: MIT License
 - **Copyright**: Copyright (c) 2026 Umid Sodikov
 

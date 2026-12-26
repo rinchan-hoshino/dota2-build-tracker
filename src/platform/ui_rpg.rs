@@ -16,8 +16,9 @@ use windows::Win32::Graphics::DirectWrite::{
 
 use crate::core::rpg::catalog::RpgCatalogDb;
 use crate::core::rpg::hero_pick::recommend_rpg_heroes;
-use crate::core::rpg::shop_solver::{ShopAction, ShopDecision};
+use crate::core::rpg::shop_solver::{ShopAction, ShopDecision, TrioRank};
 use crate::core::rpg::tracker::{BuildLockState, BuildTracker};
+use crate::core::rpg::vision_layout::RpgScreenScene;
 use crate::platform::d2d::{
     draw_hero_portrait, draw_line, draw_rpg_icon, draw_text_simple, fill_chamfer_rect,
     fill_diamond, fill_linear_gradient_v, fill_rect, rgba, stroke_chamfer_rect, stroke_rect,
@@ -53,6 +54,17 @@ const TEXT_ASH: D2D1_COLOR_F = rgba(156, 150, 137, 1.0);
 const TEXT_IRON: D2D1_COLOR_F = rgba(100, 97, 91, 1.0);
 
 const WIN_POS: D2D1_COLOR_F = rgba(78, 168, 116, 1.0);
+const WIN_NEG: D2D1_COLOR_F = rgba(196, 85, 78, 1.0);
+
+/// Compact sidebar summary entry for a detected 3-pick-1 souvenir/affix card (dual-insurance HUD).
+#[derive(Debug, Clone)]
+pub struct RpgTrioSummaryRow {
+    pub slot_idx: u8,
+    pub zh_name: String,
+    pub badge_text: String,
+    pub reason: String,
+    pub rank: TrioRank,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RpgHudForm {
@@ -115,7 +127,10 @@ pub struct RpgUiRenderState<'a> {
     pub unlocked_heroes: &'a HashSet<u16>,
     pub only_unlocked: bool,
     pub chosen_allies: &'a [u16],
+    pub live_scene: RpgScreenScene,
     pub shop_decisions: &'a [ShopDecision],
+    pub recommend_reroll: bool,
+    pub trio_summary: &'a [RpgTrioSummaryRow],
     pub status_toast: Option<&'a str>,
     pub hover_pos: Option<(f32, f32)>,
 }
@@ -147,6 +162,28 @@ fn format_deficit_text(remaining_gold: u32) -> String {
     } else {
         format!("差 {remaining_gold} 金")
     }
+}
+
+/// Draw an RPG item/component icon with forged-iron bronze rune fallback (never leaves a blank box).
+fn draw_rpg_icon_with_fallback(
+    dc: &ID2D1DeviceContext,
+    gfx: &GraphicsEngine,
+    icon_id: Option<u16>,
+    dest: D2D_RECT_F,
+    border_col: D2D1_COLOR_F,
+) {
+    let drew = icon_id
+        .filter(|&id| id > 0)
+        .map(|id| draw_rpg_icon(dc, gfx, id, dest))
+        .unwrap_or(false);
+    if !drew {
+        fill_rect(dc, dest, BG_EMPTY_SLOT);
+        let cx = (dest.left + dest.right) * 0.5;
+        let cy = (dest.top + dest.bottom) * 0.5;
+        let r = ((dest.right - dest.left).min(dest.bottom - dest.top) * 0.30).clamp(2.5, 5.5);
+        fill_diamond(dc, gfx, cx, cy, r, BRONZE_DIM);
+    }
+    stroke_rect(dc, dest, border_col, 0.7);
 }
 
 pub fn render_rpg_ui(
@@ -483,43 +520,91 @@ fn render_shop_strip(
         if next_deficit == 0 { WIN_POS } else { TEXT_ASH },
     );
 
-    // Row 3: Top buy decisions summary
+    // Row 3: Live Trio or Shop decisions summary (dual-insurance strip)
     let mut y = 103.0f32;
     let mut shown = 0usize;
-    for dec in st.shop_decisions {
-        if shown >= 2 {
-            break;
+    if st.live_scene == RpgScreenScene::TrioPopup && !st.trio_summary.is_empty() {
+        for row in st.trio_summary {
+            if shown >= 2 {
+                break;
+            }
+            if row.rank == TrioRank::Primary || row.rank == TrioRank::Secondary {
+                let pos = match row.slot_idx {
+                    0 => "左",
+                    1 => "中",
+                    _ => "右",
+                };
+                let col = if row.rank == TrioRank::Primary {
+                    BRONZE_GOLD
+                } else {
+                    TEXT_ASH
+                };
+                let line = format!("{pos}·{} [{}] {}", truncate_chars(&row.zh_name, 5), row.badge_text, row.reason);
+                draw_text_simple(
+                    dc,
+                    gfx,
+                    &line,
+                    &f_sm,
+                    rect(pad + 2.0, y, SHOP_STRIP_W - pad * 2.0 - 4.0, 14.0),
+                    col,
+                );
+                y += 15.0;
+                shown += 1;
+            }
         }
-        if matches!(
-            dec.action,
-            ShopAction::FinishNow | ShopAction::BuyOrder(_) | ShopAction::LockDeficit { .. }
-        ) {
-            let col = match dec.action {
-                ShopAction::FinishNow => WIN_POS,
-                ShopAction::BuyOrder(_) => BRONZE_GOLD,
-                _ => TEXT_ASH,
-            };
-            let line = format!("{} · {}", dec.badge_text, dec.reason);
-            draw_text_simple(
-                dc,
-                gfx,
-                &line,
-                &f_sm,
-                rect(pad + 2.0, y, SHOP_STRIP_W - pad * 2.0 - 4.0, 14.0),
-                col,
-            );
-            y += 15.0;
-            shown += 1;
+    } else {
+        for dec in st.shop_decisions {
+            if shown >= 2 {
+                break;
+            }
+            if matches!(
+                dec.action,
+                ShopAction::FinishNow | ShopAction::BuyOrder(_) | ShopAction::LockDeficit { .. }
+            ) {
+                let col = match dec.action {
+                    ShopAction::FinishNow => WIN_POS,
+                    ShopAction::BuyOrder(_) => BRONZE_GOLD,
+                    _ => TEXT_ASH,
+                };
+                let icon_id = dec
+                    .target_item_id
+                    .as_deref()
+                    .and_then(|tid| st.catalog.item(tid))
+                    .map(|d| d.icon_id);
+                let text_x = if icon_id.is_some() {
+                    let ir = rect(pad + 2.0, y + 1.0, 16.0, 12.0);
+                    draw_rpg_icon_with_fallback(dc, gfx, icon_id, ir, col);
+                    pad + 21.0
+                } else {
+                    pad + 2.0
+                };
+                let line = format!("{} · {}", dec.badge_text, dec.reason);
+                draw_text_simple(
+                    dc,
+                    gfx,
+                    &line,
+                    &f_sm,
+                    rect(text_x, y, (SHOP_STRIP_W - pad - text_x - 2.0).max(40.0), 14.0),
+                    col,
+                );
+                y += 15.0;
+                shown += 1;
+            }
         }
     }
     if shown == 0 {
+        let fallback = if st.recommend_reroll {
+            "本页无关 · 建议刷新商店"
+        } else {
+            "等待商店识别或手动补录"
+        };
         draw_text_simple(
             dc,
             gfx,
-            "等待商店识别或手动补录",
+            fallback,
             &f_sm,
             rect(pad + 2.0, 108.0, SHOP_STRIP_W - pad * 2.0 - 4.0, 16.0),
-            TEXT_IRON,
+            if st.recommend_reroll { BRONZE_GOLD } else { TEXT_IRON },
         );
     }
 
@@ -1069,13 +1154,145 @@ fn render_tab_build_route(
     f_micro: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
     f_right_bold: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
 ) {
-    draw_text_simple(dc, gfx, "目标古董与核心出装", &f_sm, rect(pad, top, 160.0, 16.0), TEXT_ASH);
+    let mut section_top = top;
+
+    // Dual-insurance live recognition summary card (always visible in sidebar when Trio or Shop is detected)
+    if st.live_scene == RpgScreenScene::TrioPopup && !st.trio_summary.is_empty() {
+        let live_h = 54.0f32;
+        let live_box = rect(pad, section_top, inner_w, live_h);
+        fill_chamfer_rect(dc, gfx, live_box, 4.0, BG_SLATE_2);
+        stroke_chamfer_rect(dc, gfx, live_box, 4.0, BRONZE_GOLD, 0.9);
+        draw_text_simple(
+            dc,
+            gfx,
+            "当前三选一建议",
+            f_sm,
+            rect(pad + 8.0, section_top + 3.0, 120.0, 15.0),
+            BRONZE_GOLD,
+        );
+        let col_gap = 5.0f32;
+        let col_w = (inner_w - 16.0 - col_gap * 2.0) / 3.0;
+        for row in st.trio_summary.iter().take(3) {
+            let ci = (row.slot_idx as usize).min(2);
+            let cx = pad + 8.0 + (col_w + col_gap) * (ci as f32);
+            let cr = rect(cx, section_top + 20.0, col_w, 28.0);
+            let (bg, border, fg) = match row.rank {
+                TrioRank::Primary => (BRONZE_WELL, BRONZE_GOLD, BRONZE_GOLD),
+                TrioRank::Secondary => (BG_SLATE_1, BRONZE_DIM, TEXT_IVORY),
+                TrioRank::Avoid => (DIRE_WELL, DIRE, WIN_NEG),
+                TrioRank::Uncertain => (BG_EMPTY_SLOT, TEXT_IRON, TEXT_ASH),
+            };
+            fill_chamfer_rect(dc, gfx, cr, 2.5, bg);
+            stroke_chamfer_rect(dc, gfx, cr, 2.5, border, 0.8);
+            let pos = match ci {
+                0 => "左",
+                1 => "中",
+                _ => "右",
+            };
+            let line1 = format!("{pos}·{} {}", row.badge_text, truncate_chars(&row.zh_name, 5));
+            draw_text_simple(dc, gfx, &line1, f_micro, rect(cx + 2.0, section_top + 21.0, col_w - 4.0, 14.0), fg);
+            draw_text_simple(
+                dc,
+                gfx,
+                truncate_chars(&row.reason, 6).as_str(),
+                f_micro,
+                rect(cx + 2.0, section_top + 34.0, col_w - 4.0, 13.0),
+                TEXT_ASH,
+            );
+        }
+        section_top += live_h + 6.0;
+    } else if matches!(st.live_scene, RpgScreenScene::Shop(_)) {
+        let live_h = 42.0f32;
+        let live_box = rect(pad, section_top, inner_w, live_h);
+        fill_chamfer_rect(dc, gfx, live_box, 4.0, BG_SLATE_2);
+        stroke_chamfer_rect(dc, gfx, live_box, 4.0, BRONZE_DIM, 0.9);
+        draw_text_simple(
+            dc,
+            gfx,
+            "当前商店建议",
+            f_sm,
+            rect(pad + 8.0, section_top + 3.0, 100.0, 15.0),
+            BRONZE_GOLD,
+        );
+        let active_decs: Vec<&ShopDecision> = st
+            .shop_decisions
+            .iter()
+            .filter(|d| {
+                matches!(
+                    d.action,
+                    ShopAction::FinishNow | ShopAction::BuyOrder(_) | ShopAction::LockDeficit { .. }
+                )
+            })
+            .take(3)
+            .collect();
+        if !active_decs.is_empty() {
+            let gap = 5.0f32;
+            let chip_w = (inner_w - 16.0 - gap * ((active_decs.len() - 1) as f32))
+                / (active_decs.len() as f32);
+            let f_chip = gfx.create_text_format(
+                8.8,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                false,
+            );
+            for (ci, dec) in active_decs.iter().enumerate() {
+                let cx = pad + 8.0 + (chip_w + gap) * (ci as f32);
+                let cr = rect(cx, section_top + 20.0, chip_w, 18.0);
+                let (bg, border, fg) = match dec.action {
+                    ShopAction::FinishNow => (RADIANT_WELL, RADIANT, WIN_POS),
+                    ShopAction::BuyOrder(_) => (BRONZE_WELL, BRONZE_GOLD, BRONZE_GOLD),
+                    _ => (BG_SLATE_1, BRONZE_DIM, TEXT_IVORY),
+                };
+                fill_chamfer_rect(dc, gfx, cr, 2.0, bg);
+                stroke_chamfer_rect(dc, gfx, cr, 2.0, border, 0.7);
+                let item_def = dec
+                    .target_item_id
+                    .as_deref()
+                    .and_then(|tid| st.catalog.item(tid));
+                let ir = rect(cx + 3.0, section_top + 23.0, 16.0, 12.0);
+                draw_rpg_icon_with_fallback(dc, gfx, item_def.map(|d| d.icon_id), ir, border);
+                let label = if let Some(d) = item_def {
+                    format!("{} {}", dec.badge_text, truncate_chars(&d.zh_name, 5))
+                } else {
+                    format!("{} {}", dec.badge_text, truncate_chars(&dec.reason, 5))
+                };
+                if let Ok(ref fmt) = f_chip {
+                    draw_text_simple(
+                        dc,
+                        gfx,
+                        &label,
+                        fmt,
+                        rect(cx + 22.0, section_top + 20.0, (chip_w - 25.0).max(20.0), 18.0),
+                        fg,
+                    );
+                }
+            }
+        } else {
+            let summary_txt = if st.recommend_reroll {
+                "本页无关 · 建议点击刷新商店"
+            } else {
+                "已识别商店 · 暂无锁定路线缺件"
+            };
+            draw_text_simple(
+                dc,
+                gfx,
+                summary_txt,
+                f_sm,
+                rect(pad + 8.0, section_top + 20.0, inner_w - 16.0, 16.0),
+                if st.recommend_reroll { BRONZE_GOLD } else { TEXT_IVORY },
+            );
+        }
+        section_top += live_h + 6.0;
+    }
+
+    draw_text_simple(dc, gfx, "目标古董与核心出装", f_sm, rect(pad, section_top, 160.0, 16.0), TEXT_ASH);
     draw_text_simple(
         dc,
         gfx,
         "按当前背包实时算差价",
-        &f_sm,
-        rect(EXPANDED_W - pad - 130.0, top, 130.0, 16.0),
+        f_sm,
+        rect(EXPANDED_W - pad - 130.0, section_top, 130.0, 16.0),
         TEXT_IRON,
     );
 
@@ -1090,7 +1307,7 @@ fn render_tab_build_route(
 
     if let Some(arch) = active_arch {
         let mut owned = RpgCatalogDb::owned_multiset(&st.tracker.owned_items);
-        let cards_start_y = top + 20.0;
+        let cards_start_y = section_top + 20.0;
         let card_count = arch.target_items.len().min(4);
         let card_h = 66.0f32;
         let card_gap = if card_count > 1 {
@@ -1141,13 +1358,7 @@ fn render_tab_build_route(
 
             // Item icon
             let ir = rect(pad + 8.0, y + 8.0, 32.0, 24.0);
-            let drew_icon = item_def
-                .map(|d| draw_rpg_icon(dc, gfx, d.icon_id, ir))
-                .unwrap_or(false);
-            if !drew_icon {
-                fill_rect(dc, ir, BG_EMPTY_SLOT);
-            }
-            stroke_rect(dc, ir, BRONZE_DIM, 0.8);
+            draw_rpg_icon_with_fallback(dc, gfx, item_def.map(|d| d.icon_id), ir, BRONZE_DIM);
 
             // Name + antique/tag badge
             draw_text_simple(
@@ -1189,29 +1400,31 @@ fn render_tab_build_route(
                 status_col,
             );
 
-            // Recipe component pills row: dynamically distribute full row width across N (1..=4) pills
-            let mut pills: Vec<(bool, String, u32)> = Vec::with_capacity(4);
+            // Recipe component pills row: dynamically distribute full row width across N (1..=4) pills,
+            // each rendering the component's real 4:3 icon on the left (with bronze rune fallback)
+            // followed by compact name + right-aligned price so neither icon nor price is clipped.
+            let mut pills: Vec<(bool, Option<u16>, String, u32)> = Vec::with_capacity(4);
             for oc in &prog.owned_components {
                 if pills.len() >= 4 {
                     break;
                 }
-                let cname = st
+                let (icon_id, cname) = st
                     .catalog
                     .item(oc)
-                    .map(|d| d.zh_name.clone())
-                    .unwrap_or_else(|| "配件".into());
-                pills.push((true, cname, 0));
+                    .map(|d| (Some(d.icon_id), d.zh_name.clone()))
+                    .unwrap_or_else(|| (None, "配件".into()));
+                pills.push((true, icon_id, cname, 0));
             }
             for mc in &prog.missing_components {
                 if pills.len() >= 4 {
                     break;
                 }
-                let (cname, ccost) = st
+                let (icon_id, cname, ccost) = st
                     .catalog
                     .item(mc)
-                    .map(|d| (d.zh_name.clone(), d.cost))
-                    .unwrap_or_else(|| ("配件".into(), 0));
-                pills.push((false, cname, ccost));
+                    .map(|d| (Some(d.icon_id), d.zh_name.clone(), d.cost))
+                    .unwrap_or_else(|| (None, "配件".into(), 0));
+                pills.push((false, icon_id, cname, ccost));
             }
 
             let py = y + 38.0;
@@ -1220,37 +1433,95 @@ fn render_tab_build_route(
                 let n = pills.len();
                 let gap = 5.0f32;
                 let pill_w = (row_w - gap * ((n - 1) as f32)) / (n as f32);
-                for (p_idx, (is_owned, cname, ccost)) in pills.iter().enumerate() {
+                let (icon_w, icon_h) = if n <= 3 { (18.0f32, 14.0f32) } else { (16.0f32, 13.0f32) };
+                let f_pill_name = gfx.create_text_format(
+                    if n <= 3 { 9.0 } else { 8.4 },
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    DWRITE_TEXT_ALIGNMENT_LEADING,
+                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                    false,
+                );
+                let f_pill_price = gfx.create_text_format(
+                    if n <= 3 { 8.8 } else { 8.2 },
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    DWRITE_TEXT_ALIGNMENT_TRAILING,
+                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                    false,
+                );
+                for (p_idx, (is_owned, icon_id, cname, ccost)) in pills.iter().enumerate() {
                     let px = pad + 8.0 + (pill_w + gap) * (p_idx as f32);
                     let pr = rect(px, py, pill_w, 20.0);
-                    let text_r = rect(px + 3.0, py, (pill_w - 6.0).max(20.0), 20.0);
+                    let icon_r = rect(px + 3.0, py + (20.0 - icon_h) * 0.5, icon_w, icon_h);
+                    let name_x = px + 3.0 + icon_w + 3.5;
+
                     if *is_owned {
-                        // Reserve ~14 DIP for "✓ " prefix; allow >= 6 CJK chars even at N=4
-                        let max_chars = (((pill_w - 20.0) / 9.5).floor() as usize).max(6);
-                        let disp = if cname.chars().count() > max_chars {
-                            truncate_chars(cname, max_chars)
-                        } else {
-                            cname.clone()
-                        };
                         fill_chamfer_rect(dc, gfx, pr, 2.0, RADIANT_WELL);
                         stroke_chamfer_rect(dc, gfx, pr, 2.0, RADIANT, 0.7);
-                        draw_text_simple(dc, gfx, &format!("✓ {disp}"), f_micro, text_r, WIN_POS);
-                    } else {
-                        let cost_px = if *ccost > 0 { 30.0 } else { 0.0 };
-                        let max_chars = (((pill_w - 8.0 - cost_px) / 9.5).floor() as usize).max(6);
+                        draw_rpg_icon_with_fallback(dc, gfx, *icon_id, icon_r, RADIANT);
+                        let name_w = (px + pill_w - name_x - 3.0).max(18.0);
+                        let char_px = if n <= 3 { 9.2 } else { 8.6 };
+                        let max_chars = (((name_w - 11.0) / char_px).floor() as usize).max(2);
                         let disp = if cname.chars().count() > max_chars {
                             truncate_chars(cname, max_chars)
                         } else {
                             cname.clone()
                         };
+                        if let Ok(ref fmt) = f_pill_name {
+                            draw_text_simple(
+                                dc,
+                                gfx,
+                                &format!("✓{disp}"),
+                                fmt,
+                                rect(name_x, py, name_w, 20.0),
+                                WIN_POS,
+                            );
+                        }
+                    } else {
                         fill_chamfer_rect(dc, gfx, pr, 2.0, BG_EMPTY_SLOT);
                         stroke_chamfer_rect(dc, gfx, pr, 2.0, BRONZE_DARK, 0.7);
-                        let txt = if *ccost > 0 {
-                            format!("{disp} {ccost}")
+                        draw_rpg_icon_with_fallback(dc, gfx, *icon_id, icon_r, BRONZE_DIM);
+                        let price_txt = if *ccost > 0 {
+                            ccost.to_string()
                         } else {
-                            disp
+                            String::new()
                         };
-                        draw_text_simple(dc, gfx, &txt, f_micro, text_r, TEXT_ASH);
+                        let price_w = if price_txt.is_empty() {
+                            0.0
+                        } else if *ccost >= 1000 {
+                            27.0
+                        } else {
+                            22.0
+                        };
+                        let name_w = (px + pill_w - name_x - price_w - 4.0).max(16.0);
+                        let char_px = if n <= 3 { 9.2 } else { 8.6 };
+                        let max_chars = ((name_w / char_px).floor() as usize).max(2);
+                        let disp = if cname.chars().count() > max_chars {
+                            truncate_chars(cname, max_chars)
+                        } else {
+                            cname.clone()
+                        };
+                        if let Ok(ref fmt) = f_pill_name {
+                            draw_text_simple(
+                                dc,
+                                gfx,
+                                &disp,
+                                fmt,
+                                rect(name_x, py, name_w, 20.0),
+                                TEXT_IVORY,
+                            );
+                        }
+                        if !price_txt.is_empty() {
+                            if let Ok(ref fmt_p) = f_pill_price {
+                                draw_text_simple(
+                                    dc,
+                                    gfx,
+                                    &price_txt,
+                                    fmt_p,
+                                    rect(px + pill_w - price_w - 3.0, py, price_w, 20.0),
+                                    BRONZE_GOLD,
+                                );
+                            }
+                        }
                     }
                 }
             } else if !prog.owned_target {

@@ -365,7 +365,8 @@ pub fn solve_trio(
     cards: &[TrioCardObservation],
 ) -> Vec<TrioDecision> {
     let active_arch = tracker.active_archetype_id();
-    let mut scored: Vec<(usize, f32, String)> = Vec::new();
+    // (card_idx, score, short_tag, has_synergy_or_anchor)
+    let mut scored: Vec<(usize, f32, String, bool)> = Vec::new();
     let mut uncertain: HashMap<usize, TrioDecision> = HashMap::new();
 
     for (idx, c) in cards.iter().enumerate() {
@@ -391,35 +392,51 @@ pub fn solve_trio(
         }
 
         let cid = c.id.as_ref().unwrap();
-        let (score, tag) = match c.kind {
+        let (score, tag, has_synergy) = match c.kind {
             TrioCardKind::Souvenir => {
                 if let Some(s) = db.souvenir(cid) {
                     let mut sc = s.d5_winrate;
+                    let mut syn = s.is_route_anchor;
                     if let Some(aid) = active_arch {
                         if let Some(&(_, w)) = s.archetype_weights.iter().find(|(k, _)| k == aid) {
                             sc += w * 0.25;
+                            if w >= 0.35 {
+                                syn = true;
+                            }
                         }
                     }
-                    (sc, s.short_tag.clone())
+                    // Hero-exclusive signature souvenir gets a clear synergy boost
+                    if s.hero_id.is_some() && s.hero_id == tracker.hero_id {
+                        sc += 0.08;
+                        syn = true;
+                    }
+                    if s.is_route_anchor {
+                        sc += 0.04;
+                    }
+                    (sc, s.short_tag.clone(), syn)
                 } else {
-                    (0.40, "通用备选".into())
+                    (0.40, "通用备选".into(), false)
                 }
             }
             TrioCardKind::Affix => {
                 if let Some(a) = db.affix(cid) {
                     let mut sc = 0.45 + (a.tier as f32) * 0.03;
+                    let mut syn = false;
                     if let Some(aid) = active_arch {
                         if let Some(&(_, w)) = a.archetype_weights.iter().find(|(k, _)| k == aid) {
                             sc += w * 0.25;
+                            if w >= 0.35 {
+                                syn = true;
+                            }
                         }
                     }
-                    (sc, a.short_tag.clone())
+                    (sc, a.short_tag.clone(), syn)
                 } else {
-                    (0.40, "通用强化".into())
+                    (0.40, "通用强化".into(), false)
                 }
             }
         };
-        scored.push((idx, score, tag));
+        scored.push((idx, score, tag, has_synergy));
     }
 
     scored.sort_by(|a, b| {
@@ -428,9 +445,11 @@ pub fn solve_trio(
             .then_with(|| a.0.cmp(&b.0))
     });
 
+    let best_score = scored.first().map(|s| s.1).unwrap_or(0.0);
     let mut ranked_map: HashMap<usize, TrioDecision> = uncertain;
-    for (rank_pos, (idx, score, tag)) in scored.into_iter().enumerate() {
+    for (rank_pos, (idx, score, tag, has_synergy)) in scored.into_iter().enumerate() {
         let c = &cards[idx];
+        let clearly_off_build = !has_synergy && (best_score - score) >= 0.14;
         let (rank, badge_text, style, highlight, reason) = if rank_pos == 0 {
             (
                 TrioRank::Primary,
@@ -443,7 +462,7 @@ pub fn solve_trio(
                     "契合本流".into()
                 },
             )
-        } else if score < 0.48 {
+        } else if score < 0.48 || clearly_off_build {
             (
                 TrioRank::Avoid,
                 "避坑".to_string(),

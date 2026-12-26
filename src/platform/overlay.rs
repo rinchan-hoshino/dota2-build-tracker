@@ -13,10 +13,11 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SetWindowPos, ShowWindow,
-    CS_HREDRAW, CS_VREDRAW, HTTRANSPARENT, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
-    SWP_SHOWWINDOW, SW_HIDE, WM_NCHITTEST, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SetWindowDisplayAffinity,
+    SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW, HTTRANSPARENT, HWND_TOPMOST, SWP_NOACTIVATE,
+    SWP_NOOWNERZORDER, SWP_SHOWWINDOW, SW_HIDE, WDA_EXCLUDEFROMCAPTURE, WM_NCHITTEST, WNDCLASSW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::core::rpg::shop_solver::{OverlayBadge, OverlayBadgeStyle};
@@ -102,6 +103,9 @@ impl OverlayWindow {
             )
             .map_err(|e| format!("CreateWindowExW overlay failed: {e}"))?;
 
+            // Keep overlay badges invisible to our own GDI screen capture to avoid self-occlusion.
+            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+
             let target = DCompTarget::new(gfx, hwnd, 64, 64, 96.0)?;
             let _ = ShowWindow(hwnd, SW_HIDE);
 
@@ -166,8 +170,9 @@ impl OverlayWindow {
             self.visible = true;
         }
 
+        let ui_scale = (client_h as f32 / 1080.0).clamp(0.85, 2.5);
         self.target.begin_frame();
-        render_overlay_badges(&self.target.dc, gfx, badges, reroll_rect, 1.0);
+        render_overlay_badges(&self.target.dc, gfx, badges, reroll_rect, 1.0, ui_scale);
         self.target.end_frame(gfx);
     }
 }
@@ -181,16 +186,19 @@ impl Drop for OverlayWindow {
 }
 
 /// Draw all Mode 2 forged-iron bronze/emerald/crimson/iron overlay badges directly onto a D2D device context.
+/// `coord_scale` scales `PixelRect` coordinates (1.0 when drawing in physical client pixels),
+/// while `ui_scale` scales badge pill sizes, strokes, and typography (e.g. `2.0` on 4K `3840×2160`).
 /// Shared by live `OverlayWindow` and `--demo-capture` offscreen verification.
 pub fn render_overlay_badges(
     dc: &ID2D1DeviceContext,
     gfx: &GraphicsEngine,
     badges: &[OverlayBadge],
     reroll_rect: Option<PixelRect>,
-    scale: f32,
+    coord_scale: f32,
+    ui_scale: f32,
 ) {
     let Ok(fmt_action) = gfx.create_text_format(
-        11.5 * scale,
+        11.5 * ui_scale,
         DWRITE_FONT_WEIGHT_BOLD,
         DWRITE_TEXT_ALIGNMENT_CENTER,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -199,7 +207,7 @@ pub fn render_overlay_badges(
         return;
     };
     let Ok(fmt_reason) = gfx.create_text_format(
-        10.0 * scale,
+        10.0 * ui_scale,
         DWRITE_FONT_WEIGHT_SEMI_BOLD,
         DWRITE_TEXT_ALIGNMENT_CENTER,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -209,10 +217,10 @@ pub fn render_overlay_badges(
     };
 
     for b in badges {
-        let rx = b.rect.x as f32 * scale;
-        let ry = b.rect.y as f32 * scale;
-        let rw = b.rect.w as f32 * scale;
-        let rh = b.rect.h as f32 * scale;
+        let rx = b.rect.x as f32 * coord_scale;
+        let ry = b.rect.y as f32 * coord_scale;
+        let rw = b.rect.w as f32 * coord_scale;
+        let rh = b.rect.h as f32 * coord_scale;
         let card_r = D2D_RECT_F {
             left: rx,
             top: ry,
@@ -240,61 +248,63 @@ pub fn render_overlay_badges(
 
         // Optional 2px chamfered card highlight frame (used on `合!` and 3-pick-1 `主推`)
         if b.highlight_card {
-            stroke_chamfer_rect(dc, gfx, card_r, 6.0 * scale, pill_border, 2.0 * scale);
+            stroke_chamfer_rect(dc, gfx, card_r, 6.0 * ui_scale, pill_border, 2.2 * ui_scale);
         } else if matches!(b.style, OverlayBadgeStyle::CrimsonAvoid) {
-            stroke_chamfer_rect(dc, gfx, card_r, 5.0 * scale, DIRE, 1.0 * scale);
+            stroke_chamfer_rect(dc, gfx, card_r, 5.0 * ui_scale, DIRE, 1.2 * ui_scale);
         }
 
         // Top-left compact action badge (`合!`, `买 1`, `锁 -350g`, `主推`, `?`)
-        let pill_w = ((b.action_label.chars().count() as f32 * 10.0 + 18.0).clamp(32.0, 96.0)) * scale;
-        let pill_h = 20.0 * scale;
+        let pill_w = ((b.action_label.chars().count() as f32 * 10.5 + 18.0).clamp(36.0, 108.0)) * ui_scale;
+        let pill_h = 22.0 * ui_scale;
         let pill_r = D2D_RECT_F {
-            left: rx + 6.0 * scale,
-            top: (ry - 8.0 * scale).max(2.0),
-            right: rx + 6.0 * scale + pill_w,
-            bottom: (ry - 8.0 * scale).max(2.0) + pill_h,
+            left: rx + 6.0 * ui_scale,
+            top: (ry - 8.0 * ui_scale).max(2.0),
+            right: rx + 6.0 * ui_scale + pill_w,
+            bottom: (ry - 8.0 * ui_scale).max(2.0) + pill_h,
         };
-        fill_chamfer_rect(dc, gfx, pill_r, 4.0 * scale, pill_bg);
-        stroke_chamfer_rect(dc, gfx, pill_r, 4.0 * scale, pill_border, 1.2 * scale);
+        fill_chamfer_rect(dc, gfx, pill_r, 4.0 * ui_scale, pill_bg);
+        stroke_chamfer_rect(dc, gfx, pill_r, 4.0 * ui_scale, pill_border, 1.2 * ui_scale);
         draw_text_simple(dc, gfx, &b.action_label, &fmt_action, pill_r, action_fg);
 
         // Bottom-left compact obsidian short-reason tag (<= 8 chars, never covers bottom-right price)
         if !b.short_reason.is_empty() {
-            let tag_w = ((b.short_reason.chars().count() as f32 * 9.5 + 14.0).clamp(48.0, rw * 0.54)) * scale;
-            let tag_h = 18.0 * scale;
+            let tag_w = ((b.short_reason.chars().count() as f32 * 10.0 + 16.0)
+                .clamp(52.0, (rw / ui_scale.max(0.5)) * 0.62))
+                * ui_scale;
+            let tag_h = 20.0 * ui_scale;
             let tag_r = D2D_RECT_F {
-                left: rx + 8.0 * scale,
-                top: ry + rh - tag_h - 8.0 * scale,
-                right: rx + 8.0 * scale + tag_w,
-                bottom: ry + rh - 8.0 * scale,
+                left: rx + 8.0 * ui_scale,
+                top: ry + rh - tag_h - 8.0 * ui_scale,
+                right: rx + 8.0 * ui_scale + tag_w,
+                bottom: ry + rh - 8.0 * ui_scale,
             };
-            fill_chamfer_rect(dc, gfx, tag_r, 3.0 * scale, reason_bg);
-            stroke_chamfer_rect(dc, gfx, tag_r, 3.0 * scale, pill_border, 1.0 * scale);
+            fill_chamfer_rect(dc, gfx, tag_r, 3.0 * ui_scale, reason_bg);
+            stroke_chamfer_rect(dc, gfx, tag_r, 3.0 * ui_scale, pill_border, 1.0 * ui_scale);
             draw_text_simple(dc, gfx, &b.short_reason, &fmt_reason, tag_r, reason_fg);
         }
     }
 
-    // Optional reroll button badge (`刷` + `本页无关`)
+    // Optional reroll button badge (`刷 · 本页无关`)
     if let Some(rr) = reroll_rect {
-        let rx = rr.x as f32 * scale;
-        let ry = rr.y as f32 * scale;
-        let rw = rr.w as f32 * scale;
-        let rh = rr.h as f32 * scale;
+        let rx = rr.x as f32 * coord_scale;
+        let ry = rr.y as f32 * coord_scale;
+        let rw = rr.w as f32 * coord_scale;
+        let rh = rr.h as f32 * coord_scale;
         let r_box = D2D_RECT_F {
             left: rx,
             top: ry,
             right: rx + rw,
             bottom: ry + rh,
         };
-        stroke_chamfer_rect(dc, gfx, r_box, 4.0 * scale, BRONZE_GOLD, 1.5 * scale);
+        stroke_chamfer_rect(dc, gfx, r_box, 4.0 * ui_scale, BRONZE_GOLD, 1.8 * ui_scale);
         let tag_r = D2D_RECT_F {
-            left: rx + 4.0 * scale,
-            top: (ry - 18.0 * scale).max(2.0),
-            right: rx + 82.0 * scale,
-            bottom: (ry - 18.0 * scale).max(2.0) + 18.0 * scale,
+            left: rx + 4.0 * ui_scale,
+            top: (ry - 22.0 * ui_scale).max(2.0),
+            right: rx + 96.0 * ui_scale,
+            bottom: (ry - 22.0 * ui_scale).max(2.0) + 20.0 * ui_scale,
         };
-        fill_chamfer_rect(dc, gfx, tag_r, 3.0 * scale, BRONZE_WELL);
-        stroke_chamfer_rect(dc, gfx, tag_r, 3.0 * scale, BRONZE_GOLD, 1.0 * scale);
+        fill_chamfer_rect(dc, gfx, tag_r, 3.0 * ui_scale, BRONZE_WELL);
+        stroke_chamfer_rect(dc, gfx, tag_r, 3.0 * ui_scale, BRONZE_GOLD, 1.0 * ui_scale);
         draw_text_simple(dc, gfx, "刷 · 本页无关", &fmt_reason, tag_r, BRONZE_GOLD);
     }
 }
