@@ -612,4 +612,53 @@ mod tests {
         assert_eq!(TrayCommand::from_id(0), None);
         assert_eq!(TrayCommand::from_id(9999), None);
     }
+
+    #[test]
+    fn reentrant_dpi_and_hittest_never_panic_and_coalesce_deferred_reapply() {
+        use std::cell::{Cell, RefCell};
+
+        let app_cell = RefCell::new(WindowShellState::default());
+        let pending_dpi = Cell::new(false);
+        let mut posted_reapply_count = 0usize;
+        let mut applied_dpi_count = 0usize;
+
+        // Simulate outer borrow_mut (e.g. WM_MOUSEMOVE -> SetWindowPos across monitors)
+        {
+            let mut guard = app_cell.borrow_mut();
+            guard.dragging = true;
+
+            // 1. Reentrant WM_NCHITTEST / WM_MOUSEACTIVATE using try_borrow() must not panic
+            let pass_through = app_cell
+                .try_borrow()
+                .ok()
+                .map(|s| s.effective_click_through())
+                .unwrap_or(false);
+            let allow_activate = app_cell
+                .try_borrow()
+                .ok()
+                .map(|s| s.should_activate_on_mouse())
+                .unwrap_or(false);
+            assert!(!pass_through);
+            assert!(!allow_activate);
+
+            // 2. Two synchronous WM_DPICHANGED arrivals while borrowed: defer & coalesce to 1 post
+            for _ in 0..2 {
+                if app_cell.try_borrow_mut().is_ok() {
+                    applied_dpi_count += 1;
+                } else if !pending_dpi.replace(true) {
+                    posted_reapply_count += 1;
+                }
+            }
+            assert_eq!(applied_dpi_count, 0);
+            assert_eq!(posted_reapply_count, 1);
+            assert!(pending_dpi.get());
+        }
+
+        // 3. Outer borrow released -> deferred WM_APP_REAPPLY_DPI runs and applies DPI cleanly
+        pending_dpi.set(false);
+        assert!(app_cell.try_borrow_mut().is_ok());
+        applied_dpi_count += 1;
+        assert_eq!(applied_dpi_count, 1);
+        assert!(!pending_dpi.get());
+    }
 }

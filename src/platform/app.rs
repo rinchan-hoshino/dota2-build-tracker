@@ -73,6 +73,11 @@ const TIMER_ALT_POLL_MS: u32 = 50;
 const TIMER_COPY_FEEDBACK_ID: usize = 102;
 const TIMER_COPY_FEEDBACK_MS: u32 = 2_000;
 const WM_APP_META_REFRESHED: u32 = WM_APP + 112;
+const WM_APP_REAPPLY_DPI: u32 = WM_APP + 113;
+
+thread_local! {
+    static PENDING_DPI_REAPPLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 struct AppState {
     gfx: GraphicsEngine,
@@ -699,8 +704,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_MOUSEACTIVATE => {
             let mut allow_activate = false;
             APP.with(|cell| {
-                if let Some(app) = cell.borrow().as_ref() {
-                    allow_activate = app.shell.should_activate_on_mouse();
+                if let Ok(guard) = cell.try_borrow() {
+                    if let Some(app) = guard.as_ref() {
+                        allow_activate = app.shell.should_activate_on_mouse();
+                    }
                 }
             });
             if !allow_activate {
@@ -710,8 +717,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_NCHITTEST => {
             let mut pass_through = false;
             APP.with(|cell| {
-                if let Some(app) = cell.borrow().as_ref() {
-                    pass_through = app.shell.effective_click_through();
+                if let Ok(guard) = cell.try_borrow() {
+                    if let Some(app) = guard.as_ref() {
+                        pass_through = app.shell.effective_click_through();
+                    }
                 }
             });
             if pass_through {
@@ -872,12 +881,46 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             return LRESULT(0);
         }
         WM_DPICHANGED => {
-            APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
-                    app.apply_window_size();
-                    app.render();
+            let applied = APP.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(app) = guard.as_mut() {
+                        app.apply_window_size();
+                        app.render();
+                    }
+                    true
+                } else {
+                    false
                 }
             });
+            if !applied {
+                // Synchronous re-entry (e.g. SetWindowPos during cross-monitor drag):
+                // coalesce and defer DPI recalculation until the outer borrow releases.
+                let should_post = PENDING_DPI_REAPPLY.with(|flag| !flag.replace(true));
+                if should_post {
+                    let _ = PostMessageW(hwnd, WM_APP_REAPPLY_DPI, WPARAM(0), LPARAM(0));
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_APP_REAPPLY_DPI => {
+            PENDING_DPI_REAPPLY.with(|flag| flag.set(false));
+            let applied = APP.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(app) = guard.as_mut() {
+                        app.apply_window_size();
+                        app.render();
+                    }
+                    true
+                } else {
+                    false
+                }
+            });
+            if !applied {
+                let should_post = PENDING_DPI_REAPPLY.with(|flag| !flag.replace(true));
+                if should_post {
+                    let _ = PostMessageW(hwnd, WM_APP_REAPPLY_DPI, WPARAM(0), LPARAM(0));
+                }
+            }
             return LRESULT(0);
         }
         WM_MOUSEMOVE => {

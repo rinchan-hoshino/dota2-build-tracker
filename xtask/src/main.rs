@@ -861,7 +861,7 @@ fn high_mmr_winrate(stat: &Value) -> (f32, u32) {
     (wr as f32, picks as u32)
 }
 
-/// Package a clean single-folder portable Windows ZIP for GitHub Releases distribution.
+/// Package a clean single-folder portable Windows ZIP for release distribution.
 fn cmd_package(args: &[String]) -> Result<(), String> {
     let root = repo_root();
     let mut exe_path = root
