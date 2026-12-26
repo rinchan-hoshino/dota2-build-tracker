@@ -309,7 +309,7 @@ fn render_collapsed_capsule(
         return hits;
     };
 
-    let badge_r = rect(10.0, 10.0, 38.0, 20.0);
+    let badge_r = rect(8.0, 10.0, 34.0, 20.0);
     fill_chamfer_rect(dc, gfx, badge_r, 2.5, BRONZE_WELL);
     stroke_chamfer_rect(dc, gfx, badge_r, 2.5, BRONZE_GOLD, 0.8);
     draw_text_simple(dc, gfx, "狂欢", &f_micro, badge_r, BRONZE_GOLD);
@@ -319,18 +319,18 @@ fn render_collapsed_capsule(
         .active_archetype_id()
         .and_then(|id| st.catalog.archetype(id));
     let arch_name = active_arch
-        .map(|a| truncate_chars(&a.zh_name, 6))
+        .map(|a| truncate_chars(&a.zh_name, 5))
         .unwrap_or_else(|| "待选英雄".into());
     draw_text_simple(
         dc,
         gfx,
         &arch_name,
         &f_lead,
-        rect(54.0, 0.0, 74.0, COLLAPSED_H),
+        rect(46.0, 0.0, 60.0, COLLAPSED_H),
         TEXT_IVORY,
     );
 
-    let next_status = active_arch
+    let (next_status, is_ready) = active_arch
         .and_then(|arch| {
             let slots = st.catalog.compute_build_slots_progress(
                 arch,
@@ -346,13 +346,27 @@ fn render_collapsed_capsule(
                     )
                 })
                 .min_by_key(|s| s.buy_priority)
-                .map(|s| s.recipe.remaining_gold)
+                .map(|s| {
+                    let short_item = st
+                        .catalog
+                        .item(&s.active_target_item_id)
+                        .map(|d| truncate_chars(&d.zh_name, 3))
+                        .unwrap_or_else(|| "目标".into());
+                    let ready = s.recipe.remaining_gold == 0;
+                    let txt = if ready {
+                        format!("{short_item} 齐件")
+                    } else {
+                        format!(
+                            "{short_item} 差{}",
+                            format_gold_commas(s.recipe.remaining_gold)
+                        )
+                    };
+                    (txt, ready)
+                })
         })
-        .map(format_deficit_text)
-        .unwrap_or_else(|| "等待开局".into());
+        .unwrap_or_else(|| ("等待开局".into(), false));
 
-    let is_ready = next_status == "齐件即合";
-    let def_r = rect(130.0, 10.0, 78.0, 20.0);
+    let def_r = rect(108.0, 10.0, 110.0, 20.0);
     fill_chamfer_rect(
         dc,
         gfx,
@@ -388,7 +402,7 @@ fn render_collapsed_capsule(
         gfx,
         &gold_txt,
         &f_right,
-        rect(210.0, 0.0, 82.0, COLLAPSED_H),
+        rect(220.0, 0.0, 74.0, COLLAPSED_H),
         BRONZE_GOLD,
     );
 

@@ -810,23 +810,66 @@ fn render_panel_combat_with_slot_recipe(
     let cw = 340;
     draw_text(img, &assets.font, "当前优先合成目标 · 带图标小件配方", 11.0, ox + pad, oy + 92, cw, 20, Align::Left, BRONZE_GOLD);
 
-    // Dimmed top scrim + SlotRecipe(1) popover (Dragon Lance -> Hurricane Pike)
-    fill_rect(img, ox + 1, oy + 114, 358, 282, Rgba([7, 9, 12, 165]));
+    // Full underlying CombatCompact priority target card (Slot 0: Power Treads, Boots owned ✓)
+    let card_y = oy + 114;
+    let card_h = 132;
+    fill_chamfer(img, ox + pad, card_y, cw, card_h, 5, BG_SLATE_1);
+    stroke_chamfer(img, ox + pad, card_y, cw, card_h, 5, BRONZE_DIM, 1);
+    if let Some(focus) = slots.first() {
+        let idef = db.item(&focus.active_target_item_id);
+        draw_icon_or_emblem(img, assets, idef.map(|d| d.icon_id), ox + pad + 10, card_y + 10, 44, 33, BRONZE_GOLD);
+        let name = idef.map(|d| d.zh_name.as_str()).unwrap_or("动力鞋");
+        draw_text(img, &assets.font, &format!("{} · {}", focus.role.zh_label(), name), 12.5, ox + pad + 62, card_y + 8, 170, 20, Align::Left, TEXT_IVORY);
+        draw_text(img, &assets.font, &format!("差 {} 金", format_commas(focus.recipe.remaining_gold)), 11.5, ox + pad + cw - 92, card_y + 8, 82, 20, Align::Right, BRONZE_GOLD);
+        draw_text(img, &assets.font, &format!("总价 {} 金 · 已齐速度之靴", format_commas(focus.recipe.total_cost)), 10.0, ox + pad + 62, card_y + 28, 220, 16, Align::Left, TEXT_ASH);
+
+        let mut comps: Vec<(&str, bool)> = Vec::new();
+        for c in &focus.recipe.owned_components {
+            comps.push((c.as_str(), true));
+        }
+        for c in &focus.recipe.missing_components {
+            comps.push((c.as_str(), false));
+        }
+        let pill_w = (cw - 26) / 2;
+        for (idx, (cid, owned)) in comps.iter().take(4).enumerate() {
+            let col = (idx % 2) as i32;
+            let row = (idx / 2) as i32;
+            let cx = ox + pad + 10 + col * (pill_w + 6);
+            let cy = card_y + 50 + row * 30;
+            fill_chamfer(img, cx, cy, pill_w, 25, 3, if *owned { RADIANT_WELL } else { BG_SLATE_2 });
+            stroke_chamfer(img, cx, cy, pill_w, 25, 3, if *owned { RADIANT } else { BRONZE_DARK }, 1);
+            let cdef = db.item(cid);
+            draw_icon_or_emblem(img, assets, cdef.map(|d| d.icon_id), cx + 4, cy + 3, 24, 18, if *owned { RADIANT } else { BRONZE_DIM });
+            let cname = cdef.map(|d| trunc(&d.zh_name, 5)).unwrap_or_else(|| "散件".into());
+            draw_text(img, &assets.font, &cname, 10.5, cx + 32, cy, pill_w - 74, 25, Align::Left, if *owned { WIN_POS } else { TEXT_IVORY });
+            let rtxt = if *owned { "✓".to_string() } else { format!("{}金", cdef.map(|d| d.cost).unwrap_or(0)) };
+            draw_text(img, &assets.font, &rtxt, 10.5, cx + pill_w - 44, cy, 39, 25, Align::Right, if *owned { WIN_POS } else { BRONZE_GOLD });
+        }
+    }
+
+    // Owned Souvenirs & Affixes summary strip below card (matches ui_rpg.rs CombatCompact)
+    let sy = card_y + card_h + 10;
+    draw_text(img, &assets.font, "已持有纪念品与强化", 10.5, ox + pad, sy, 180, 18, Align::Left, TEXT_ASH);
+    fill_chamfer(img, ox + pad + cw - 72, sy, 72, 18, 2, BG_SLATE_2);
+    stroke_chamfer(img, ox + pad + cw - 72, sy, 72, 18, 2, BRONZE_DIM, 1);
+    draw_text(img, &assets.font, "+ 手动补录", 9.5, ox + pad + cw - 72, sy, 72, 18, Align::Center, BRONZE_GOLD);
+
+    // Floating SlotRecipe(1) popover directly above the 6-slot chassis (Dragon Lance -> Hurricane Pike)
     let px = ox + pad + 4;
-    let py = oy + 206;
+    let py = oy + 266;
     let pw = cw - 8;
-    let ph = 186;
+    let ph = 128;
     fill_chamfer(img, px, py, pw, ph, 6, BG_OBSIDIAN);
     stroke_chamfer(img, px, py, pw, ph, 6, BRONZE_GOLD, 2);
 
     if let Some(sp) = slots.get(1) {
         let idef = db.item(&sp.active_target_item_id);
-        draw_icon_or_emblem(img, assets, idef.map(|d| d.icon_id), px + 10, py + 10, 44, 33, BRONZE_GOLD);
+        draw_icon_or_emblem(img, assets, idef.map(|d| d.icon_id), px + 10, py + 9, 44, 33, BRONZE_GOLD);
         let name = idef.map(|d| d.zh_name.as_str()).unwrap_or("魔龙枪");
-        draw_text(img, &assets.font, &format!("{} · {}", sp.role.zh_label(), name), 12.5, px + 62, py + 9, 165, 18, Align::Left, TEXT_IVORY);
-        draw_text(img, &assets.font, &format!("差 {} 金", format_commas(sp.recipe.remaining_gold)), 11.5, px + pw - 92, py + 9, 82, 18, Align::Right, BRONZE_GOLD);
-        draw_text(img, &assets.font, "过渡路径 · 魔龙枪 → 飓风长戟", 10.5, px + 62, py + 28, 240, 16, Align::Left, TEXT_ASH);
-        fill_rect(img, px + 10, py + 49, pw - 20, 1, BRONZE_DARK);
+        draw_text(img, &assets.font, &format!("槽位弹层 · {}", name), 12.0, px + 62, py + 8, 165, 18, Align::Left, TEXT_IVORY);
+        draw_text(img, &assets.font, &format!("差 {} 金", format_commas(sp.recipe.remaining_gold)), 11.5, px + pw - 92, py + 8, 82, 18, Align::Right, BRONZE_GOLD);
+        draw_text(img, &assets.font, "过渡路径 · 魔龙枪 → 飓风长戟", 10.0, px + 62, py + 27, 240, 16, Align::Left, TEXT_ASH);
+        fill_rect(img, px + 10, py + 47, pw - 20, 1, BRONZE_DARK);
 
         let mut comps: Vec<(&str, bool)> = Vec::new();
         for c in &sp.recipe.owned_components {
@@ -836,11 +879,11 @@ fn render_panel_combat_with_slot_recipe(
             comps.push((c.as_str(), false));
         }
         let pill_w = (pw - 26) / 2;
-        for (idx, (cid, owned)) in comps.iter().take(6).enumerate() {
+        for (idx, (cid, owned)) in comps.iter().take(4).enumerate() {
             let col = (idx % 2) as i32;
             let row = (idx / 2) as i32;
             let cx = px + 10 + col * (pill_w + 6);
-            let cy = py + 56 + row * 31;
+            let cy = py + 54 + row * 31;
             fill_chamfer(img, cx, cy, pill_w, 26, 3, if *owned { RADIANT_WELL } else { BG_SLATE_2 });
             stroke_chamfer(img, cx, cy, pill_w, 26, 3, if *owned { RADIANT } else { BRONZE_DARK }, 1);
             let cdef = db.item(cid);
@@ -858,16 +901,16 @@ fn render_collapsed_capsule(img: &mut RgbaImage, assets: &Assets, ox: i32, oy: i
     stroke_chamfer(img, ox, oy, 324, 40, 5, BRONZE_GOLD, 1);
     fill_rect(img, ox + 2, oy + 6, 3, 28, BRONZE_GOLD);
 
-    fill_chamfer(img, ox + 10, oy + 10, 38, 20, 2, BRONZE_WELL);
-    stroke_chamfer(img, ox + 10, oy + 10, 38, 20, 2, BRONZE_GOLD, 1);
-    draw_text(img, &assets.font, "狂欢", 10.5, ox + 10, oy + 10, 38, 20, Align::Center, BRONZE_GOLD);
-    draw_text(img, &assets.font, "弹射暴击流", 12.0, ox + 54, oy, 76, 40, Align::Left, TEXT_IVORY);
+    fill_chamfer(img, ox + 8, oy + 10, 34, 20, 2, BRONZE_WELL);
+    stroke_chamfer(img, ox + 8, oy + 10, 34, 20, 2, BRONZE_GOLD, 1);
+    draw_text(img, &assets.font, "狂欢", 10.0, ox + 8, oy + 10, 34, 20, Align::Center, BRONZE_GOLD);
+    draw_text(img, &assets.font, "弹射暴击流", 11.0, ox + 46, oy, 60, 40, Align::Left, TEXT_IVORY);
 
-    fill_chamfer(img, ox + 132, oy + 10, 76, 20, 2, BG_SLATE_2);
-    stroke_chamfer(img, ox + 132, oy + 10, 76, 20, 2, BRONZE_DIM, 1);
-    draw_text(img, &assets.font, "差 900 金", 10.5, ox + 132, oy + 10, 76, 20, Align::Center, TEXT_IVORY);
+    fill_chamfer(img, ox + 108, oy + 10, 110, 20, 2, BG_SLATE_2);
+    stroke_chamfer(img, ox + 108, oy + 10, 110, 20, 2, BRONZE_DIM, 1);
+    draw_text(img, &assets.font, "动力鞋 差900", 10.0, ox + 108, oy + 10, 110, 20, Align::Center, TEXT_IVORY);
 
-    draw_text(img, &assets.font, &format!("{} 金", format_commas(gold)), 12.0, ox + 210, oy, 82, 40, Align::Right, BRONZE_GOLD);
+    draw_text(img, &assets.font, &format!("{} 金", format_commas(gold)), 11.5, ox + 220, oy, 74, 40, Align::Right, BRONZE_GOLD);
     draw_text(img, &assets.font, "▼", 11.0, ox + 296, oy + 7, 22, 26, Align::Center, BRONZE_GOLD);
 }
 
