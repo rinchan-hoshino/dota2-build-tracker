@@ -12,8 +12,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use fulcrum::core::atlas::{encode_atlas, PortraitAtlas};
 use fulcrum::core::model::MetaMatrix;
 use fulcrum::core::rpg::catalog::{
-    AffixDef, ArchetypePlan, RpgCatalog, RpgHeroEntry, RpgItemDef, SouvenirDef,
-    RPG_CATALOG_SCHEMA_VERSION,
+    AffixDef, ArchetypePlan, ArchetypeProfile, BuildSlotRole, BuildSlotSpec, ConsumablePriority,
+    RpgCatalog, RpgHeroEntry, RpgItemDef, SouvenirDef, RPG_CATALOG_SCHEMA_VERSION,
+    SURVIVAL_ITEM_POOL,
 };
 use fulcrum::core::rpg::copy_lint::lint_catalog;
 use image::codecs::jpeg::JpegEncoder;
@@ -22,8 +23,9 @@ use image::{DynamicImage, Rgba, RgbaImage};
 use serde_json::Value;
 
 use crate::rpg_zh::{
-    classify_affix_short_tag, classify_souvenir_short_tag, format_affix_zh_name, lookup_hero_zh,
-    lookup_item_zh, sanitize_short_tag, sanitize_visible_name, RPG_HEROES_ZH,
+    ability_zh_names_for_hero, classify_affix_short_tag, classify_archetype_profile,
+    classify_souvenir_short_tag, format_affix_zh_name, lookup_hero_zh, lookup_item_zh,
+    sanitize_short_tag, sanitize_visible_name, RPG_HEROES_ZH,
 };
 
 const GAMETRACKING_BASE: &str =
@@ -423,11 +425,35 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
                     .or_else(|| top_antiques.first().cloned())
                     .unwrap_or_else(|| fallback_ant2.to_string());
                 if items_map.contains_key(&ant2) && !t2.iter().any(|x| items_map.get(x).map(|d| d.is_antique).unwrap_or(false)) {
-                    t2.insert(0, ant2);
+                    t2.insert(0, ant2.clone());
                 }
 
-                let key1: Vec<String> = t1.iter().take(2).cloned().collect();
-                let key2: Vec<String> = t2.iter().take(2).cloned().collect();
+                // Build complete 6-slot build chassis + consumables for both archetypes (Spec §3.2)
+                let abil_names = ability_zh_names_for_hero(npc).map(|s| s.to_string());
+                let prof1 = classify_archetype_profile(npc, m.arch1_id, m.arch1_targets, m.role_dims);
+                let prof2 = classify_archetype_profile(npc, m.arch2_id, m.arch2_targets, m.role_dims);
+
+                let (slots1, cons1) = build_six_slot_chassis(
+                    m.arch1_id,
+                    prof1,
+                    &t1,
+                    &ant1,
+                    &top_run_items,
+                    &items_map,
+                );
+                let (slots2, cons2) = build_six_slot_chassis(
+                    m.arch2_id,
+                    prof2,
+                    &t2,
+                    &ant2,
+                    &top_run_items,
+                    &items_map,
+                );
+
+                let target_items1 = ordered_targets_from_slots(&slots1);
+                let target_items2 = ordered_targets_from_slots(&slots2);
+                let key1: Vec<String> = target_items1.iter().skip(1).take(2).cloned().collect();
+                let key2: Vec<String> = target_items2.iter().skip(1).take(2).cloned().collect();
 
                 let a1 = ArchetypePlan {
                     id: m.arch1_id.to_string(),
@@ -437,9 +463,13 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
                     d5_winrate: (d5_winrate + 0.03).clamp(0.15, 0.95),
                     core_souvenirs: Vec::new(),
                     key_items: key1,
-                    target_items: t1,
+                    build_slots: slots1,
+                    consumables: cons1,
+                    target_items: target_items1,
                     skill_order: m.arch1_skill_order.to_vec(),
                     skill_summary: m.arch1_skill_summary.to_string(),
+                    ability_zh_names: abil_names.clone(),
+                    profile: prof1,
                 };
                 let a2 = ArchetypePlan {
                     id: m.arch2_id.to_string(),
@@ -449,9 +479,13 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
                     d5_winrate: d5_winrate.clamp(0.15, 0.95),
                     core_souvenirs: Vec::new(),
                     key_items: key2,
-                    target_items: t2,
+                    build_slots: slots2,
+                    consumables: cons2,
+                    target_items: target_items2,
                     skill_order: m.arch2_skill_order.to_vec(),
                     skill_summary: m.arch2_skill_summary.to_string(),
+                    ability_zh_names: abil_names,
+                    profile: prof2,
                 };
                 (
                     m.zh_name.to_string(),
@@ -463,11 +497,25 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
                 )
             } else {
                 let aid = format!("hero_{hero_id}_main");
-                let targets: Vec<String> = top_run_items
+                let raw_targets: Vec<String> = top_run_items
                     .iter()
                     .take(4)
                     .map(|(iid, _)| iid.clone())
                     .collect();
+                let ant = top_run_items
+                    .iter()
+                    .find(|(iid, _)| items_map.get(iid).map(|d| d.is_antique).unwrap_or(false))
+                    .map(|(iid, _)| iid.clone())
+                    .unwrap_or_else(|| "item_dc_penta_edged_sword".to_string());
+                let (slots, cons) = build_six_slot_chassis(
+                    &aid,
+                    ArchetypeProfile::MeleePhysical,
+                    &raw_targets,
+                    &ant,
+                    &top_run_items,
+                    &items_map,
+                );
+                let target_items = ordered_targets_from_slots(&slots);
                 let a1 = ArchetypePlan {
                     id: aid,
                     hero_id,
@@ -475,10 +523,14 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
                     short_desc: "稳健通关".to_string(),
                     d5_winrate,
                     core_souvenirs: Vec::new(),
-                    key_items: targets.iter().take(2).cloned().collect(),
-                    target_items: targets,
+                    key_items: target_items.iter().skip(1).take(2).cloned().collect(),
+                    build_slots: slots,
+                    consumables: cons,
+                    target_items,
                     skill_order: vec![0, 1, 0, 2, 0, 3, 0, 1, 1, 1, 2, 3, 2, 2, 3],
                     skill_summary: "主 1 副 2 有大点大".to_string(),
+                    ability_zh_names: ability_zh_names_for_hero(npc).map(|s| s.to_string()),
+                    profile: ArchetypeProfile::MeleePhysical,
                 };
                 (
                     sanitize_visible_name(npc.strip_prefix("npc_dota_hero_").unwrap_or(npc), "狂欢英雄"),
@@ -1447,6 +1499,461 @@ fn synthesize_forged_icon(
     enc.encode_image(&DynamicImage::ImageRgb8(down))
         .map_err(|e| e.to_string())?;
     Ok(buf.into_inner())
+}
+
+fn ordered_targets_from_slots(slots: &[BuildSlotSpec]) -> Vec<String> {
+    let mut ordered: Vec<&BuildSlotSpec> = slots.iter().collect();
+    ordered.sort_by_key(|s| s.buy_priority);
+    ordered.into_iter().map(|s| s.final_item.clone()).collect()
+}
+
+fn early_transition_for(final_item: &str, items_map: &BTreeMap<String, RpgItemDef>) -> Option<String> {
+    let cand = match final_item {
+        "item_treads_of_ermacor" => "item_power_treads",
+        "item_dc_force_boots" => "item_arcane_boots",
+        "item_guardian_greaves" => "item_arcane_boots",
+        "item_dc_boots_of_bearing" => "item_phase_boots",
+        "item_hurricane_pike" => "item_dragon_lance",
+        "item_mjollnir" => "item_maelstrom",
+        "item_greater_crit" => "item_lesser_crit",
+        "item_kaya_and_sange" | "item_yasha_and_kaya" => "item_kaya",
+        "item_crimson_guard" => "item_vanguard",
+        "item_bloodthorn" => "item_orchid",
+        "item_silver_edge" => "item_invis_sword",
+        "item_abyssal_blade" => "item_basher",
+        "item_satanic" => "item_lifesteal",
+        "item_wind_waker" => "item_cyclone",
+        "item_gungir" => "item_maelstrom",
+        "item_ethereal_blade" => "item_aether_lens",
+        "item_bloodstone" => "item_vanguard",
+        _ => return None,
+    };
+    items_map.contains_key(cand).then(|| cand.to_string())
+}
+
+/// Deterministic 6-slot full build chassis + consumables generator (Spec §3.2).
+/// Guarantees:
+/// - Exact length 6 covering Boot / Tempo / Core1 / Core2 / Antique / Survival
+/// - Zero duplicate `final_item` across the 6 slots
+/// - `Antique` is always an antique item in `items_map`
+/// - `Survival` is always in `SURVIVAL_ITEM_POOL` and in `items_map`
+fn build_six_slot_chassis(
+    arch_id: &str,
+    profile: ArchetypeProfile,
+    raw_targets: &[String],
+    preferred_antique: &str,
+    top_run_items: &[(String, f32)],
+    items_map: &BTreeMap<String, RpgItemDef>,
+) -> (Vec<BuildSlotSpec>, Vec<ConsumablePriority>) {
+    // Explicit golden builds for Hoodwink (Spec §3.2.6)
+    if arch_id == "hoodwink_acorn" {
+        let slots = vec![
+            BuildSlotSpec {
+                role: BuildSlotRole::Boot,
+                early_item: Some("item_power_treads".into()),
+                final_item: "item_treads_of_ermacor".into(),
+                buy_priority: 1,
+            },
+            BuildSlotSpec {
+                role: BuildSlotRole::Tempo,
+                early_item: Some("item_dragon_lance".into()),
+                final_item: "item_hurricane_pike".into(),
+                buy_priority: 2,
+            },
+            BuildSlotSpec {
+                role: BuildSlotRole::Core1,
+                early_item: Some("item_maelstrom".into()),
+                final_item: "item_mjollnir".into(),
+                buy_priority: 3,
+            },
+            BuildSlotSpec {
+                role: BuildSlotRole::Core2,
+                early_item: Some("item_lesser_crit".into()),
+                final_item: "item_greater_crit".into(),
+                buy_priority: 4,
+            },
+            BuildSlotSpec {
+                role: BuildSlotRole::Antique,
+                early_item: None,
+                final_item: "item_dc_apex".into(),
+                buy_priority: 5,
+            },
+            BuildSlotSpec {
+                role: BuildSlotRole::Survival,
+                early_item: Some("item_lifesteal".into()),
+                final_item: "item_satanic".into(),
+                buy_priority: 6,
+            },
+        ];
+        let consumables = vec![
+            ConsumablePriority {
+                item_id: "item_aghanims_shard".into(),
+                min_round: 2,
+                deal_priority: 84,
+                short_reason: "八折魔晶必拿".into(),
+            },
+            ConsumablePriority {
+                item_id: "item_moon_shard".into(),
+                min_round: 8,
+                deal_priority: 76,
+                short_reason: "后期补攻速".into(),
+            },
+        ];
+        return (slots, consumables);
+    }
+
+    if arch_id == "hoodwink_magic" {
+        let slots = vec![
+            BuildSlotSpec {
+                role: BuildSlotRole::Boot,
+                early_item: Some("item_arcane_boots".into()),
+                final_item: "item_dc_force_boots".into(),
+                buy_priority: 1,
+            },
+            BuildSlotSpec {
+                role: BuildSlotRole::Tempo,
+                early_item: Some("item_kaya".into()),
+                final_item: "item_kaya_and_sange".into(),
+                buy_priority: 2,
+            },
+            BuildSlotSpec {
+                role: BuildSlotRole::Core1,
+                early_item: None,
+                final_item: "item_octarine_core".into(),
+                buy_priority: 3,
+            },
+            BuildSlotSpec {
+                role: BuildSlotRole::Core2,
+                early_item: Some("item_aether_lens".into()),
+                final_item: "item_ethereal_blade".into(),
+                buy_priority: 4,
+            },
+            BuildSlotSpec {
+                role: BuildSlotRole::Antique,
+                early_item: None,
+                final_item: "item_dc_arcanists_armor".into(),
+                buy_priority: 5,
+            },
+            BuildSlotSpec {
+                role: BuildSlotRole::Survival,
+                early_item: None,
+                final_item: "item_shivas_guard".into(),
+                buy_priority: 6,
+            },
+        ];
+        let consumables = vec![ConsumablePriority {
+            item_id: "item_aghanims_shard".into(),
+            min_round: 2,
+            deal_priority: 84,
+            short_reason: "八折魔晶必拿".into(),
+        }];
+        return (slots, consumables);
+    }
+
+    let mut used: HashSet<String> = HashSet::new();
+
+    // 1. Pick Antique slot first (avoid boot antiques colliding with Boot slot)
+    let antique_candidates = [
+        preferred_antique,
+        "item_dc_apex",
+        "item_dc_arcanists_armor",
+        "item_dc_penta_edged_sword",
+        "item_dc_spell_prism",
+        "item_dc_giants_ring",
+        "item_dc_timeless_relic",
+        "item_dc_paladin_sword",
+        "item_dc_minotaur_horn",
+    ];
+    let antique_final = antique_candidates
+        .iter()
+        .copied()
+        .find(|id| {
+            items_map.get(*id).map(|d| d.is_antique).unwrap_or(false)
+                && *id != "item_treads_of_ermacor"
+                && *id != "item_dc_force_boots"
+                && *id != "item_dc_boots_of_bearing"
+        })
+        .or_else(|| {
+            items_map
+                .values()
+                .find(|d| d.is_antique)
+                .map(|d| d.item_id.as_str())
+        })
+        .unwrap_or("item_dc_apex")
+        .to_string();
+    used.insert(antique_final.clone());
+
+    // 2. Pick Boot slot by profile (Spec §3.2.1)
+    let (boot_early, boot_final) = match profile {
+        ArchetypeProfile::RangedPhysical => {
+            if items_map.contains_key("item_treads_of_ermacor") && !used.contains("item_treads_of_ermacor") {
+                (Some("item_power_treads".to_string()), "item_treads_of_ermacor".to_string())
+            } else {
+                (None, "item_power_treads".to_string())
+            }
+        }
+        ArchetypeProfile::MeleePhysical => {
+            if items_map.contains_key("item_treads_of_ermacor") && !used.contains("item_treads_of_ermacor") {
+                (Some("item_phase_boots".to_string()), "item_treads_of_ermacor".to_string())
+            } else {
+                (None, "item_phase_boots".to_string())
+            }
+        }
+        ArchetypeProfile::SpellBurst => {
+            if items_map.contains_key("item_dc_force_boots") && !used.contains("item_dc_force_boots") {
+                (Some("item_arcane_boots".to_string()), "item_dc_force_boots".to_string())
+            } else {
+                (None, "item_arcane_boots".to_string())
+            }
+        }
+        ArchetypeProfile::FrontlineTank => {
+            if raw_targets.iter().any(|t| t == "item_guardian_greaves") {
+                (Some("item_arcane_boots".to_string()), "item_guardian_greaves".to_string())
+            } else if items_map.contains_key("item_dc_boots_of_bearing") && !used.contains("item_dc_boots_of_bearing") {
+                (Some("item_phase_boots".to_string()), "item_dc_boots_of_bearing".to_string())
+            } else {
+                (None, "item_phase_boots".to_string())
+            }
+        }
+        ArchetypeProfile::AuraSupport => {
+            if items_map.contains_key("item_guardian_greaves") && !used.contains("item_guardian_greaves") {
+                (Some("item_arcane_boots".to_string()), "item_guardian_greaves".to_string())
+            } else {
+                (None, "item_arcane_boots".to_string())
+            }
+        }
+    };
+    used.insert(boot_final.clone());
+
+    // 3. Pick Survival slot from raw_targets (if already in SURVIVAL_ITEM_POOL) else profile default (Spec §3.2.5)
+    let survival_pool_for_profile: &[&str] = match profile {
+        ArchetypeProfile::RangedPhysical => {
+            &["item_satanic", "item_black_king_bar", "item_skadi", "item_hurricane_pike"]
+        }
+        ArchetypeProfile::MeleePhysical => {
+            &["item_satanic", "item_black_king_bar", "item_heart", "item_assault"]
+        }
+        ArchetypeProfile::SpellBurst => {
+            &["item_shivas_guard", "item_bloodstone", "item_black_king_bar", "item_wind_waker"]
+        }
+        ArchetypeProfile::FrontlineTank => {
+            &["item_heart", "item_shivas_guard", "item_crimson_guard", "item_pipe"]
+        }
+        ArchetypeProfile::AuraSupport => {
+            &["item_pipe", "item_crimson_guard", "item_shivas_guard", "item_wind_waker"]
+        }
+    };
+    let survival_final = raw_targets
+        .iter()
+        .find(|t| {
+            SURVIVAL_ITEM_POOL.contains(&t.as_str())
+                && !used.contains(t.as_str())
+                && items_map.contains_key(t.as_str())
+        })
+        .cloned()
+        .or_else(|| {
+            survival_pool_for_profile
+                .iter()
+                .copied()
+                .find(|id| !used.contains(*id) && items_map.contains_key(*id))
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "item_black_king_bar".to_string());
+    used.insert(survival_final.clone());
+
+    // 4. Pick Tempo slot (Spec §3.2.2)
+    let tempo_candidates: &[(&str, Option<&str>)] = match profile {
+        ArchetypeProfile::RangedPhysical => &[
+            ("item_hurricane_pike", Some("item_dragon_lance")),
+            ("item_mjollnir", Some("item_maelstrom")),
+            ("item_greater_crit", Some("item_lesser_crit")),
+            ("item_butterfly", None),
+        ],
+        ArchetypeProfile::MeleePhysical => &[
+            ("item_mjollnir", Some("item_maelstrom")),
+            ("item_bfury", None),
+            ("item_blade_mail", None),
+            ("item_silver_edge", Some("item_invis_sword")),
+            ("item_desolator", None),
+        ],
+        ArchetypeProfile::SpellBurst => &[
+            ("item_kaya_and_sange", Some("item_kaya")),
+            ("item_yasha_and_kaya", Some("item_kaya")),
+            ("item_ethereal_blade", Some("item_aether_lens")),
+            ("item_bloodstone", Some("item_vanguard")),
+        ],
+        ArchetypeProfile::FrontlineTank => &[
+            ("item_crimson_guard", Some("item_vanguard")),
+            ("item_blade_mail", None),
+            ("item_assault", None),
+            ("item_shivas_guard", None),
+        ],
+        ArchetypeProfile::AuraSupport => &[
+            ("item_glimmer_cape", None),
+            ("item_force_staff", None),
+            ("item_holy_locket", None),
+            ("item_solar_crest", None),
+        ],
+    };
+
+    // Prefer a tempo candidate that is already in raw_targets, else first available in tempo_candidates
+    let (tempo_final, tempo_early) = tempo_candidates
+        .iter()
+        .find(|(f, _)| {
+            raw_targets.iter().any(|t| t == *f)
+                && !used.contains(*f)
+                && items_map.contains_key(*f)
+        })
+        .or_else(|| {
+            tempo_candidates
+                .iter()
+                .find(|(f, _)| !used.contains(*f) && items_map.contains_key(*f))
+        })
+        .map(|(f, e)| {
+            (
+                (*f).to_string(),
+                e.filter(|eid| items_map.contains_key(*eid))
+                    .map(str::to_string),
+            )
+        })
+        .unwrap_or_else(|| ("item_dragon_lance".to_string(), None));
+    used.insert(tempo_final.clone());
+
+    // 5. Pick Core1 & Core2 from remaining raw_targets -> top_run_items -> profile fallbacks
+    let core_fallbacks: &[&str] = match profile {
+        ArchetypeProfile::RangedPhysical => &[
+            "item_mjollnir",
+            "item_greater_crit",
+            "item_butterfly",
+            "item_desolator",
+            "item_bloodthorn",
+            "item_monkey_king_bar",
+        ],
+        ArchetypeProfile::MeleePhysical => &[
+            "item_greater_crit",
+            "item_mjollnir",
+            "item_desolator",
+            "item_assault",
+            "item_butterfly",
+            "item_bloodthorn",
+        ],
+        ArchetypeProfile::SpellBurst => &[
+            "item_octarine_core",
+            "item_ethereal_blade",
+            "item_ultimate_scepter",
+            "item_refresher",
+            "item_kaya_and_sange",
+            "item_bloodthorn",
+        ],
+        ArchetypeProfile::FrontlineTank => &[
+            "item_blade_mail",
+            "item_assault",
+            "item_octarine_core",
+            "item_shivas_guard",
+            "item_heart",
+            "item_pipe",
+        ],
+        ArchetypeProfile::AuraSupport => &[
+            "item_octarine_core",
+            "item_holy_locket",
+            "item_ultimate_scepter",
+            "item_shivas_guard",
+            "item_lotus_orb",
+            "item_vladmir",
+        ],
+    };
+
+    let mut pick_core = || -> String {
+        for t in raw_targets {
+            if !used.contains(t)
+                && items_map.get(t).map(|d| !d.is_antique && d.cost >= 1400).unwrap_or(false)
+            {
+                used.insert(t.clone());
+                return t.clone();
+            }
+        }
+        for (t, _) in top_run_items {
+            if !used.contains(t)
+                && items_map.get(t).map(|d| !d.is_antique && d.cost >= 2000).unwrap_or(false)
+            {
+                used.insert(t.clone());
+                return t.clone();
+            }
+        }
+        for &fb in core_fallbacks {
+            if !used.contains(fb) && items_map.contains_key(fb) {
+                used.insert(fb.to_string());
+                return fb.to_string();
+            }
+        }
+        "item_octarine_core".to_string()
+    };
+
+    let core1_final = pick_core();
+    let core2_final = pick_core();
+
+    let slots = vec![
+        BuildSlotSpec {
+            role: BuildSlotRole::Boot,
+            early_item: boot_early.filter(|e| items_map.contains_key(e) && e != &boot_final),
+            final_item: boot_final,
+            buy_priority: 1,
+        },
+        BuildSlotSpec {
+            role: BuildSlotRole::Tempo,
+            early_item: tempo_early.filter(|e| e != &tempo_final),
+            final_item: tempo_final,
+            buy_priority: 2,
+        },
+        BuildSlotSpec {
+            role: BuildSlotRole::Core1,
+            early_item: early_transition_for(&core1_final, items_map),
+            final_item: core1_final,
+            buy_priority: 3,
+        },
+        BuildSlotSpec {
+            role: BuildSlotRole::Core2,
+            early_item: early_transition_for(&core2_final, items_map),
+            final_item: core2_final,
+            buy_priority: 4,
+        },
+        BuildSlotSpec {
+            role: BuildSlotRole::Antique,
+            early_item: None,
+            final_item: antique_final,
+            buy_priority: 5,
+        },
+        BuildSlotSpec {
+            role: BuildSlotRole::Survival,
+            early_item: early_transition_for(&survival_final, items_map),
+            final_item: survival_final,
+            buy_priority: 6,
+        },
+    ];
+
+    let mut consumables = Vec::new();
+    if items_map.contains_key("item_aghanims_shard") {
+        consumables.push(ConsumablePriority {
+            item_id: "item_aghanims_shard".into(),
+            min_round: 2,
+            deal_priority: 82,
+            short_reason: "八折魔晶必拿".into(),
+        });
+    }
+    if matches!(
+        profile,
+        ArchetypeProfile::RangedPhysical | ArchetypeProfile::MeleePhysical
+    ) && items_map.contains_key("item_moon_shard")
+    {
+        consumables.push(ConsumablePriority {
+            item_id: "item_moon_shard".into(),
+            min_round: 8,
+            deal_priority: 76,
+            short_reason: "后期补攻速".into(),
+        });
+    }
+
+    (slots, consumables)
 }
 
 fn parse_herolist_vdf(content: &str) -> Vec<String> {

@@ -541,6 +541,7 @@ pub fn spawn_rpg_vision_scanner(
                             kind,
                             id,
                             confidence: conf,
+                            curse_text: None,
                         });
                     }
                     (Vec::new(), None, cards)

@@ -7,7 +7,7 @@
 
 use crate::core::rpg::catalog::RpgCatalog;
 use crate::core::rpg::hero_pick::HeroPickRecommendation;
-use crate::core::rpg::shop_solver::{ShopDecision, TrioDecision};
+use crate::core::rpg::shop_solver::{LiveShopAction, ShopDecision, TrioDecision};
 
 pub const SHORT_REASON_MAX_CHARS: usize = 8;
 
@@ -159,8 +159,42 @@ pub fn lint_catalog(catalog: &RpgCatalog) -> Vec<LintViolation> {
             &format!("archetype.{}.skill_summary", arch.id),
             &arch.skill_summary,
         ));
+        for (i, c) in arch.consumables.iter().enumerate() {
+            violations.extend(lint_short_reason(
+                &format!("archetype.{}.consumables[{i}].short_reason", arch.id),
+                &c.short_reason,
+            ));
+        }
+        for (i, abil) in arch.ability_zh_names.iter().enumerate() {
+            if !abil.is_empty() {
+                violations.extend(lint_text(
+                    &format!("archetype.{}.ability_zh_names[{i}]", arch.id),
+                    abil,
+                ));
+            }
+        }
     }
 
+    violations
+}
+
+pub fn lint_live_shop_actions(actions: &[LiveShopAction]) -> Vec<LintViolation> {
+    let mut violations = Vec::new();
+    for (i, a) in actions.iter().enumerate() {
+        violations.extend(lint_text(
+            &format!("shop_v2[{i}].badge_text"),
+            &a.badge_text,
+        ));
+        violations.extend(lint_text(&format!("shop_v2[{i}].title"), &a.title));
+        violations.extend(lint_text(
+            &format!("shop_v2[{i}].location_hint"),
+            &a.location_hint,
+        ));
+        violations.extend(lint_short_reason(
+            &format!("shop_v2[{i}].short_reason"),
+            &a.short_reason,
+        ));
+    }
     violations
 }
 
@@ -317,8 +351,70 @@ mod tests {
             }
         }
 
-        // All archetypes (primary + secondary) must include >= 1 antique in target_items
+        // G-V2-2: Full 6-slot build chassis invariant across all >= 31 heroes & >= 62 archetypes
+        use crate::core::rpg::catalog::{BuildSlotRole, SURVIVAL_ITEM_POOL};
+        assert!(
+            db.catalog.archetypes.len() >= 62,
+            "G-V2-2: expected >= 62 archetypes, got {}",
+            db.catalog.archetypes.len()
+        );
         for arch in &db.catalog.archetypes {
+            assert_eq!(
+                arch.build_slots.len(),
+                6,
+                "G-V2-2: archetype {} ({}) must have exactly 6 build_slots, got {}",
+                arch.id,
+                arch.zh_name,
+                arch.build_slots.len()
+            );
+            let roles: HashSet<BuildSlotRole> = arch.build_slots.iter().map(|s| s.role).collect();
+            for req_role in BuildSlotRole::ALL {
+                assert!(
+                    roles.contains(&req_role),
+                    "G-V2-2: archetype {} missing role {:?}",
+                    arch.id,
+                    req_role
+                );
+            }
+            let mut finals: HashSet<&str> = HashSet::new();
+            for slot in &arch.build_slots {
+                assert!(
+                    finals.insert(slot.final_item.as_str()),
+                    "G-V2-2: archetype {} has duplicate final_item {}",
+                    arch.id,
+                    slot.final_item
+                );
+                assert!(
+                    db.item(&slot.final_item).is_some(),
+                    "G-V2-2: archetype {} references unknown final_item {}",
+                    arch.id,
+                    slot.final_item
+                );
+                if let Some(ref early) = slot.early_item {
+                    assert!(
+                        db.item(early).is_some(),
+                        "G-V2-2: archetype {} references unknown early_item {}",
+                        arch.id,
+                        early
+                    );
+                }
+                if slot.role == BuildSlotRole::Antique {
+                    assert!(
+                        db.item(&slot.final_item).map(|d| d.is_antique).unwrap_or(false),
+                        "G-V2-2: archetype {} Antique slot {} is not an antique",
+                        arch.id,
+                        slot.final_item
+                    );
+                }
+                if slot.role == BuildSlotRole::Survival {
+                    assert!(
+                        SURVIVAL_ITEM_POOL.contains(&slot.final_item.as_str()),
+                        "G-V2-2: archetype {} Survival slot {} not in SURVIVAL_ITEM_POOL",
+                        arch.id,
+                        slot.final_item
+                    );
+                }
+            }
             let has_antique = arch
                 .target_items
                 .iter()
@@ -330,6 +426,36 @@ mod tests {
                 arch.zh_name
             );
         }
+
+        // G-V2-2: Explicit verification of Hoodwink (`hoodwink_acorn`) 6-slot chassis
+        let hw = db
+            .archetype("hoodwink_acorn")
+            .expect("G-V2-2: hoodwink_acorn must exist");
+        let hw_boot = hw
+            .build_slots
+            .iter()
+            .find(|s| s.role == BuildSlotRole::Boot)
+            .expect("hoodwink boot slot");
+        assert!(
+            hw_boot.early_item.as_deref() == Some("item_power_treads")
+                || hw_boot.final_item == "item_power_treads",
+            "G-V2-2: hoodwink_acorn must include item_power_treads in Boot slot"
+        );
+        let hw_surv = hw
+            .build_slots
+            .iter()
+            .find(|s| s.role == BuildSlotRole::Survival)
+            .expect("hoodwink survival slot");
+        assert_eq!(
+            hw_surv.final_item, "item_satanic",
+            "G-V2-2: hoodwink_acorn Survival slot must be item_satanic"
+        );
+        assert!(
+            hw.consumables
+                .iter()
+                .any(|c| c.item_id == "item_aghanims_shard"),
+            "G-V2-2: hoodwink_acorn must prioritize item_aghanims_shard consumable"
+        );
 
         // P0 Data Quality Lock 2: diverse souvenir short_tags (>= 8 unique categories, max share < 35%)
         let mut tag_counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
@@ -425,6 +551,7 @@ mod tests {
                     kind: TrioCardKind::Souvenir,
                     id: sample_souv,
                     confidence: 0.92,
+                    curse_text: None,
                 },
                 TrioCardObservation {
                     slot_idx: 1,
@@ -432,6 +559,7 @@ mod tests {
                     kind: TrioCardKind::Souvenir,
                     id: None,
                     confidence: 0.4,
+                    curse_text: None,
                 },
             ],
         );

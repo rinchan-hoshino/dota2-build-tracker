@@ -3,7 +3,9 @@
 //! for Fulcrum Mode 2 (Dark Carnival Act II / Midway of Madness).
 
 use crate::core::rpg::catalog::RpgCatalogDb;
-use crate::core::rpg::shop_solver::{TrioCardKind, ICON_CONFIDENCE_THRESHOLD};
+use crate::core::rpg::shop_solver::{
+    AffixPolarity, AffixRarity, ComponentCardKind, TrioCardKind, ICON_CONFIDENCE_THRESHOLD,
+};
 use crate::core::vision::{crop_rgb24, PixelRect, RpgIconMatcher};
 
 /// Shop grid column mode (3-column or 4-column layout).
@@ -52,6 +54,8 @@ pub struct TrioSlotRects {
     pub card_rect: PixelRect,
     pub icon_rect: PixelRect,
     pub title_rect: PixelRect,
+    /// Bottom red-bar curse text region (Spec §4.1.E).
+    pub curse_rect: PixelRect,
 }
 
 /// Complete 3-pick-1 popup ROI layout for a client window resolution.
@@ -59,6 +63,79 @@ pub struct TrioSlotRects {
 pub struct TrioPopupLayout {
     pub panel_rect: PixelRect,
     pub cards: [TrioSlotRects; 3],
+}
+
+/// v2 full-element 4-column Dark Carnival shop column layout (Spec §4.1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShopColumnLayout {
+    pub col_idx: u8,
+    pub norm_x: f64,
+    pub norm_w: f64,
+    pub header_rect: PixelRect,
+    pub title_rect: PixelRect,
+    pub pin_rect: PixelRect,
+    pub icon_rect: PixelRect,
+    pub price_rect: PixelRect,
+    pub stack_rect: PixelRect,
+}
+
+/// v2 Column 4 top Augment card layout (Spec §4.1.D).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShopAugmentLayout {
+    pub pin_rect: PixelRect,
+    pub card_rect: PixelRect,
+    pub positive_rect: PixelRect,
+    pub polarity_band_rect: PixelRect,
+    pub curse_rect: PixelRect,
+    pub price_rect: PixelRect,
+}
+
+/// v2 Column 4 middle Flash Deal card layout (Spec §4.1.D).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShopFlashDealLayout {
+    pub deal_idx: u8,
+    pub card_rect: PixelRect,
+    pub icon_rect: PixelRect,
+    pub title_rect: PixelRect,
+    pub price_rect: PixelRect,
+    pub discount_badge_rect: PixelRect,
+}
+
+/// v2 Column 4 bottom Extra Life card layout (Spec §4.1.D).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShopExtraLifeLayout {
+    pub card_rect: PixelRect,
+    pub price_rect: PixelRect,
+}
+
+/// Complete v2 4-column Dark Carnival shop board ROI layout (Spec §4.1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShopBoardLayout {
+    pub panel_rect: PixelRect,
+    pub columns: [ShopColumnLayout; 3],
+    pub augment: ShopAugmentLayout,
+    pub flash_deals: [ShopFlashDealLayout; 2],
+    pub extra_life: ShopExtraLifeLayout,
+    pub visual_gold_rect: PixelRect,
+    pub reroll_rect: PixelRect,
+}
+
+/// Dynamic component card segmented from Columns 1..3 by the Purple-Wood Gap Segmenter (Spec §4.1.C & §4.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SegmentedComponentCard {
+    pub col_idx: u8,
+    pub row_idx: u8,
+    pub kind: ComponentCardKind,
+    pub card_rect: PixelRect,
+    pub icon_rect: PixelRect,
+    pub title_rect: PixelRect,
+    pub price_rect: PixelRect,
+    pub affix_text_rect: Option<PixelRect>,
+    pub polarity_band_rect: Option<PixelRect>,
+    pub discount_badge_rect: PixelRect,
+    pub affix_polarity: AffixPolarity,
+    pub has_discount: bool,
+    pub is_owned: bool,
 }
 
 /// Detected Mode 2 screen scene. Overlay badges are strictly hidden in `Combat`.
@@ -262,6 +339,431 @@ pub fn shop_grid_layout(win_w: u32, win_h: u32, mode: ShopLayoutMode) -> ShopGri
     }
 }
 
+/// Compute full v2 4-column Dark Carnival shop ROIs calibrated to 4K (`20261226-screen2.png`, Spec §4.1).
+pub fn shop_board_layout(win_w: u32, win_h: u32) -> ShopBoardLayout {
+    let (vx, vy, vw, vh) = virtual_16_9_bounds(win_w, win_h);
+    let panel_rect = norm_rect(vx, vy, vw, vh, 0.175, 0.085, 0.648, 0.720, win_w, win_h);
+
+    let col_xs = [0.1945, 0.3525, 0.5100];
+    let cw = 0.1360;
+    let mut columns = [ShopColumnLayout {
+        col_idx: 0,
+        norm_x: 0.0,
+        norm_w: cw,
+        header_rect: PixelRect { x: 0, y: 0, w: 1, h: 1 },
+        title_rect: PixelRect { x: 0, y: 0, w: 1, h: 1 },
+        pin_rect: PixelRect { x: 0, y: 0, w: 1, h: 1 },
+        icon_rect: PixelRect { x: 0, y: 0, w: 1, h: 1 },
+        price_rect: PixelRect { x: 0, y: 0, w: 1, h: 1 },
+        stack_rect: PixelRect { x: 0, y: 0, w: 1, h: 1 },
+    }; 3];
+
+    for (i, &cx) in col_xs.iter().enumerate() {
+        columns[i] = ShopColumnLayout {
+            col_idx: i as u8,
+            norm_x: cx,
+            norm_w: cw,
+            header_rect: norm_rect(vx, vy, vw, vh, cx, 0.104, cw, 0.152, win_w, win_h),
+            title_rect: norm_rect(vx, vy, vw, vh, cx + 0.015, 0.1058, 0.106, 0.0342, win_w, win_h),
+            pin_rect: norm_rect(vx, vy, vw, vh, cx + 0.056, 0.1380, 0.024, 0.0220, win_w, win_h),
+            icon_rect: norm_rect(vx, vy, vw, vh, cx + 0.047, 0.1630, 0.042, 0.0580, win_w, win_h),
+            price_rect: norm_rect(vx, vy, vw, vh, cx + 0.018, 0.2260, 0.100, 0.0280, win_w, win_h),
+            stack_rect: norm_rect(vx, vy, vw, vh, cx, 0.260, cw, 0.525, win_w, win_h),
+        };
+    }
+
+    let augment = ShopAugmentLayout {
+        pin_rect: norm_rect(vx, vy, vw, vh, 0.725, 0.122, 0.024, 0.018, win_w, win_h),
+        card_rect: norm_rect(vx, vy, vw, vh, 0.6670, 0.1336, 0.1400, 0.1512, win_w, win_h),
+        positive_rect: norm_rect(vx, vy, vw, vh, 0.6710, 0.1400, 0.1320, 0.0640, win_w, win_h),
+        polarity_band_rect: norm_rect(vx, vy, vw, vh, 0.6730, 0.2050, 0.1280, 0.0210, win_w, win_h),
+        curse_rect: norm_rect(vx, vy, vw, vh, 0.6710, 0.2280, 0.1320, 0.0280, win_w, win_h),
+        price_rect: norm_rect(vx, vy, vw, vh, 0.6730, 0.2590, 0.1280, 0.0230, win_w, win_h),
+    };
+
+    let deal_ys = [0.3182, 0.4147];
+    let mut flash_deals = [ShopFlashDealLayout {
+        deal_idx: 0,
+        card_rect: PixelRect { x: 0, y: 0, w: 1, h: 1 },
+        icon_rect: PixelRect { x: 0, y: 0, w: 1, h: 1 },
+        title_rect: PixelRect { x: 0, y: 0, w: 1, h: 1 },
+        price_rect: PixelRect { x: 0, y: 0, w: 1, h: 1 },
+        discount_badge_rect: PixelRect { x: 0, y: 0, w: 1, h: 1 },
+    }; 2];
+    for (i, &dy) in deal_ys.iter().enumerate() {
+        flash_deals[i] = ShopFlashDealLayout {
+            deal_idx: i as u8,
+            card_rect: norm_rect(vx, vy, vw, vh, 0.6670, dy, 0.1400, 0.0825, win_w, win_h),
+            icon_rect: norm_rect(vx, vy, vw, vh, 0.6730, dy + 0.0108, 0.0310, 0.0420, win_w, win_h),
+            title_rect: norm_rect(vx, vy, vw, vh, 0.7070, dy + 0.0118, 0.0940, 0.0320, win_w, win_h),
+            price_rect: norm_rect(vx, vy, vw, vh, 0.7070, dy + 0.0518, 0.0940, 0.0270, win_w, win_h),
+            discount_badge_rect: norm_rect(
+                vx,
+                vy,
+                vw,
+                vh,
+                0.6670 + 0.1400 - 0.044,
+                dy - 0.006,
+                0.044,
+                0.024,
+                win_w,
+                win_h,
+            ),
+        };
+    }
+
+    let extra_life = ShopExtraLifeLayout {
+        card_rect: norm_rect(vx, vy, vw, vh, 0.6670, 0.6892, 0.1400, 0.0993, win_w, win_h),
+        price_rect: norm_rect(vx, vy, vw, vh, 0.6730, 0.7580, 0.1280, 0.0260, win_w, win_h),
+    };
+
+    let visual_gold_rect = norm_rect(vx, vy, vw, vh, 0.4040, 0.8060, 0.0780, 0.0380, win_w, win_h);
+    let reroll_rect = norm_rect(vx, vy, vw, vh, 0.4830, 0.8060, 0.1070, 0.0380, win_w, win_h);
+
+    ShopBoardLayout {
+        panel_rect,
+        columns,
+        augment,
+        flash_deals,
+        extra_life,
+        visual_gold_rect,
+        reroll_rect,
+    }
+}
+
+/// Deterministic pixel-band polarity classifier for affix/augment cards (Spec §4.2).
+pub fn detect_polarity_band(
+    frame_rgb: &[u8],
+    fw: usize,
+    fh: usize,
+    band_rect: PixelRect,
+) -> AffixPolarity {
+    let green_frac = region_color_fraction(frame_rgb, fw, fh, band_rect, |r, g, b| {
+        g > r.saturating_add(24) && g > b.saturating_add(18) && g >= 60
+    });
+    if green_frac >= 0.50 {
+        return AffixPolarity::Positive(AffixRarity::Common);
+    }
+
+    let red_frac = region_color_fraction(frame_rgb, fw, fh, band_rect, |r, g, b| {
+        r > g.saturating_add(45) && r > b.saturating_add(45) && r >= 95
+    });
+    if red_frac >= 0.50 {
+        return AffixPolarity::NegativeCurse;
+    }
+
+    let blue_frac = region_color_fraction(frame_rgb, fw, fh, band_rect, |r, g, b| {
+        b > r.saturating_add(30) && b > g.saturating_add(10) && b >= 85
+    });
+    if blue_frac >= 0.45 {
+        return AffixPolarity::Positive(AffixRarity::Rare);
+    }
+
+    let purple_frac = region_color_fraction(frame_rgb, fw, fh, band_rect, |r, g, b| {
+        r >= 75 && b >= 95 && g < r.saturating_sub(20)
+    });
+    if purple_frac >= 0.45 {
+        return AffixPolarity::Positive(AffixRarity::Epic);
+    }
+
+    let gold_frac = region_color_fraction(frame_rgb, fw, fh, band_rect, |r, g, b| {
+        r >= 145 && g >= 110 && b < 75
+    });
+    if gold_frac >= 0.45 {
+        return AffixPolarity::Positive(AffixRarity::Legendary);
+    }
+
+    AffixPolarity::None
+}
+
+/// Deterministic green `-20%` discount badge detector on upper-right corner of a card (Spec §4.2).
+pub fn detect_discount_badge(
+    frame_rgb: &[u8],
+    fw: usize,
+    fh: usize,
+    badge_rect: PixelRect,
+) -> bool {
+    let frac = region_color_fraction(frame_rgb, fw, fh, badge_rect, |r, g, b| {
+        g > r.saturating_add(22) && g > b.saturating_add(16) && g >= 68
+    });
+    frac >= 0.25
+}
+
+/// Deterministic dimmed `已拥有` card detector for Plain component cards (Spec §4.2).
+/// Owned cards in Dark Carnival are heavily dimmed (`luma < 0.15`) and completely lack the
+/// gold coin icon & gold price digits present on every purchasable Plain card.
+pub fn detect_owned_card(
+    frame_rgb: &[u8],
+    fw: usize,
+    fh: usize,
+    card_rect: PixelRect,
+) -> bool {
+    let probe = PixelRect {
+        x: card_rect.x + (card_rect.w * 30) / 100,
+        y: card_rect.y + (card_rect.h * 10) / 100,
+        w: ((card_rect.w * 66) / 100).max(1),
+        h: ((card_rect.h * 80) / 100).max(1),
+    };
+    let luma = region_mean_luma(frame_rgb, fw, fh, probe);
+    let gold_price_frac = region_color_fraction(frame_rgb, fw, fh, probe, |r, g, b| {
+        r >= 160 && g >= 120 && b < 80
+    });
+    luma < 0.15 && gold_price_frac < 0.005
+}
+
+/// Purple-Wood Gap Segmenter for dynamic-height component cards in Columns 1..3 (Spec §4.1.C).
+pub fn segment_column_components(
+    frame_rgb: &[u8],
+    win_w: u32,
+    win_h: u32,
+    col: &ShopColumnLayout,
+) -> Vec<SegmentedComponentCard> {
+    let fw = win_w as usize;
+    let fh = win_h as usize;
+    if win_w < 640 || win_h < 360 || frame_rgb.len() < fw * fh * 3 {
+        return Vec::new();
+    }
+
+    let (vx, vy, vw, vh) = virtual_16_9_bounds(win_w, win_h);
+    let is_purple_wood = |r: u8, g: u8, b: u8| {
+        b >= r && r >= g && (20..=85).contains(&b) && g <= 58 && b.saturating_sub(g) >= 5
+    };
+
+    let x_start = (vx + vw * (col.norm_x + 0.005)).round().clamp(0.0, (win_w - 1) as f64) as usize;
+    let x_end = (vx + vw * (col.norm_x + col.norm_w - 0.005))
+        .round()
+        .clamp((x_start + 1) as f64, win_w as f64) as usize;
+    let y_start = (vy + vh * 0.260).round().clamp(0.0, (win_h - 1) as f64) as usize;
+    let y_end = (vy + vh * 0.785)
+        .round()
+        .clamp((y_start + 1) as f64, win_h as f64) as usize;
+
+    // Scan each row for purple-wood background fraction
+    let mut non_wood_rows: Vec<bool> = Vec::with_capacity(y_end - y_start);
+    let step_x = ((x_end - x_start) / 48).max(1);
+    for y in y_start..y_end {
+        let mut wood = 0usize;
+        let mut total = 0usize;
+        let mut x = x_start;
+        while x < x_end {
+            let idx = (y * fw + x) * 3;
+            if is_purple_wood(frame_rgb[idx], frame_rgb[idx + 1], frame_rgb[idx + 2]) {
+                wood += 1;
+            }
+            total += 1;
+            x += step_x;
+        }
+        let frac = if total > 0 { wood as f32 / total as f32 } else { 1.0 };
+        non_wood_rows.push(frac < 0.55);
+    }
+
+    // Extract contiguous vertical card spans with normalized height >= 0.036
+    let mut raw_spans: Vec<(usize, usize)> = Vec::new();
+    let mut cur_start: Option<usize> = None;
+    for (i, &is_card) in non_wood_rows.iter().enumerate() {
+        if is_card {
+            if cur_start.is_none() {
+                cur_start = Some(y_start + i);
+            }
+        } else if let Some(s) = cur_start.take() {
+            let e = y_start + i;
+            let nh = (e - s) as f64 / vh;
+            if nh >= 0.036 {
+                raw_spans.push((s, e));
+            }
+        }
+    }
+    if let Some(s) = cur_start {
+        let e = y_end;
+        let nh = (e - s) as f64 / vh;
+        if nh >= 0.036 {
+            raw_spans.push((s, e));
+        }
+    }
+
+    let total_spans = raw_spans.len();
+    let mut out = Vec::with_capacity(total_spans);
+    for (idx, (yt, yb)) in raw_spans.into_iter().enumerate() {
+        let ny_top = (yt as f64 - vy) / vh;
+        let ny_bot = (yb as f64 - vy) / vh;
+        let nh = ny_bot - ny_top;
+
+        let kind = if (0.115..=0.175).contains(&nh) {
+            ComponentCardKind::Affixed
+        } else if nh < 0.051 && idx + 1 == total_spans {
+            ComponentCardKind::Scroll
+        } else if (0.050..=0.072).contains(&nh) {
+            ComponentCardKind::Plain
+        } else if nh < 0.051 {
+            ComponentCardKind::Scroll
+        } else {
+            ComponentCardKind::Affixed
+        };
+
+        let cx = col.norm_x;
+        let cw = col.norm_w;
+        let card_rect = norm_rect(vx, vy, vw, vh, cx, ny_top, cw, nh, win_w, win_h);
+        let icon_rect = norm_rect(
+            vx,
+            vy,
+            vw,
+            vh,
+            cx + 0.006,
+            ny_top + 0.009,
+            0.033,
+            (nh - 0.014).clamp(0.028, 0.044),
+            win_w,
+            win_h,
+        );
+        let title_rect = norm_rect(
+            vx,
+            vy,
+            vw,
+            vh,
+            cx + 0.042,
+            ny_top + 0.007,
+            0.088,
+            0.024,
+            win_w,
+            win_h,
+        );
+        let price_rect = norm_rect(
+            vx,
+            vy,
+            vw,
+            vh,
+            cx + 0.042,
+            ny_top + 0.031,
+            0.088,
+            0.024,
+            win_w,
+            win_h,
+        );
+        let discount_badge_rect = norm_rect(
+            vx,
+            vy,
+            vw,
+            vh,
+            cx + cw - 0.044,
+            (ny_top - 0.006).max(0.0),
+            0.044,
+            0.024,
+            win_w,
+            win_h,
+        );
+
+        let (affix_text_rect, polarity_band_rect, affix_polarity) =
+            if kind == ComponentCardKind::Affixed {
+                let text_r = norm_rect(
+                    vx,
+                    vy,
+                    vw,
+                    vh,
+                    cx + 0.006,
+                    ny_top + 0.060,
+                    0.094,
+                    (nh - 0.088).max(0.020),
+                    win_w,
+                    win_h,
+                );
+                let band_r = norm_rect(
+                    vx,
+                    vy,
+                    vw,
+                    vh,
+                    cx + 0.008,
+                    (ny_bot - 0.025).max(ny_top),
+                    0.120,
+                    0.020,
+                    win_w,
+                    win_h,
+                );
+                let pol = detect_polarity_band(frame_rgb, fw, fh, band_r);
+                (Some(text_r), Some(band_r), pol)
+            } else {
+                (None, None, AffixPolarity::None)
+            };
+
+        let has_discount = if kind != ComponentCardKind::Scroll {
+            detect_discount_badge(frame_rgb, fw, fh, discount_badge_rect)
+        } else {
+            false
+        };
+        let is_owned = if kind == ComponentCardKind::Plain {
+            detect_owned_card(frame_rgb, fw, fh, card_rect)
+        } else {
+            false
+        };
+
+        out.push(SegmentedComponentCard {
+            col_idx: col.col_idx,
+            row_idx: idx as u8,
+            kind,
+            card_rect,
+            icon_rect,
+            title_rect,
+            price_rect,
+            affix_text_rect,
+            polarity_band_rect,
+            discount_badge_rect,
+            affix_polarity,
+            has_discount,
+            is_owned,
+        });
+    }
+
+    out
+}
+
+/// Parse both final price and optional base/original price from `"450 ▲ 560"` or `"1,400 ▼ 1,120"`.
+pub fn parse_price_with_base(raw: &str) -> Option<(u32, Option<u32>, f32)> {
+    let repaired = repair_zh_ocr_text(raw);
+    let trimmed = repaired.trim();
+    for sep in ['▼', '↓', '▲', '↑', '→'] {
+        if let Some((lhs, rhs)) = trimmed.rsplit_once(sep) {
+            let (cur, conf) = parse_price_text(rhs)?;
+            let base = parse_price_text(lhs).map(|(v, _)| v);
+            return Some((cur, base, conf));
+        }
+    }
+    let (cur, conf) = parse_price_text(trimmed)?;
+    Some((cur, None, conf))
+}
+
+/// Parse bottom-center reroll button text: `"刷新商店免费 (1)"` -> `(1, None)`, `"刷新商店 150"` -> `(0, Some(150))`.
+pub fn parse_reroll_text(raw: &str) -> (u8, Option<u32>) {
+    let repaired = repair_zh_ocr_text(raw);
+    let t = repaired.trim();
+    if t.contains("免费") || t.to_ascii_lowercase().contains("free") {
+        // Extract first small integer inside parentheses or trailing digits
+        let mut digits = String::new();
+        for ch in t.chars() {
+            if ch.is_ascii_digit() {
+                digits.push(ch);
+            } else if !digits.is_empty() {
+                break;
+            }
+        }
+        let n = digits.parse::<u8>().unwrap_or(1).max(1);
+        return (n, None);
+    }
+    let paid = parse_price_text(t).map(|(v, _)| v);
+    (0, paid)
+}
+
+/// Parse bottom-center visual gold bar (e.g. `"1,206"` or `"0"` -> `Some(1206)`).
+pub fn parse_visual_gold(raw: &str) -> Option<u32> {
+    let repaired = repair_zh_ocr_text(raw);
+    let digits: String = repaired
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect();
+    if digits.is_empty() || digits.len() > 6 {
+        return None;
+    }
+    digits.parse::<u32>().ok()
+}
+
 /// Compute normalized 3-pick-1 souvenir/affix/event popup ROIs (3 dark-green wood cards).
 /// Calibrated directly to live 4K Dark Carnival Act II screenshot (`20261226-souvenir-3choice.png`),
 /// where the NPC ("炸毛怪") stands on the left (`x ≈ 14%..33%`) and 3 vertical cards span `x ≈ 34.2%..82.5%`.
@@ -280,6 +782,7 @@ pub fn trio_popup_layout(win_w: u32, win_h: u32) -> TrioPopupLayout {
         card_rect: PixelRect { x: 0, y: 0, w: 1, h: 1 },
         icon_rect: PixelRect { x: 0, y: 0, w: 1, h: 1 },
         title_rect: PixelRect { x: 0, y: 0, w: 1, h: 1 },
+        curse_rect: PixelRect { x: 0, y: 0, w: 1, h: 1 },
     }; 3];
 
     for i in 0..3 {
@@ -311,11 +814,25 @@ pub fn trio_popup_layout(win_w: u32, win_h: u32) -> TrioPopupLayout {
             win_w,
             win_h,
         );
+        // Red-bar negative curse text region at bottom of card (y ≈ 0.642..0.676, Spec §4.1.E)
+        let curse_rect = norm_rect(
+            vx,
+            vy,
+            vw,
+            vh,
+            cx + 0.010,
+            0.642,
+            card_w - 0.020,
+            0.034,
+            win_w,
+            win_h,
+        );
         cards[i] = TrioSlotRects {
             slot_idx: i as u8,
             card_rect,
             icon_rect,
             title_rect,
+            curse_rect,
         };
     }
 
@@ -1201,14 +1718,15 @@ mod tests {
             ))
         );
 
-        // 3. Exact 3 souvenirs from live screenshot for Hoodwink (森海飞霞, hero_id=123)
+        // 3. Exact 3 souvenirs + red-bar curses from live screenshot for Hoodwink (森海飞霞, hero_id=123)
         let trio_layout = trio_popup_layout(3836, 2156);
         let titles = ["维生素软糖", "种子连发器", "银夜战刃"];
+        let curses = ["失去7%最大生命值", "失去3点全属性", "失去5%攻击速度"];
         let mut tracker = BuildTracker::new();
         tracker.set_hero(123, &db); // 森海飞霞
 
         let mut obs = Vec::with_capacity(3);
-        for (i, title) in titles.iter().enumerate() {
+        for (i, (&title, &curse)) in titles.iter().zip(curses.iter()).enumerate() {
             let (kind, id, conf) = match_trio_by_title(&db, title)
                 .unwrap_or_else(|| panic!("must match live souvenir title `{title}`"));
             obs.push(TrioCardObservation {
@@ -1217,6 +1735,7 @@ mod tests {
                 kind,
                 id: Some(id),
                 confidence: conf,
+                curse_text: Some(curse.to_string()),
             });
         }
         let decs = solve_trio(&db, &tracker, &obs);
@@ -1224,12 +1743,14 @@ mod tests {
         // Middle card: 种子连发器 (Hoodwink signature Acorn Shot) -> Primary (主推)
         assert_eq!(decs[1].rank, TrioRank::Primary);
         assert_eq!(decs[1].badge_text, "主推");
+        assert_eq!(decs[1].curse_note.as_deref(), Some("代价 · 减全属性"));
         // Right card: 银夜战刃 (Moon Glaive bounce) -> Secondary (备选)
         assert_eq!(decs[2].rank, TrioRank::Secondary);
         assert_eq!(decs[2].badge_text, "备选");
         // Left card: 维生素软糖 (STR zombie + -7% max HP) -> Avoid (避坑)
         assert_eq!(decs[0].rank, TrioRank::Avoid);
         assert_eq!(decs[0].badge_text, "避坑");
+        assert_eq!(decs[0].curse_note.as_deref(), Some("代价 · 减最大生命"));
         assert!(lint_trio_decisions(&decs).is_empty());
 
         // 4. Deterministic synthetic dark-green wood Trio fixture (always runs in CI)
@@ -1265,13 +1786,277 @@ mod tests {
 
         let live_shop = Path::new("/Users/rin/.rin/work/fulcrum/live-captures/20261226-screen2.png");
         if live_shop.exists() {
+            use crate::core::rpg::copy_lint::lint_live_shop_actions;
+            use crate::core::rpg::shop_solver::{
+                solve_shop_v2, LiveActionKind, ShopAugmentObs, ShopBoardObservation,
+                ShopColumnObs, ShopComponentObs, ShopExtraLifeObs, ShopFlashDealObs,
+                ShopRerollObs,
+            };
+
             let img = image::open(live_shop).expect("open live shop png").to_rgb8();
             let (w, h) = img.dimensions();
-            let scene = detect_rpg_scene(img.as_raw(), w, h, &matcher);
-            let shop4 = shop_grid_layout(w, h, ShopLayoutMode::Cols4);
-            let hits = matcher.scan_shop_icons(img.as_raw(), w, h, &shop4, ICON_CONFIDENCE_THRESHOLD);
-            eprintln!("[live-shop {w}x{h}] detected scene = {scene:?}, icon_hits = {hits:?}");
+            let fw = w as usize;
+            let fh = h as usize;
+            let raw = img.as_raw();
+
+            let scene = detect_rpg_scene(raw, w, h, &matcher);
             assert_eq!(scene, RpgScreenScene::Shop(ShopLayoutMode::Cols4));
+
+            // G-V2-3: Purple-Wood Gap Segmenter + pixel-band detectors on real 4K screen2.png
+            let board = shop_board_layout(w, h);
+            let seg0 = segment_column_components(raw, w, h, &board.columns[0]);
+            let seg1 = segment_column_components(raw, w, h, &board.columns[1]);
+            let seg2 = segment_column_components(raw, w, h, &board.columns[2]);
+
+            eprintln!(
+                "[G-V2-3 screen2 {w}x{h}] col0={:?}, col1={:?}, col2={:?}",
+                seg0.iter()
+                    .map(|c| (c.kind, c.affix_polarity, c.has_discount, c.is_owned))
+                    .collect::<Vec<_>>(),
+                seg1.iter()
+                    .map(|c| (c.kind, c.affix_polarity, c.has_discount, c.is_owned))
+                    .collect::<Vec<_>>(),
+                seg2.iter()
+                    .map(|c| (c.kind, c.affix_polarity, c.has_discount, c.is_owned))
+                    .collect::<Vec<_>>(),
+            );
+
+            // Col 0: 2 Affixed + 1 Scroll
+            assert_eq!(seg0.len(), 3, "G-V2-3: Col 1 must segment 3 cards");
+            assert_eq!(seg0[0].kind, ComponentCardKind::Affixed);
+            assert_eq!(seg0[0].affix_polarity, AffixPolarity::NegativeCurse);
+            assert_eq!(seg0[1].kind, ComponentCardKind::Affixed);
+            assert!(seg0[1].has_discount, "G-V2-3: Col 1 comp 2 must detect -20% discount");
+            assert_eq!(
+                seg0[1].affix_polarity,
+                AffixPolarity::Positive(AffixRarity::Common)
+            );
+            assert_eq!(seg0[2].kind, ComponentCardKind::Scroll);
+
+            // Col 1: 3 Plain + 1 Scroll
+            assert_eq!(seg1.len(), 4, "G-V2-3: Col 2 must segment 4 cards");
+            assert_eq!(seg1[0].kind, ComponentCardKind::Plain);
+            assert_eq!(seg1[1].kind, ComponentCardKind::Plain);
+            assert_eq!(seg1[2].kind, ComponentCardKind::Plain);
+            assert_eq!(seg1[3].kind, ComponentCardKind::Scroll);
+
+            // Col 2: 1 Plain (owned) + 2 Affixed (green) + 1 Scroll
+            assert_eq!(seg2.len(), 4, "G-V2-3: Col 3 must segment 4 cards");
+            assert_eq!(seg2[0].kind, ComponentCardKind::Plain);
+            assert!(seg2[0].is_owned, "G-V2-3: Col 3 comp 1 must detect is_owned");
+            assert_eq!(seg2[1].kind, ComponentCardKind::Affixed);
+            assert!(matches!(seg2[1].affix_polarity, AffixPolarity::Positive(_)));
+            assert_eq!(seg2[2].kind, ComponentCardKind::Affixed);
+            assert!(matches!(seg2[2].affix_polarity, AffixPolarity::Positive(_)));
+            assert_eq!(seg2[3].kind, ComponentCardKind::Scroll);
+
+            // Col 4: Augment green band + both Flash Deals -20% discount
+            let aug_pol = detect_polarity_band(raw, fw, fh, board.augment.polarity_band_rect);
+            assert!(
+                matches!(aug_pol, AffixPolarity::Positive(_)),
+                "G-V2-3: Col 4 augment must detect positive green band, got {aug_pol:?}"
+            );
+            assert!(
+                detect_discount_badge(raw, fw, fh, board.flash_deals[0].discount_badge_rect),
+                "G-V2-3: Flash deal 0 must detect -20% discount"
+            );
+            assert!(
+                detect_discount_badge(raw, fw, fh, board.flash_deals[1].discount_badge_rect),
+                "G-V2-3: Flash deal 1 must detect -20% discount"
+            );
+
+            // G-V2-3: End-to-end solve_shop_v2 golden test (Hoodwink 1,206 gold, round 2, free reroll 1)
+            let (free_rerolls, paid_cost) = parse_reroll_text("刷新商店免费 (1)");
+            assert_eq!(free_rerolls, 1);
+            assert_eq!(paid_cost, None);
+            assert_eq!(parse_visual_gold("1,206"), Some(1206));
+            let (belt_price, belt_base, _) = parse_price_with_base("450 ▲ 560").unwrap();
+            assert_eq!((belt_price, belt_base), (560, Some(450)));
+
+            let mut hw_tracker = BuildTracker::new();
+            hw_tracker.set_hero(123, &db);
+            hw_tracker.manual_select_archetype("hoodwink_acorn", &db);
+            hw_tracker.set_round(2);
+            hw_tracker.manual_add_item("item_boots", &db);
+
+            let obs = ShopBoardObservation {
+                columns: vec![
+                    ShopColumnObs {
+                        col_idx: 0,
+                        header_rect: board.columns[0].header_rect,
+                        pin_rect: board.columns[0].pin_rect,
+                        item_id: Some("item_dragon_lance".into()),
+                        icon_confidence: 0.90,
+                        total_price: Some(2110),
+                        price_confidence: 0.96,
+                        components: vec![
+                            ShopComponentObs {
+                                col_idx: 0,
+                                row_idx: 0,
+                                kind: seg0[0].kind,
+                                card_rect: seg0[0].card_rect,
+                                item_id: Some("item_blade_of_alacrity".into()),
+                                icon_confidence: 0.90,
+                                price: Some(1000),
+                                base_price: Some(1000),
+                                price_confidence: 0.96,
+                                is_owned: seg0[0].is_owned,
+                                has_discount: seg0[0].has_discount,
+                                affix_polarity: seg0[0].affix_polarity,
+                                affix_text: Some("力量: -3".into()),
+                            },
+                            ShopComponentObs {
+                                col_idx: 0,
+                                row_idx: 1,
+                                kind: seg0[1].kind,
+                                card_rect: seg0[1].card_rect,
+                                item_id: Some("item_belt_of_strength".into()),
+                                icon_confidence: 0.90,
+                                price: Some(belt_price),
+                                base_price: belt_base,
+                                price_confidence: 0.96,
+                                is_owned: seg0[1].is_owned,
+                                has_discount: seg0[1].has_discount,
+                                affix_polarity: seg0[1].affix_polarity,
+                                affix_text: Some("密林奔走 加成持续时间: +1.5".into()),
+                            },
+                            ShopComponentObs {
+                                col_idx: 0,
+                                row_idx: 2,
+                                kind: seg0[2].kind,
+                                card_rect: seg0[2].card_rect,
+                                item_id: None,
+                                icon_confidence: 0.0,
+                                price: Some(550),
+                                base_price: None,
+                                price_confidence: 0.95,
+                                is_owned: false,
+                                has_discount: false,
+                                affix_polarity: AffixPolarity::None,
+                                affix_text: None,
+                            },
+                        ],
+                    },
+                    ShopColumnObs {
+                        col_idx: 1,
+                        header_rect: board.columns[1].header_rect,
+                        pin_rect: board.columns[1].pin_rect,
+                        item_id: Some("item_cyclone".into()),
+                        icon_confidence: 0.90,
+                        total_price: Some(2600),
+                        price_confidence: 0.96,
+                        components: vec![],
+                    },
+                    ShopColumnObs {
+                        col_idx: 2,
+                        header_rect: board.columns[2].header_rect,
+                        pin_rect: board.columns[2].pin_rect,
+                        item_id: Some("item_arcane_boots".into()),
+                        icon_confidence: 0.90,
+                        total_price: Some(1400),
+                        price_confidence: 0.96,
+                        components: vec![ShopComponentObs {
+                            col_idx: 2,
+                            row_idx: 0,
+                            kind: seg2[0].kind,
+                            card_rect: seg2[0].card_rect,
+                            item_id: Some("item_boots".into()),
+                            icon_confidence: 0.90,
+                            price: Some(500),
+                            base_price: Some(500),
+                            price_confidence: 0.95,
+                            is_owned: seg2[0].is_owned,
+                            has_discount: false,
+                            affix_polarity: AffixPolarity::None,
+                            affix_text: None,
+                        }],
+                    },
+                ],
+                augment: Some(ShopAugmentObs {
+                    card_rect: board.augment.card_rect,
+                    pin_rect: board.augment.pin_rect,
+                    positive_text: Some("野地奇袭 作用范围: +65".into()),
+                    rarity: Some(AffixRarity::Common),
+                    curse_text: Some("攻击速度: -5".into()),
+                    price: Some(500),
+                    price_confidence: 0.96,
+                }),
+                flash_deals: vec![
+                    ShopFlashDealObs {
+                        deal_idx: 0,
+                        card_rect: board.flash_deals[0].card_rect,
+                        item_id: Some("item_blink".into()),
+                        icon_confidence: 0.90,
+                        price: Some(1800),
+                        original_price: Some(2250),
+                        price_confidence: 0.96,
+                        has_discount: true,
+                    },
+                    ShopFlashDealObs {
+                        deal_idx: 1,
+                        card_rect: board.flash_deals[1].card_rect,
+                        item_id: Some("item_aghanims_shard".into()),
+                        icon_confidence: 0.90,
+                        price: Some(1120),
+                        original_price: Some(1400),
+                        price_confidence: 0.96,
+                        has_discount: true,
+                    },
+                ],
+                extra_life: Some(ShopExtraLifeObs {
+                    card_rect: board.extra_life.card_rect,
+                    price: Some(800),
+                    price_confidence: 0.96,
+                }),
+                reroll: Some(ShopRerollObs {
+                    button_rect: board.reroll_rect,
+                    free_rerolls,
+                    paid_cost,
+                }),
+                visual_gold: Some(1206),
+            };
+
+            let res = solve_shop_v2(&db, &hw_tracker, &obs, 1206, 150);
+            eprintln!("[G-V2-3 solve_shop_v2] spend={}/{}, actions:", res.total_spend, res.effective_gold);
+            for a in &res.actions {
+                eprintln!(
+                    "  [{:?}] {} | {} | {:?} | {} | {}",
+                    a.kind, a.badge_text, a.title, a.price, a.location_hint, a.short_reason
+                );
+            }
+            assert!(res.total_spend <= 1206);
+            assert!(
+                res.actions
+                    .iter()
+                    .any(|a| a.kind == LiveActionKind::FlashDealBuy
+                        && a.item_id.as_deref() == Some("item_aghanims_shard")),
+                "G-V2-3: must recommend buying discounted Aghanim's Shard (1,120g)"
+            );
+            assert!(
+                res.actions
+                    .iter()
+                    .any(|a| a.kind == LiveActionKind::PinColumn && a.location_hint.contains("左列")),
+                "G-V2-3: must recommend pinning left column (Dragon Lance / discounted green belt)"
+            );
+            assert!(
+                res.actions.iter().any(|a| a.kind == LiveActionKind::FreeReroll),
+                "G-V2-3: must recommend using Free Reroll"
+            );
+            assert!(
+                res.actions
+                    .iter()
+                    .any(|a| a.kind == LiveActionKind::AvoidTrap && a.location_hint == "右上强化"),
+                "G-V2-3: must flag -5 attack speed augment as AvoidTrap"
+            );
+            assert!(
+                res.actions
+                    .iter()
+                    .any(|a| a.kind == LiveActionKind::AvoidTrap
+                        && a.item_id.as_deref() == Some("item_blade_of_alacrity")),
+                "G-V2-3: must flag cursed Blade of Alacrity as AvoidTrap"
+            );
+            let lint_v = lint_live_shop_actions(&res.actions);
+            assert!(lint_v.is_empty(), "G-V2-3 copy_lint violations: {lint_v:?}");
         }
     }
 

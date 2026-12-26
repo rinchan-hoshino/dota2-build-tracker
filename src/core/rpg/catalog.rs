@@ -1,7 +1,83 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-pub const RPG_CATALOG_SCHEMA_VERSION: u32 = 1;
+pub const RPG_CATALOG_SCHEMA_VERSION: u32 = 2;
+
+/// Approved difficulty-5 survival / sustain item pool for `BuildSlotRole::Survival` (Spec §3.2).
+pub const SURVIVAL_ITEM_POOL: &[&str] = &[
+    "item_satanic",
+    "item_black_king_bar",
+    "item_hurricane_pike",
+    "item_shivas_guard",
+    "item_heart",
+    "item_skadi",
+    "item_bloodstone",
+    "item_crimson_guard",
+    "item_pipe",
+    "item_assault",
+    "item_aeon_disk",
+    "item_wind_waker",
+];
+
+/// Deterministic 6-slot build roles for full 6-item management (Spec §3.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BuildSlotRole {
+    Boot,
+    Tempo,
+    Core1,
+    Core2,
+    Antique,
+    Survival,
+}
+
+impl BuildSlotRole {
+    pub const ALL: [BuildSlotRole; 6] = [
+        BuildSlotRole::Boot,
+        BuildSlotRole::Tempo,
+        BuildSlotRole::Core1,
+        BuildSlotRole::Core2,
+        BuildSlotRole::Antique,
+        BuildSlotRole::Survival,
+    ];
+
+    pub fn zh_label(self) -> &'static str {
+        match self {
+            BuildSlotRole::Boot => "鞋类",
+            BuildSlotRole::Tempo => "过渡",
+            BuildSlotRole::Core1 => "核 1",
+            BuildSlotRole::Core2 => "核 2",
+            BuildSlotRole::Antique => "古董",
+            BuildSlotRole::Survival => "保命",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildSlotSpec {
+    pub role: BuildSlotRole,
+    #[serde(default)]
+    pub early_item: Option<String>,
+    pub final_item: String,
+    pub buy_priority: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsumablePriority {
+    pub item_id: String,
+    pub min_round: u8,
+    pub deal_priority: u8,
+    pub short_reason: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ArchetypeProfile {
+    #[default]
+    RangedPhysical,
+    MeleePhysical,
+    SpellBurst,
+    FrontlineTank,
+    AuraSupport,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RpgCatalog {
@@ -74,9 +150,41 @@ pub struct ArchetypePlan {
     pub d5_winrate: f32,
     pub core_souvenirs: Vec<String>,
     pub key_items: Vec<String>,
+    /// v2: Full 6-slot build plan covering Boot/Tempo/Core1/Core2/Antique/Survival.
+    #[serde(default)]
+    pub build_slots: Vec<BuildSlotSpec>,
+    /// v2: Non-slot consumables (Aghanim's Shard / Moon Shard).
+    #[serde(default)]
+    pub consumables: Vec<ConsumablePriority>,
+    /// Ordered target item IDs mirrored from `build_slots` by `buy_priority` (length == 6 in v2).
     pub target_items: Vec<String>,
     pub skill_order: Vec<u8>,
     pub skill_summary: String,
+    /// v2: Official Simplified Chinese ability names [Q, W, E, R] for affix & augment scoring.
+    #[serde(default)]
+    pub ability_zh_names: [String; 4],
+    /// v2: Damage/defense profile used to evaluate curse severity.
+    #[serde(default)]
+    pub profile: ArchetypeProfile,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotBuildStage {
+    FinalOwned,
+    EarlyReady,
+    BuildingEarly,
+    BuildingFinal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildSlotProgress {
+    pub role: BuildSlotRole,
+    pub buy_priority: u8,
+    pub early_item: Option<String>,
+    pub final_item: String,
+    pub active_target_item_id: String,
+    pub stage: SlotBuildStage,
+    pub recipe: RecipeProgress,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -356,6 +464,184 @@ impl RpgCatalogDb {
             }
         }
         m
+    }
+
+    /// Compute staged 6-slot build progress for `arch` at `round` with `owned_items` (Spec §3.2.7).
+    /// Non-double-counting: consumes completed `final_item`s first, then completed `early_item`s,
+    /// then matches remaining components in `buy_priority` order.
+    pub fn compute_build_slots_progress(
+        &self,
+        arch: &ArchetypePlan,
+        round: u8,
+        owned_items: &[String],
+    ) -> Vec<BuildSlotProgress> {
+        let slots = &arch.build_slots;
+        if slots.is_empty() {
+            let mut owned = Self::owned_multiset(owned_items);
+            return arch
+                .target_items
+                .iter()
+                .enumerate()
+                .map(|(i, tid)| {
+                    let recipe = self.compute_recipe_progress(tid, &mut owned);
+                    let stage = if recipe.owned_target {
+                        SlotBuildStage::FinalOwned
+                    } else {
+                        SlotBuildStage::BuildingFinal
+                    };
+                    let role = BuildSlotRole::ALL
+                        .get(i)
+                        .copied()
+                        .unwrap_or(BuildSlotRole::Core1);
+                    BuildSlotProgress {
+                        role,
+                        buy_priority: (i + 1) as u8,
+                        early_item: None,
+                        final_item: tid.clone(),
+                        active_target_item_id: tid.clone(),
+                        stage,
+                        recipe,
+                    }
+                })
+                .collect();
+        }
+
+        let mut owned = Self::owned_multiset(owned_items);
+        let n = slots.len();
+        let mut final_owned = vec![false; n];
+        let mut early_owned = vec![false; n];
+
+        // Pass 1: match completed final items
+        for (i, slot) in slots.iter().enumerate() {
+            if consume_one(&mut owned, &slot.final_item) {
+                final_owned[i] = true;
+            }
+        }
+
+        // Pass 2: match completed early transition items for slots not yet finalized
+        for (i, slot) in slots.iter().enumerate() {
+            if !final_owned[i] {
+                if let Some(ref early) = slot.early_item {
+                    if consume_one(&mut owned, early) {
+                        early_owned[i] = true;
+                    }
+                }
+            }
+        }
+
+        // Count how many non-Boot slots are already finalized (determines when Boot upgrades)
+        let non_boot_final_count = slots
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| s.role != BuildSlotRole::Boot && final_owned[*i])
+            .count();
+        let core_ready_count = slots
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| {
+                matches!(
+                    s.role,
+                    BuildSlotRole::Tempo | BuildSlotRole::Core1 | BuildSlotRole::Core2 | BuildSlotRole::Antique
+                ) && (final_owned[*i] || early_owned[*i])
+            })
+            .count();
+
+        // Pass 3: compute recipe progress in `buy_priority` order
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by_key(|&i| (slots[i].buy_priority, i));
+
+        let mut results: Vec<Option<BuildSlotProgress>> = vec![None; n];
+        for i in order {
+            let slot = &slots[i];
+            if final_owned[i] {
+                let total_cost = self.item(&slot.final_item).map(|d| d.cost).unwrap_or(0);
+                results[i] = Some(BuildSlotProgress {
+                    role: slot.role,
+                    buy_priority: slot.buy_priority,
+                    early_item: slot.early_item.clone(),
+                    final_item: slot.final_item.clone(),
+                    active_target_item_id: slot.final_item.clone(),
+                    stage: SlotBuildStage::FinalOwned,
+                    recipe: RecipeProgress {
+                        target_item_id: slot.final_item.clone(),
+                        owned_target: true,
+                        owned_components: vec![slot.final_item.clone()],
+                        missing_components: Vec::new(),
+                        total_cost,
+                        remaining_gold: 0,
+                    },
+                });
+                continue;
+            }
+
+            if early_owned[i] {
+                let early_id = slot.early_item.as_ref().unwrap();
+                let should_upgrade_now = match slot.role {
+                    BuildSlotRole::Boot => non_boot_final_count >= 4,
+                    _ => round >= 7 || core_ready_count >= 4,
+                };
+                if should_upgrade_now && early_id != &slot.final_item {
+                    // Return the owned early_item into the pool so `final_item` recipe deducts it cleanly
+                    *owned.entry(early_id.clone()).or_insert(0) += 1;
+                    let recipe = self.compute_recipe_progress(&slot.final_item, &mut owned);
+                    results[i] = Some(BuildSlotProgress {
+                        role: slot.role,
+                        buy_priority: slot.buy_priority,
+                        early_item: slot.early_item.clone(),
+                        final_item: slot.final_item.clone(),
+                        active_target_item_id: slot.final_item.clone(),
+                        stage: SlotBuildStage::BuildingFinal,
+                        recipe,
+                    });
+                } else {
+                    let early_cost = self.item(early_id).map(|d| d.cost).unwrap_or(0);
+                    results[i] = Some(BuildSlotProgress {
+                        role: slot.role,
+                        buy_priority: slot.buy_priority,
+                        early_item: slot.early_item.clone(),
+                        final_item: slot.final_item.clone(),
+                        active_target_item_id: early_id.clone(),
+                        stage: SlotBuildStage::EarlyReady,
+                        recipe: RecipeProgress {
+                            target_item_id: early_id.clone(),
+                            owned_target: true,
+                            owned_components: vec![early_id.clone()],
+                            missing_components: Vec::new(),
+                            total_cost: early_cost,
+                            remaining_gold: 0,
+                        },
+                    });
+                }
+                continue;
+            }
+
+            // Neither final nor early is owned yet
+            let use_early = round <= 6
+                && slot
+                    .early_item
+                    .as_deref()
+                    .is_some_and(|e| !e.is_empty() && e != slot.final_item);
+            let (stage, active_target) = if use_early {
+                (
+                    SlotBuildStage::BuildingEarly,
+                    slot.early_item.clone().unwrap(),
+                )
+            } else {
+                (SlotBuildStage::BuildingFinal, slot.final_item.clone())
+            };
+            let recipe = self.compute_recipe_progress(&active_target, &mut owned);
+            results[i] = Some(BuildSlotProgress {
+                role: slot.role,
+                buy_priority: slot.buy_priority,
+                early_item: slot.early_item.clone(),
+                final_item: slot.final_item.clone(),
+                active_target_item_id: active_target,
+                stage,
+                recipe,
+            });
+        }
+
+        results.into_iter().flatten().collect()
     }
 
     /// Gold value of owned items that directly contribute to `archetype_id`'s target items.

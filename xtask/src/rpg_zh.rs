@@ -1,6 +1,7 @@
 //! Chinese localization, jargon-free tags, and curated hero/archetype metadata for Dark Carnival Act II.
 //! Every player-visible string here is strictly compliant with `fulcrum::core::rpg::copy_lint`.
 
+use fulcrum::core::rpg::catalog::ArchetypeProfile;
 use fulcrum::core::rpg::copy_lint::{FORBIDDEN_ASCII_TOKENS, FORBIDDEN_SUBSTRINGS};
 
 pub struct RpgHeroZhMeta {
@@ -683,6 +684,130 @@ pub const RPG_HEROES_ZH: &[RpgHeroZhMeta] = &[
 pub fn lookup_hero_zh(npc: &str) -> Option<&'static RpgHeroZhMeta> {
     let lower = npc.trim().to_ascii_lowercase();
     RPG_HEROES_ZH.iter().find(|h| h.npc == lower)
+}
+
+/// Official Dota 2 Simplified Chinese ability names [Q, W, E, R] for all 31 Dark Carnival heroes.
+pub fn ability_zh_names_for_hero(npc: &str) -> [&'static str; 4] {
+    match npc.trim().to_ascii_lowercase().as_str() {
+        "npc_dota_hero_legion_commander" => ["压倒性优势", "强攻", "勇气之霎", "决斗"],
+        "npc_dota_hero_hoodwink" => ["爆栗出击", "野地奇袭", "密林奔走", "一箭穿心"],
+        "npc_dota_hero_muerta" => ["弹无虚发", "唤魂", "神枪在手", "越界"],
+        "npc_dota_hero_techies" => ["粘性炸弹", "活性电击", "爆破起飞", "感应地雷"],
+        "npc_dota_hero_kez" => ["回音斩", "猛禽之舞", "流影刃", "无影斩"],
+        "npc_dota_hero_venomancer" => ["瘴气", "毒刺", "瘟疫守卫", "剧毒新星"],
+        "npc_dota_hero_largo" => ["战歌鼓舞", "回响律动", "狂欢节拍", "终章合唱"],
+        "npc_dota_hero_snapfire" => ["电光石火", "霹雳铁手", "蜥蜴绝吻", "老奶奶的饼干"],
+        "npc_dota_hero_mirana" => ["群星风暴", "月神之箭", "跳跃", "月之暗面"],
+        "npc_dota_hero_lina" => ["龙破斩", "光击阵", "炽魂", "神灭斩"],
+        "npc_dota_hero_crystal_maiden" => ["冰霜新星", "冰封禁制", "奥术光环", "极寒领域"],
+        "npc_dota_hero_sniper" => ["榴霰弹", "爆头", "瞄准", "暗杀"],
+        "npc_dota_hero_shredder" => ["死亡旋风", "伐木锯链", "活性护甲", "锯齿飞轮"],
+        "npc_dota_hero_gyrocopter" => ["火箭弹幕", "追踪导弹", "高射火炮", "召唤飞弹"],
+        "npc_dota_hero_troll_warlord" => ["狂战士之怒", "旋风飞斧", "热血战魂", "战斗专注"],
+        "npc_dota_hero_kunkka" => ["洪流", "潮汐使者", "标记", "幽灵船"],
+        "npc_dota_hero_dark_seer" => ["真空", "离子外壳", "奔腾", "复制之墙"],
+        "npc_dota_hero_axe" => ["狂战士之吼", "战斗饥渴", "反击螺旋", "淘汰之刃"],
+        "npc_dota_hero_void_spirit" => ["残阴", "异化", "共鸣脉冲", "太虚之径"],
+        "npc_dota_hero_invoker" => ["冰", "雷", "火", "元素祈唤"],
+        "npc_dota_hero_marci" => ["过肩摔", "回身踢", "健体术", "怒拳破"],
+        "npc_dota_hero_arc_warden" => ["乱流", "磁场", "闪光幽魂", "风暴双雄"],
+        "npc_dota_hero_dazzle" => ["剧毒之触", "薄葬", "暗影波", "邪能"],
+        "npc_dota_hero_spirit_breaker" => ["暗影冲刺", "威吓", "巨力重击", "幽冥一击"],
+        "npc_dota_hero_ursa" => ["震撼大地", "超强力量", "怒意狂击", "激怒"],
+        "npc_dota_hero_oracle" => ["气运之末", "命运敕令", "涤罪之焰", "虚妄之诺"],
+        "npc_dota_hero_keeper_of_the_light" => ["冲击波", "致盲之光", "查克拉魔法", "灵魂形态"],
+        "npc_dota_hero_windrunner" => ["束缚击", "强力击", "风行", "集中火力"],
+        "npc_dota_hero_mars" => ["战神迅矛", "神之谴责", "护身甲盾", "热血竞技场"],
+        "npc_dota_hero_dawnbreaker" => ["星破天惊", "上界重锤", "熠熠生辉", "天光现世"],
+        "npc_dota_hero_bex" => ["狂欢魔弹", "彩带束缚", "幻影步伐", "盛大谢幕"],
+        _ => ["主技能", "副技能", "三技能", "终极技能"],
+    }
+}
+
+/// Deterministic `ArchetypeProfile` classification for all 62 Dark Carnival archetypes (Spec §3.1).
+pub fn classify_archetype_profile(
+    npc: &str,
+    arch_id: &str,
+    targets: &[&str],
+    role_dims: [f32; 4],
+) -> ArchetypeProfile {
+    match arch_id {
+        "hoodwink_acorn"
+        | "muerta_gunslinger"
+        | "techies_rightclick"
+        | "snap_shredder"
+        | "mirana_leap_crit"
+        | "lina_fiery_crit"
+        | "sniper_crit_cannon"
+        | "gyro_flak_crit"
+        | "invoker_alacrity"
+        | "arc_double_crit"
+        | "wr_focus_fire" => ArchetypeProfile::RangedPhysical,
+        "lc_duel_crit"
+        | "kez_katana"
+        | "kez_sai"
+        | "largo_carry"
+        | "troll_frenzy"
+        | "troll_axes"
+        | "kunkka_tidebringer"
+        | "vs_crit_slash"
+        | "marci_unleash"
+        | "sb_bash_carry"
+        | "ursa_fury_boss"
+        | "mars_rebuke_crit"
+        | "db_starbreaker" => ArchetypeProfile::MeleePhysical,
+        "lc_thorn_tank"
+        | "timber_bloodstone"
+        | "timber_chakram"
+        | "ds_wall_refresher"
+        | "axe_helix_tank"
+        | "axe_culling_carry"
+        | "sb_charge_tank"
+        | "ursa_enrage_tank"
+        | "mars_bulwark_tank"
+        | "bex_sustain" => ArchetypeProfile::FrontlineTank,
+        "largo_support"
+        | "cm_aura_guard"
+        | "ds_shell_aura"
+        | "marci_sidekick"
+        | "dazzle_grave_heal"
+        | "oracle_savior"
+        | "db_solar_heal" => ArchetypeProfile::AuraSupport,
+        "hoodwink_magic"
+        | "muerta_veil_burst"
+        | "techies_mines"
+        | "veno_wards"
+        | "veno_plague"
+        | "snap_kisses"
+        | "mirana_starstorm"
+        | "lina_spell_nuke"
+        | "cm_freezing_field"
+        | "sniper_shrapnel"
+        | "gyro_barrage"
+        | "kunkka_torrent"
+        | "vs_spell_shield"
+        | "invoker_exort_burst"
+        | "arc_spark_magic"
+        | "dazzle_poison_dps"
+        | "oracle_flames"
+        | "kotl_chakra"
+        | "kotl_wisp"
+        | "wr_powershot"
+        | "bex_burst" => ArchetypeProfile::SpellBurst,
+        _ => {
+            if role_dims[0] >= 0.85 {
+                ArchetypeProfile::FrontlineTank
+            } else if role_dims[3] >= 0.88 {
+                ArchetypeProfile::AuraSupport
+            } else if targets.iter().any(|t| *t == "item_octarine_core" || *t == "item_ethereal_blade") {
+                ArchetypeProfile::SpellBurst
+            } else if npc.contains("sniper") || npc.contains("hoodwink") || npc.contains("lina") {
+                ArchetypeProfile::RangedPhysical
+            } else {
+                ArchetypeProfile::MeleePhysical
+            }
+        }
+    }
 }
 
 /// Curated Chinese names & <= 8 char jargon-free tags for common Dota 2 items.
