@@ -44,10 +44,10 @@ impl BuildSlotRole {
         match self {
             BuildSlotRole::Boot => "鞋类",
             BuildSlotRole::Tempo => "过渡",
-            BuildSlotRole::Core1 => "核 1",
-            BuildSlotRole::Core2 => "核 2",
-            BuildSlotRole::Antique => "古董",
-            BuildSlotRole::Survival => "保命",
+            BuildSlotRole::Core1 => "核心",
+            BuildSlotRole::Core2 => "核心",
+            BuildSlotRole::Antique => "纪念品",
+            BuildSlotRole::Survival => "防御",
         }
     }
 }

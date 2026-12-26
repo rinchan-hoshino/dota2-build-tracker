@@ -155,38 +155,44 @@ fn compact_tactical_tags(reasons: &[String], is_comfort: bool, is_ban_mode: bool
         if tags.len() >= 2 {
             break;
         }
-        let tag = if let Some(rest) = raw.strip_prefix("克己方") {
+        let tag = if let Some(rest) = raw.strip_prefix("克制 ") {
             let hero = rest.split_whitespace().next().unwrap_or("");
-            format!("克{}", truncate_chars(hero, 4))
+            format!("克制 {}", truncate_chars(hero, 4))
+        } else if let Some(rest) = raw.strip_prefix("配合 ") {
+            let hero = rest.split_whitespace().next().unwrap_or("");
+            format!("配合 {}", truncate_chars(hero, 4))
+        } else if let Some(rest) = raw.strip_prefix("克己方") {
+            let hero = rest.split_whitespace().next().unwrap_or("");
+            format!("克制 {}", truncate_chars(hero, 4))
         } else if let Some(rest) = raw.strip_prefix("搭敌方") {
             let hero = rest.split_whitespace().next().unwrap_or("");
-            format!("搭{}", truncate_chars(hero, 4))
+            format!("配合 {}", truncate_chars(hero, 4))
         } else if let Some(rest) = raw.strip_prefix("克制") {
             let hero = rest.split_whitespace().next().unwrap_or("");
-            format!("克{}", truncate_chars(hero, 4))
+            format!("克制 {}", truncate_chars(hero, 4))
         } else if let Some(rest) = raw.strip_prefix("配合") {
             let hero = rest.split_whitespace().next().unwrap_or("");
-            format!("搭{}", truncate_chars(hero, 4))
+            format!("配合 {}", truncate_chars(hero, 4))
         } else if raw.contains("先手") {
-            "补先手".into()
+            "先手控制".into()
         } else if raw.contains("前排") {
-            "补前排".into()
+            "前排承伤".into()
         } else if raw.contains("推塔") || raw.contains("推进") {
-            "补推进".into()
+            "推进能力".into()
         } else if raw.contains("爆发") {
-            "强爆发".into()
+            "法术爆发".into()
         } else if raw.contains("物理") || raw.contains("肉山") {
-            "补物理".into()
+            "物理输出".into()
         } else if raw.contains("线优") {
-            "线优强".into()
-        } else if raw.contains("补敌方") {
-            "补敌位".into()
+            "对线优势".into()
+        } else if raw.contains("敌方缺少") {
+            "限制敌方阵容".into()
         } else if raw.contains("高胜率") || raw.contains("版本") {
-            "版本强".into()
+            "版本强势".into()
         } else if raw.contains("高危") {
             "高威胁".into()
         } else {
-            truncate_chars(raw.split_whitespace().next().unwrap_or(raw), 4)
+            truncate_chars(raw.split_whitespace().next().unwrap_or(raw), 5)
         };
         if !tag.is_empty() && !tags.contains(&tag) {
             tags.push(tag);
@@ -201,15 +207,15 @@ fn compact_tactical_tags(reasons: &[String], is_comfort: bool, is_ban_mode: bool
 
 fn short_gap_label(gap: &str) -> String {
     if gap.contains("先手") {
-        "缺先手".into()
+        "缺少先手控制".into()
     } else if gap.contains("前排") {
-        "缺前排".into()
+        "缺少前排承伤".into()
     } else if gap.contains("推塔") || gap.contains("物理") {
-        "缺推塔".into()
-    } else if gap.contains("辅助") || gap.contains("救人") {
-        "缺救人".into()
+        "缺少物理输出".into()
+    } else if gap.contains("辅助") || gap.contains("支援") {
+        "缺少支援辅助".into()
     } else {
-        truncate_chars(gap, 4)
+        truncate_chars(gap, 6)
     }
 }
 
@@ -515,9 +521,9 @@ fn render_expanded(
 
     // Compact live sync chamfered indicator (tightens slightly only when update micro-badge is lit)
     let (sync_label, sync_short, sync_dot, sync_fg, sync_bg, sync_bdr) = match st.draft.sync_source {
-        SyncSource::GsiSpectator => ("GSI 观战直连", "直连", WIN_POS, WIN_POS, radiant_well, RADIANT),
-        SyncSource::VisionAuto => ("实况视觉跟盘", "视觉", BRONZE_GOLD, BRONZE_GOLD, bronze_well, BRONZE_DIM),
-        SyncSource::GsiPlayer => ("GSI 选人直连", "直连", WIN_POS, WIN_POS, radiant_well, RADIANT),
+        SyncSource::GsiSpectator => ("观战同步", "已连接", WIN_POS, WIN_POS, radiant_well, RADIANT),
+        SyncSource::VisionAuto => ("自动识别同步", "识别", BRONZE_GOLD, BRONZE_GOLD, bronze_well, BRONZE_DIM),
+        SyncSource::GsiPlayer => ("选人同步", "已连接", WIN_POS, WIN_POS, radiant_well, RADIANT),
         SyncSource::Waiting => ("等待选人", "等待", TEXT_IRON, TEXT_ASH, bg_slate_2, BRONZE_DARK),
     };
     if let Some(sr) = top_bar.sync_rect {
@@ -1270,7 +1276,7 @@ fn render_expanded(
         let banner_r = rect(pad, 543.0, inner_w, 24.0);
         fill_chamfer_rect(dc, gfx, banner_r, 3.0, bronze_well);
         stroke_chamfer_rect(dc, gfx, banner_r, 3.0, BRONZE_DIM, 0.9);
-        let msg = format!("需在 Steam Dota 2 启动选项中添加 {GSI_LAUNCH_OPTION}");
+        let msg = format!("在 Steam 启动选项中添加 {GSI_LAUNCH_OPTION} 以自动同步选人");
         draw_text_simple(
             dc,
             gfx,
@@ -1317,15 +1323,15 @@ fn render_expanded(
     fill_diamond(dc, gfx, pad + 4.0, foot_y + 11.0, 3.0, gsi_dot_col);
     let gsi_label = if st.gsi_connected {
         match st.gsi_phase {
-            GamePhase::HeroSelection => "GSI 选人直连",
-            GamePhase::StrategyTime => "GSI 策略阶段",
-            GamePhase::InGame => "GSI 对局中",
-            _ => "GSI 已连接",
+            GamePhase::HeroSelection => "选人同步已连接",
+            GamePhase::StrategyTime => "策略阶段已连接",
+            GamePhase::InGame => "对局中已连接",
+            _ => "已连接",
         }
     } else if !st.has_gsi_launch_opt {
-        "GSI 待机 (-gamestateintegration)"
+        "未检测到启动选项"
     } else {
-        "GSI 就绪"
+        "连接就绪"
     };
     draw_text_simple(
         dc,
@@ -1338,11 +1344,11 @@ fn render_expanded(
 
     fill_diamond(dc, gfx, pad + 198.0, foot_y + 11.0, 3.0, vis_dot_col);
     let vis_label = if st.vision_active {
-        "识图自动跟盘"
+        "识别自动同步"
     } else if st.dota_found {
-        "已见客户端"
+        "已检测到客户端"
     } else {
-        "点槽位可覆写"
+        "OpenDota 高分局数据 · Alt+B 显示/隐藏 · Alt+T 鼠标穿透"
     };
     draw_text_simple(
         dc,

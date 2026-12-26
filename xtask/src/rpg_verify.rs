@@ -2062,15 +2062,15 @@ fn draw_v21_rpg_shell(
     fill_rect(img, ox + 1, oy + 592, 358, 27, with_alpha_u8(VELVET_CARD_1, alpha.card_alpha));
     fill_rect(img, ox + 1, oy + 592, 358, 1, BRASS_DARK);
     let (f_dot, f_txt) = if click_through {
-        (BRASS_GOLD, "鼠标穿透已开 · Alt+T 恢复可点")
+        (BRASS_GOLD, "鼠标穿透已开启 · 按 Alt+T 恢复交互")
     } else {
-        (EMERALD_FG, "对局已连 · 识图就绪")
+        (EMERALD_FG, "已连接 · 识别就绪")
     };
-    fill_diamond(img, ox + 14, oy + 605, 3, f_dot);
-    draw_text(img, &assets.font, f_txt, 9.5, ox + 22, oy + 592, 236, 27, Align::Left, if click_through { BRASS_GOLD } else { WARM_ASH });
-    fill_chamfer(img, ox + 270, oy + 596, 80, 19, 2, with_alpha_u8(VELVET_CARD_2, alpha.card_alpha));
-    stroke_chamfer(img, ox + 270, oy + 596, 80, 19, 2, BRASS_DIM, 1);
-    draw_text(img, &assets.font, "Alt+R 重扫", 9.5, ox + 270, oy + 596, 80, 19, Align::Center, BRASS_GOLD);
+    fill_diamond(img, ox + 12, oy + 605, 3, f_dot);
+    draw_text(img, &assets.font, f_txt, 9.0, ox + 20, oy + 592, 232, 27, Align::Left, if click_through { BRASS_GOLD } else { WARM_ASH });
+    fill_chamfer(img, ox + 258, oy + 596, 92, 19, 2, with_alpha_u8(VELVET_CARD_2, alpha.card_alpha));
+    stroke_chamfer(img, ox + 258, oy + 596, 92, 19, 2, BRASS_DIM, 1);
+    draw_text(img, &assets.font, "Alt+R 重新识别", 9.0, ox + 258, oy + 596, 92, 19, Align::Center, BRASS_GOLD);
 }
 
 fn draw_v21_gsi_banner(
@@ -2086,11 +2086,11 @@ fn draw_v21_gsi_banner(
     fill_chamfer(img, x, y, w, 24, 3, bg);
     stroke_chamfer(img, x, y, w, 24, 3, bdr, 1);
     let hint = if is_rpg {
-        "未检测到 -gamestateintegration · 自动读金与装备"
+        "未检测到启动选项 -gamestateintegration，无法自动同步金币与物品"
     } else {
-        "Steam 启动选项添加 -gamestateintegration 即可自动同步选人"
+        "在 Steam 启动选项中添加 -gamestateintegration 以自动同步选人"
     };
-    draw_text(img, &assets.font, hint, 9.5, x + 8, y, w - 74, 24, Align::Left, PARCHMENT_IVORY);
+    draw_text(img, &assets.font, hint, 8.5, x + 8, y, w - 74, 24, Align::Left, PARCHMENT_IVORY);
     let bx = x + w - 62;
     fill_chamfer(img, bx, y + 3, 56, 18, 2, if is_rpg { VELVET_CARD_2 } else { BG_SLATE_2 });
     stroke_chamfer(img, bx, y + 3, 56, 18, 2, bdr, 1);
@@ -2141,7 +2141,7 @@ fn render_v21_panel1_bp(img: &mut RgbaImage, assets: &Assets, ox: i32, oy: i32) 
     fill_chamfer(img, ox + 12, oy + 42, 436, 36, 4, BG_SLATE_1);
     stroke_chamfer(img, ox + 12, oy + 42, 436, 36, 4, BRONZE_DARK, 1);
     draw_text(img, &assets.font, "天辉预测 51.8%", 12.0, ox + 22, oy + 42, 130, 36, Align::Left, WIN_POS);
-    draw_text(img, &assets.font, "均势对局 · 缺硬先手", 10.5, ox + 145, oy + 42, 170, 36, Align::Center, TEXT_ASH);
+    draw_text(img, &assets.font, "均势对局 · 缺少先手控制", 10.5, ox + 145, oy + 42, 170, 36, Align::Center, TEXT_ASH);
     draw_text(img, &assets.font, "夜魇预测 48.2%", 12.0, ox + 308, oy + 42, 130, 36, Align::Right, WIN_NEG);
 
     // Radiant & Dire slots
@@ -2172,11 +2172,11 @@ fn render_v21_panel1_bp(img: &mut RgbaImage, assets: &Assets, ox: i32, oy: i32) 
     draw_text(img, &assets.font, "★ 常用", 9.5, ox + 382, oy + 196, 66, 20, Align::Center, BRONZE_GOLD);
 
     let recs = [
-        (28u16, "斯拉达", "克风暴之灵 · 补物理", "+3.8%"),
-        (29u16, "潮汐猎人", "补先手 · 补前排", "+3.2%"),
-        (97u16, "马格纳斯", "克卓尔游侠 · 常用英雄", "+2.9%"),
-        (86u16, "拉比克", "克狙击手 · 补先手", "+2.3%"),
-        (128u16, "电炎绝手", "补爆发 · 搭影魔", "+1.9%"),
+        (28u16, "斯拉达", "克制 风暴之灵 · 物理输出", "+3.8%"),
+        (29u16, "潮汐猎人", "先手控制 · 前排承伤", "+3.2%"),
+        (97u16, "马格纳斯", "克制 卓尔游侠 · 常用英雄", "+2.9%"),
+        (86u16, "拉比克", "克制 狙击手 · 先手控制", "+2.3%"),
+        (128u16, "电炎绝手", "法术爆发 · 配合 影魔", "+1.9%"),
     ];
     for (idx, (hid, name, tags, delta)) in recs.iter().enumerate() {
         let ry = oy + 224 + (idx as i32) * 62;
@@ -2194,12 +2194,12 @@ fn render_v21_panel1_bp(img: &mut RgbaImage, assets: &Assets, ox: i32, oy: i32) 
     // Footer
     fill_rect(img, ox + 1, oy + 568, w - 2, 31, BG_SLATE_1);
     fill_rect(img, ox + 1, oy + 568, w - 2, 1, BRONZE_DARK);
-    draw_text(img, &assets.font, "OpenDota 高分局数据 · Alt+B 显隐 · Alt+T 穿透", 10.0, ox + 14, oy + 568, 430, 31, Align::Left, TEXT_ASH);
+    draw_text(img, &assets.font, "OpenDota 高分局数据 · Alt+B 显示/隐藏 · Alt+T 鼠标穿透", 10.0, ox + 14, oy + 568, 430, 31, Align::Left, TEXT_ASH);
 }
 
 fn render_v21_panel2_hero_pick(img: &mut RgbaImage, assets: &Assets, db: &RpgCatalogDb, ox: i32, oy: i32) {
     let alpha = fulcrum::core::model::OpacityPreset::Standard.surface_alphas(false, false);
-    draw_v21_rpg_shell(img, assets, ox, oy, "选人", BRASS_GOLD, alpha, false);
+    draw_v21_rpg_shell(img, assets, ox, oy, "选人阶段", BRASS_GOLD, alpha, false);
     let pad = 10;
     let cw = 340;
 
@@ -2214,7 +2214,7 @@ fn render_v21_panel2_hero_pick(img: &mut RgbaImage, assets: &Assets, db: &RpgCat
 
     fill_chamfer(img, ox + pad + cw - 86, oy + 42, 86, 22, 3, VELVET_CARD_2);
     stroke_chamfer(img, ox + pad + cw - 86, oy + 42, 86, 22, 3, BRASS_DARK, 1);
-    draw_text(img, &assets.font, "管理英雄池", 10.0, ox + pad + cw - 86, oy + 42, 86, 22, Align::Center, PARCHMENT_IVORY);
+    draw_text(img, &assets.font, "英雄池设置", 10.0, ox + pad + cw - 86, oy + 42, 86, 22, Align::Center, PARCHMENT_IVORY);
 
     // Ally slots
     draw_portrait(img, assets, 5, ox + pad, oy + 70, 46, 26, EMERALD_BORDER);
@@ -2224,7 +2224,7 @@ fn render_v21_panel2_hero_pick(img: &mut RgbaImage, assets: &Assets, db: &RpgCat
         stroke_chamfer(img, ax, oy + 70, 46, 26, 3, BRASS_DARK, 1);
         draw_text(img, &assets.font, &format!("队友{}", i + 1), 9.5, ax, oy + 70, 46, 26, Align::Center, WARM_IRON);
     }
-    draw_text(img, &assets.font, "队伍缺前排抗伤", 10.0, ox + pad + 162, oy + 70, cw - 162, 26, Align::Left, WARM_ASH);
+    draw_text(img, &assets.font, "阵容缺少前排承伤", 10.0, ox + pad + 162, oy + 70, cw - 162, 26, Align::Left, WARM_ASH);
 
     let unlocked: HashSet<u16> = db
         .catalog
@@ -2257,7 +2257,7 @@ fn render_v21_panel2_hero_pick(img: &mut RgbaImage, assets: &Assets, db: &RpgCat
             .unwrap_or_else(|| rec.short_reason.clone());
         draw_text(img, &assets.font, &sub, 10.5, ox + pad + 86, cy + 32, cw - 94, 17, Align::Left, WARM_ASH);
 
-        draw_text(img, &assets.font, "六格出装", 9.5, ox + pad + 8, cy + 66, 46, 18, Align::Left, WARM_IRON);
+        draw_text(img, &assets.font, "推荐出装", 9.5, ox + pad + 8, cy + 66, 46, 18, Align::Left, WARM_IRON);
         if let Some(a) = top_arch {
             for (si, slot) in a.build_slots.iter().take(6).enumerate() {
                 let iid = db.item(&slot.final_item).map(|d| d.icon_id);
@@ -2281,7 +2281,7 @@ fn render_v21_rpg_shop(
     alpha: fulcrum::core::model::SurfaceAlphaProfile,
     click_through: bool,
 ) {
-    draw_v21_rpg_shell(img, assets, ox, oy, "已连", EMERALD_FG, alpha, click_through);
+    draw_v21_rpg_shell(img, assets, ox, oy, "已连接", EMERALD_FG, alpha, click_through);
 
     let pad = 10;
     let cw = 340;
@@ -2328,15 +2328,15 @@ fn render_v21_rpg_shop(
     );
 
     let arch = tracker.active_archetype_id().and_then(|id| db.archetype(id));
-    let arch_name = arch.map(|a| a.zh_name.as_str()).unwrap_or("弹射暴击流");
-    draw_text(img, &assets.font, &format!("路线 · {}", trunc(arch_name, 8)), 10.0, ox + pad + 72, oy + 65, 160, 18, Align::Left, BRASS_GOLD);
-    fill_chamfer(img, ox + pad + cw - 52, oy + 65, 52, 18, 2, with_alpha_u8(VELVET_CARD_2, alpha.card_alpha));
-    stroke_chamfer(img, ox + pad + cw - 52, oy + 65, 52, 18, 2, BRASS_DIM, 1);
-    draw_text(img, &assets.font, "换路线", 9.0, ox + pad + cw - 52, oy + 65, 52, 18, Align::Center, WARM_ASH);
+    let arch_name = arch.map(|a| a.zh_name.as_str()).unwrap_or("弹射物理暴击");
+    draw_text(img, &assets.font, &format!("当前方案 · {}", trunc(arch_name, 8)), 10.0, ox + pad + 72, oy + 65, 180, 18, Align::Left, BRASS_GOLD);
+    fill_chamfer(img, ox + pad + cw - 58, oy + 65, 58, 18, 2, with_alpha_u8(VELVET_CARD_2, alpha.card_alpha));
+    stroke_chamfer(img, ox + pad + cw - 58, oy + 65, 58, 18, 2, BRASS_DIM, 1);
+    draw_text(img, &assets.font, "切换方案", 9.0, ox + pad + cw - 58, oy + 65, 58, 18, Align::Center, WARM_ASH);
 
     // Shop Decision Header
-    draw_text(img, &assets.font, "商店决策 · 推荐购买顺序", 11.0, ox + pad, oy + 96, 210, 20, Align::Left, BRASS_GOLD);
-    let rhint = format!("买后余 {} 金", format_commas(res.remaining_gold));
+    draw_text(img, &assets.font, "商店推荐", 11.0, ox + pad, oy + 96, 210, 20, Align::Left, BRASS_GOLD);
+    let rhint = format!("预计余额 {} 金", format_commas(res.remaining_gold));
     draw_text(img, &assets.font, &rhint, 10.0, ox + pad + cw - 115, oy + 96, 115, 20, Align::Right, WARM_ASH);
 
     let mut y = oy + 118;
@@ -2366,7 +2366,7 @@ fn render_v21_rpg_shop(
         let title_w = if act.price.is_some() { 136 } else { 172 };
         draw_text(img, &assets.font, &trunc(&act.title, 13), 11.0, ox + pad + 54 + bw, y + 5, title_w, 19, Align::Left, PARCHMENT_IVORY);
         let sub = format!("{} · {}", act.location_hint, act.short_reason);
-        draw_text(img, &assets.font, &trunc(&sub, 16), 9.5, ox + pad + 49, y + 25, 196, 16, Align::Left, WARM_ASH);
+        draw_text(img, &assets.font, &trunc(&sub, 24), 9.0, ox + pad + 49, y + 25, 236, 16, Align::Left, WARM_ASH);
 
         if let Some(price) = act.price {
             draw_text(
@@ -2400,7 +2400,7 @@ fn render_v21_rpg_shop(
 
     // 6-slot build chassis (y = 398..586)
     fill_rect(img, ox + pad, oy + 398, cw, 1, BRASS_DARK);
-    draw_text(img, &assets.font, "六格出装方案 · 点击查看合成配方", 10.0, ox + pad, oy + 402, cw, 18, Align::Left, WARM_ASH);
+    draw_text(img, &assets.font, "推荐出装 · 点击查看合成路线", 10.0, ox + pad, oy + 402, cw, 18, Align::Left, WARM_ASH);
     if let Some(a) = arch {
         let slots = db.compute_build_slots_progress(a, tracker.round.max(1), &tracker.owned_items);
         let cell_w = (cw - 15) / 6;
@@ -2432,10 +2432,10 @@ fn render_v21_rpg_shop(
             draw_icon_or_emblem(img, assets, iid, cx + (cell_w - 36) / 2, cy + 5, 36, 28, if is_focus { BRASS_GOLD } else { BRASS_DIM });
             let iname = db
                 .item(&s.active_target_item_id)
-                .map(|d| trunc(&d.zh_name, 3))
+                .map(|d| trunc(&d.zh_name, 4))
                 .unwrap_or_else(|| "装备".into());
-            draw_text(img, &assets.font, &iname, 9.0, cx + 1, cy + 36, cell_w - 2, 15, Align::Center, PARCHMENT_IVORY);
-            let st_txt = if done { "已成" } else if is_focus { "当前" } else { s.role.zh_label() };
+            draw_text(img, &assets.font, &iname, 8.5, cx + 1, cy + 36, cell_w - 2, 15, Align::Center, PARCHMENT_IVORY);
+            let st_txt = if done { "已拥有" } else if is_focus { "当前目标" } else { s.role.zh_label() };
             draw_text(img, &assets.font, st_txt, 8.5, cx + 1, cy + 52, cell_w - 2, 14, Align::Center, if done { EMERALD_FG } else if is_focus { BRASS_GOLD } else { WARM_IRON });
         }
 
@@ -2603,10 +2603,10 @@ pub fn cmd_verify_v21(root: &Path, args: &[String]) -> Result<(), String> {
     let mut canvas = RgbaImage::from_pixel(canvas_w, canvas_h, BG_BACKDROP);
 
     let cells = [
-        (pad, pad, "1. 排位 BP · 官方英雄名 + 统一顶栏 + 启动参数提示"),
-        (pad + cell_w + gap, pad, "2. 迷乱奇境 · 开局选人态 (暗黑马戏剧场新视觉)"),
-        (pad, pad + cell_h + gap, "3. 迷乱奇境 · 局内商店与强化决策 (100% 官方正式文案)"),
-        (pad + cell_w + gap, pad + cell_h + gap, "4. 真半透明鼠标穿透实景叠合 (Alt+T · Translucent)"),
+        (pad, pad, "1. 排位 BP · 选人辅助与启动选项提示"),
+        (pad + cell_w + gap, pad, "2. 迷乱奇境 · 英雄选择"),
+        (pad, pad + cell_h + gap, "3. 迷乱奇境 · 商店与推荐出装"),
+        (pad + cell_w + gap, pad + cell_h + gap, "4. 迷乱奇境 · 半透明鼠标穿透预览"),
     ];
     for &(cx, cy, title) in &cells {
         fill_chamfer(&mut canvas, cx, cy, cell_w, cell_h, 6, Rgba([13, 14, 18, 255]));

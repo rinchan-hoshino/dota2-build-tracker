@@ -1047,7 +1047,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         if app.mode_router.current == AppMode::RpgGuide {
                             app.rpg_tracker.evaluate(&app.rpg_catalog);
                             app.rpg_rescan_signal.trigger();
-                            app.status_toast = Some("已重扫".into());
+                            app.status_toast = Some("已重新识别".into());
                             app.render();
                         }
                     }
@@ -1451,7 +1451,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         if point_in_rect(dx, dy, rh.btn_rescan) {
                             app.rpg_tracker.evaluate(&app.rpg_catalog);
                             app.rpg_rescan_signal.trigger();
-                            app.status_toast = Some("已重扫".into());
+                            app.status_toast = Some("已重新识别".into());
                             app.render();
                             return;
                         }
@@ -2372,8 +2372,8 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             slot_idx: 0,
             zh_name: "强效散射橡果".into(),
             icon_id: rpg_catalog.catalog.souvenirs.first().map(|s| s.icon_id),
-            badge_text: "主推".into(),
-            reason: "契合核心流派".into(),
+            badge_text: "推荐".into(),
+            reason: "契合当前方案".into(),
             curse_note: Some("代价 · 减全属性".into()),
             rank: crate::core::rpg::shop_solver::TrioRank::Primary,
         },
@@ -2381,8 +2381,8 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             slot_idx: 1,
             zh_name: "疾风迅步".into(),
             icon_id: rpg_catalog.catalog.souvenirs.get(1).map(|s| s.icon_id),
-            badge_text: "备选".into(),
-            reason: "稳定补战力".into(),
+            badge_text: "可选".into(),
+            reason: "稳定补充战力".into(),
             curse_note: Some("代价 · 减最大生命".into()),
             rank: crate::core::rpg::shop_solver::TrioRank::Secondary,
         },

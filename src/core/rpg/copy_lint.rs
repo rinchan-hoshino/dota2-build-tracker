@@ -3,13 +3,13 @@
 //! - Zero English/community jargon (DPS, AOE, CD, BKB, Buff, Debuff, Carry, Tank, Roll, Pin, Finish)
 //! - Zero engineering terms (GSI, OCR, NCC, ROI, JSON, Archetype, Hysteresis, Payload, State, 置信度)
 //! - Zero em-dash (`—`), double-hyphen (`--`), or semicolons (`;`, `；`)
-//! - Short reason strings `<= 8` Unicode characters
+//! - Short reason strings `<= 16` Unicode characters
 
 use crate::core::rpg::catalog::RpgCatalog;
 use crate::core::rpg::hero_pick::HeroPickRecommendation;
 use crate::core::rpg::shop_solver::{LiveShopAction, ShopDecision, TrioDecision};
 
-pub const SHORT_REASON_MAX_CHARS: usize = 8;
+pub const SHORT_REASON_MAX_CHARS: usize = 16;
 
 /// Forbidden ASCII tokens (matched case-insensitively on ASCII word boundaries).
 pub const FORBIDDEN_ASCII_TOKENS: &[&str] = &[
@@ -52,6 +52,53 @@ pub const FORBIDDEN_SUBSTRINGS: &[&str] = &[
     "下级点它",
     "避坑",
     "特惠必拿",
+    "必拿",
+    "不划算",
+    "太亏",
+    "血赚",
+    "主1副2",
+    "主2副1",
+    "主3副1",
+    "主 1 副 2",
+    "主 2 副 1",
+    "主 3 副 1",
+    "主 1 副 3",
+    "主 3 副 2",
+    "主 2 副 3",
+    "有大点大",
+    "六格出装",
+    "主推",
+    "备选",
+    "慎选",
+    "钉住",
+    "图钉",
+    "换路线",
+    "核1",
+    "核2",
+    "核 1",
+    "核 2",
+    "已成",
+    "已连",
+    "重扫",
+    "显隐",
+    "识图就绪",
+    "抗伤",
+    "光环不重",
+    "暴击流",
+    "法爆流",
+    "前排流",
+    "攻速暴",
+    "买后余",
+    "补物理",
+    "补先手",
+    "补前排",
+    "补爆发",
+    "搭影魔",
+    "缺硬先手",
+    "管理英雄池",
+    "折后强化件",
+    "推荐购买顺序",
+    "夜魔预测",
     "新局",
     "顺手池",
     "打王",
@@ -106,7 +153,14 @@ fn contains_ascii_word(haystack_lower: &str, needle: &str) -> bool {
 pub fn lint_text(field: &str, text: &str) -> Vec<LintViolation> {
     let mut out = Vec::new();
     for &sub in FORBIDDEN_SUBSTRINGS {
-        if text.contains(sub) {
+        let matched = match sub {
+            // Allow formal "已连接" while rejecting truncated "已连"
+            "已连" => text.replace("已连接", "").contains("已连"),
+            // Allow formal "攻速暴击" while rejecting truncated "攻速暴"
+            "攻速暴" => text.replace("攻速暴击", "").contains("攻速暴"),
+            _ => text.contains(sub),
+        };
+        if matched {
             out.push(LintViolation {
                 field: field.to_string(),
                 text: text.to_string(),
@@ -288,16 +342,19 @@ mod tests {
     #[test]
     fn catches_jargon_engineering_terms_punctuation_and_length() {
         assert!(lint_short_reason("ok", "核心增伤").is_empty());
-        assert!(lint_short_reason("ok8", "补前排抗伤稳过").is_empty());
-        assert!(!lint_short_reason("len", "这是一句超过八个字的理由").is_empty());
+        assert!(lint_short_reason("ok_formal", "限时 8 折 · 优先购买").is_empty());
+        assert!(lint_short_reason("ok_curse", "生命值减益 · 建议跳过").is_empty());
+        assert!(lint_text("ok_connected", "已连接").is_empty());
+        assert!(lint_text("ok_aspd_crit", "攻速暴击").is_empty());
+        assert!(!lint_short_reason("len", "这是一句明显超过十六个字上限的冗长说明文案").is_empty());
         assert!(!lint_text("jargon", "高DPS输出").is_empty());
         assert!(!lint_text("jargon2", "清兵 AOE").is_empty());
         assert!(!lint_text("eng", "GSI 同步中").is_empty());
         assert!(!lint_text("eng2", "低置信度").is_empty());
-        assert!(!lint_text("dash", "主推—核心").is_empty());
-        assert!(!lint_text("dash2", "主推--核心").is_empty());
-        assert!(!lint_text("semi", "增伤;保命").is_empty());
-        assert!(!lint_text("semi_zh", "增伤；保命").is_empty());
+        assert!(!lint_text("dash", "推荐—核心").is_empty());
+        assert!(!lint_text("dash2", "推荐--核心").is_empty());
+        assert!(!lint_text("semi", "增伤;防御").is_empty());
+        assert!(!lint_text("semi_zh", "增伤；防御").is_empty());
         for banned in [
             "狂欢",
             "暗黑狂欢模式",
@@ -308,6 +365,42 @@ mod tests {
             "下级点它",
             "避坑",
             "特惠必拿",
+            "必拿",
+            "不划算",
+            "太亏",
+            "血赚",
+            "主1副2",
+            "有大点大",
+            "六格出装",
+            "主推",
+            "备选",
+            "慎选",
+            "钉住",
+            "图钉",
+            "换路线",
+            "核 1",
+            "已成",
+            "已连",
+            "重扫",
+            "显隐",
+            "识图就绪",
+            "抗伤",
+            "光环不重",
+            "暴击流",
+            "法爆流",
+            "前排流",
+            "攻速暴",
+            "买后余",
+            "补物理",
+            "补先手",
+            "补前排",
+            "补爆发",
+            "搭影魔",
+            "缺硬先手",
+            "管理英雄池",
+            "折后强化件",
+            "推荐购买顺序",
+            "夜魔预测",
             "新局",
             "顺手池",
             "单体打王",
@@ -336,6 +429,79 @@ mod tests {
                 "official difficulty label `{lbl}` must pass copy_lint"
             );
         }
+    }
+
+    #[test]
+    fn source_tree_non_test_code_has_no_forbidden_player_copy() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let files = [
+            "src/core/engine.rs",
+            "src/core/rpg/catalog.rs",
+            "src/core/rpg/hero_pick.rs",
+            "src/core/rpg/shop_solver.rs",
+            "src/platform/ui.rs",
+            "src/platform/ui_rpg.rs",
+            "src/platform/app.rs",
+            "src/platform/overlay.rs",
+        ];
+        let mut violations = Vec::new();
+        for rel in files {
+            let content = std::fs::read_to_string(root.join(rel))
+                .unwrap_or_else(|e| panic!("failed to read {rel}: {e}"));
+            let mut in_tests = false;
+            for (line_no, line) in content.lines().enumerate() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("#[cfg(test)]") {
+                    in_tests = true;
+                }
+                if in_tests || trimmed.starts_with("//") {
+                    continue;
+                }
+                // Check double-quoted string literals on non-comment, non-test lines
+                let mut chars = trimmed.chars().peekable();
+                while let Some(c) = chars.next() {
+                    if c == '"' {
+                        let mut lit = String::new();
+                        while let Some(sc) = chars.next() {
+                            if sc == '\\' {
+                                if let Some(esc) = chars.next() {
+                                    lit.push(esc);
+                                }
+                                continue;
+                            }
+                            if sc == '"' {
+                                break;
+                            }
+                            lit.push(sc);
+                        }
+                        if lit.chars().any(|ch| ch > '\u{7f}') {
+                            // Strip Rust format placeholders `{...}` before linting player-visible text
+                            let mut stripped = String::with_capacity(lit.len());
+                            let mut depth = 0usize;
+                            for ch in lit.chars() {
+                                match ch {
+                                    '{' => depth += 1,
+                                    '}' => depth = depth.saturating_sub(1),
+                                    _ if depth == 0 => stripped.push(ch),
+                                    _ => {}
+                                }
+                            }
+                            for v in lint_text(&format!("{rel}:{}", line_no + 1), &stripped) {
+                                // Ignore pure formatting / debug strings containing ASCII punctuation
+                                if !v.reason.contains("`;`") && !v.reason.contains("`--`") {
+                                    violations.push(v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "forbidden player-visible copy in src/: {:?}",
+            &violations[..violations.len().min(15)]
+        );
     }
 
     #[test]

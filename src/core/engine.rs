@@ -192,11 +192,11 @@ fn compute_role_gaps(db: &HeroDb, allies: &[u16], ally_dims: &[f64; 6]) -> Vec<S
     let mut gaps = Vec::new();
     let threshold = (allies.len() as f64 * 0.36).clamp(0.45, 1.35);
     let dim_labels = [
-        (0, "缺先手硬控"),
-        (1, "缺前排承伤"),
-        (4, "缺推塔物理"),
-        (3, "缺团战爆发"),
-        (2, "缺推进折塔"),
+        (0, "缺少先手控制"),
+        (1, "缺少前排承伤"),
+        (4, "缺少物理输出"),
+        (3, "缺少法术爆发"),
+        (2, "缺少推进能力"),
     ];
     let mut deficits: Vec<(f64, &str)> = dim_labels
         .iter()
@@ -217,9 +217,9 @@ fn compute_role_gaps(db: &HeroDb, allies: &[u16], ally_dims: &[f64; 6]) -> Vec<S
     // Check missing support (Pos 4/5) if 3+ picks already exist
     let open = open_roles(db, allies);
     if allies.len() >= 2 && open[3] > 0.8 && open[4] > 0.8 && gaps.len() < 3 {
-        gaps.push("缺救人辅助".to_string());
+        gaps.push("缺少支援辅助".to_string());
     } else if allies.len() >= 2 && open[0] > 0.8 && gaps.len() < 3 {
-        gaps.push("缺1号位大核".to_string());
+        gaps.push("缺少核心输出".to_string());
     }
     gaps.truncate(3);
     gaps
@@ -291,7 +291,7 @@ pub fn compute_draft_balance(db: &HeroDb, radiant: &[u16], dire: &[u16]) -> Draf
 
     let diff_pct = (rad_p - 0.5) * 100.0;
     let summary = if diff_pct.abs() < 1.2 {
-        "双方阵容五五开 · 均势局".to_string()
+        "双方阵容势均力敌 · 均势对局".to_string()
     } else if diff_pct > 0.0 {
         if z_cnt > z_comp && z_cnt > 0.06 {
             "天辉阵容占优 · 英雄克制领先".to_string()
@@ -386,17 +386,17 @@ pub fn recommend_bans(
         for (c, aname) in worst_ally.iter().take(2) {
             if *c > 0.04 {
                 let pct = (sigmoid(*c) - 0.5) * 100.0;
-                reasons.push(format!("克己方{aname} +{pct:.1}%"));
+                reasons.push(format!("克制 {aname} +{pct:.1}%"));
             }
         }
         if let Some((s, ename)) = best_esyn {
             if s > 0.04 && reasons.len() < 3 {
                 let pct = (sigmoid(s) - 0.5) * 100.0;
-                reasons.push(format!("搭敌方{ename} +{pct:.1}%"));
+                reasons.push(format!("配合 {ename} +{pct:.1}%"));
             }
         }
         if enemy_open[best_role] > 0.8 && h.roles_w[best_role] >= 0.65 && reasons.len() < 3 {
-            reasons.push(format!("补敌方{}", ROLE_NAMES[best_role]));
+            reasons.push(format!("敌方缺少{}", ROLE_NAMES[best_role]));
         }
         if reasons.is_empty() {
             let meta_pct = (h.winrate as f64 - 0.5) * 100.0;
@@ -523,16 +523,16 @@ pub fn recommend(
             for (c, ename) in cnt_items.iter().take(2) {
                 if *c > 0.04 {
                     let pct = (sigmoid(*c) - 0.5) * 100.0;
-                    reasons.push(format!("克制{ename} +{pct:.1}%"));
+                    reasons.push(format!("克制 {ename} +{pct:.1}%"));
                 }
             }
             if best_dim_gain > 0.055 && ally_dims[best_dim_idx] < 1.3 {
-                reasons.push(format!("补{}", DIM_NAMES[best_dim_idx]));
+                reasons.push(DIM_NAMES[best_dim_idx].to_string());
             }
             if let Some((s, aname)) = best_syn {
                 if s > 0.04 && reasons.len() < 3 {
                     let pct = (sigmoid(s) - 0.5) * 100.0;
-                    reasons.push(format!("搭{aname} +{pct:.1}%"));
+                    reasons.push(format!("配合 {aname} +{pct:.1}%"));
                 }
             }
             if reasons.is_empty() {
@@ -540,7 +540,7 @@ pub fn recommend(
                 if meta_pct >= 0.5 {
                     reasons.push(format!("版本强势 +{meta_pct:.1}%"));
                 } else {
-                    reasons.push(format!("补{}", DIM_NAMES[best_dim_idx]));
+                    reasons.push(DIM_NAMES[best_dim_idx].to_string());
                 }
             }
             reasons.truncate(3);

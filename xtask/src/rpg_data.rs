@@ -525,7 +525,7 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
                 let a1 = ArchetypePlan {
                     id: aid,
                     hero_id,
-                    zh_name: "主流输出流".to_string(),
+                    zh_name: "常规物理输出".to_string(),
                     short_desc: "稳健通关".to_string(),
                     d5_winrate,
                     core_souvenirs: Vec::new(),
@@ -534,7 +534,7 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
                     consumables: cons,
                     target_items,
                     skill_order: vec![0, 1, 0, 2, 0, 3, 0, 1, 1, 1, 2, 3, 2, 2, 3],
-                    skill_summary: "主 1 副 2 有大点大".to_string(),
+                    skill_summary: "优先 Q · 次选 W · 终极技能优先".to_string(),
                     ability_zh_names: ability_zh_names_for_hero(npc).map(|s| s.to_string()),
                     ability_icon_ids: [0; 4],
                     profile: ArchetypeProfile::MeleePhysical,
@@ -544,7 +544,7 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
                     false,
                     vec!["增伤".to_string()],
                     [0.5, 0.7, 0.7, 0.5],
-                    "木偶王推荐".to_string(),
+                    "木偶王难度推荐".to_string(),
                     vec![a1],
                 )
             };
@@ -1845,13 +1845,13 @@ fn build_six_slot_chassis(
                 item_id: "item_aghanims_shard".into(),
                 min_round: 2,
                 deal_priority: 84,
-                short_reason: "八折魔晶必拿".into(),
+                short_reason: "限时 8 折 · 优先购买".into(),
             },
             ConsumablePriority {
                 item_id: "item_moon_shard".into(),
                 min_round: 8,
                 deal_priority: 76,
-                short_reason: "后期补攻速".into(),
+                short_reason: "后期补充攻速".into(),
             },
         ];
         return (slots, consumables);
@@ -1900,7 +1900,7 @@ fn build_six_slot_chassis(
             item_id: "item_aghanims_shard".into(),
             min_round: 2,
             deal_priority: 84,
-            short_reason: "八折魔晶必拿".into(),
+            short_reason: "限时 8 折 · 优先购买".into(),
         }];
         return (slots, consumables);
     }
@@ -2192,7 +2192,7 @@ fn build_six_slot_chassis(
             item_id: "item_aghanims_shard".into(),
             min_round: 2,
             deal_priority: 82,
-            short_reason: "八折魔晶必拿".into(),
+            short_reason: "限时 8 折 · 优先购买".into(),
         });
     }
     if matches!(
@@ -2204,7 +2204,7 @@ fn build_six_slot_chassis(
             item_id: "item_moon_shard".into(),
             min_round: 8,
             deal_priority: 76,
-            short_reason: "后期补攻速".into(),
+            short_reason: "后期补充攻速".into(),
         });
     }
 

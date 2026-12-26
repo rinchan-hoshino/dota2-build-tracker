@@ -834,48 +834,44 @@ pub fn curse_penalty(curse_text: Option<&str>, profile: ArchetypeProfile) -> f32
     16.0
 }
 
-/// Produce a concise, copy_lint-clean short reason (<= 8 chars) for a red curse trap.
+/// Produce a concise, copy_lint-clean formal short reason for a red curse trap.
 fn short_curse_reason(curse_text: Option<&str>, is_augment: bool) -> String {
     if let Some(t) = curse_text {
         if t.contains("攻击速度") || t.contains("攻速") {
-            return if is_augment {
-                "减攻速不划算".into()
-            } else {
-                "带邪异减攻速".into()
-            };
+            return "攻速减益 · 建议跳过".into();
         }
         if t.contains("最大生命") || t.contains("生命值") {
-            return "减血量不划算".into();
+            return "生命值减益 · 建议跳过".into();
         }
         if t.contains("全属性") {
-            return "减全属性太亏".into();
+            return "全属性减益 · 建议跳过".into();
         }
         if t.contains("力量") {
-            return "带邪异减力量".into();
+            return "力量减益 · 建议跳过".into();
         }
         if t.contains("敏捷") {
-            return "带邪异减敏捷".into();
+            return "敏捷减益 · 建议跳过".into();
         }
         if t.contains("智力") {
-            return "带邪异减智力".into();
+            return "智力减益 · 建议跳过".into();
         }
         if t.contains("护甲") {
-            return "带邪异减护甲".into();
+            return "护甲减益 · 建议跳过".into();
         }
         if t.contains("攻击力") {
-            return "减攻击不划算".into();
+            return "攻击力减益 · 建议跳过".into();
         }
         if t.contains("冷却") || t.contains("技能") {
-            return "伤技能不划算".into();
+            return "技能减益 · 建议跳过".into();
         }
         if t.contains("物价") || t.contains("商店") || t.contains("价格") {
-            return "涨物价太亏".into();
+            return "商店涨价 · 建议跳过".into();
         }
     }
     if is_augment {
-        "代价太亏别买".into()
+        "负面词条代价过高 · 建议跳过".into()
     } else {
-        "带邪异别买".into()
+        "邪异减益 · 建议跳过".into()
     }
 }
 
@@ -1023,15 +1019,16 @@ fn col_label(col_idx: u8) -> &'static str {
 }
 
 fn clamp_short_reason(s: &str, fallback: &str) -> String {
+    let max_chars = crate::core::rpg::copy_lint::SHORT_REASON_MAX_CHARS;
     let clean: String = s
         .chars()
         .filter(|c| !matches!(c, '—' | ';' | '；'))
         .collect();
     let trimmed = clean.trim();
     if trimmed.is_empty() {
-        return fallback.chars().take(8).collect();
+        return fallback.chars().take(max_chars).collect();
     }
-    trimmed.chars().take(8).collect()
+    trimmed.chars().take(max_chars).collect()
 }
 
 /// Unified Valve-accurate column-first real-time decision solver for the full 4-column Dark Carnival shop (Spec §4.4).
@@ -1251,8 +1248,8 @@ pub fn solve_shop_v2(
                     pin_rect: Some(col.pin_rect),
                     pin_col_idx: Some(col.col_idx),
                     pin_title: Some(format!(
-                        "钉住{col_name} · {}",
-                        col_item_zh.as_deref().unwrap_or("核心件")
+                        "锁定{col_name} · {}",
+                        col_item_zh.as_deref().unwrap_or("核心物品")
                     )),
                     pin_icon_id: col_icon_id,
                     already_pinned: col.is_pinned,
@@ -1430,7 +1427,7 @@ pub fn solve_shop_v2(
                             traps.push(LiveShopAction {
                                 kind: LiveActionKind::AvoidTrap,
                                 score: ev.min(25.0),
-                                badge_text: "慎选".into(),
+                                badge_text: "谨慎购买".into(),
                                 title: title.clone(),
                                 location_hint: loc.clone(),
                                 icon_id,
@@ -1438,7 +1435,7 @@ pub fn solve_shop_v2(
                                 deficit_gold: None,
                                 has_discount: comp.has_discount,
                                 affix_polarity: comp.affix_polarity,
-                                short_reason: clamp_short_reason(&trap_reason, "带邪异别买"),
+                                short_reason: clamp_short_reason(&trap_reason, "邪异减益 · 建议跳过"),
                                 risk_note: None,
                                 overlay_rect: comp.card_rect,
                                 overlay_style: OverlayBadgeStyle::CrimsonAvoid,
@@ -1466,8 +1463,8 @@ pub fn solve_shop_v2(
                 };
                 let pin_label = col_item_zh
                     .as_deref()
-                    .map(|z| format!("钉住{col_name} · {z}"))
-                    .unwrap_or_else(|| format!("钉住{col_name}"));
+                    .map(|z| format!("锁定{col_name} · {z}"))
+                    .unwrap_or_else(|| format!("锁定{col_name}"));
                 candidates.push(CandidateAction {
                     kind,
                     score: ev,
@@ -1570,7 +1567,7 @@ pub fn solve_shop_v2(
                     overlay_rect: aug.card_rect,
                     pin_rect: Some(aug.pin_rect),
                     pin_col_idx: Some(3),
-                    pin_title: Some("钉住右上强化".into()),
+                    pin_title: Some("锁定右上强化".into()),
                     pin_icon_id: Some(aug_icon_id),
                     already_pinned: aug.is_pinned,
                     col_is_core: false,
@@ -1584,7 +1581,7 @@ pub fn solve_shop_v2(
                 traps.push(LiveShopAction {
                     kind: LiveActionKind::AvoidTrap,
                     score: ev_aug,
-                    badge_text: "慎选".into(),
+                    badge_text: "谨慎购买".into(),
                     title: aug_title,
                     location_hint: "右上强化".into(),
                     icon_id: Some(aug_icon_id),
@@ -1592,7 +1589,7 @@ pub fn solve_shop_v2(
                     deficit_gold: None,
                     has_discount: false,
                     affix_polarity: AffixPolarity::NegativeCurse,
-                    short_reason: clamp_short_reason(&trap_reason, "代价太亏"),
+                    short_reason: clamp_short_reason(&trap_reason, "负面词条代价过高 · 建议跳过"),
                     risk_note: None,
                     overlay_rect: aug.card_rect,
                     overlay_style: OverlayBadgeStyle::CrimsonAvoid,
@@ -1693,7 +1690,7 @@ pub fn solve_shop_v2(
                     price,
                     has_discount: deal.has_discount,
                     affix_polarity: AffixPolarity::None,
-                    short_reason: clamp_short_reason(&cons.short_reason, "八折必拿"),
+                    short_reason: clamp_short_reason(&cons.short_reason, "限时 8 折 · 优先购买"),
                     risk_note: None,
                     curse_short_reason: None,
                     overlay_rect: deal.card_rect,
@@ -1725,7 +1722,7 @@ pub fn solve_shop_v2(
                 price,
                 has_discount: deal.has_discount,
                 affix_polarity: AffixPolarity::None,
-                short_reason: "八折魔晶必拿".into(),
+                short_reason: "限时 8 折 · 优先购买".into(),
                 risk_note: None,
                 curse_short_reason: None,
                 overlay_rect: deal.card_rect,
@@ -2092,35 +2089,35 @@ pub fn solve_shop_v2(
         let deficit = cand.price.saturating_sub(rem_gold);
         let reason = if bought_component_cols.contains(&col_idx) && cand.col_is_core {
             // Owner Rule 3: buying 1 component without pinning lets the column reroll next stage
-            "先钉防下轮刷掉".to_string()
+            "锁定保留至下回合".to_string()
         } else if let Some(ref csr) = cand.curse_short_reason {
             csr.clone()
         } else if cand.col_has_discounted_pos
             || (cand.has_discount && matches!(cand.affix_polarity, AffixPolarity::Positive(_)))
         {
-            "留折后强化件".to_string()
+            "保留折扣强化物品".to_string()
         } else if cand.is_finish {
-            "先钉住下轮合".to_string()
+            "锁定槽位 · 下回合合成".to_string()
         } else {
-            "先钉住下轮拿".to_string()
+            "锁定槽位 · 下回合购买".to_string()
         };
-        let reason = clamp_short_reason(&reason, "先钉住下轮拿");
+        let reason = clamp_short_reason(&reason, "锁定槽位 · 下回合购买");
         let loc = if col_idx < 3 {
-            format!("{}图钉", col_label(col_idx))
+            format!("{}锁定", col_label(col_idx))
         } else {
-            "右上图钉".into()
+            "右上锁定".into()
         };
         badges.push(OverlayBadge {
             rect: pin_rect,
             highlight_card: false,
             style: OverlayBadgeStyle::BronzeLock,
-            action_label: "钉住列".into(),
+            action_label: "锁定槽位".into(),
             short_reason: reason.clone(),
         });
         actions.push(LiveShopAction {
             kind: LiveActionKind::PinColumn,
             score: cand.score,
-            badge_text: "钉住列".into(),
+            badge_text: "锁定槽位".into(),
             title: cand.pin_title.unwrap_or(cand.title),
             location_hint: loc,
             icon_id: cand.pin_icon_id.or(cand.icon_id),
@@ -2228,7 +2225,7 @@ pub fn solve_shop_v2(
                     highlight_card: false,
                     style: OverlayBadgeStyle::BronzeLock,
                     action_label: "刷新商店".into(),
-                    short_reason: "本页无需求".into(),
+                    short_reason: "当前无推荐购买项".into(),
                 });
                 actions.push(LiveShopAction {
                     kind: LiveActionKind::PaidReroll,
@@ -2241,7 +2238,7 @@ pub fn solve_shop_v2(
                     deficit_gold: None,
                     has_discount: false,
                     affix_polarity: AffixPolarity::None,
-                    short_reason: "本页无需求".into(),
+                    short_reason: "当前无推荐购买项".into(),
                     risk_note: None,
                     overlay_rect: reroll.button_rect,
                     overlay_style: OverlayBadgeStyle::BronzeLock,
@@ -2438,7 +2435,7 @@ pub fn solve_trio(
                     }
                     (sc, s.short_tag.clone(), syn, s.is_route_anchor)
                 } else {
-                    (0.40, "通用备选".into(), false, false)
+                    (0.40, "通用可选".into(), false, false)
                 }
             }
             TrioCardKind::Affix => {
@@ -2488,37 +2485,37 @@ pub fn solve_trio(
         let (rank, badge_text, style, highlight, reason) = if rank_pos == 0 {
             (
                 TrioRank::Primary,
-                "主推".to_string(),
+                "推荐".to_string(),
                 OverlayBadgeStyle::BronzePrimary,
                 true,
-                if tag.chars().count() <= 8 && !tag.is_empty() {
+                if tag.chars().count() <= 14 && !tag.is_empty() {
                     tag
                 } else {
-                    "契合本流".into()
+                    "契合当前方案".into()
                 },
             )
         } else if score < 0.48 || clearly_off_build || severe_curse_trap {
             (
                 TrioRank::Avoid,
-                "慎选".to_string(),
+                "谨慎购买".to_string(),
                 OverlayBadgeStyle::CrimsonAvoid,
                 false,
                 if severe_curse_trap {
-                    "代价太高".into()
+                    "负面词条代价过高 · 建议跳过".into()
                 } else {
-                    "与本流冲突".into()
+                    "与当前方案冲突".into()
                 },
             )
         } else {
             (
                 TrioRank::Secondary,
-                "备选".to_string(),
+                "可选".to_string(),
                 OverlayBadgeStyle::BronzeLock,
                 false,
-                if tag.chars().count() <= 8 && !tag.is_empty() {
+                if tag.chars().count() <= 14 && !tag.is_empty() {
                     tag
                 } else {
-                    "缺保命可拿".into()
+                    "可补充防御能力".into()
                 },
             )
         };
@@ -2663,7 +2660,7 @@ mod tests {
                 consumables: vec![],
                 target_items: vec!["item_antique_star".into(), "item_core_void".into()],
                 skill_order: vec![0, 1, 0, 2, 0, 3],
-                skill_summary: "主 1 副 2 有大点大".into(),
+                skill_summary: "优先 Q · 次选 W · 终极技能优先".into(),
                 ability_zh_names: ["弧形闪电".into(), "雷击".into(), "神圣一跃".into(), "雷神之怒".into()],
                 ability_icon_ids: [626, 627, 628, 629],
                 profile: ArchetypeProfile::SpellBurst,
@@ -2945,7 +2942,7 @@ mod tests {
         let pin = res
             .actions
             .iter()
-            .find(|a| a.kind == LiveActionKind::PinColumn && a.location_hint == "左列图钉")
+            .find(|a| a.kind == LiveActionKind::PinColumn && a.location_hint == "左列锁定")
             .expect("expected PinColumn for Dragon Lance");
         assert_eq!(pin.deficit_gold, Some(2024));
         assert!(pin.risk_note.as_deref().unwrap_or("").contains("可净化"));

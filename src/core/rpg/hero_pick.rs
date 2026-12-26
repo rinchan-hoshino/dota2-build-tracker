@@ -11,7 +11,7 @@ use crate::core::rpg::catalog::RpgCatalogDb;
 const EB_KAPPA: f32 = 80.0;
 const PRIOR_WR: f32 = 0.42;
 
-const ROLE_GAP_REASONS: [&str; 4] = ["补前排抗伤", "补清兵爆发", "补单体输出", "补控场保人"];
+const ROLE_GAP_REASONS: [&str; 4] = ["补充前排承伤", "补充清兵爆发", "补充单体输出", "补充控制支援"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeroPickRecommendation {
@@ -97,24 +97,24 @@ pub fn recommend_rpg_heroes(
 
         let score = eb_wr * wr_weight + aura_delta + role_gain;
 
-        // Pick a crisp <= 8 char reason
+        // Pick a crisp formal reason
         let short_reason = if !chosen_allies.is_empty() && h.role_dims[weakest_dim] >= 0.72 {
             ROLE_GAP_REASONS[weakest_dim].to_string()
         } else if !chosen_allies.is_empty() && has_unique_aura && aura_delta > 0.0 {
-            "光环不重".to_string()
-        } else if !h.short_reason.is_empty() && h.short_reason.chars().count() <= 8 {
+            "光环增益互补".to_string()
+        } else if !h.short_reason.is_empty() && h.short_reason.chars().count() <= 14 {
             h.short_reason.clone()
         } else if difficulty_tier >= 5 {
-            "木偶王推荐".to_string()
+            "木偶王难度推荐".to_string()
         } else {
-            "开荒好打".to_string()
+            "开局稳健推荐".to_string()
         };
 
         candidates.push((
             HeroPickRecommendation {
                 hero_id: h.hero_id,
                 zh_name: h.zh_name.clone(),
-                badge: "备选".to_string(),
+                badge: "可选".to_string(),
                 score,
                 d5_winrate: eb_wr,
                 short_reason,
@@ -136,9 +136,9 @@ pub fn recommend_rpg_heroes(
         .enumerate()
         .map(|(i, (mut rec, _))| {
             rec.badge = if i == 0 {
-                "主推".to_string()
+                "推荐".to_string()
             } else {
-                "备选".to_string()
+                "可选".to_string()
             };
             rec
         })
@@ -169,7 +169,7 @@ mod tests {
                     d5_games: 1200,
                     aura_tags: vec!["护甲".into()],
                     role_dims: [0.95, 0.5, 0.4, 0.8],
-                    short_reason: "前排抗伤".into(),
+                    short_reason: "前排承伤".into(),
                     archetype_ids: vec![],
                     ability_icon_ids: [0; 4],
                 },
@@ -214,7 +214,7 @@ mod tests {
         let recs = recommend_rpg_heroes(&db, &unlocked, &[5], 5, 3);
         assert_eq!(recs.len(), 1);
         assert_eq!(recs[0].hero_id, 2);
-        assert_eq!(recs[0].badge, "主推");
+        assert_eq!(recs[0].badge, "推荐");
         assert!(lint_hero_picks(&recs).is_empty());
     }
 }

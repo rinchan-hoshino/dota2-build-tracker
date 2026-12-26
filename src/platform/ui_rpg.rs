@@ -639,15 +639,6 @@ fn render_top_bar(
     ) else {
         return;
     };
-    let Ok(f_lead_sm) = gfx.create_text_format(
-        9.0,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-    ) else {
-        return;
-    };
 
     let alpha = st
         .opacity_preset
@@ -697,19 +688,19 @@ fn render_top_bar(
         draw_text_simple(dc, gfx, &lbl, &f_micro, upd_r, BRONZE_GOLD);
     } else if let Some(sr) = top_bar.sync_rect {
         let (dot_col, status_txt) = if st.gsi_connected {
-            (WIN_POS, "已连")
+            (WIN_POS, "已连接")
         } else if st.phase == RpgPhaseView::HeroPick {
-            (BRONZE_GOLD, "选人")
+            (BRONZE_GOLD, "选人阶段")
         } else {
-            (TEXT_IRON, "待连")
+            (TEXT_IRON, "未连接")
         };
-        fill_diamond(dc, gfx, sr.left + 4.0, 17.0, 2.8, dot_col);
+        fill_diamond(dc, gfx, sr.left + 3.0, 17.0, 2.5, dot_col);
         draw_text_simple(
             dc,
             gfx,
             status_txt,
-            &f_lead_sm,
-            rect(sr.left + 10.0, 0.0, (sr.width() - 10.0).max(20.0), 34.0),
+            &f_micro,
+            rect(sr.left + 8.0, 0.0, (sr.width() - 8.0).max(28.0), 34.0),
             TEXT_ASH,
         );
     }
@@ -864,8 +855,8 @@ fn render_hero_route_header(
 
     // Second line: clickable Route Switch pill + Lock status pill
     let arch_name = active_arch
-        .map(|a| format!("{} ▾", truncate_chars(&a.zh_name, 7)))
-        .unwrap_or_else(|| "选择流派 ▾".into());
+        .map(|a| format!("当前方案 · {} ▾", truncate_chars(&a.zh_name, 7)))
+        .unwrap_or_else(|| "切换方案 ▾".into());
     hits.btn_route_switch = rect(pad + 72.0, y0 + 25.0, 126.0, 21.0);
     let route_open = st.popover == RpgPopover::RouteSwitch;
     fill_chamfer_rect(
@@ -1043,18 +1034,18 @@ fn render_shop_decision_stage(
     draw_text_simple(
         dc,
         gfx,
-        "商店决策 · 推荐购买顺序",
+        "商店推荐",
         &f_sec,
         rect(pad, y_top, 215.0, 20.0),
         BRONZE_GOLD,
     );
     if let Some(res) = st.shop_result {
         let right_hint = if res.recommend_free_reroll && res.free_rerolls > 0 {
-            format!("可免费刷 ({})", res.free_rerolls)
+            format!("可免费刷新 ({})", res.free_rerolls)
         } else if res.free_rerolls > 0 {
-            format!("留{}次免费刷", res.free_rerolls)
+            format!("剩余 {} 次免费刷新", res.free_rerolls)
         } else {
-            format!("买后余 {} 金", format_gold_commas(res.remaining_gold))
+            format!("预计余额 {} 金", format_gold_commas(res.remaining_gold))
         };
         draw_text_simple(
             dc,
@@ -1089,7 +1080,7 @@ fn render_shop_decision_stage(
         draw_text_simple(
             dc,
             gfx,
-            "等待商店画面 · 按 Alt+R 立即重扫",
+            "等待商店画面 · 按 Alt+R 重新识别",
             &f_badge,
             rect(pad + 12.0, y_top + 112.0, cw - 24.0, 22.0),
             TEXT_ASH,
@@ -1318,7 +1309,7 @@ fn render_trio_decision_stage(
     draw_text_simple(
         dc,
         gfx,
-        "三选一实时建议 · 选主推",
+        "三选一推荐",
         &f_sec,
         rect(pad, y_top, cw, 20.0),
         BRONZE_GOLD,
@@ -1333,9 +1324,9 @@ fn render_trio_decision_stage(
         let row = st.trio_summary.iter().find(|r| r.slot_idx as usize == i);
 
         let (bg, border, badge_bg, badge_fg, badge_txt) = match row.map(|r| r.rank) {
-            Some(TrioRank::Primary) => (BRONZE_WELL, BRONZE_GOLD, BRONZE_WELL, BRONZE_GOLD, "主推"),
-            Some(TrioRank::Secondary) => (BG_SLATE_1, BRONZE_DIM, BG_SLATE_2, TEXT_IVORY, "备选"),
-            Some(TrioRank::Avoid) => (DIRE_WELL, DIRE, DIRE_WELL, WIN_NEG, "慎选"),
+            Some(TrioRank::Primary) => (BRONZE_WELL, BRONZE_GOLD, BRONZE_WELL, BRONZE_GOLD, "推荐"),
+            Some(TrioRank::Secondary) => (BG_SLATE_1, BRONZE_DIM, BG_SLATE_2, TEXT_IVORY, "可选"),
+            Some(TrioRank::Avoid) => (DIRE_WELL, DIRE, DIRE_WELL, WIN_NEG, "谨慎购买"),
             _ => (BG_SLATE_1, TEXT_IRON, BG_SLATE_2, TEXT_ASH, "?"),
         };
 
@@ -1778,7 +1769,7 @@ fn render_hero_pick_view(
     for (r, label, active, is_burgundy) in [
         (hits.btn_difficulty_toggle, diff_txt.as_str(), st.difficulty_tier >= 5, st.difficulty_tier >= 5),
         (hits.btn_only_unlocked, "只看已解锁", st.only_unlocked, false),
-        (hits.btn_manage_pool, "管理英雄池", false, false),
+        (hits.btn_manage_pool, "英雄池设置", false, false),
     ] {
         fill_chamfer_rect(
             dc,
@@ -1837,7 +1828,7 @@ fn render_hero_pick_view(
 
     // Compute weakest team role gap hint
     let gap_hint = if st.chosen_allies.is_empty() {
-        "点击英雄可预览六格出装"
+        "点击英雄可预览推荐出装"
     } else {
         let mut dims = [0.0f32; 4];
         for &aid in st.chosen_allies {
@@ -1854,10 +1845,10 @@ fn render_hero_pick_view(
             .map(|(i, _)| i)
             .unwrap_or(0);
         match weakest {
-            0 => "队伍缺前排抗伤",
-            1 => "队伍缺清兵爆发",
-            2 => "队伍缺单体输出",
-            _ => "队伍缺控场保人",
+            0 => "阵容缺少前排承伤",
+            1 => "阵容缺少清兵爆发",
+            2 => "阵容缺少单体输出",
+            _ => "阵容缺少控制支援",
         }
     };
     draw_text_simple(
@@ -1980,7 +1971,7 @@ fn render_hero_pick_view(
         draw_text_simple(
             dc,
             gfx,
-            "六格出装",
+            "推荐出装",
             &f_micro,
             rect(pad + 8.0, cy + 58.0, 44.0, 18.0),
             TEXT_IRON,
@@ -2019,7 +2010,7 @@ fn render_six_slot_chassis(
         return;
     };
     let Ok(f_name) = gfx.create_text_format(
-        9.0,
+        8.5,
         DWRITE_FONT_WEIGHT_SEMI_BOLD,
         DWRITE_TEXT_ALIGNMENT_CENTER,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -2050,7 +2041,7 @@ fn render_six_slot_chassis(
     draw_text_simple(
         dc,
         gfx,
-        "六格出装方案 · 点击查看合成配方",
+        "推荐出装 · 点击查看合成路线",
         &f_sec,
         rect(pad, 402.0, cw, 18.0),
         TEXT_ASH,
@@ -2146,10 +2137,20 @@ fn render_six_slot_chassis(
                 rect(sx + 1.0, sy + 39.0, slot_w - 2.0, 14.0),
                 TEXT_IVORY,
             );
+            let role_txt = if matches!(
+                sp.stage,
+                SlotBuildStage::FinalOwned | SlotBuildStage::EarlyReady
+            ) {
+                "已拥有"
+            } else if focus_idx == Some(i) {
+                "当前目标"
+            } else {
+                sp.role.zh_label()
+            };
             draw_text_simple(
                 dc,
                 gfx,
-                sp.role.zh_label(),
+                role_txt,
                 &f_role,
                 rect(sx + 1.0, sy + 52.0, slot_w - 2.0, 12.0),
                 role_col,
@@ -2254,7 +2255,7 @@ fn render_skill_strip(
     let next_slot = st.tracker.next_skill_slot(st.catalog);
     let summary = active_arch
         .map(|a| a.skill_summary.as_str())
-        .unwrap_or("主 1 副 2 有大点大");
+        .unwrap_or("优先 Q · 次选 W · 终极技能优先");
 
     draw_text_simple(
         dc,
@@ -2365,7 +2366,7 @@ fn render_gsi_launch_banner(
     fill_chamfer_rect(dc, gfx, banner_r, 3.0, BRONZE_WELL);
     stroke_chamfer_rect(dc, gfx, banner_r, 3.0, BRONZE_GOLD, 0.9);
 
-    let msg = format!("请在 Steam 启动项添加 {GSI_LAUNCH_OPTION}");
+    let msg = format!("未检测到启动选项 {GSI_LAUNCH_OPTION}，无法自动同步金币与物品");
     draw_text_simple(
         dc,
         gfx,
@@ -2442,15 +2443,17 @@ fn render_footer(
 
     let left_status = if let Some(toast) = st.status_toast {
         toast.to_string()
+    } else if st.click_through {
+        "鼠标穿透已开启 · 按 Alt+T 恢复交互".to_string()
     } else {
         let gsi_s = if st.gsi_connected {
-            "GSI 已连接"
+            "已连接"
         } else if st.has_gsi_launch_opt {
-            "GSI 就绪"
+            "连接就绪"
         } else {
-            "GSI 未配置"
+            "未配置启动项"
         };
-        let vis_s = if st.vision_ready { "识图就绪" } else { "识图待机" };
+        let vis_s = if st.vision_ready { "识别就绪" } else { "识别待机" };
         format!("{gsi_s} · {vis_s}")
     };
     fill_diamond(
@@ -2459,18 +2462,24 @@ fn render_footer(
         pad + 4.0,
         605.5,
         3.0,
-        if st.gsi_connected { WIN_POS } else { BRONZE_DIM },
+        if st.click_through {
+            BRONZE_GOLD
+        } else if st.gsi_connected {
+            WIN_POS
+        } else {
+            BRONZE_DIM
+        },
     );
     draw_text_simple(
         dc,
         gfx,
         &left_status,
         &f_sm,
-        rect(pad + 12.0, 592.0, 220.0, 27.0),
-        TEXT_ASH,
+        rect(pad + 12.0, 592.0, 232.0, 27.0),
+        if st.click_through { BRONZE_GOLD } else { TEXT_ASH },
     );
 
-    hits.btn_rescan = rect(RPG_SIDEBAR_W - pad - 80.0, 596.0, 80.0, 19.0);
+    hits.btn_rescan = rect(RPG_SIDEBAR_W - pad - 92.0, 596.0, 92.0, 19.0);
     fill_chamfer_rect(
         dc,
         gfx,
@@ -2483,7 +2492,7 @@ fn render_footer(
         },
     );
     stroke_chamfer_rect(dc, gfx, hits.btn_rescan, 2.5, BRONZE_DIM, 0.8);
-    draw_text_simple(dc, gfx, "Alt+R 重扫", &f_btn, hits.btn_rescan, BRONZE_GOLD);
+    draw_text_simple(dc, gfx, "Alt+R 重新识别", &f_btn, hits.btn_rescan, BRONZE_GOLD);
 }
 
 /// Popover 1: `RouteSwitch` — switch or lock archetype for current hero.
@@ -2540,7 +2549,7 @@ fn render_route_switch_popover(
     draw_text_simple(
         dc,
         gfx,
-        "切换流派路线 · 点外部收起",
+        "切换方案 · 点击外部收起",
         &f_title,
         rect(pr.left + 10.0, pr.top + 8.0, 210.0, 20.0),
         BRONZE_GOLD,
@@ -2619,9 +2628,9 @@ fn render_route_switch_popover(
         dc,
         gfx,
         if pinned {
-            "已锁死当前流派 · 点击解除锁死"
+            "已锁定当前方案 · 点击解除锁定"
         } else {
-            "锁死当前流派 · 屏蔽自动换流"
+            "锁定当前方案 · 暂停自动切换"
         },
         &f_btn,
         hits.popover_btn_pin_route,

@@ -1970,16 +1970,16 @@ mod tests {
         }
         let decs = solve_trio(&db, &tracker, &obs);
         assert_eq!(decs.len(), 3);
-        // Middle card: 种子连发器 (Hoodwink signature Acorn Shot) -> Primary (主推)
+        // Middle card: 种子连发器 (Hoodwink signature Acorn Shot) -> Primary (推荐)
         assert_eq!(decs[1].rank, TrioRank::Primary);
-        assert_eq!(decs[1].badge_text, "主推");
+        assert_eq!(decs[1].badge_text, "推荐");
         assert_eq!(decs[1].curse_note.as_deref(), Some("代价 · 减全属性"));
-        // Right card: 银夜战刃 (Moon Glaive bounce) -> Secondary (备选)
+        // Right card: 银夜战刃 (Moon Glaive bounce) -> Secondary (可选)
         assert_eq!(decs[2].rank, TrioRank::Secondary);
-        assert_eq!(decs[2].badge_text, "备选");
-        // Left card: 维生素软糖 (STR zombie + -7% max HP) -> Avoid (慎选)
+        assert_eq!(decs[2].badge_text, "可选");
+        // Left card: 维生素软糖 (STR zombie + -7% max HP) -> Avoid (谨慎购买)
         assert_eq!(decs[0].rank, TrioRank::Avoid);
-        assert_eq!(decs[0].badge_text, "慎选");
+        assert_eq!(decs[0].badge_text, "谨慎购买");
         assert_eq!(decs[0].curse_note.as_deref(), Some("代价 · 减最大生命"));
         assert!(lint_trio_decisions(&decs).is_empty());
 
