@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 pub struct MidwaySession {
     pub hero_npc: String,
     pub round: i32,
+    pub round_manually_pinned: bool,
     pub difficulty: i32,
     pub gold: i32,
     pub bag: Vec<String>,
@@ -33,6 +34,10 @@ pub struct MidwaySession {
     pub souvenirs: Vec<String>,
     /// Unique team aura keys owned by teammates (confirmed by vision or toggled manually).
     pub teammate_auras: HashSet<String>,
+    /// Aura keys explicitly unchecked by the player so the scanner never re-adds them during this match.
+    pub manually_excluded_auras: HashSet<String>,
+    /// Session-tracked used socket counts per item_id (since Valve GSI does not report socketed augments).
+    pub estimated_used_sockets: Vec<(String, i32)>,
     /// Per-(hero, archetype) independent Star lists (Decision 1A).
     pub stars_by_bucket: BTreeMap<String, Vec<String>>,
     /// Active selected archetype (auto-selected from opening recommendation unless manually switched).
@@ -72,6 +77,7 @@ impl MidwaySession {
         let mut s = Self {
             hero_npc: default_hero.clone(),
             round: 1,
+            round_manually_pinned: false,
             difficulty: 6,
             gold: 600,
             bag: Vec::new(),
@@ -80,6 +86,8 @@ impl MidwaySession {
             teammates: Vec::new(),
             souvenirs: Vec::new(),
             teammate_auras: HashSet::new(),
+            manually_excluded_auras: HashSet::new(),
+            estimated_used_sockets: Vec::new(),
             stars_by_bucket,
             selected_archetype: arch,
             archetype_manually_pinned: false,
@@ -161,8 +169,45 @@ impl MidwaySession {
     }
 
     pub fn toggle_teammate_aura(&mut self, db: &MidwayDb, aura_key: &str) {
-        if !self.teammate_auras.remove(aura_key) {
+        if self.teammate_auras.remove(aura_key) {
+            self.manually_excluded_auras.insert(aura_key.to_string());
+        } else {
+            self.manually_excluded_auras.remove(aura_key);
             self.teammate_auras.insert(aura_key.to_string());
+        }
+        self.recompute(db, 0);
+    }
+
+    pub fn set_round_manual(&mut self, db: &MidwayDb, round: i32, now_ms: u64) {
+        self.round = round.clamp(1, 15);
+        self.round_manually_pinned = true;
+        self.recompute(db, now_ms);
+    }
+
+    /// Apply OCR-detected round from the top-bar stage sign.
+    /// Respects a manual user round override until a strictly newer (larger) round is detected.
+    pub fn apply_detected_round(&mut self, db: &MidwayDb, detected: i32, now_ms: u64) {
+        let clamped = detected.clamp(1, 15);
+        if clamped == self.round {
+            return;
+        }
+        if !self.round_manually_pinned || clamped > self.round {
+            self.round = clamped;
+            self.round_manually_pinned = false;
+            self.recompute(db, now_ms);
+        }
+    }
+
+    /// Record a socketed augment on `item_id` so subsequent socket availability checks account for used slots.
+    pub fn record_socket_used(&mut self, db: &MidwayDb, item_id: &str) {
+        if let Some(entry) = self
+            .estimated_used_sockets
+            .iter_mut()
+            .find(|(k, _)| k == item_id)
+        {
+            entry.1 = entry.1.saturating_add(1);
+        } else {
+            self.estimated_used_sockets.push((item_id.to_string(), 1));
         }
         self.recompute(db, 0);
     }
@@ -186,8 +231,11 @@ impl MidwaySession {
     /// per-(hero, archetype) Star lists.
     pub fn reset_match_overrides(&mut self, db: &MidwayDb, now_ms: u64) {
         self.round = 1;
+        self.round_manually_pinned = false;
         self.teammates.clear();
         self.teammate_auras.clear();
+        self.manually_excluded_auras.clear();
+        self.estimated_used_sockets.clear();
         self.souvenirs.clear();
         self.expanded_items.clear();
         self.forced_variants.clear();
@@ -206,7 +254,7 @@ impl MidwaySession {
     pub fn apply_detected_teammate_auras(&mut self, db: &MidwayDb, auras: &[String], now_ms: u64) {
         let mut changed = false;
         for a in auras {
-            if self.teammate_auras.insert(a.clone()) {
+            if !self.manually_excluded_auras.contains(a) && self.teammate_auras.insert(a.clone()) {
                 changed = true;
             }
         }
@@ -278,7 +326,7 @@ impl MidwaySession {
             has_shard: self.has_shard,
             has_scepter: self.has_scepter,
             souvenirs: &self.souvenirs,
-            used_sockets: &[],
+            used_sockets: &self.estimated_used_sockets,
         };
         self.overlay = self.stabilizer.build_overlay_scene(
             db,
@@ -743,6 +791,7 @@ mod tests {
             price: 1200,
             owned: false,
             rect: NormRect { x: 0.2, y: 0.35, w: 0.06, h: 0.06 },
+            augment_strip_detected: true,
             augment: Some(ObservedAugment {
                 affix_id: "affix_headshot_crit".into(),
                 tier: 4, // Legendary
@@ -931,8 +980,10 @@ mod tests {
             assert!(
                 !it.blurb_zh.contains('—')
                     && !it.blurb_zh.contains('；')
-                    && !it.blurb_zh.contains(';'),
-                "item {} blurb contains forbidden punctuation: {}",
+                    && !it.blurb_zh.contains(';')
+                    && !it.blurb_zh.contains("AOE")
+                    && !it.blurb_zh.contains("单买"),
+                "item {} blurb contains forbidden punctuation or jargon: {}",
                 it.id,
                 it.blurb_zh
             );
@@ -969,12 +1020,15 @@ mod tests {
             assert!(tree.remaining_gold_needed > 0);
         }
 
-        // Verify ZERO affixes leak raw underscore internal IDs
+        // Verify ZERO affixes leak raw underscore internal IDs or English residue like DURATION
         assert!(!db.raw.affixes.is_empty());
         for af in &db.raw.affixes {
             assert!(
-                !af.zh.trim().is_empty() && !af.zh.contains('_'),
-                "affix {} leaked raw/empty zh label: {}",
+                !af.zh.trim().is_empty()
+                    && !af.zh.contains('_')
+                    && !af.zh.contains("DURATION")
+                    && !af.zh.contains("COOLDOWN"),
+                "affix {} leaked raw/empty/English zh label: {}",
                 af.id,
                 af.zh
             );
@@ -1105,5 +1159,187 @@ mod tests {
         );
         assert!(!eval.affix_zh.contains('_'));
         assert!(!eval.badge_zh.contains('_'));
+    }
+
+    #[test]
+    fn stabilizer_blocks_lock_on_pending_augment_ocr_and_shields_single_column_hover() {
+        let db = sample_db();
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
+        sess.gold = 3000;
+
+        // Frame with color-prefiltered augment strip whose OCR returned None -> MUST stay Unstable & never emit reroll!
+        let pending_frame = RawShopFrame {
+            shop_open: true,
+            expected_columns: 3,
+            columns: vec![
+                ObservedColumn {
+                    slot_index: 0,
+                    item_id: Some("item_octarine_core".into()),
+                    total_price: 5100,
+                    pinned: false,
+                    header_rect: NormRect { x: 0.2, y: 0.14, w: 0.06, h: 0.08 },
+                    parts: vec![ObservedPart {
+                        item_id: "item_mystic_staff".into(),
+                        price: 2800,
+                        owned: false,
+                        rect: NormRect { x: 0.2, y: 0.35, w: 0.06, h: 0.06 },
+                        augment_strip_detected: true,
+                        augment: None,
+                    }],
+                },
+                ObservedColumn {
+                    slot_index: 1,
+                    item_id: Some("item_vladmir".into()),
+                    total_price: 2200,
+                    pinned: false,
+                    header_rect: NormRect { x: 0.35, y: 0.14, w: 0.06, h: 0.08 },
+                    parts: vec![],
+                },
+                ObservedColumn {
+                    slot_index: 2,
+                    item_id: Some("item_wind_waker".into()),
+                    total_price: 6800,
+                    pinned: false,
+                    header_rect: NormRect { x: 0.5, y: 0.14, w: 0.06, h: 0.08 },
+                    parts: vec![],
+                },
+            ],
+            reroll_cost: Some(100),
+            reroll_rect: Some(NormRect { x: 0.45, y: 0.85, w: 0.1, h: 0.05 }),
+            timestamp_ms: 1000,
+            ..Default::default()
+        };
+        sess.apply_shop_frame(&db, pending_frame.clone());
+        sess.apply_shop_frame(&db, pending_frame);
+        assert_eq!(sess.stabilizer.state, StabilityState::Unstable);
+        assert!(!sess.overlay.show_reroll_hint);
+
+        // Now lock a clean frame containing a target finished item (Ballista), then occlude 1 column (hover):
+        // highlights must stay intact for 2 grace frames while reroll hint remains false!
+        let locked_frame = RawShopFrame {
+            shop_open: true,
+            expected_columns: 3,
+            columns: vec![
+                ObservedColumn {
+                    slot_index: 0,
+                    item_id: Some("item_dc_ballista".into()),
+                    total_price: 2000,
+                    pinned: false,
+                    header_rect: NormRect { x: 0.2, y: 0.14, w: 0.06, h: 0.08 },
+                    parts: vec![],
+                },
+                ObservedColumn {
+                    slot_index: 1,
+                    item_id: Some("item_vladmir".into()),
+                    total_price: 2200,
+                    pinned: false,
+                    header_rect: NormRect { x: 0.35, y: 0.14, w: 0.06, h: 0.08 },
+                    parts: vec![],
+                },
+                ObservedColumn {
+                    slot_index: 2,
+                    item_id: Some("item_wind_waker".into()),
+                    total_price: 6800,
+                    pinned: false,
+                    header_rect: NormRect { x: 0.5, y: 0.14, w: 0.06, h: 0.08 },
+                    parts: vec![],
+                },
+            ],
+            reroll_cost: Some(100),
+            timestamp_ms: 2000,
+            ..Default::default()
+        };
+        sess.apply_shop_frame(&db, locked_frame.clone());
+        sess.apply_shop_frame(&db, locked_frame.clone());
+        assert_eq!(sess.stabilizer.state, StabilityState::Locked);
+        assert!(!sess.overlay.boxes.is_empty());
+
+        let mut hovered = locked_frame;
+        hovered.columns[1].item_id = None;
+        hovered.timestamp_ms = 2060;
+        sess.apply_shop_frame(&db, hovered);
+        assert_eq!(sess.stabilizer.state, StabilityState::Unstable);
+        assert!(!sess.overlay.boxes.is_empty(), "1-frame hover grace must prevent box flicker");
+        assert!(!sess.overlay.show_reroll_hint);
+    }
+
+    #[test]
+    fn detected_round_updates_automatically_and_respects_manual_override_until_newer_round() {
+        let db = sample_db();
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), true);
+        assert_eq!(sess.round, 1);
+
+        sess.apply_detected_round(&db, 5, 1000);
+        assert_eq!(sess.round, 5);
+
+        // User manually overrides round to 8 -> older OCR reading (6) is ignored
+        sess.set_round_manual(&db, 8, 2000);
+        assert_eq!(sess.round, 8);
+        sess.apply_detected_round(&db, 6, 2100);
+        assert_eq!(sess.round, 8);
+
+        // Strictly newer OCR reading (11) advances round automatically
+        sess.apply_detected_round(&db, 11, 3000);
+        assert_eq!(sess.round, 11);
+    }
+
+    #[test]
+    fn manually_excluded_teammate_aura_is_not_readded_by_scanner() {
+        let db = sample_db();
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), true);
+        sess.apply_detected_teammate_auras(&db, &["lifesteal".into()], 1000);
+        assert!(sess.teammate_auras.contains("lifesteal"));
+
+        // Player manually unchecks it -> scanner must NOT re-add it during the same match
+        sess.toggle_teammate_aura(&db, "lifesteal");
+        assert!(!sess.teammate_auras.contains("lifesteal"));
+        sess.apply_detected_teammate_auras(&db, &["lifesteal".into()], 2000);
+        assert!(!sess.teammate_auras.contains("lifesteal"));
+
+        // Match reset clears the exclusion list
+        sess.reset_match_overrides(&db, 3000);
+        sess.apply_detected_teammate_auras(&db, &["lifesteal".into()], 4000);
+        assert!(sess.teammate_auras.contains("lifesteal"));
+    }
+
+    #[test]
+    fn recorded_used_sockets_exhaust_item_slot_and_block_unusable_augment() {
+        use crate::core::midway::augment::{evaluate_placement, AugmentPlacement};
+
+        let db = sample_db();
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), true);
+        sess.round = 6;
+        sess.bag = vec!["item_lesser_crit".into()]; // sockets == 1
+        sess.recompute(&db, 0);
+
+        let ctx_before = AugmentCtx {
+            hero_npc: &sess.hero_npc,
+            round: sess.round,
+            bag: &sess.bag,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &[],
+            used_sockets: &sess.estimated_used_sockets,
+        };
+        assert_eq!(
+            evaluate_placement(&db, &ctx_before, "affix_headshot_crit"),
+            AugmentPlacement::AnySocket
+        );
+
+        // Fill the 1 socket on Crystalys -> placement must report no free sockets
+        sess.record_socket_used(&db, "item_lesser_crit");
+        let ctx_after = AugmentCtx {
+            hero_npc: &sess.hero_npc,
+            round: sess.round,
+            bag: &sess.bag,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &[],
+            used_sockets: &sess.estimated_used_sockets,
+        };
+        assert_eq!(
+            evaluate_placement(&db, &ctx_after, "affix_headshot_crit"),
+            AugmentPlacement::Unusable("背包暂无空镶孔")
+        );
     }
 }

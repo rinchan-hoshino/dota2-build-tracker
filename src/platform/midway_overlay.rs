@@ -384,17 +384,28 @@ pub fn render_midway_overlay(
         }
     }
 
-    // 4. Subtle 6px corner scanning dot when Scanning / Unstable
+    // 4. Subtle 6px corner scanning dot when Scanning / Unstable (positioned via ShopGeometry, zero hardcoded pixel offset)
     if scene.show_scanning_dot {
-        let dot_x = w_dip - 486.0; // Left of default side panel, clearly inside shop frame
-        let dot_y = 22.0;
+        let dot_rect = norm_to_dip_rect(
+            &geom,
+            NormRect {
+                x: 0.72,
+                y: 0.022,
+                w: 0.008,
+                h: 0.008,
+            },
+            scale,
+            true,
+        );
+        let dot_x = dot_rect.left;
+        let dot_y = dot_rect.top;
         fill_circle(dc, dot_x, dot_y, 3.5, GOLD_FRAME);
         if scene.occluded_hint {
             let tip = D2D_RECT_F {
-                left: dot_x - 196.0,
-                top: 12.0,
-                right: dot_x - 10.0,
-                bottom: 32.0,
+                left: (dot_x - 196.0).max(8.0),
+                top: (dot_y - 10.0).max(4.0),
+                right: (dot_x - 10.0).max(196.0),
+                bottom: (dot_y + 10.0).max(24.0),
             };
             fill_chamfer_rect(dc, gfx, tip, 3.0, PILL_BG);
             stroke_rect(dc, tip, PIN_DASH_FRAME, 0.9);

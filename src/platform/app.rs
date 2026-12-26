@@ -138,7 +138,7 @@ struct AppState {
     midway_show_souv_bar: bool,
     midway_overlay: Option<MidwayOverlayWindow>,
     midway_active_flag: Arc<AtomicBool>,
-    midway_shared_bag: Arc<Mutex<Vec<String>>>,
+    midway_shared_bag: Arc<Mutex<(Vec<String>, Instant)>>,
     midway_shared_hero: Arc<Mutex<String>>,
     midway_vision_rx: Receiver<MidwayVisionUpdate>,
     dota_client_rect: Option<(i32, i32, u32, u32)>,
@@ -394,13 +394,13 @@ impl AppState {
                     self.recompute();
                     self.render();
                 } else {
-                    self.midway_session.round = if self.midway_session.round >= 14 {
+                    let next_r = if self.midway_session.round >= 14 {
                         1
                     } else {
                         self.midway_session.round + 1
                     };
                     let now = self.now_ms();
-                    self.midway_session.recompute(&self.midway_db, now);
+                    self.midway_session.set_round_manual(&self.midway_db, next_r, now);
                     self.sync_midway_overlay();
                     self.render();
                 }
@@ -601,10 +601,12 @@ impl AppState {
             let prev_phase = self.gsi_phase;
             self.gsi_phase = snap.phase;
 
-            // Reset manual mode override whenever a new match begins
+            // Reset manual mode override and current-match overrides whenever a new match begins
             if snap.match_id.is_some() && snap.match_id != self.current_match_id {
                 self.current_match_id = snap.match_id.clone();
                 self.manual_mode_pinned = false;
+                let now = self.now_ms();
+                self.midway_session.reset_match_overrides(&self.midway_db, now);
             }
 
             // Automatic Mode 1 / Mode 2 switching driven by Valve GSI `map.customgamename`
@@ -626,10 +628,14 @@ impl AppState {
             apply_gsi_snapshot(&mut self.draft, &snap);
 
             if snap.is_dark_carnival() || self.app_mode == AppMode::Midway {
+                let prev_bag = self.midway_session.bag.clone();
+                let prev_gold = self.midway_session.gold;
                 let now = self.now_ms();
                 self.midway_session.apply_gsi(&self.midway_db, &snap, now);
-                if let Ok(mut g) = self.midway_shared_bag.lock() {
-                    *g = self.midway_session.bag.clone();
+                if self.midway_session.bag != prev_bag || self.midway_session.gold != prev_gold {
+                    if let Ok(mut g) = self.midway_shared_bag.lock() {
+                        *g = (self.midway_session.bag.clone(), Instant::now());
+                    }
                 }
                 if let Ok(mut g) = self.midway_shared_hero.lock() {
                     *g = self.midway_session.hero_npc.clone();
@@ -658,6 +664,11 @@ impl AppState {
             self.dota_client_rect = upd.dota_client_rect;
             let now = self.now_ms();
 
+            if let Some(r) = upd.detected_round {
+                self.midway_session
+                    .apply_detected_round(&self.midway_db, r, now);
+                dirty = true;
+            }
             if let Some(frame) = upd.shop_frame {
                 self.midway_session.apply_shop_frame(&self.midway_db, frame);
                 dirty = true;
@@ -1723,7 +1734,7 @@ pub fn run_app() -> Result<(), String> {
         prefs.midway_early_fill,
     );
     let midway_active_flag = Arc::new(AtomicBool::new(false));
-    let midway_shared_bag = Arc::new(Mutex::new(Vec::new()));
+    let midway_shared_bag = Arc::new(Mutex::new((Vec::new(), Instant::now())));
     let midway_shared_hero = Arc::new(Mutex::new(midway_session.hero_npc.clone()));
     let (mw_vis_tx, midway_vision_rx) = mpsc::channel();
     spawn_midway_vision_scanner(

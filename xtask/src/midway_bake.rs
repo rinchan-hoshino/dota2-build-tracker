@@ -30,12 +30,12 @@ fn plain_blurb_zh(id: &str) -> Option<&'static str> {
         "item_affix_gear_eldritch" => "负面诡异诅咒词条，难度3起随机附在商品上",
         "item_dark_carnival_fragile_egg" => "受治疗减少25%且死后会碎，带到下个首领交任务",
         "item_dark_carnival_socket_tool_extract" => "把已镶嵌的强化完好无损拆回背包重新用",
-        "item_affix_gear_common" => "一阶普通强化，单买500金，附在散件上只加250金",
+        "item_affix_gear_common" => "一阶普通强化，前期便宜补属性或技能效果",
         "item_dark_carnival_socket_tool_cleanse" => "洗掉装备或强化上的红色诡异负面诅咒",
-        "item_affix_gear_uncommon" => "二阶罕见强化，单买1000金，附在散件上只加500金",
+        "item_affix_gear_uncommon" => "二阶罕见强化，中前期提升技能或装备收益",
         "item_dark_carnival_socket_tool_upgrade" => "把指定强化的品质直接往上提一阶",
-        "item_affix_gear_rare" => "三阶稀有强化，单买1600金，附在散件上只加800金",
-        "item_affix_gear_legendary" => "四阶传说强化，单买2400金，附在散件上只加1200金",
+        "item_affix_gear_rare" => "三阶稀有强化，中后期大幅增强核心能力",
+        "item_affix_gear_legendary" => "四阶传说强化，顶级高阶词条质变提升",
         "item_dark_carnival_socket_tool_duplicate" => "把身上最强的极品强化直接复制出一份",
 
         // Base & early components
@@ -76,7 +76,7 @@ fn plain_blurb_zh(id: &str) -> Option<&'static str> {
         "item_energy_booster" => "直接加最大魔法值，合成秘法鞋和血精石",
         "item_soul_ring" => "卖点血换蓝，前期缺蓝英雄稳放技能",
         "item_dc_fairy_trinket" => "便宜加技能增强并略减耗蓝，法系好过渡",
-        "item_chasm_stone" => "扩大技能作用范围，AOE英雄非常顺手",
+        "item_chasm_stone" => "扩大技能作用范围，范围伤害英雄非常顺手",
         "item_cloak" => "直接加魔法抗性，合成笛子与永恒之盘配件",
         "item_lifesteal" => "普攻吸血稳血线，物理前期最省心过渡件",
         "item_quarterstaff" => "同时加一点攻击和攻速的合成小件",
@@ -137,7 +137,7 @@ fn plain_blurb_zh(id: &str) -> Option<&'static str> {
         "item_consecrated_wraps" => "定期叠层加移速和坦度，前排法系拉扯好用",
         "item_cyclone" => "吹风无敌2.5秒躲致命技能，还能驱散负面",
         "item_phylactery" => "单体技能附带额外伤害和减速，技能流前期利器",
-        "item_echo_sabre" => "近战一次平A瞬间打两下还减速，爆发翻倍",
+        "item_echo_sabre" => "近战一次普攻瞬间打两下还减速，爆发翻倍",
         "item_dc_enchanted_quiver" => "定期强化普攻必中加275魔伤并加远程射程",
         "item_meteor_hammer" => "引导砸陨星造成大范围眩晕和持续灼烧",
         "item_witch_blade" => "普攻附带按智力结算的毒伤和减速，智力输出装",
@@ -158,7 +158,7 @@ fn plain_blurb_zh(id: &str) -> Option<&'static str> {
         "item_bfury" => "近战普攻带大范围分裂溅射，清怪速度起飞",
         "item_kaya_and_sange" => "加法强血量和状态抗性，法系既能打又站得住",
         "item_moon_shard" => "巨额攻速还能直接吃掉腾格子，后期物理拉满",
-        "item_sange_and_yasha" => "加移速攻速血量和抗性，物理走A手感最顺",
+        "item_sange_and_yasha" => "加移速攻速血量和抗性，物理拉扯手感最顺",
         "item_yasha_and_kaya" => "加法强施法速度和移速，技能连招丝滑流畅",
         "item_black_king_bar" => "开启弱驱散+减益免疫+60%魔抗，硬吃技能不暴毙",
         "item_dagon_2" => "2级红杖，更高单体魔法爆发并带技能吸血",
@@ -208,9 +208,9 @@ fn plain_blurb_zh(id: &str) -> Option<&'static str> {
         "item_dc_paladin_sword" => "高额攻击力加吸血与治疗增强，物理站撸续航神古董",
         "item_necronomicon_3" => "3级死灵书，召唤高伤死灵小队帮你分摊伤害和清场",
         "item_dc_havoc_hammer" => "把周围怪拉一起重击减速并按力量炸魔伤，力量英雄神装",
-        "item_dc_spell_prism" => "全技能和物品大幅减CD并加全属性，法系通用天花板",
+        "item_dc_spell_prism" => "全技能和物品大幅减冷却加全属性，法系通用神器",
         "item_treads_of_ermacor" => "超级动力鞋，可切+30主属性并附带+12其他全属性",
-        "item_dc_elven_tunic" => "高额攻速移速与闪避三合一，物理走A手感拉满的古董",
+        "item_dc_elven_tunic" => "高额攻速移速与闪避三合一，物理拉扯手感拉满",
         "item_wand_of_the_brine" => "给队友套3秒无敌回血泡泡，极限保人救命的顶级古董",
         "item_dc_telescope" => "全队光环同时加远程射程和施法距离，团队远程神器",
         "item_dc_giants_ring" => "变巨无视碰撞穿怪走，每秒按100%力量踩伤脚下敌人",
@@ -865,7 +865,14 @@ pub fn cmd_build_midway(repo_root: &Path, args: &[String]) -> Result<(), String>
                 .and_then(|st| st.get("stat_label_zh"))
                 .and_then(|v| v.as_str())
                 .map(|s| s.trim().trim_end_matches([':', '：']).trim())
-                .filter(|s| !s.is_empty());
+                .filter(|s| !s.is_empty())
+                .map(|s| match s {
+                    "DURATION" | "Duration" | "duration" => "持续时间",
+                    "COOLDOWN" | "Cooldown" | "cooldown" => "冷却时间",
+                    "DAMAGE" | "Damage" | "damage" => "伤害",
+                    "RADIUS" | "Radius" | "radius" => "作用范围",
+                    _ => s,
+                });
             let first_stat_en = raw["stats"]
                 .as_array()
                 .and_then(|s| s.first())

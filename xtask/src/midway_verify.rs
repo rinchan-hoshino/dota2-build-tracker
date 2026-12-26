@@ -343,29 +343,43 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
         .map(|i| i.cost.max(4800))
         .unwrap_or(5200);
 
-    // Pick a high-value non-Souvenir/non-Eldritch/non-Shard/non-Scepter affix with crisp Chinese name
+    // Pick a player-intuitive Sniper hero affix with crisp Chinese name (暗杀·额外等级)
     let high_affix_id = db
-        .affix("item_dark_carnival_affix_item_stat_bonus")
+        .affix("item_dark_carnival_affix_sniper_assassinate_level")
         .map(|a| a.id.clone())
         .unwrap_or_else(|| {
             db.raw
                 .affixes
                 .iter()
                 .filter(|a| {
-                    matches!(a.pool.as_str(), "Item" | "Ability" | "EventNPC")
+                    matches!(a.pool.as_str(), "Ability" | "Item" | "EventNPC")
                         && (a.hero.is_empty() || a.hero == "npc_dota_hero_sniper")
                         && !a.zh.contains('_')
                 })
                 .max_by(|a, b| a.global_delta.total_cmp(&b.global_delta))
                 .map(|a| a.id.clone())
-                .unwrap_or_else(|| "item_dark_carnival_affix_item_stat_bonus".into())
+                .unwrap_or_else(|| "item_dark_carnival_affix_sniper_assassinate_level".into())
         });
 
-    let mystic_base = db.item("item_mystic_staff").map(|i| i.cost).unwrap_or(2800);
-    let mystic_aug_price = mystic_base + fulcrum::core::midway::augment::AUG_PREMIUM[4]; // 2800 + 1200 = 4000g
+    let active_targets = fulcrum::core::midway::shop::derive_active_targets(&sess1.board, 5);
+    let aug_part_id = db
+        .raw
+        .items
+        .iter()
+        .find(|it| {
+            it.category == ItemCategory::Normal
+                && it.recipes.is_empty()
+                && (600..=1500).contains(&it.cost)
+                && !active_targets.missing_parts.contains_key(&it.id)
+                && !active_targets.finished.contains_key(&it.id)
+        })
+        .map(|it| it.id.clone())
+        .unwrap_or_else(|| "item_cloak".into());
+    let aug_part_base = db.item(&aug_part_id).map(|i| i.cost).unwrap_or(800);
+    let aug_part_price = aug_part_base + fulcrum::core::midway::augment::AUG_PREMIUM[4];
 
     let mut sess3 = sess1.clone();
-    sess3.gold = 4200; // >= 4000g (Mystic Staff + Legendary Augment affordable), < 5200g (Core item SuggestPin!)
+    sess3.gold = 3400; // >= 2200g (Staff + Legendary Augment affordable), < 6500g (Ballista SuggestPin!)
     sess3.round = 6;
     let shop_frame = RawShopFrame {
         shop_open: true,
@@ -382,6 +396,7 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
                     price: missing_part_cost, // Affordable target part -> Teal solid frame!
                     owned: false,
                     rect: NormRect { x: 0.14, y: 0.39, w: 0.19, h: 0.15 },
+                    augment_strip_detected: false,
                     augment: None,
                 }],
             },
@@ -392,15 +407,16 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
                 pinned: false,
                 header_rect: NormRect { x: 0.40, y: 0.14, w: 0.19, h: 0.17 },
                 parts: vec![ObservedPart {
-                    item_id: "item_mystic_staff".into(), // Non-target part with High-Value Augment -> Violet solid frame!
-                    price: mystic_aug_price,
+                    item_id: aug_part_id.into(), // Non-target part with High-Value Augment -> Violet solid frame!
+                    price: aug_part_price,
                     owned: false,
                     rect: NormRect { x: 0.40, y: 0.39, w: 0.19, h: 0.15 },
+                    augment_strip_detected: true,
                     augment: Some(ObservedAugment {
                         affix_id: high_affix_id.clone(),
                         tier: 4,
                         has_penalty: false,
-                        price: mystic_aug_price,
+                        price: aug_part_price,
                         rect: NormRect { x: 0.40, y: 0.56, w: 0.19, h: 0.08 },
                     }),
                 }],
@@ -415,6 +431,7 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
             },
         ],
         standalone_augments: vec![],
+        pending_standalone_ocr: false,
         reroll_cost: Some(100),
         reroll_free_left: 0,
         reroll_rect: Some(NormRect { x: 0.41, y: 0.83, w: 0.18, h: 0.09 }),
@@ -485,7 +502,7 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
 
     // Panel 3: Fullscreen transparent overlay shop simulation (724x600 at x=992, y=68)
     canvas.draw_text_clipped(
-        "③ 全屏透明穿透叠加层 · 商店稳态高亮（金/青/紫优质强化/虚线锁 · 严禁1-2-3编号）",
+        "③ 全屏透明穿透叠加层 · 商店稳态高亮（金/青/紫优质强化/虚线锁）",
         992,
         46,
         724,
@@ -1095,7 +1112,7 @@ fn draw_overlay_panel(
         C_IVORY,
     );
     c.draw_text_clipped(
-        "      ┄ 虚线框+锁=金币不足先锁   ┄ 淡琥珀虚线=R1-R10过渡(0核心命中才亮)   ★ 严禁1-2-3顺序编号",
+        "      ┄ 虚线框+锁=金币不足先锁   ┄ 淡琥珀虚线=R1-R10过渡(0核心命中才亮)   · 高亮仅作参考，买什么全由你定",
         ox + 22,
         ly + 23,
         pw - 44,

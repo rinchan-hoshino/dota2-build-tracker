@@ -3,13 +3,11 @@ use crate::core::midway::shop::{
     NormRect, ObservedAugment, ObservedColumn, ObservedPart, RawShopFrame,
 };
 use crate::core::midway::vision::{
-    detect_augment_strip_tier, detect_teammate_auras_in_inventory, detect_teammate_heroes,
-    extract_icon_fp_rgb24, extract_shop_sign_sig, match_affix_ocr, match_icon_fp,
-    match_item_name_ocr, roi_sample_hash_rgb24, ItemIconTemplate, ShopGeometry, ShopSignWatch,
+    detect_augment_strip_tier, extract_icon_fp_rgb24, extract_shop_sign_sig, match_affix_ocr,
+    match_icon_fp, match_item_name_ocr, parse_round_from_ocr, roi_sample_hash_rgb24,
+    ItemIconTemplate, ShopGeometry, ShopSignWatch,
 };
-use crate::core::vision::{
-    scan_draft_header, top_bar_ban_rects, top_bar_slot_rects, HeroTemplate,
-};
+use crate::core::vision::{scan_draft_header, top_bar_ban_rects, HeroTemplate};
 use crate::platform::to_wide_null;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,6 +48,7 @@ pub struct MidwayVisionUpdate {
     pub shop_frame: Option<RawShopFrame>,
     pub teammates: Option<Vec<String>>,
     pub teammate_auras: Option<Vec<String>>,
+    pub detected_round: Option<i32>,
 }
 
 /// Pure passive GDI screen capture of a screen rectangle into tightly packed RGB24.
@@ -328,10 +327,8 @@ pub fn spawn_vision_scanner(
 
             if !templates.is_empty() {
                 // Capture only the top draft header strip (y = 0..ban_bottom) in one lightweight BitBlt
-                let pick_rects = top_bar_slot_rects(cw, ch);
                 let ban_rects = top_bar_ban_rects(cw, ch);
                 let header_h = (ban_rects[0].y + ban_rects[0].h + 4).min(ch);
-                let _ = pick_rects;
                 if let Some(header_rgb) = capture_screen_rgb24(origin.x, origin.y, cw, header_h) {
                     let needed = (cw as usize) * (header_h as usize) * 3;
                     if header_rgb.len() == needed {
@@ -379,7 +376,7 @@ pub fn spawn_midway_vision_scanner(
     hero_templates: Arc<Vec<HeroTemplate>>,
     hero_id_to_npc: Arc<HashMap<u16, String>>,
     midway_active: Arc<AtomicBool>,
-    shared_bag: Arc<Mutex<Vec<String>>>,
+    shared_bag: Arc<Mutex<(Vec<String>, Instant)>>,
     shared_hero: Arc<Mutex<String>>,
     tx: Sender<MidwayVisionUpdate>,
 ) {
@@ -401,6 +398,7 @@ pub fn spawn_midway_vision_scanner(
         let mut prev_mates: Vec<String> = Vec::new();
         let mut confirmed_mates: Vec<String> = Vec::new();
         let mut prev_auras: Vec<String> = Vec::new();
+        let mut last_detected_round: Option<i32> = None;
 
         loop {
             if !midway_active.load(Ordering::Relaxed) {
@@ -420,6 +418,7 @@ pub fn spawn_midway_vision_scanner(
                         }),
                         teammates: None,
                         teammate_auras: None,
+                        detected_round: None,
                     });
                     unsafe {
                         let _ = PostMessageW(
@@ -450,6 +449,7 @@ pub fn spawn_midway_vision_scanner(
                         }),
                         teammates: None,
                         teammate_auras: None,
+                        detected_round: None,
                     });
                     unsafe {
                         let _ = PostMessageW(
@@ -485,6 +485,7 @@ pub fn spawn_midway_vision_scanner(
                         }),
                         teammates: None,
                         teammate_auras: None,
+                        detected_round: None,
                     });
                     unsafe {
                         let _ = PostMessageW(
@@ -532,6 +533,24 @@ pub fn spawn_midway_vision_scanner(
 
             let shop_open = shop_watch.update(sig3.as_ref(), sig4.as_ref());
             let mut emitted_frame: Option<RawShopFrame> = None;
+            let mut emitted_round: Option<i32> = None;
+
+            // One-shot top-bar stage/round OCR when shop opens so R11 exit & R13+ thresholds stay automatic
+            if shop_open && !was_shop_open {
+                let (stx, sty, stw, sth) = geom.stage_roi();
+                if let Some(st_rgb) =
+                    capture_screen_rgb24(origin.x + stx, origin.y + sty, stw, sth)
+                {
+                    if let Some(txt) = ocr.recognize_rgb24(&st_rgb, stw, sth) {
+                        if let Some(r) = parse_round_from_ocr(&txt) {
+                            if last_detected_round != Some(r) {
+                                last_detected_round = Some(r);
+                                emitted_round = Some(r);
+                            }
+                        }
+                    }
+                }
+            }
 
             if shop_open {
                 let cols = if shop_watch.four_columns { 4 } else { 3 };
@@ -611,6 +630,7 @@ pub fn spawn_midway_vision_scanner(
 
                                 // <0.2ms color pre-filter before touching WinRT OCR
                                 let aug_rect = ShopGeometry::part_augment_strip_rect(pr);
+                                let mut augment_strip_detected = false;
                                 let mut attached_aug = None;
                                 if let Some((ax, ay, aw, ah)) =
                                     norm_to_roi_local(&geom, aug_rect, rx, ry, rw, rh)
@@ -618,6 +638,7 @@ pub fn spawn_midway_vision_scanner(
                                     if let Some(est_tier) = detect_augment_strip_tier(
                                         &roi_rgb, rw, rh, ax, ay, aw, ah,
                                     ) {
+                                        augment_strip_detected = true;
                                         if let Some(sub) =
                                             crop_sub_rgb24(&roi_rgb, rw, rh, ax, ay, aw, ah)
                                         {
@@ -654,6 +675,7 @@ pub fn spawn_midway_vision_scanner(
                                     price: part_price,
                                     owned: false,
                                     rect: pr,
+                                    augment_strip_detected,
                                     augment: attached_aug,
                                 });
                             }
@@ -670,6 +692,7 @@ pub fn spawn_midway_vision_scanner(
 
                         // Right-side standalone AUGMENTS offers (color pre-filtered before WinRT OCR)
                         let mut standalone_augments = Vec::new();
+                        let mut pending_standalone_ocr = false;
                         for &ar in &ShopGeometry::standalone_augment_rects(cols) {
                             let Some((ax, ay, aw, ah)) =
                                 norm_to_roi_local(&geom, ar, rx, ry, rw, rh)
@@ -679,6 +702,7 @@ pub fn spawn_midway_vision_scanner(
                             if let Some(est_tier) =
                                 detect_augment_strip_tier(&roi_rgb, rw, rh, ax, ay, aw, ah)
                             {
+                                let mut matched = false;
                                 if let Some(sub) = crop_sub_rgb24(&roi_rgb, rw, rh, ax, ay, aw, ah)
                                 {
                                     if let Some(txt) = ocr.recognize_rgb24(&sub, aw, ah) {
@@ -694,8 +718,12 @@ pub fn spawn_midway_vision_scanner(
                                                 price: (prem * 2).max(500),
                                                 rect: ar,
                                             });
+                                            matched = true;
                                         }
                                     }
+                                }
+                                if !matched {
+                                    pending_standalone_ocr = true;
                                 }
                             }
                         }
@@ -705,6 +733,7 @@ pub fn spawn_midway_vision_scanner(
                             expected_columns: cols,
                             columns,
                             standalone_augments,
+                            pending_standalone_ocr,
                             reroll_cost: Some(100),
                             reroll_free_left: 0,
                             reroll_rect: Some(ShopGeometry::reroll_button_rect()),
@@ -781,73 +810,80 @@ pub fn spawn_midway_vision_scanner(
                     }
                 }
 
-                // Bottom 6+3 inventory slots (teammate aura detection when clicking a teammate)
-                let inv_rects = geom.bottom_inventory_rects();
-                let min_x = inv_rects.iter().map(|r| r.0).min().unwrap_or(0).max(0);
-                let min_y = inv_rects.iter().map(|r| r.1).min().unwrap_or(0).max(0);
-                let max_x = inv_rects
-                    .iter()
-                    .map(|r| r.0 + r.2 as i32)
-                    .max()
-                    .unwrap_or(0)
-                    .min(cw as i32);
-                let max_y = inv_rects
-                    .iter()
-                    .map(|r| r.1 + r.3 as i32)
-                    .max()
-                    .unwrap_or(0)
-                    .min(ch as i32);
-                let bw = (max_x - min_x).max(0) as u32;
-                let bh = (max_y - min_y).max(0) as u32;
-                if bw >= 80 && bh >= 60 {
-                    if let Some(bar_rgb) =
-                        capture_screen_rgb24(origin.x + min_x, origin.y + min_y, bw, bh)
-                    {
-                        let my_bag = shared_bag
-                            .lock()
-                            .ok()
-                            .map(|g| g.clone())
-                            .unwrap_or_default();
-                        let mut detected = Vec::new();
-                        for (ix, iy, iw, ih) in inv_rects {
-                            let lx = (ix - min_x).max(0) as u32;
-                            let ly = (iy - min_y).max(0) as u32;
-                            if lx + iw <= bw && ly + ih <= bh {
-                                if let Some((fp, mad)) =
-                                    extract_icon_fp_rgb24(&bar_rgb, bw, bh, lx, ly, iw, ih)
-                                {
-                                    if let Some(m) = match_icon_fp(&fp, mad, &item_templates) {
-                                        detected.push(m.item_id);
+                // Bottom 6+3 inventory slots (teammate aura detection when clicking a teammate).
+                // Guarded against GSI latency false positives: skip when our bag is empty or changed <1.5s ago,
+                // require >=2 recognized non-player items, and confirm across 2 consecutive scans.
+                let (my_bag, bag_age) = shared_bag
+                    .lock()
+                    .ok()
+                    .map(|g| (g.0.clone(), g.1.elapsed()))
+                    .unwrap_or_else(|| (Vec::new(), Duration::ZERO));
+                if !my_bag.is_empty() && bag_age >= Duration::from_millis(1500) {
+                    let inv_rects = geom.bottom_inventory_rects();
+                    let min_x = inv_rects.iter().map(|r| r.0).min().unwrap_or(0).max(0);
+                    let min_y = inv_rects.iter().map(|r| r.1).min().unwrap_or(0).max(0);
+                    let max_x = inv_rects
+                        .iter()
+                        .map(|r| r.0 + r.2 as i32)
+                        .max()
+                        .unwrap_or(0)
+                        .min(cw as i32);
+                    let max_y = inv_rects
+                        .iter()
+                        .map(|r| r.1 + r.3 as i32)
+                        .max()
+                        .unwrap_or(0)
+                        .min(ch as i32);
+                    let bw = (max_x - min_x).max(0) as u32;
+                    let bh = (max_y - min_y).max(0) as u32;
+                    if bw >= 80 && bh >= 60 {
+                        if let Some(bar_rgb) =
+                            capture_screen_rgb24(origin.x + min_x, origin.y + min_y, bw, bh)
+                        {
+                            let mut detected = Vec::new();
+                            for (ix, iy, iw, ih) in inv_rects {
+                                let lx = (ix - min_x).max(0) as u32;
+                                let ly = (iy - min_y).max(0) as u32;
+                                if lx + iw <= bw && ly + ih <= bh {
+                                    if let Some((fp, mad)) =
+                                        extract_icon_fp_rgb24(&bar_rgb, bw, bh, lx, ly, iw, ih)
+                                    {
+                                        if let Some(m) = match_icon_fp(&fp, mad, &item_templates) {
+                                            detected.push(m.item_id);
+                                        }
                                     }
                                 }
                             }
-                        }
-                        let is_teammate = !detected.is_empty()
-                            && !detected.iter().all(|id| my_bag.iter().any(|b| b == id));
-                        let mut auras = Vec::new();
-                        if is_teammate {
-                            for id in &detected {
-                                if let Some(g) = midway_db.aura_group_of(id) {
-                                    if !auras.contains(&g.key) {
-                                        auras.push(g.key.clone());
+                            let non_mine_count = detected
+                                .iter()
+                                .filter(|id| !my_bag.iter().any(|b| b == *id))
+                                .count();
+                            let mut auras = Vec::new();
+                            if non_mine_count >= 2 {
+                                for id in &detected {
+                                    if let Some(g) = midway_db.aura_group_of(id) {
+                                        if !auras.contains(&g.key) {
+                                            auras.push(g.key.clone());
+                                        }
                                     }
                                 }
                             }
+                            if !auras.is_empty() && auras == prev_auras {
+                                emitted_auras = Some(auras.clone());
+                            }
+                            prev_auras = auras;
                         }
-                        if !auras.is_empty() && auras == prev_auras {
-                            emitted_auras = Some(auras.clone());
-                        }
-                        prev_auras = auras;
                     }
+                } else {
+                    prev_auras.clear();
                 }
-                // Keep unused helper references cleanly live for cross-platform parity
-                let _ = (detect_teammate_heroes, detect_teammate_auras_in_inventory);
             }
 
             if rect_changed
                 || emitted_frame.is_some()
                 || emitted_mates.is_some()
                 || emitted_auras.is_some()
+                || emitted_round.is_some()
             {
                 let _ = tx.send(MidwayVisionUpdate {
                     dota_window_found: true,
@@ -856,6 +892,7 @@ pub fn spawn_midway_vision_scanner(
                     shop_frame: emitted_frame,
                     teammates: emitted_mates,
                     teammate_auras: emitted_auras,
+                    detected_round: emitted_round,
                 });
                 unsafe {
                     let _ = PostMessageW(

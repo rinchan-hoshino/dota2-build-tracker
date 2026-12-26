@@ -326,6 +326,22 @@ impl ShopGeometry {
         (cx, cy, cw, ch)
     }
 
+    /// Top-center stage/round sign ROI (`UP NEXT: STAGE 1-2` / `第5关` / `Round 5`) for automatic round tracking.
+    pub fn stage_roi(&self) -> (i32, i32, u32, u32) {
+        let r = NormRect {
+            x: 0.39,
+            y: 0.056,
+            w: 0.22,
+            h: 0.032,
+        };
+        let (x, y, w, h) = self.to_client_px(r, false);
+        let cx = x.clamp(0, (self.client_w as i32 - 1).max(0));
+        let cy = y.clamp(0, (self.client_h as i32 - 1).max(0));
+        let cw = w.min((self.client_w as i32 - cx).max(1) as u32);
+        let ch = h.min((self.client_h as i32 - cy).max(1) as u32);
+        (cx, cy, cw, ch)
+    }
+
     /// Lower-right souvenir row bounding ROI.
     pub fn souvenir_bar_roi(&self) -> (i32, i32, u32, u32) {
         let sx = self.full_16_9_w / 1920.0;
@@ -607,6 +623,97 @@ fn normalize_ocr_token(s: &str) -> String {
         .collect()
 }
 
+/// Parse the current Midway round number (1..=15) from top-bar OCR text.
+/// Supports English (`STAGE 1-2`, `Round 5`, `R11`, `5/15`) and Chinese (`第5关`, `关卡 2-3`, `第 12 回合`).
+pub fn parse_round_from_ocr(ocr_text: &str) -> Option<i32> {
+    let s = ocr_text.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let up = s.to_ascii_uppercase();
+
+    // 1. Act-Sub format: "STAGE 1-2", "2-3", "关卡 3-1" -> (act - 1) * 5 + sub
+    let bytes = up.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let act = (bytes[i] - b'0') as i32;
+            if (1..=3).contains(&act) {
+                let mut j = i + 1;
+                while j < bytes.len() && bytes[j] == b' ' {
+                    j += 1;
+                }
+                if j < bytes.len() && matches!(bytes[j], b'-' | b'_' | b'.') {
+                    j += 1;
+                    while j < bytes.len() && bytes[j] == b' ' {
+                        j += 1;
+                    }
+                    if j < bytes.len() && bytes[j].is_ascii_digit() {
+                        let sub = (bytes[j] - b'0') as i32;
+                        if (1..=5).contains(&sub) {
+                            return Some(((act - 1) * 5 + sub).clamp(1, 15));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Fraction format: "5/15", "11 / 14"
+    if let Some(slash) = up.find('/') {
+        let left_digits: String = up[..slash]
+            .chars()
+            .rev()
+            .skip_while(|c| c.is_whitespace())
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        let right_digits: String = up[slash + 1..]
+            .chars()
+            .skip_while(|c| c.is_whitespace())
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if let (Ok(cur), Ok(total)) = (left_digits.parse::<i32>(), right_digits.parse::<i32>()) {
+            if (1..=15).contains(&cur) && (10..=20).contains(&total) && cur <= total {
+                return Some(cur);
+            }
+        }
+    }
+
+    // 3. Keyword + number format: "ROUND 5", "STAGE 11", "第5关", "第 12 回合", "R11"
+    let has_kw = up.contains("ROUND")
+        || up.contains("STAGE")
+        || s.contains('关')
+        || s.contains('回')
+        || s.contains('第')
+        || up.starts_with('R');
+    if has_kw {
+        let mut cur_num = String::new();
+        for ch in s.chars() {
+            if ch.is_ascii_digit() {
+                cur_num.push(ch);
+            } else if !cur_num.is_empty() {
+                if let Ok(v) = cur_num.parse::<i32>() {
+                    if (1..=15).contains(&v) {
+                        return Some(v);
+                    }
+                }
+                cur_num.clear();
+            }
+        }
+        if !cur_num.is_empty() {
+            if let Ok(v) = cur_num.parse::<i32>() {
+                if (1..=15).contains(&v) {
+                    return Some(v);
+                }
+            }
+        }
+    }
+
+    None
+}
+
 /// Fallback item matcher from WinRT OCR text when an item icon is occluded by the mouse cursor.
 pub fn match_item_name_ocr(db: &MidwayDb, ocr_text: &str) -> Option<String> {
     let clean = normalize_ocr_token(ocr_text);
@@ -830,5 +937,18 @@ mod tests {
         }
         let h3 = roi_sample_hash_rgb24(&rgb, 320, 180);
         assert_ne!(h1, h3);
+    }
+
+    #[test]
+    fn parse_round_from_ocr_handles_en_zh_and_act_formats() {
+        assert_eq!(parse_round_from_ocr("UP NEXT: STAGE 1-2"), Some(2));
+        assert_eq!(parse_round_from_ocr("STAGE 2-3"), Some(8));
+        assert_eq!(parse_round_from_ocr("关卡 3-1"), Some(11));
+        assert_eq!(parse_round_from_ocr("Round 5"), Some(5));
+        assert_eq!(parse_round_from_ocr("第11关"), Some(11));
+        assert_eq!(parse_round_from_ocr("第 13 回合"), Some(13));
+        assert_eq!(parse_round_from_ocr("12/15"), Some(12));
+        assert_eq!(parse_round_from_ocr("R9"), Some(9));
+        assert_eq!(parse_round_from_ocr("SHOP"), None);
     }
 }

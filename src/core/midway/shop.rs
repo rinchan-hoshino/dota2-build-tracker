@@ -26,6 +26,9 @@ pub struct ObservedPart {
     pub price: i32,
     pub owned: bool,
     pub rect: NormRect,
+    /// True if `<0.2ms` color pre-filter detected an augment strip beneath this part card.
+    /// If `true` while `augment.is_none()`, OCR missed this frame -> column is Unstable (never Locked/Reroll).
+    pub augment_strip_detected: bool,
     /// Optional attached augment detected below this part card.
     pub augment: Option<ObservedAugment>,
 }
@@ -57,6 +60,8 @@ pub struct RawShopFrame {
     pub expected_columns: usize, // 3 or 4
     pub columns: Vec<ObservedColumn>,
     pub standalone_augments: Vec<ObservedAugment>,
+    /// True if a right-side standalone augment slot triggered color pre-filter but OCR missed this frame.
+    pub pending_standalone_ocr: bool,
     pub reroll_cost: Option<i32>,
     pub reroll_free_left: i32,
     pub reroll_rect: Option<NormRect>,
@@ -171,15 +176,71 @@ pub fn derive_active_targets(board: &RecommendationBoard, auto_core_top_k: usize
     out
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PartSig {
+    item_id: String,
+    aug: Option<(String, u8, bool)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ColSig {
+    item_id: Option<String>,
+    parts: Vec<PartSig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FrameSignature {
+    expected_columns: usize,
+    columns: Vec<ColSig>,
+    standalone_augments: Vec<(String, u8, bool)>,
+}
+
+impl FrameSignature {
+    fn from_frame(frame: &RawShopFrame) -> Self {
+        let columns = frame
+            .columns
+            .iter()
+            .map(|c| ColSig {
+                item_id: c.item_id.clone(),
+                parts: c
+                    .parts
+                    .iter()
+                    .map(|p| PartSig {
+                        item_id: p.item_id.clone(),
+                        aug: p
+                            .augment
+                            .as_ref()
+                            .map(|a| (a.affix_id.clone(), a.tier, a.has_penalty)),
+                    })
+                    .collect(),
+            })
+            .collect();
+        let standalone_augments = frame
+            .standalone_augments
+            .iter()
+            .map(|a| (a.affix_id.clone(), a.tier, a.has_penalty))
+            .collect();
+        Self {
+            expected_columns: frame.expected_columns.max(3),
+            columns,
+            standalone_augments,
+        }
+    }
+}
+
 /// Strict 2-frame steady-state anti-jitter shop tracker.
 /// Mathematical invariant: `show_reroll_hint` is NEVER true unless `state == StabilityState::Locked`
-/// (meaning every visible column matched identically across 2 consecutive frames with 0 unread slots).
+/// (meaning every visible column, every part, every attached augment, and every standalone augment
+/// matched identically across 2 consecutive frames with 0 unread slots and 0 pending OCR strips).
 #[derive(Debug, Clone)]
 pub struct ShopStabilizer {
     pub state: StabilityState,
-    prev_signature: Option<Vec<Option<String>>>,
+    prev_signature: Option<FrameSignature>,
     locked_frame: Option<RawShopFrame>,
     unstable_since_ms: Option<u64>,
+    /// Up to 2 grace frames when already Locked and a single column is momentarily hovered/occluded,
+    /// preserving existing column boxes to prevent flicker while immediately suppressing reroll hints.
+    hover_grace_frames: u8,
 }
 
 impl Default for ShopStabilizer {
@@ -189,6 +250,7 @@ impl Default for ShopStabilizer {
             prev_signature: None,
             locked_frame: None,
             unstable_since_ms: None,
+            hover_grace_frames: 0,
         }
     }
 }
@@ -199,6 +261,7 @@ impl ShopStabilizer {
         self.prev_signature = None;
         self.locked_frame = None;
         self.unstable_since_ms = None;
+        self.hover_grace_frames = 0;
     }
 
     /// Ingest a raw shop vision frame and update the anti-jitter state machine.
@@ -209,15 +272,46 @@ impl ShopStabilizer {
         }
 
         let expected = frame.expected_columns.max(3);
-        let sig: Vec<Option<String>> = frame.columns.iter().map(|c| c.item_id.clone()).collect();
-        let all_cols_read =
-            frame.columns.len() >= expected && sig.iter().all(|id| id.is_some());
+        let sig = FrameSignature::from_frame(&frame);
+        let unreadable_cols = frame.columns.iter().filter(|c| c.item_id.is_none()).count();
+        let any_pending_part_ocr = frame
+            .columns
+            .iter()
+            .flat_map(|c| c.parts.iter())
+            .any(|p| p.augment_strip_detected && p.augment.is_none());
+        let all_cols_read = frame.columns.len() >= expected
+            && unreadable_cols == 0
+            && !any_pending_part_ocr
+            && !frame.pending_standalone_ocr;
 
         if !all_cols_read {
-            // One or more columns occluded/unreadable -> strictly Unstable (NEVER Locked, NEVER Reroll).
+            // Check 2-frame hover anti-flicker shield: if already Locked and only 1 column was
+            // momentarily occluded (e.g. mouse hover) while all other column headers still match,
+            // keep `locked_frame` for up to 2 frames so existing highlights don't flicker, while
+            // switching state to Unstable so `show_reroll_hint` is immediately suppressed!
+            let keep_hover_grace = if let Some(ref locked) = self.locked_frame {
+                unreadable_cols == 1
+                    && !any_pending_part_ocr
+                    && !frame.pending_standalone_ocr
+                    && frame.columns.len() == locked.columns.len()
+                    && self.hover_grace_frames < 2
+                    && frame
+                        .columns
+                        .iter()
+                        .zip(locked.columns.iter())
+                        .all(|(cur, prev)| cur.item_id.is_none() || cur.item_id == prev.item_id)
+            } else {
+                false
+            };
+
             self.state = StabilityState::Unstable;
             self.prev_signature = Some(sig);
-            self.locked_frame = None;
+            if keep_hover_grace {
+                self.hover_grace_frames = self.hover_grace_frames.saturating_add(1);
+            } else {
+                self.locked_frame = None;
+                self.hover_grace_frames = 0;
+            }
             if self.unstable_since_ms.is_none() {
                 self.unstable_since_ms = Some(frame.timestamp_ms);
             }
@@ -226,16 +320,18 @@ impl ShopStabilizer {
 
         match &self.prev_signature {
             Some(prev) if prev == &sig => {
-                // Two consecutive frames agreed on EVERY column -> Locked!
+                // Two consecutive frames agreed on EVERY column header, part, and augment -> Locked!
                 self.state = StabilityState::Locked;
                 self.locked_frame = Some(frame);
                 self.unstable_since_ms = None;
+                self.hover_grace_frames = 0;
             }
             _ => {
                 // First frame seeing this layout (or layout just changed after reroll) -> Scanning.
                 self.state = StabilityState::Scanning;
                 self.prev_signature = Some(sig);
                 self.locked_frame = None;
+                self.hover_grace_frames = 0;
                 self.unstable_since_ms = Some(frame.timestamp_ms);
             }
         }
@@ -467,8 +563,10 @@ impl ShopStabilizer {
             }
         }
 
-        // 4. Reroll hint: strictly gated on Locked state + 0 primary hits + enough gold left after reroll.
-        let (show_reroll_hint, reroll_label_zh) = if !any_primary_hit {
+        // 4. Reroll hint: strictly gated on `self.state == StabilityState::Locked` + 0 primary hits + enough gold.
+        // Never emitted during hover grace (`Unstable`) or `Scanning`!
+        let is_strictly_locked = self.state == StabilityState::Locked;
+        let (show_reroll_hint, reroll_label_zh) = if is_strictly_locked && !any_primary_hit {
             if frame.reroll_free_left > 0 && gold >= 450 {
                 (true, format!("免费刷新 ({})", frame.reroll_free_left))
             } else if let Some(cost) = frame.reroll_cost {
@@ -487,12 +585,12 @@ impl ShopStabilizer {
 
         OverlayScene {
             shop_open: true,
-            stability: Some(StabilityState::Locked),
-            show_scanning_dot: false,
+            stability: Some(self.state),
+            show_scanning_dot: !is_strictly_locked,
             show_reroll_hint,
             reroll_rect: frame.reroll_rect,
             reroll_label_zh,
-            occluded_hint: false,
+            occluded_hint: !is_strictly_locked && self.is_occluded_long(now_ms),
             boxes,
             hero_pick_recs: Vec::new(),
         }

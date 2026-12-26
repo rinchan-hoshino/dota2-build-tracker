@@ -58,19 +58,23 @@ src/
   - Spectator/tournament full `draft` block for Mode 1.
 - **Passive Local-ROI GDI Vision (`capture.rs`)**:
   - Always sets `SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)` on both Fulcrum windows so Fulcrum never occludes its own captures.
-  - **Mode 2 sleep discipline**: Scanner sleeps at 0 CPU whenever `AppMode != Midway`, Dota 2 is minimized, or neither Dota 2 nor Fulcrum is foreground.
-  - **Shop Sign & Steady-State Hash**: Captures only the vertical 3/4-column `SHOP`/`商店` sign strips (`<0.3ms`). Only when open does it capture `shop_core_roi`. A 16×10 quantized luminance FNV-1a hash (`roi_sample_hash_rgb24`) skips all icon matching and OCR once 2 consecutive identical frames lock.
+  - **Mode 2 sleep discipline**: Scanner idles at low-duty `300–350ms` sleep whenever `AppMode != Midway`, Dota 2 is minimized, or neither Dota 2 nor Fulcrum is foreground; polls at `180ms` during combat and `55ms` while the shop is open.
+  - **Shop Sign & Steady-State Hash**: Captures only the vertical 3/4-column `SHOP`/`商店` sign strips (`<0.3ms`). Only when open does it capture `shop_core_roi` (plus a one-shot top-bar `stage_roi` OCR to auto-track the current round for R11 early-filler exit and R13+ thresholds). A 16×10 quantized luminance FNV-1a hash (`roi_sample_hash_rgb24`) skips all icon matching and OCR once 2 consecutive identical frames lock.
   - **Fast Icon Templates + Targeted WinRT OCR**: Item headers and parts match against `assets/midway_items.bin` 6×4 RGB fingerprints (`<0.1ms`, strict dual threshold `L1 <= 0.120` & `margin >= 0.023`). Local WinRT `Windows.Media.Ocr` (`zh-Hans-CN` + `en-US`) runs strictly on:
     1. Tiny part augment strips and right-side `AUGMENTS` offers **only after** the `<0.2ms` color-variance pre-filter (`detect_augment_strip_tier`) fires;
-    2. Individual shop column title ROIs **only when** icon template matching fails (e.g., occluded by the mouse cursor).
-  - **Teammates & Team Auras**: Periodically scans top-left 3 teammate portraits (reusing `FPA1` hero templates) and bottom 6+3 inventory slots (comparing against player GSI `bag` to verify a teammate is selected) with 2-frame consecutive confirmation before annotating duplicate team auras.
+    2. Individual shop column title ROIs **only when** icon template matching fails (e.g., occluded by the mouse cursor);
+    3. The tiny top-center stage sign ROI (`stage_roi`) on shop open to track the round number (`STAGE 1-2`, `Round 5`, `第5关`, `5/15`).
+  - **Teammates & Team Auras**: Periodically scans top-left 3 teammate portraits (reusing `FPA1` hero templates) and bottom 6+3 inventory slots — guarded by non-empty GSI `bag`, `>=1.5s` cooldown after any GSI `bag/gold` change, at least 2 recognized non-player items, and 2-frame consecutive confirmation — before annotating duplicate team auras (manually unchecked auras are excluded for the rest of the match).
+  - **Socket Availability Boundary**: Valve GSI does not report per-item already-socketed augment counts; `augment.rs` therefore checks each owned item's `sockets` capacity minus session-tracked `estimated_used_sockets` (defaulting to full socket capacity when untracked).
 
 ## 4. Key State-Machine Invariants
 
 1. **Strict 2-Frame Anti-Jitter Shop Stabilizer (`ShopStabilizer`)**:
    - States: `Idle` → `Scanning` → `Unstable` → `Locked`.
-   - If any expected shop column (3 or 4) is unreadable (`None`), state is strictly `Unstable`.
-   - A layout must produce identical column signatures across **2 consecutive frames** with zero unread columns to reach `Locked`.
+   - Signature covers every column header `item_id`, every part `item_id` + attached augment `(affix_id, tier, has_penalty)`, and every standalone augment.
+   - If any expected shop column (3 or 4) is unreadable (`None`), or any color-prefiltered augment strip has pending OCR (`augment_strip_detected && augment.is_none()` / `pending_standalone_ocr`), state is strictly `Unstable`.
+   - When already `Locked`, a 2-frame hover grace preserves existing column highlights if a single column is momentarily occluded while immediately suppressing `show_reroll_hint`.
+   - A layout must produce identical full signatures across **2 consecutive frames** with zero unread columns and zero pending augment OCR to reach `Locked`.
    - **Hard Invariant**: `OverlayScene.show_reroll_hint` is mathematically impossible to emit unless `state == StabilityState::Locked` and zero target finished items, zero missing parts, and zero high-value augments matched.
 2. **Strict Star Lock-In Highlighting (`derive_active_targets`)**:
    - Core bucket: `0` starred → highlight top auto-recommended Core items (including promoted antiques); `>=1` starred → highlight **only** starred Core items.

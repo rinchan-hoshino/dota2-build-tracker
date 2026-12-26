@@ -231,7 +231,7 @@ pub fn evaluate_augment(
 
     let is_high_value = if is_part_attachment {
         if is_target_part {
-            points >= 1.5 && pts_per_1000g >= bar
+            points >= 1.8 && pts_per_1000g >= bar
         } else {
             // Non-target shop part carrying a strong augment: must beat gold bar AND have strong absolute points.
             points >= 2.2 && pts_per_1000g >= bar
