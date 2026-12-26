@@ -500,6 +500,88 @@ mod tests {
             );
         }
 
+        // Parse JPEG SOF0/SOF2 dimensions in pure Rust to verify square (48x48) real artwork
+        let jpeg_dims = |blob: &[u8]| -> Option<(u16, u16)> {
+            if blob.len() < 4 || blob[0] != 0xFF || blob[1] != 0xD8 {
+                return None;
+            }
+            let mut i = 2usize;
+            while i + 9 < blob.len() {
+                if blob[i] != 0xFF {
+                    i += 1;
+                    continue;
+                }
+                let marker = blob[i + 1];
+                if marker == 0xC0 || marker == 0xC2 {
+                    let h = u16::from_be_bytes([blob[i + 5], blob[i + 6]]);
+                    let w = u16::from_be_bytes([blob[i + 7], blob[i + 8]]);
+                    return Some((w, h));
+                }
+                if marker == 0xD9 || marker == 0xDA {
+                    break;
+                }
+                let seg_len = u16::from_be_bytes([blob[i + 2], blob[i + 3]]) as usize;
+                if seg_len < 2 {
+                    break;
+                }
+                i += 2 + seg_len;
+            }
+            None
+        };
+
+        // Verify 184+ / 186 souvenirs have real 48x48 square icons in rpg_icons.bin
+        let mut real_souv_count = 0usize;
+        for s in &db.catalog.souvenirs {
+            let blob = atlas
+                .get(s.icon_id)
+                .unwrap_or_else(|| panic!("missing icon_id {} for souvenir {}", s.icon_id, s.souvenir_id));
+            if jpeg_dims(blob) == Some((48, 48)) {
+                real_souv_count += 1;
+            }
+        }
+        assert!(
+            real_souv_count >= 184,
+            "expected >= 184 real 48x48 souvenir icons, got {real_souv_count}/{}",
+            db.catalog.souvenirs.len()
+        );
+
+        // Verify all 31 heroes x 4 abilities (124/124) have nonzero ability_icon_ids and real 48x48 icons
+        let mut real_abil_count = 0usize;
+        for h in &db.catalog.heroes {
+            for (slot, &aid) in h.ability_icon_ids.iter().enumerate() {
+                assert!(
+                    aid > 0,
+                    "hero {} ({}) ability_icon_ids[{slot}] must be nonzero",
+                    h.hero_id,
+                    h.npc_name
+                );
+                let blob = atlas.get(aid).unwrap_or_else(|| {
+                    panic!(
+                        "missing ability icon_id {} for hero {} slot {}",
+                        aid, h.npc_name, slot
+                    )
+                });
+                if jpeg_dims(blob) == Some((48, 48)) {
+                    real_abil_count += 1;
+                }
+            }
+        }
+        assert_eq!(
+            real_abil_count,
+            db.catalog.heroes.len() * 4,
+            "all {} hero abilities must have real 48x48 icons, got {real_abil_count}",
+            db.catalog.heroes.len() * 4
+        );
+        for arch in &db.catalog.archetypes {
+            for (slot, &aid) in arch.ability_icon_ids.iter().enumerate() {
+                assert!(
+                    aid > 0 && atlas.get(aid).is_some(),
+                    "archetype {} ability_icon_ids[{slot}] = {aid} missing in rpg_icons.bin",
+                    arch.id
+                );
+            }
+        }
+
         // Exercise hero_pick, tracker, shop_solver, and trio on real catalog and lint outputs
         let picks = recommend_rpg_heroes(&db, &HashSet::new(), &[], 5, 3);
         assert_eq!(picks.len(), 3);

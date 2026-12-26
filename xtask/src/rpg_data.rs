@@ -23,15 +23,19 @@ use image::{DynamicImage, Rgba, RgbaImage};
 use serde_json::Value;
 
 use crate::rpg_zh::{
-    ability_zh_names_for_hero, classify_affix_short_tag, classify_archetype_profile,
-    classify_souvenir_short_tag, format_affix_zh_name, lookup_hero_zh, lookup_item_zh,
-    sanitize_short_tag, sanitize_visible_name, RPG_HEROES_ZH,
+    ability_icon_names_for_hero, ability_zh_names_for_hero, classify_affix_short_tag,
+    classify_archetype_profile, classify_souvenir_short_tag, format_affix_zh_name, lookup_hero_zh,
+    lookup_item_zh, sanitize_short_tag, sanitize_visible_name, RPG_HEROES_ZH,
 };
 
 const GAMETRACKING_BASE: &str =
     "https://raw.githubusercontent.com/SteamDatabase/GameTracking-Dota2/master";
 const MIDWAY_PLUS_BASE: &str =
     "https://raw.githubusercontent.com/umidsodikov/midway-of-madness-plus/main/data";
+const HIGHESTOP_TREE_API: &str =
+    "https://api.github.com/repos/highestop/dota2-midway-of-madness/git/trees/main?recursive=1";
+const HIGHESTOP_RAW_BASE: &str =
+    "https://cdn.jsdelivr.net/gh/highestop/dota2-midway-of-madness@main";
 
 pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
     let mut from_cache: Option<PathBuf> = None;
@@ -469,6 +473,7 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
                     skill_order: m.arch1_skill_order.to_vec(),
                     skill_summary: m.arch1_skill_summary.to_string(),
                     ability_zh_names: abil_names.clone(),
+                    ability_icon_ids: [0; 4],
                     profile: prof1,
                 };
                 let a2 = ArchetypePlan {
@@ -485,6 +490,7 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
                     skill_order: m.arch2_skill_order.to_vec(),
                     skill_summary: m.arch2_skill_summary.to_string(),
                     ability_zh_names: abil_names,
+                    ability_icon_ids: [0; 4],
                     profile: prof2,
                 };
                 (
@@ -530,6 +536,7 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
                     skill_order: vec![0, 1, 0, 2, 0, 3, 0, 1, 1, 1, 2, 3, 2, 2, 3],
                     skill_summary: "主 1 副 2 有大点大".to_string(),
                     ability_zh_names: ability_zh_names_for_hero(npc).map(|s| s.to_string()),
+                    ability_icon_ids: [0; 4],
                     profile: ArchetypeProfile::MeleePhysical,
                 };
                 (
@@ -559,6 +566,7 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
             role_dims,
             short_reason: sanitize_short_tag(&short_reason, "难五稳过"),
             archetype_ids: arch_ids,
+            ability_icon_ids: [0; 4],
         });
     }
 
@@ -776,6 +784,24 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
         }
     }
 
+    // 7. Allocate sequential ability_icon_ids (starting at 626) for all 31 heroes x 4 abilities
+    // and propagate each hero's 4 ability_icon_ids to all its archetypes.
+    let mut hero_abil_icons: HashMap<u16, [u16; 4]> = HashMap::with_capacity(heroes_out.len());
+    for h in &mut heroes_out {
+        let mut ids = [0u16; 4];
+        for slot in &mut ids {
+            *slot = next_icon_id;
+            next_icon_id = next_icon_id.saturating_add(1);
+        }
+        h.ability_icon_ids = ids;
+        hero_abil_icons.insert(h.hero_id, ids);
+    }
+    for arch in &mut archetypes_out {
+        if let Some(&ids) = hero_abil_icons.get(&arch.hero_id) {
+            arch.ability_icon_ids = ids;
+        }
+    }
+
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -785,7 +811,7 @@ pub fn cmd_fetch_rpg_data(root: &Path, args: &[String]) -> Result<(), String> {
         schema_version: RPG_CATALOG_SCHEMA_VERSION,
         game_patch: "7.42a".to_string(),
         updated_at: format!("unix:{now_secs}"),
-        attribution: "Rules & stats derived from SteamDatabase/GameTracking-Dota2 and umidsodikov/midway-of-madness-plus (MIT License, Copyright (c) 2026 Umid Sodikov)".to_string(),
+        attribution: "Rules, stats & icons derived from SteamDatabase/GameTracking-Dota2, umidsodikov/midway-of-madness-plus (MIT), and highestop/dota2-midway-of-madness (MIT)".to_string(),
         reroll_base_cost: 150,
         heroes: heroes_out,
         items: items_map.into_values().collect(),
@@ -870,6 +896,37 @@ pub fn cmd_build_rpg_icons(root: &Path, args: &[String]) -> Result<(), String> {
     let mut entries: Vec<(u16, Vec<u8>)> = Vec::new();
     let mut cdn_hits = 0usize;
     let mut synth_hits = 0usize;
+    let mut souv_real_hits = 0usize;
+    let mut ability_real_hits = 0usize;
+
+    // Load MIT `highestop/dota2-midway-of-madness` tree index (cached in target/rpg_cache/highestop_tree.json)
+    // to resolve content-hashed `.webp` icon & ability filenames deterministically.
+    let mut highestop_icons: HashMap<String, String> = HashMap::new();
+    let mut highestop_abilities: HashMap<String, String> = HashMap::new();
+    let highestop_tree_cache = root.join("target").join("rpg_cache").join("highestop_tree.json");
+    if let Ok(tree_v) = fetch_cached_json(&agent, HIGHESTOP_TREE_API, &highestop_tree_cache, offline_only) {
+        if let Some(arr) = tree_v.get("tree").and_then(|v| v.as_array()) {
+            for node in arr {
+                let Some(path) = node.get("path").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                if let Some(fname) = path.strip_prefix("site/assets/icons/") {
+                    if let Some(stem) = strip_highestop_webp_hash(fname) {
+                        highestop_icons.insert(stem, path.to_string());
+                    }
+                } else if let Some(fname) = path.strip_prefix("site/assets/abilities/") {
+                    if let Some(stem) = strip_highestop_webp_hash(fname) {
+                        highestop_abilities.insert(stem, path.to_string());
+                    }
+                }
+            }
+        }
+    }
+    println!(
+        "Indexed highestop/dota2-midway-of-madness (MIT): {} souvenir/item icons, {} ability icons",
+        highestop_icons.len(),
+        highestop_abilities.len()
+    );
 
     // Load affix_id -> target_id (Valve ability name) map from cached affixes.json for real Valve ability icons
     let mut affix_ability_map: HashMap<String, String> = HashMap::new();
@@ -961,32 +1018,39 @@ pub fn cmd_build_rpg_icons(root: &Path, args: &[String]) -> Result<(), String> {
         entries.push((it.icon_id, jpeg));
     }
 
-    // 2. Souvenirs (try Valve CDN / preserved atlas first, else anti-aliased forged-iron bronze emblem)
+    // 2. Souvenirs (MIT highestop/dota2-midway-of-madness WebP -> 48x48 JPEG, Valve CDN fallback, else forged emblem)
     for s in &catalog.souvenirs {
         let mut fetched: Option<Vec<u8>> = None;
-        if let Some(short) = s.souvenir_id.strip_prefix("item_dark_carnival_relic_") {
-            let cache_file = cache_dir.join(format!("souv_{short}.jpg"));
-            if let Ok(b) = fs::read(&cache_file) {
-                fetched = Some(b);
+        let mit_cache = cache_dir.join(format!("souv_mit_{}.jpg", s.souvenir_id));
+        if let Ok(b) = fs::read(&mit_cache) {
+            fetched = Some(b);
+        }
+        if fetched.is_none() && !offline_only {
+            if let Some(rel_path) = highestop_icons.get(&s.souvenir_id) {
+                let url = format!("{HIGHESTOP_RAW_BASE}/{rel_path}");
+                if let Ok(b) = fetch_and_encode_icon(&agent, &url, 48, 48, quality) {
+                    let _ = fs::write(&mit_cache, &b);
+                    fetched = Some(b);
+                }
+            }
+        }
+        if fetched.is_none() && !offline_only {
+            if let Some(short) = s.souvenir_id.strip_prefix("item_dark_carnival_relic_") {
+                let url = format!(
+                    "https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/items/{short}.png"
+                );
+                if let Ok(b) = fetch_and_encode_icon(&agent, &url, 48, 48, quality) {
+                    let _ = fs::write(&mit_cache, &b);
+                    fetched = Some(b);
+                }
             }
         }
         if fetched.is_none() {
             fetched = preserved_real_icon(s.icon_id, 2, &s.zh_name, &s.souvenir_id);
         }
-        if fetched.is_none() && !offline_only {
-            if let Some(short) = s.souvenir_id.strip_prefix("item_dark_carnival_relic_") {
-                let cache_file = cache_dir.join(format!("souv_{short}.jpg"));
-                let url = format!(
-                    "https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/items/{short}.png"
-                );
-                if let Ok(b) = fetch_and_encode_item_icon(&agent, &url, quality) {
-                    let _ = fs::write(&cache_file, &b);
-                    fetched = Some(b);
-                }
-            }
-        }
         if let Some(b) = fetched {
             cdn_hits += 1;
+            souv_real_hits += 1;
             entries.push((s.icon_id, b));
         } else {
             synth_hits += 1;
@@ -1033,6 +1097,70 @@ pub fn cmd_build_rpg_icons(root: &Path, args: &[String]) -> Result<(), String> {
         }
     }
 
+    // 4. Hero Abilities (31 heroes x 4 skills = 124 official square 48x48 JPEG icons:
+    // Valve CDN PNG first, then MIT highestop WebP fallback for Dark Carnival _dc / new heroes)
+    for hero in &catalog.heroes {
+        let abil_names = ability_icon_names_for_hero(&hero.npc_name);
+        for (slot_idx, &icon_id) in hero.ability_icon_ids.iter().enumerate() {
+            if icon_id == 0 {
+                continue;
+            }
+            let abil_name = abil_names[slot_idx];
+            let cache_file = cache_dir.join(format!("hero_abil_{abil_name}.jpg"));
+            let mut fetched: Option<Vec<u8>> = fs::read(&cache_file).ok();
+
+            if fetched.is_none() {
+                fetched = preserved_real_icon(icon_id, 3, &hero.zh_name, abil_name);
+            }
+            if fetched.is_none() && !offline_only {
+                let cdn_url = format!(
+                    "https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/abilities/{abil_name}.png"
+                );
+                if let Ok(b) = fetch_and_encode_icon(&agent, &cdn_url, 48, 48, quality) {
+                    let _ = fs::write(&cache_file, &b);
+                    fetched = Some(b);
+                }
+            }
+            if fetched.is_none() && !offline_only {
+                let mut mit_keys: Vec<String> = vec![
+                    abil_name.to_string(),
+                    format!("{abil_name}_dc"),
+                ];
+                if abil_name == "marci_guardian" {
+                    mit_keys.push("marci_bodyguard_dc".to_string());
+                } else if abil_name == "mirana_invis" {
+                    mit_keys.push("mirana_solar_flare".to_string());
+                }
+                for key in &mit_keys {
+                    if let Some(rel_path) = highestop_abilities.get(key) {
+                        let mit_url = format!("{HIGHESTOP_RAW_BASE}/{rel_path}");
+                        if let Ok(b) = fetch_and_encode_icon(&agent, &mit_url, 48, 48, quality) {
+                            let _ = fs::write(&cache_file, &b);
+                            fetched = Some(b);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if let Some(b) = fetched {
+                cdn_hits += 1;
+                ability_real_hits += 1;
+                entries.push((icon_id, b));
+            } else {
+                eprintln!(
+                    "WARNING: missed ability icon for {} slot {} ({})",
+                    hero.npc_name, slot_idx, abil_name
+                );
+                synth_hits += 1;
+                entries.push((
+                    icon_id,
+                    synthesize_forged_icon(icon_id, 3, &hero.zh_name, abil_name, quality)?,
+                ));
+            }
+        }
+    }
+
     entries.sort_by_key(|(id, _)| *id);
     entries.dedup_by_key(|(id, _)| *id);
 
@@ -1045,22 +1173,70 @@ pub fn cmd_build_rpg_icons(root: &Path, args: &[String]) -> Result<(), String> {
     let out_path = root.join("assets").join("rpg_icons.bin");
     fs::write(&out_path, &bin).map_err(|e| e.to_string())?;
     println!(
-        "Baked {} ({} icons: {} Steam CDN + {} forged emblems, {:.1} KB)",
+        "Baked {} ({} icons: {} real [souvenirs {}/{}, abilities {}/{}] + {} forged emblems, {:.1} KB)",
         out_path.display(),
         entries.len(),
         cdn_hits,
+        souv_real_hits,
+        catalog.souvenirs.len(),
+        ability_real_hits,
+        catalog.heroes.len() * 4,
         synth_hits,
         bin.len() as f64 / 1024.0
     );
     Ok(())
 }
 
+fn strip_highestop_webp_hash(fname: &str) -> Option<String> {
+    let base = fname.strip_suffix(".webp")?;
+    if let Some((stem, hash)) = base.rsplit_once('-') {
+        if hash.len() == 8 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Some(stem.to_string());
+        }
+    }
+    Some(base.to_string())
+}
+
 fn fetch_and_encode_item_icon(agent: &ureq::Agent, url: &str, quality: u8) -> Result<Vec<u8>, String> {
-    let resp = agent.get(url).call().map_err(|e| e.to_string())?;
+    fetch_and_encode_icon(agent, url, 48, 36, quality)
+}
+
+fn fetch_and_encode_icon(
+    agent: &ureq::Agent,
+    url: &str,
+    w: u32,
+    h: u32,
+    quality: u8,
+) -> Result<Vec<u8>, String> {
+    let mut backoff = 600u64;
     let mut raw = Vec::new();
-    std::io::Read::read_to_end(&mut resp.into_reader(), &mut raw).map_err(|e| e.to_string())?;
+    let mut last_err = String::new();
+    for attempt in 0..4 {
+        match agent.get(url).call() {
+            Ok(resp) => {
+                raw.clear();
+                std::io::Read::read_to_end(&mut resp.into_reader(), &mut raw)
+                    .map_err(|e| e.to_string())?;
+                last_err.clear();
+                break;
+            }
+            Err(ureq::Error::Status(404, _)) => {
+                return Err(format!("404 not found: {url}"));
+            }
+            Err(e) => {
+                last_err = e.to_string();
+                if attempt < 3 {
+                    std::thread::sleep(Duration::from_millis(backoff));
+                    backoff = (backoff * 2).min(4000);
+                }
+            }
+        }
+    }
+    if !last_err.is_empty() {
+        return Err(last_err);
+    }
     let img = image::load_from_memory(&raw).map_err(|e| e.to_string())?;
-    let resized = img.resize_exact(48, 36, FilterType::Lanczos3).to_rgb8();
+    let resized = img.resize_exact(w, h, FilterType::Lanczos3).to_rgb8();
     let mut buf = Cursor::new(Vec::new());
     let mut enc = JpegEncoder::new_with_quality(&mut buf, quality);
     enc.encode_image(&DynamicImage::ImageRgb8(resized))

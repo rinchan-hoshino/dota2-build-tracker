@@ -989,13 +989,30 @@ fn render_shop_decision_stage(
         stroke_chamfer_rect(dc, gfx, b_r, 3.0, badge_border, 0.9);
         draw_text_simple(dc, gfx, &act.badge_text, &f_badge, b_r, badge_fg);
 
-        // Official icon (32x24 for primary actions, 24x18 for traps/uncertain)
-        let (iw, ih) = if is_trap || is_unc { (24.0, 18.0) } else { (32.0, 24.0) };
-        let icon_r = rect(b_r.right + 6.0, y + (row_h - ih) * 0.5, iw, ih);
+        // Official icon (square 24x24 / 20x20 for augment skill icons, 4:3 32x24 / 24x18 for items)
+        let is_square_icon =
+            act.kind == LiveActionKind::BuyAugment || act.location_hint == "右上强化";
+        let (slot_w, iw, ih) = if is_trap || is_unc {
+            if is_square_icon {
+                (24.0, 20.0, 20.0)
+            } else {
+                (24.0, 24.0, 18.0)
+            }
+        } else if is_square_icon {
+            (32.0, 26.0, 26.0)
+        } else {
+            (32.0, 32.0, 24.0)
+        };
+        let icon_r = rect(
+            b_r.right + 6.0 + (slot_w - iw) * 0.5,
+            y + (row_h - ih) * 0.5,
+            iw,
+            ih,
+        );
         draw_rpg_icon_or_emblem(dc, gfx, act.icon_id, icon_r, badge_border);
 
         // Title + location & reason subtitle (>= 135px wide)
-        let text_x = icon_r.right + 7.0;
+        let text_x = b_r.right + 6.0 + slot_w + 7.0;
         let price_w = 72.0f32;
         let text_w = (pad + cw - price_w - 6.0 - text_x).max(120.0);
 
@@ -2053,9 +2070,18 @@ fn render_skill_strip(
         return;
     };
     let Ok(f_key) = gfx.create_text_format(
-        9.5,
+        9.0,
         DWRITE_FONT_WEIGHT_BOLD,
-        DWRITE_TEXT_ALIGNMENT_CENTER,
+        DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    ) else {
+        return;
+    };
+    let Ok(f_slot) = gfx.create_text_format(
+        8.5,
+        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        DWRITE_TEXT_ALIGNMENT_LEADING,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
         false,
     ) else {
@@ -2107,25 +2133,39 @@ fn render_skill_strip(
             if is_next { 1.3 } else { 0.8 },
         );
 
+        let abil_icon = active_arch
+            .map(|a| a.ability_icon_ids[i])
+            .filter(|&id| id > 0);
+        let icon_r = rect(bx + 4.0, 551.0, 24.0, 24.0);
+        draw_rpg_icon_or_emblem(
+            dc,
+            gfx,
+            abil_icon,
+            icon_r,
+            if is_next { BRONZE_GOLD } else { BRONZE_DIM },
+        );
+
         let abil_name = active_arch
             .and_then(|a| a.ability_zh_names.get(i))
             .filter(|s| !s.is_empty())
             .map(|s| truncate_chars(s, 4))
             .unwrap_or_else(|| keys[i].to_string());
+        let tx = bx + 31.0;
+        let tw = box_w - 34.0;
         draw_text_simple(
             dc,
             gfx,
             &abil_name,
             &f_key,
-            rect(bx + 2.0, 546.0, box_w - 4.0, 17.0),
+            rect(tx, 546.0, tw, 17.0),
             if is_next { BRONZE_GOLD } else { TEXT_IVORY },
         );
         draw_text_simple(
             dc,
             gfx,
             if is_next { "下级点它" } else { keys[i] },
-            &f_key,
-            rect(bx + 2.0, 563.0, box_w - 4.0, 15.0),
+            &f_slot,
+            rect(tx, 563.0, tw, 15.0),
             if is_next { WIN_POS } else { TEXT_IRON },
         );
     }

@@ -106,6 +106,9 @@ pub struct RpgHeroEntry {
     pub role_dims: [f32; 4],
     pub short_reason: String,
     pub archetype_ids: Vec<String>,
+    /// v2: Official ability icon IDs [Q, W, E, R] in `assets/rpg_icons.bin`.
+    #[serde(default)]
+    pub ability_icon_ids: [u16; 4],
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,6 +166,9 @@ pub struct ArchetypePlan {
     /// v2: Official Simplified Chinese ability names [Q, W, E, R] for affix & augment scoring.
     #[serde(default)]
     pub ability_zh_names: [String; 4],
+    /// v2: Official ability icon IDs [Q, W, E, R] in `assets/rpg_icons.bin`.
+    #[serde(default)]
+    pub ability_icon_ids: [u16; 4],
     /// v2: Damage/defense profile used to evaluate curse severity.
     #[serde(default)]
     pub profile: ArchetypeProfile,

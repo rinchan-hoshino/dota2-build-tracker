@@ -552,6 +552,7 @@ mod tests {
                 role_dims: [0.2, 0.9, 0.7, 0.3],
                 short_reason: "清兵爆发".into(),
                 archetype_ids: vec!["zeus_chain".into(), "zeus_storm".into()],
+                ability_icon_ids: [0; 4],
             }],
             items: vec![
                 RpgItemDef {
@@ -655,6 +656,7 @@ mod tests {
                     skill_order: vec![0, 1, 0, 2, 0, 3, 0, 1],
                     skill_summary: "主 1 副 2 有大点大".into(),
                     ability_zh_names: Default::default(),
+                    ability_icon_ids: [0; 4],
                     profile: Default::default(),
                 },
                 ArchetypePlan {
@@ -671,6 +673,7 @@ mod tests {
                     skill_order: vec![1, 0, 1, 2, 1, 3, 1, 0],
                     skill_summary: "主 2 副 1 有大点大".into(),
                     ability_zh_names: Default::default(),
+                    ability_icon_ids: [0; 4],
                     profile: Default::default(),
                 },
             ],

@@ -579,6 +579,34 @@ pub fn skill_affix_bonus(
     util_v
 }
 
+/// Match an augment's positive Chinese text against the active archetype's 4 abilities
+/// and return the corresponding official ability `icon_id` if present (nonzero).
+pub fn match_ability_icon_id(text: Option<&str>, arch: Option<&ArchetypePlan>) -> Option<u16> {
+    let (Some(raw), Some(plan)) = (text, arch) else {
+        return None;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    for (slot_idx, abil_name) in plan.ability_zh_names.iter().enumerate() {
+        if abil_name.is_empty() {
+            continue;
+        }
+        let icon_id = plan.ability_icon_ids[slot_idx];
+        if icon_id == 0 {
+            continue;
+        }
+        let prefix2: String = abil_name.chars().take(2).collect();
+        if trimmed.contains(abil_name.as_str())
+            || (prefix2.chars().count() >= 2 && trimmed.contains(prefix2.as_str()))
+        {
+            return Some(icon_id);
+        }
+    }
+    None
+}
+
 /// Evaluate curse severity penalty against `profile` (Spec §4.4.1).
 pub fn curse_penalty(curse_text: Option<&str>, profile: ArchetypeProfile) -> f32 {
     let Some(raw) = curse_text else {
@@ -1160,6 +1188,9 @@ pub fn solve_shop_v2(
                 .filter(|s| !s.is_empty())
                 .map(|s| format!("右上强化 · {s}"))
                 .unwrap_or_else(|| "右上强化".into());
+            let aug_icon_id =
+                match_ability_icon_id(aug.positive_text.as_deref(), active_arch)
+                    .unwrap_or(ICON_ID_AUGMENT_BADGE);
 
             if ev_aug >= 62.0 {
                 let reason = if pos_bonus >= 34.0 {
@@ -1173,7 +1204,7 @@ pub fn solve_shop_v2(
                     badge_text: "买强化".into(),
                     title: aug_title.clone(),
                     location_hint: "右上强化".into(),
-                    icon_id: Some(ICON_ID_AUGMENT_BADGE),
+                    icon_id: Some(aug_icon_id),
                     price,
                     has_discount: false,
                     affix_polarity: AffixPolarity::Positive(rarity),
@@ -1182,7 +1213,7 @@ pub fn solve_shop_v2(
                     pin_rect: Some(aug.pin_rect),
                     pin_col_idx: Some(3),
                     pin_title: Some("钉住右上强化".into()),
-                    pin_icon_id: Some(ICON_ID_AUGMENT_BADGE),
+                    pin_icon_id: Some(aug_icon_id),
                     item_id: None,
                     is_finish: false,
                 });
@@ -1194,7 +1225,7 @@ pub fn solve_shop_v2(
                     badge_text: "避坑".into(),
                     title: aug_title,
                     location_hint: "右上强化".into(),
-                    icon_id: Some(ICON_ID_AUGMENT_BADGE),
+                    icon_id: Some(aug_icon_id),
                     price: Some(price),
                     deficit_gold: None,
                     has_discount: false,
@@ -1880,6 +1911,7 @@ mod tests {
                 role_dims: [0.2, 0.9, 0.7, 0.3],
                 short_reason: "清兵爆发".into(),
                 archetype_ids: vec!["zeus_chain".into()],
+                ability_icon_ids: [626, 627, 628, 629],
             }],
             items: vec![
                 RpgItemDef {
@@ -1970,9 +2002,70 @@ mod tests {
                 skill_order: vec![0, 1, 0, 2, 0, 3],
                 skill_summary: "主 1 副 2 有大点大".into(),
                 ability_zh_names: ["弧形闪电".into(), "雷击".into(), "神圣一跃".into(), "雷神之怒".into()],
+                ability_icon_ids: [626, 627, 628, 629],
                 profile: ArchetypeProfile::SpellBurst,
             }],
         })
+    }
+
+    #[test]
+    fn augment_action_uses_matched_ability_icon_or_falls_back_to_badge() {
+        let db = solver_db();
+        let mut tracker = BuildTracker::new();
+        tracker.set_hero(22, &db);
+        tracker.set_round(3);
+        let dummy = PixelRect {
+            x: 0,
+            y: 0,
+            w: 120,
+            h: 80,
+        };
+
+        // Matched ability ("弧形闪电") -> icon_id == 626
+        let obs_match = ShopBoardObservation {
+            augment: Some(ShopAugmentObs {
+                card_rect: dummy,
+                pin_rect: dummy,
+                positive_text: Some("弧形闪电 伤害: +80".into()),
+                rarity: Some(AffixRarity::Epic),
+                curse_text: None,
+                price: Some(400),
+                price_confidence: 0.95,
+            }),
+            ..Default::default()
+        };
+        let res_match = solve_shop_v2(&db, &tracker, &obs_match, 1000, 150);
+        let aug_act = res_match
+            .actions
+            .iter()
+            .find(|a| a.kind == LiveActionKind::BuyAugment)
+            .expect("expected BuyAugment");
+        assert_eq!(aug_act.icon_id, Some(626));
+
+        // Unmatched generic augment -> match_ability_icon_id returns None & solve_shop_v2 falls back to ICON_ID_AUGMENT_BADGE
+        assert_eq!(
+            match_ability_icon_id(Some("全属性: +15"), db.archetype("zeus_chain")),
+            None
+        );
+        let obs_generic = ShopBoardObservation {
+            augment: Some(ShopAugmentObs {
+                card_rect: dummy,
+                pin_rect: dummy,
+                positive_text: Some("全属性: +15".into()),
+                rarity: Some(AffixRarity::Common),
+                curse_text: Some("最大生命: -10%".into()),
+                price: Some(500),
+                price_confidence: 0.95,
+            }),
+            ..Default::default()
+        };
+        let res_gen = solve_shop_v2(&db, &tracker, &obs_generic, 1000, 150);
+        let aug_gen = res_gen
+            .actions
+            .iter()
+            .find(|a| a.kind == LiveActionKind::AvoidTrap && a.location_hint == "右上强化")
+            .expect("expected generic augment AvoidTrap");
+        assert_eq!(aug_gen.icon_id, Some(ICON_ID_AUGMENT_BADGE));
     }
 
     #[test]

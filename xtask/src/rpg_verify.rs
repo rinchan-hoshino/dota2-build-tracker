@@ -562,13 +562,24 @@ fn draw_hero_header_and_bottom_chassis(
         let is_next = next_slot == Some(i as u8);
         fill_chamfer(img, bx, oy + 544, 80, 38, 3, if is_next { BRONZE_WELL } else { BG_SLATE_1 });
         stroke_chamfer(img, bx, oy + 544, 80, 38, 3, if is_next { BRONZE_GOLD } else { BRONZE_DARK }, 1);
+        let abil_icon = arch.map(|a| a.ability_icon_ids[i]).filter(|&id| id > 0);
+        draw_icon_or_emblem(
+            img,
+            assets,
+            abil_icon,
+            bx + 4,
+            oy + 551,
+            24,
+            24,
+            if is_next { BRONZE_GOLD } else { BRONZE_DIM },
+        );
         let abil = arch
             .and_then(|a| a.ability_zh_names.get(i))
             .filter(|s| !s.is_empty())
             .map(|s| trunc(s, 4))
             .unwrap_or_else(|| keys[i].to_string());
-        draw_text(img, &assets.font, &abil, 10.5, bx + 2, oy + 546, 76, 17, Align::Center, if is_next { BRONZE_GOLD } else { TEXT_IVORY });
-        draw_text(img, &assets.font, if is_next { "下级点它" } else { keys[i] }, 10.0, bx + 2, oy + 563, 76, 15, Align::Center, if is_next { WIN_POS } else { TEXT_IRON });
+        draw_text(img, &assets.font, &abil, 10.0, bx + 31, oy + 546, 46, 17, Align::Left, if is_next { BRONZE_GOLD } else { TEXT_IVORY });
+        draw_text(img, &assets.font, if is_next { "下级点它" } else { keys[i] }, 9.5, bx + 31, oy + 563, 46, 15, Align::Left, if is_next { WIN_POS } else { TEXT_IRON });
     }
 
     slots
@@ -747,12 +758,24 @@ fn render_panel_shop(
         stroke_chamfer(img, ox + pad + 6, by, 58, bh, 3, card_border, 1);
         draw_text(img, &assets.font, &act.badge_text, 10.5, ox + pad + 6, by, 58, bh, Align::Center, badge_fg);
 
-        let (iw, ih) = if is_trap || is_unc { (24u32, 18u32) } else { (32u32, 24u32) };
-        let ix = ox + pad + 70;
+        let is_square_icon =
+            act.kind == LiveActionKind::BuyAugment || act.location_hint == "右上强化";
+        let (slot_w, iw, ih) = if is_trap || is_unc {
+            if is_square_icon {
+                (24i32, 20u32, 20u32)
+            } else {
+                (24i32, 24u32, 18u32)
+            }
+        } else if is_square_icon {
+            (32i32, 26u32, 26u32)
+        } else {
+            (32i32, 32u32, 24u32)
+        };
+        let ix = ox + pad + 70 + (slot_w - iw as i32) / 2;
         let iy = y + (row_h - ih as i32) / 2;
         draw_icon_or_emblem(img, assets, act.icon_id, ix, iy, iw, ih, card_border);
 
-        let tx = ix + iw as i32 + 7;
+        let tx = ox + pad + 70 + slot_w + 7;
         let tw = ox + pad + cw - 78 - tx;
         let sub = format!("{} · {}", act.location_hint, act.short_reason);
         if is_trap || is_unc {
@@ -1086,24 +1109,33 @@ pub fn cmd_verify_rpg_v2(root: &Path, args: &[String]) -> Result<(), String> {
     let col3_comps = col3_segs
         .iter()
         .enumerate()
-        .map(|(idx, s)| ShopComponentObs {
-            col_idx: 2,
-            row_idx: idx as u8,
-            kind: s.kind,
-            card_rect: s.card_rect,
-            item_id: match idx {
-                0 => Some("item_boots".into()),
-                1 => Some("item_ring_of_basilius".into()),
-                _ => None,
-            },
-            icon_confidence: 0.95,
-            price: if s.is_owned { None } else { Some(550) },
-            base_price: Some(550),
-            price_confidence: if s.is_owned { 0.0 } else { 0.95 },
-            is_owned: s.is_owned,
-            has_discount: s.has_discount,
-            affix_polarity: s.affix_polarity,
-            affix_text: None,
+        .map(|(idx, s)| {
+            let (item_id, price, base_price, affix_text) = match idx {
+                0 => (Some("item_boots".into()), None, Some(500), None),
+                1 => (Some("item_ring_of_basilius".into()), Some(425), Some(425), None),
+                2 => (
+                    Some("item_wizard_hat".into()),
+                    Some(250),
+                    Some(250),
+                    Some("野地奇袭 作用范围: +65".into()),
+                ),
+                _ => (None, Some(550), Some(550), None),
+            };
+            ShopComponentObs {
+                col_idx: 2,
+                row_idx: idx as u8,
+                kind: s.kind,
+                card_rect: s.card_rect,
+                item_id,
+                icon_confidence: 0.95,
+                price: if s.is_owned { None } else { price },
+                base_price,
+                price_confidence: if s.is_owned { 0.0 } else { 0.95 },
+                is_owned: s.is_owned,
+                has_discount: s.has_discount,
+                affix_polarity: s.affix_polarity,
+                affix_text,
+            }
         })
         .collect();
 
@@ -1191,7 +1223,11 @@ pub fn cmd_verify_rpg_v2(root: &Path, args: &[String]) -> Result<(), String> {
         .catalog
         .souvenirs
         .iter()
-        .filter(|s| s.hero_id == Some(123) || s.hero_id.is_none())
+        .filter(|s| {
+            (s.hero_id == Some(123) || s.hero_id.is_none())
+                && s.souvenir_id != "item_dark_carnival_relic_monkeys_paw"
+                && s.souvenir_id != "item_dark_carnival_relic_riftshadow_crystal"
+        })
         .take(3)
         .map(|s| s.souvenir_id.clone())
         .collect();

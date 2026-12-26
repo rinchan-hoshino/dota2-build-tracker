@@ -171,6 +171,7 @@ mod tests {
                     role_dims: [0.95, 0.5, 0.4, 0.8],
                     short_reason: "前排抗伤".into(),
                     archetype_ids: vec![],
+                    ability_icon_ids: [0; 4],
                 },
                 RpgHeroEntry {
                     hero_id: 5,
@@ -183,6 +184,7 @@ mod tests {
                     role_dims: [0.2, 0.8, 0.4, 0.85],
                     short_reason: "回蓝控场".into(),
                     archetype_ids: vec![],
+                    ability_icon_ids: [0; 4],
                 },
                 RpgHeroEntry {
                     hero_id: 35,
@@ -195,6 +197,7 @@ mod tests {
                     role_dims: [0.1, 0.85, 0.95, 0.2],
                     short_reason: "远程打王".into(),
                     archetype_ids: vec![],
+                    ability_icon_ids: [0; 4],
                 },
             ],
             items: vec![],

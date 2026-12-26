@@ -724,6 +724,205 @@ pub fn ability_zh_names_for_hero(npc: &str) -> [&'static str; 4] {
     }
 }
 
+/// Official Dota 2 / Dark Carnival ability IDs [Q, W, E, R] matching `ability_zh_names_for_hero`
+/// for all 31 Dark Carnival heroes (used to fetch Valve CDN / MIT highestop ability icons).
+pub fn ability_icon_names_for_hero(npc: &str) -> [&'static str; 4] {
+    match npc.trim().to_ascii_lowercase().as_str() {
+        "npc_dota_hero_legion_commander" => [
+            "legion_commander_overwhelming_odds",
+            "legion_commander_press_the_attack",
+            "legion_commander_moment_of_courage",
+            "legion_commander_duel",
+        ],
+        "npc_dota_hero_hoodwink" => [
+            "hoodwink_acorn_shot",
+            "hoodwink_bushwhack",
+            "hoodwink_scurry",
+            "hoodwink_sharpshooter",
+        ],
+        "npc_dota_hero_muerta" => [
+            "muerta_dead_shot",
+            "muerta_the_calling",
+            "muerta_gunslinger",
+            "muerta_pierce_the_veil",
+        ],
+        "npc_dota_hero_techies" => [
+            "techies_sticky_bomb",
+            "techies_reactive_tazer",
+            "techies_suicide",
+            "techies_land_mines",
+        ],
+        "npc_dota_hero_kez" => [
+            "kez_echo_slash",
+            "kez_raptor_dance",
+            "kez_kazurai_katana",
+            "kez_ravens_veil",
+        ],
+        "npc_dota_hero_venomancer" => [
+            "venomancer_venomous_gale",
+            "venomancer_poison_sting",
+            "venomancer_plague_ward",
+            "venomancer_noxious_plague",
+        ],
+        "npc_dota_hero_largo" => [
+            "largo_dc_catchy_lick",
+            "largo_frogstomp",
+            "largo_croak_of_genius",
+            "largo_amphibian_rhapsody",
+        ],
+        "npc_dota_hero_snapfire" => [
+            "snapfire_scatterblast",
+            "snapfire_lil_shredder",
+            "snapfire_mortimer_kisses",
+            "snapfire_firesnap_cookie",
+        ],
+        "npc_dota_hero_mirana" => [
+            "mirana_starfall",
+            "mirana_arrow",
+            "mirana_leap",
+            "mirana_invis",
+        ],
+        "npc_dota_hero_lina" => [
+            "lina_dragon_slave",
+            "lina_light_strike_array",
+            "lina_fiery_soul",
+            "lina_laguna_blade",
+        ],
+        "npc_dota_hero_crystal_maiden" => [
+            "crystal_maiden_crystal_nova",
+            "crystal_maiden_frostbite",
+            "crystal_maiden_brilliance_aura",
+            "crystal_maiden_freezing_field",
+        ],
+        "npc_dota_hero_sniper" => [
+            "sniper_shrapnel",
+            "sniper_headshot",
+            "sniper_take_aim",
+            "sniper_assassinate",
+        ],
+        "npc_dota_hero_shredder" => [
+            "shredder_whirling_death",
+            "shredder_timber_chain",
+            "shredder_reactive_armor",
+            "shredder_chakram",
+        ],
+        "npc_dota_hero_gyrocopter" => [
+            "gyrocopter_rocket_barrage",
+            "gyrocopter_homing_missile",
+            "gyrocopter_flak_cannon",
+            "gyrocopter_call_down",
+        ],
+        "npc_dota_hero_troll_warlord" => [
+            "troll_warlord_berserkers_rage",
+            "troll_warlord_whirling_axes_ranged",
+            "troll_warlord_fervor",
+            "troll_warlord_battle_trance",
+        ],
+        "npc_dota_hero_kunkka" => [
+            "kunkka_torrent",
+            "kunkka_tidebringer",
+            "kunkka_x_marks_the_spot",
+            "kunkka_ghostship",
+        ],
+        "npc_dota_hero_dark_seer" => [
+            "dark_seer_vacuum",
+            "dark_seer_ion_shell",
+            "dark_seer_surge",
+            "dark_seer_wall_of_replica",
+        ],
+        "npc_dota_hero_axe" => [
+            "axe_berserkers_call",
+            "axe_battle_hunger",
+            "axe_counter_helix",
+            "axe_culling_blade",
+        ],
+        "npc_dota_hero_void_spirit" => [
+            "void_spirit_aether_remnant",
+            "void_spirit_dissimilate",
+            "void_spirit_resonant_pulse",
+            "void_spirit_astral_step",
+        ],
+        "npc_dota_hero_invoker" => [
+            "invoker_quas",
+            "invoker_wex",
+            "invoker_exort",
+            "invoker_invoke",
+        ],
+        "npc_dota_hero_marci" => [
+            "marci_grapple",
+            "marci_companion_run",
+            "marci_guardian",
+            "marci_unleash",
+        ],
+        "npc_dota_hero_arc_warden" => [
+            "arc_warden_flux",
+            "arc_warden_magnetic_field",
+            "arc_warden_spark_wraith",
+            "arc_warden_tempest_double",
+        ],
+        "npc_dota_hero_dazzle" => [
+            "dazzle_poison_touch",
+            "dazzle_shallow_grave",
+            "dazzle_shadow_wave",
+            "dazzle_nothl_projection",
+        ],
+        "npc_dota_hero_spirit_breaker" => [
+            "spirit_breaker_charge_of_darkness",
+            "spirit_breaker_bulldoze",
+            "spirit_breaker_greater_bash",
+            "spirit_breaker_nether_strike",
+        ],
+        "npc_dota_hero_ursa" => [
+            "ursa_earthshock",
+            "ursa_overpower",
+            "ursa_fury_swipes",
+            "ursa_enrage",
+        ],
+        "npc_dota_hero_oracle" => [
+            "oracle_fortunes_end",
+            "oracle_fates_edict",
+            "oracle_purifying_flames",
+            "oracle_false_promise",
+        ],
+        "npc_dota_hero_keeper_of_the_light" => [
+            "keeper_of_the_light_illuminate",
+            "keeper_of_the_light_blinding_light",
+            "keeper_of_the_light_chakra_magic",
+            "keeper_of_the_light_spirit_form",
+        ],
+        "npc_dota_hero_windrunner" => [
+            "windrunner_shackleshot",
+            "windrunner_powershot",
+            "windrunner_windrun",
+            "windrunner_focusfire",
+        ],
+        "npc_dota_hero_mars" => [
+            "mars_spear",
+            "mars_gods_rebuke",
+            "mars_bulwark",
+            "mars_arena_of_blood",
+        ],
+        "npc_dota_hero_dawnbreaker" => [
+            "dawnbreaker_fire_wreath",
+            "dawnbreaker_celestial_hammer",
+            "dawnbreaker_luminosity",
+            "dawnbreaker_solar_guardian",
+        ],
+        "npc_dota_hero_bex" => [
+            "bex_eldritch_grasp",
+            "bex_tendril",
+            "bex_shriek",
+            "bex_cosmic_horrors",
+        ],
+        _ => [
+            "hoodwink_acorn_shot",
+            "hoodwink_bushwhack",
+            "hoodwink_scurry",
+            "hoodwink_sharpshooter",
+        ],
+    }
+}
+
 /// Deterministic `ArchetypeProfile` classification for all 62 Dark Carnival archetypes (Spec §3.1).
 pub fn classify_archetype_profile(
     npc: &str,
