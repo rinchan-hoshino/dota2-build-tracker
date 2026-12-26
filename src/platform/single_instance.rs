@@ -2,7 +2,7 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, LPARAM, WPARAM,
 };
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_APP};
 
 use crate::platform::to_wide_null;
@@ -33,6 +33,36 @@ impl Drop for SingleInstanceGuard {
     fn drop(&mut self) {
         unsafe {
             let _ = CloseHandle(self.handle);
+        }
+    }
+}
+
+/// Named handoff mutex held by the exiting old process until OS process termination.
+pub fn update_handoff_mutex_name(pid: u32) -> String {
+    format!("Local\\Fulcrum_UpdateHandoff_{pid}")
+}
+
+/// If launched by the in-place self-updater with `--wait-pid <pid>`, wait up to 5 seconds
+/// on the old process's kernel-owned handoff mutex until the old process terminates
+/// (100% anti-cheat clean without opening any external process handle).
+pub fn wait_for_old_process_if_requested(args: &[String]) {
+    let Some(pos) = args.iter().position(|a| a == "--wait-pid") else {
+        return;
+    };
+    let Some(pid) = args.get(pos + 1).and_then(|s| s.parse::<u32>().ok()) else {
+        return;
+    };
+    if pid == 0 {
+        return;
+    }
+    let name = to_wide_null(&update_handoff_mutex_name(pid));
+    unsafe {
+        if let Ok(handle) = CreateMutexW(None, false, PCWSTR(name.as_ptr())) {
+            if !handle.is_invalid() {
+                let _ = WaitForSingleObject(handle, 5_000);
+                let _ = ReleaseMutex(handle);
+                let _ = CloseHandle(handle);
+            }
         }
     }
 }

@@ -12,6 +12,7 @@
   - 覆盖 4 列商店全部消费项（列 1–3 成品与变高散件的绿词条/红邪异/`-20%`折扣/已拥有态/锁列图钉、列 4 `强化`/`限时特惠`/`生命 +1`、底中免费/付费刷新），原位绘制 `特惠必拿`、`买强化`、`买 1..3`、`钉住列`、`免费刷新`、`避坑`、`?` 角标，严格遵守当前金币预算；三选一纪念品/强化纳入底部红条诅咒罚分并自动标出唯一 `主推` 青铜切角框。
 - **Dota 2 锻铁青铜视觉统一**：玄铁深底（`#0B0D10`）、磨砂石板与风化青铜金线（`#B89758`）切角框；Mode 1 支持 `460×600` / `324×40` 双形态，Mode 2 采用 `360×620` 贴边侧栏 + `324×40` 战斗折叠胶囊 + 渐进式披露浮层（流派切换 / 槽位配方 / 工具抽屉）。
 - **100% 合规零封号只读边界**：绝不读取游戏进程内存、绝不注入 DLL、绝不模拟键鼠输入；仅使用 Valve 官方本地 HTTP GSI（`127.0.0.1:43895/gsi`）、系统只读 GDI 截屏、本地离线图标匹配与 Windows 原生离线 `Windows.Media.Ocr`。
+- **静默安全的原地自动更新**：启动后后台静默检查更新，无更新时顶栏零占位；发现新版时仅在顶栏右侧点亮克制的青铜微标（`↑ vX.Y.Z`），也可在 Mode 2 工具箱或系统托盘右键随时手动检查；点击后在本地校验数字签名与完整性并无黑框原子替换重启，100% 保留本地配置与 GSI 设置。
 
 ## 快捷操作
 
@@ -34,11 +35,12 @@ cargo run -p xtask -- build-portraits
 cargo run -p xtask -- fetch-rpg-data
 cargo run -p xtask -- build-rpg-icons
 
-# 3. 编译 Windows Release 并打包 GitHub Releases 绿色便携包
+# 3. 编译 Windows Release、打包便携包并发布至个人 COS 自动更新源
 cargo xwin build --release --target x86_64-pc-windows-msvc
 cargo run -p xtask -- package
+cargo run -p xtask -- publish-cos --notes "更新说明"
 ```
 
 ## 许可与分发
 
-Fulcrum 基于 MIT 协议开源（见随包附带的 `LICENSE` 与 `THIRD_PARTY_NOTICES.md`），全部绿色便携包（`Fulcrum-vX.Y.Z-win64-portable.zip`）通过个人 GitHub Releases 分发。
+Fulcrum 基于 MIT 协议开源（见随包附带的 `LICENSE` 与 `THIRD_PARTY_NOTICES.md`），便携包（`Fulcrum-vX.Y.Z-win64-portable.zip`）与原地自动更新通道通过个人分发源提供。

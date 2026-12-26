@@ -45,6 +45,7 @@ use crate::core::rpg::tracker::BuildTracker;
 use crate::core::rpg::vision_layout::{shop_board_layout, RpgScreenScene};
 use crate::core::rpg::{ModeRouter, RpgPhaseRouter, RpgPhaseView, RpgPopover};
 use crate::core::search::{search_heroes, SearchHit};
+use crate::core::updater::UpdateState;
 use crate::core::vision::RpgIconMatcher;
 use crate::platform::capture::{
     spawn_rpg_vision_scanner, spawn_vision_scanner, RpgRescanSignal, RpgVisionUpdate, VisionUpdate,
@@ -53,10 +54,12 @@ use crate::platform::capture::{
 use crate::platform::d2d::{point_in_rect, rgba, DCompTarget, GraphicsEngine};
 use crate::platform::gsi_server::{spawn_gsi_server, WM_APP_GSI_UPDATE};
 use crate::platform::overlay::{render_overlay_badges, OverlayWindow};
-use crate::platform::single_instance::{SingleInstanceGuard, MAIN_CLASS_NAME, WM_APP_ACTIVATE};
+use crate::platform::single_instance::{
+    wait_for_old_process_if_requested, SingleInstanceGuard, MAIN_CLASS_NAME, WM_APP_ACTIVATE,
+};
 use crate::platform::steam::{discover_and_setup_steam, SteamDiscovery};
 use crate::platform::tray::{
-    TrayIcon, CMD_TRAY_CLEAR_DRAFT, CMD_TRAY_QUIT, CMD_TRAY_REFRESH_META,
+    TrayIcon, CMD_TRAY_CHECK_UPDATE, CMD_TRAY_CLEAR_DRAFT, CMD_TRAY_QUIT, CMD_TRAY_REFRESH_META,
     CMD_TRAY_TOGGLE_COLLAPSE, CMD_TRAY_TOGGLE_SHOW, WM_APP_TRAY,
 };
 use crate::platform::ui::{
@@ -65,6 +68,10 @@ use crate::platform::ui::{
 use crate::platform::ui_rpg::{
     render_rpg_ui, RpgTrioSummaryRow, RpgUiHitMap, RpgUiRenderState, ToolDrawerSection,
     RPG_SIDEBAR_H, RPG_SIDEBAR_W,
+};
+use crate::platform::updater::{
+    apply_staged_update_and_relaunch, cleanup_update_artifacts, spawn_update_check,
+    spawn_update_download, UpdateEvent, WM_APP_UPDATE_EVENT,
 };
 use crate::platform::winhttp::{
     refresh_hero_stats_incremental, refresh_rpg_catalog_incremental, DEFAULT_RPG_CATALOG_URL,
@@ -131,6 +138,10 @@ struct AppState {
     rpg_mode_flag: Arc<AtomicBool>,
     rpg_rescan_signal: Arc<RpgRescanSignal>,
     rpg_overlay: Option<OverlayWindow>,
+    single_instance: Option<SingleInstanceGuard>,
+    update_state: UpdateState,
+    update_rx: Receiver<UpdateEvent>,
+    update_tx: mpsc::Sender<UpdateEvent>,
 }
 
 thread_local! {
@@ -240,6 +251,7 @@ impl AppState {
                 shop_result: self.rpg_shop_result.as_ref(),
                 trio_summary: &self.rpg_trio_summary,
                 status_toast: self.status_toast.as_deref(),
+                update_state: &self.update_state,
                 hover_pos: self.hover_pos,
             };
             self.rpg_hits = render_rpg_ui(&self.target.dc, &self.gfx, &st);
@@ -262,6 +274,7 @@ impl AppState {
                 dota_found: self.dota_found,
                 vision_active: self.vision_active,
                 status_toast: self.status_toast.as_deref(),
+                update_state: &self.update_state,
                 hover_pos: self.hover_pos,
             };
             self.hits = render_ui(&self.target.dc, &self.gfx, &st);
@@ -646,6 +659,94 @@ impl AppState {
         }
     }
 
+    fn trigger_update_action(&mut self) {
+        if self.update_state.is_busy() {
+            return;
+        }
+        let hwnd_raw = self.hwnd.0 as isize;
+        let tx = self.update_tx.clone();
+        if let UpdateState::Available(manifest) = self.update_state.clone() {
+            self.update_state = UpdateState::Downloading {
+                received: 0,
+                total: manifest.exe_size,
+            };
+            self.status_toast = Some("下载更新中".into());
+            self.render();
+            spawn_update_download(hwnd_raw, tx, manifest);
+        } else {
+            self.update_state = UpdateState::Checking;
+            self.status_toast = Some("检查更新中".into());
+            self.render();
+            spawn_update_check(hwnd_raw, tx, 0, false);
+        }
+    }
+
+    fn handle_update_events(&mut self) {
+        let mut dirty = false;
+        while let Ok(ev) = self.update_rx.try_recv() {
+            dirty = true;
+            match ev {
+                UpdateEvent::CheckFinished { silent, outcome } => match outcome {
+                    Ok(Some(manifest)) => {
+                        self.update_state = UpdateState::Available(manifest);
+                        if !silent {
+                            self.status_toast = Some("发现新版本".into());
+                        }
+                    }
+                    Ok(None) => {
+                        if silent {
+                            self.update_state = UpdateState::Idle;
+                        } else {
+                            self.update_state = UpdateState::UpToDate;
+                            self.status_toast = Some("已是最新版本".into());
+                        }
+                    }
+                    Err(msg) => {
+                        if silent {
+                            self.update_state = UpdateState::Idle;
+                        } else {
+                            self.status_toast = Some(msg.clone());
+                            self.update_state = UpdateState::Failed(msg);
+                        }
+                    }
+                },
+                UpdateEvent::DownloadProgress { received, total } => {
+                    self.update_state = UpdateState::Downloading { received, total };
+                }
+                UpdateEvent::ReadyToInstall(staged_path) => {
+                    self.update_state = UpdateState::Installing;
+                    self.status_toast = Some("正在更新重启".into());
+                    self.render();
+                    let res = apply_staged_update_and_relaunch(&staged_path, || {
+                        self.single_instance.take();
+                    });
+                    match res {
+                        Ok(()) => {
+                            unsafe {
+                                PostQuitMessage(0);
+                            }
+                            return;
+                        }
+                        Err(msg) => {
+                            if self.single_instance.is_none() {
+                                self.single_instance = SingleInstanceGuard::acquire();
+                            }
+                            self.status_toast = Some(msg.clone());
+                            self.update_state = UpdateState::Failed(msg);
+                        }
+                    }
+                }
+                UpdateEvent::DownloadFailed(msg) => {
+                    self.status_toast = Some(msg.clone());
+                    self.update_state = UpdateState::Failed(msg);
+                }
+            }
+        }
+        if dirty {
+            self.render();
+        }
+    }
+
     fn update_ime_pos(&self) {
         let scale = self.dpi() / 96.0;
         let px = (self.hits.caret_pos.0 * scale).round() as i32;
@@ -756,7 +857,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 APP.with(|cell| {
                     if let Some(app) = cell.borrow().as_ref() {
                         if let Some(ref tray) = app.tray {
-                            tray.show_context_menu(app.visible, app.prefs.collapsed);
+                            tray.show_context_menu(
+                                app.visible,
+                                app.prefs.collapsed,
+                                &app.update_state,
+                            );
                         }
                     }
                 });
@@ -777,6 +882,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         CMD_TRAY_TOGGLE_SHOW => app.toggle_visible(),
                         CMD_TRAY_TOGGLE_COLLAPSE => app.toggle_collapse(),
                         CMD_TRAY_REFRESH_META => app.trigger_meta_refresh(),
+                        CMD_TRAY_CHECK_UPDATE => app.trigger_update_action(),
                         CMD_TRAY_CLEAR_DRAFT => {
                             app.draft.clear();
                             app.close_popover();
@@ -828,6 +934,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
                     app.handle_rpg_catalog_refreshed();
+                }
+            });
+            return LRESULT(0);
+        }
+        WM_APP_UPDATE_EVENT => {
+            APP.with(|cell| {
+                if let Some(app) = cell.borrow_mut().as_mut() {
+                    app.handle_update_events();
                 }
             });
             return LRESULT(0);
@@ -906,6 +1020,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         }
                         if point_in_rect(dx, dy, rh.btn_app_bp) {
                             app.switch_app_mode(AppMode::DraftBp, true);
+                            return;
+                        }
+                        if point_in_rect(dx, dy, rh.btn_update) {
+                            app.trigger_update_action();
                             return;
                         }
                         if point_in_rect(dx, dy, rh.btn_collapse) {
@@ -991,6 +1109,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                     }
                                     if point_in_rect(dx, dy, rh.drawer_btn_refresh) {
                                         app.trigger_rpg_catalog_refresh();
+                                        return;
+                                    }
+                                    if point_in_rect(dx, dy, rh.drawer_btn_check_update) {
+                                        app.trigger_update_action();
                                         return;
                                     }
                                     for (r, id, is_souv) in &rh.drawer_manual_items {
@@ -1138,6 +1260,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let h = app.hits.clone();
                     if point_in_rect(dx, dy, h.btn_app_rpg) {
                         app.switch_app_mode(AppMode::RpgGuide, true);
+                        return;
+                    }
+                    if point_in_rect(dx, dy, h.btn_update) {
+                        app.trigger_update_action();
                         return;
                     }
                     if point_in_rect(dx, dy, h.drag_bar) {
@@ -1500,7 +1626,9 @@ pub fn run_app() -> Result<(), String> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
-    let Some(_guard) = SingleInstanceGuard::acquire() else {
+    wait_for_old_process_if_requested(&args);
+    cleanup_update_artifacts();
+    let Some(guard) = SingleInstanceGuard::acquire() else {
         return Ok(());
     };
 
@@ -1559,8 +1687,12 @@ pub fn run_app() -> Result<(), String> {
     let (meta_tx, meta_rx) = mpsc::channel();
     let (rpg_cat_tx, rpg_cat_rx) = mpsc::channel();
     let (rpg_vis_tx, rpg_vision_rx) = mpsc::channel();
+    let (update_tx, update_rx) = mpsc::channel();
     let rpg_mode_flag = Arc::new(AtomicBool::new(false));
     let rpg_rescan_signal = Arc::new(RpgRescanSignal::new());
+
+    // Silent background update check 1.5s after launch (zero popup, silent on failure)
+    spawn_update_check(hwnd.0 as isize, update_tx.clone(), 1_500, true);
 
     if let Ok(matcher) = RpgIconMatcher::from_atlas_and_catalog(
         crate::platform::EMBEDDED_RPG_ICONS_ATLAS,
@@ -1632,6 +1764,10 @@ pub fn run_app() -> Result<(), String> {
         rpg_mode_flag,
         rpg_rescan_signal,
         rpg_overlay,
+        single_instance: Some(guard),
+        update_state: UpdateState::Idle,
+        update_rx,
+        update_tx,
     };
     state.render();
 
@@ -1742,6 +1878,7 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             dota_found: steam.dota_path.is_some(),
             vision_active: false,
             status_toast: None,
+            update_state: &UpdateState::Idle,
             hover_pos: None,
         };
         gfx.render_offscreen_png(&out_dir.join("cm_spectator_ban.png"), EXPANDED_W, EXPANDED_H, dpi, |dc| {
@@ -1792,6 +1929,7 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             dota_found: true,
             vision_active: true,
             status_toast: None,
+            update_state: &UpdateState::Idle,
             hover_pos: None,
         };
         gfx.render_offscreen_png(&out_dir.join("ap_player_vision.png"), EXPANDED_W, EXPANDED_H, dpi, |dc| {
@@ -1819,6 +1957,7 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             dota_found: true,
             vision_active: false,
             status_toast: None,
+            update_state: &UpdateState::Idle,
             hover_pos: None,
         };
         gfx.render_offscreen_png(&out_dir.join("collapsed_pill.png"), COLLAPSED_W, COLLAPSED_H, dpi, |dc| {
@@ -1856,6 +1995,7 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             shop_result: None,
             trio_summary: &[],
             status_toast: None,
+            update_state: &UpdateState::Idle,
             hover_pos: None,
         };
         gfx.render_offscreen_png(
@@ -1982,6 +2122,7 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             shop_result: Some(&demo_shop_res),
             trio_summary: &[],
             status_toast: None,
+            update_state: &UpdateState::Idle,
             hover_pos: None,
         };
         gfx.render_offscreen_png(
@@ -2043,6 +2184,7 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             shop_result: None,
             trio_summary: &demo_trio,
             status_toast: None,
+            update_state: &UpdateState::Idle,
             hover_pos: None,
         };
         gfx.render_offscreen_png(
@@ -2075,6 +2217,7 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             shop_result: None,
             trio_summary: &[],
             status_toast: None,
+            update_state: &UpdateState::Idle,
             hover_pos: None,
         };
         gfx.render_offscreen_png(

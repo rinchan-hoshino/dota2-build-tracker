@@ -1371,3 +1371,563 @@ pub fn cmd_verify_rpg_v2(root: &Path, args: &[String]) -> Result<(), String> {
 
     Ok(())
 }
+
+/// Pure-Rust offscreen verification collage (`<= 1800px`) showcasing:
+/// 1. Mode 1 (`460×600`) top bar with bronze update micro-badge (`↑ v0.2.1`) lit up
+/// 2. Mode 2 (`360×620`) top bar with bronze update micro-badge (`↑ v0.2.1`) lit up
+/// 3. Mode 2 (`360×620`) `ToolDrawer` open with version & `立即更新` / `检查更新` bar
+pub fn cmd_verify_updater(root: &Path, args: &[String]) -> Result<(), String> {
+    let mut out_path = PathBuf::from("/Users/rin/.rin/work/fulcrum/updater_ui_verify.png");
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--out" {
+            if let Some(p) = args.get(i + 1) {
+                out_path = PathBuf::from(p);
+                i += 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    let assets = Assets::load(root)?;
+    let cat_bytes = fs::read(root.join("assets").join("rpg_catalog.json"))
+        .map_err(|e| format!("read rpg_catalog.json: {e}"))?;
+    let db = RpgCatalogDb::from_json(&cat_bytes)?;
+
+    let mut tracker = BuildTracker::new();
+    tracker.set_hero(123, &db);
+    tracker.manual_select_archetype("hoodwink_acorn", &db);
+    tracker.set_round(2);
+    tracker.gold = 1206;
+    tracker.owned_items.push("item_boots".into());
+
+    let layout = shop_board_layout(1280, 720);
+    let obs = ShopBoardObservation {
+        columns: vec![ShopColumnObs {
+            col_idx: 0,
+            header_rect: layout.columns[0].header_rect,
+            pin_rect: layout.columns[0].pin_rect,
+            is_pinned: false,
+            item_id: Some("item_dragon_lance".into()),
+            icon_confidence: 0.96,
+            total_price: Some(2110),
+            price_confidence: 0.96,
+            components: vec![
+                ShopComponentObs {
+                    col_idx: 0,
+                    row_idx: 0,
+                    kind: fulcrum::core::rpg::shop_solver::ComponentCardKind::Affixed,
+                    card_rect: layout.columns[0].stack_rect,
+                    item_id: Some("item_blade_of_alacrity".into()),
+                    icon_confidence: 0.96,
+                    price: Some(1000),
+                    base_price: Some(1000),
+                    price_confidence: 0.96,
+                    is_owned: false,
+                    has_discount: false,
+                    affix_polarity: AffixPolarity::NegativeCurse,
+                    affix_text: Some("力量: -3".into()),
+                },
+                ShopComponentObs {
+                    col_idx: 0,
+                    row_idx: 1,
+                    kind: fulcrum::core::rpg::shop_solver::ComponentCardKind::Affixed,
+                    card_rect: layout.columns[0].stack_rect,
+                    item_id: Some("item_belt_of_strength".into()),
+                    icon_confidence: 0.96,
+                    price: Some(560),
+                    base_price: Some(450),
+                    price_confidence: 0.96,
+                    is_owned: false,
+                    has_discount: true,
+                    affix_polarity: AffixPolarity::Positive(AffixRarity::Common),
+                    affix_text: Some("密林奔走 持续: +1.5".into()),
+                },
+            ],
+        }],
+        augment: Some(ShopAugmentObs {
+            card_rect: layout.augment.card_rect,
+            pin_rect: layout.augment.pin_rect,
+            is_pinned: false,
+            positive_text: Some("野地奇袭 范围: +65".into()),
+            rarity: Some(AffixRarity::Common),
+            curse_text: Some("攻击速度: -5".into()),
+            price: Some(500),
+            price_confidence: 0.96,
+        }),
+        flash_deals: vec![ShopFlashDealObs {
+            deal_idx: 1,
+            card_rect: layout.flash_deals[1].card_rect,
+            item_id: Some("item_aghanims_shard".into()),
+            icon_confidence: 0.97,
+            price: Some(1120),
+            original_price: Some(1400),
+            price_confidence: 0.97,
+            has_discount: true,
+        }],
+        extra_life: Some(ShopExtraLifeObs {
+            card_rect: layout.extra_life.card_rect,
+            price: Some(800),
+            price_confidence: 0.96,
+            current_lives: Some(2),
+            max_lives: Some(3),
+        }),
+        reroll: Some(ShopRerollObs {
+            button_rect: layout.reroll_rect,
+            free_rerolls: 1,
+            paid_cost: None,
+        }),
+        visual_gold: Some(1206),
+    };
+    let shop_res = solve_shop_v2(&db, &tracker, &obs, 1206, 150);
+
+    let pad = 28i32;
+    let gap = 24i32;
+    let header_h = 34i32;
+    let canvas_w = (pad * 2 + 460 + gap + 360 + gap + 360) as u32; // 1284px <= 1800px
+    let canvas_h = (pad + header_h + 620 + pad) as u32; // 710px
+    let mut img = RgbaImage::from_pixel(canvas_w, canvas_h, BG_BACKDROP);
+
+    let x1 = pad;
+    let x2 = x1 + 460 + gap;
+    let x3 = x2 + 360 + gap;
+    let py = pad + header_h;
+
+    draw_text(
+        &mut img,
+        &assets.font,
+        "Mode 1 (排位 BP) · 顶栏发现新版微标亮起",
+        13.0,
+        x1,
+        pad,
+        460,
+        24,
+        Align::Left,
+        BRONZE_GOLD,
+    );
+    draw_text(
+        &mut img,
+        &assets.font,
+        "Mode 2 (暗黑狂欢) · 顶栏微标亮起",
+        13.0,
+        x2,
+        pad,
+        360,
+        24,
+        Align::Left,
+        BRONZE_GOLD,
+    );
+    draw_text(
+        &mut img,
+        &assets.font,
+        "Mode 2 ToolDrawer · 版本号与检查更新入口",
+        13.0,
+        x3,
+        pad,
+        360,
+        24,
+        Align::Left,
+        BRONZE_GOLD,
+    );
+
+    // Panel 1: Mode 1 (460x600) with bronze update micro-badge
+    render_mode1_with_update_badge(&mut img, &assets, x1, py + 10, "↑ v0.2.1");
+
+    // Panel 2: Mode 2 ShopDecision (360x620) with bronze update micro-badge in top bar
+    render_panel_shop(&mut img, &assets, &db, &tracker, &shop_res, x2, py);
+    // Overlay Mode 2 top bar update badge over status area (matches ui_rpg.rs)
+    fill_rect(&mut img, x2 + 150, py + 4, 82, 26, BG_SLATE_1);
+    fill_diamond(&mut img, x2 + 155, py + 17, 3, WIN_POS);
+    fill_chamfer(&mut img, x2 + 162, py + 7, 66, 20, 2, BRONZE_WELL);
+    stroke_chamfer(&mut img, x2 + 162, py + 7, 66, 20, 2, BRONZE_GOLD, 1);
+    draw_text(
+        &mut img,
+        &assets.font,
+        "↑ v0.2.1",
+        10.0,
+        x2 + 162,
+        py + 7,
+        66,
+        20,
+        Align::Center,
+        BRONZE_GOLD,
+    );
+
+    // Panel 3: Mode 2 ToolDrawer open showing version & update bar
+    render_panel_shop(&mut img, &assets, &db, &tracker, &shop_res, x3, py);
+    render_tool_drawer_with_update_bar(&mut img, &assets, &db, &tracker, x3, py);
+
+    if let Some(parent) = out_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    DynamicImage::ImageRgba8(img)
+        .save_with_format(&out_path, ImageFormat::Png)
+        .map_err(|e| format!("save {}: {e}", out_path.display()))?;
+    println!(
+        "Wrote updater verification collage -> {} ({}x{})",
+        out_path.display(),
+        canvas_w,
+        canvas_h
+    );
+    Ok(())
+}
+
+fn render_mode1_with_update_badge(
+    img: &mut RgbaImage,
+    assets: &Assets,
+    ox: i32,
+    oy: i32,
+    badge_label: &str,
+) {
+    let w = 460;
+    let h = 600;
+    fill_chamfer(img, ox, oy, w, h, 8, BG_OBSIDIAN);
+    fill_rect(img, ox + 1, oy + 1, w - 2, 33, BG_SLATE_1);
+    fill_rect(img, ox + 9, oy + 1, (w - 18) / 2, 2, RADIANT);
+    fill_rect(img, ox + 9 + (w - 18) / 2, oy + 1, (w - 18) / 2, 2, DIRE);
+    fill_rect(img, ox + 1, oy + 34, w - 2, 1, BRONZE_DARK);
+    stroke_chamfer(img, ox, oy, w, h, 8, BRONZE_DIM, 1);
+
+    // Top bar
+    fill_diamond(img, ox + 19, oy + 17, 4, BRONZE_GOLD);
+    draw_text(
+        img,
+        &assets.font,
+        "FULCRUM",
+        12.5,
+        ox + 30,
+        oy + 1,
+        74,
+        32,
+        Align::Left,
+        TEXT_IVORY,
+    );
+
+    // BP | 狂欢
+    fill_chamfer(img, ox + 106, oy + 8, 25, 19, 2, BRONZE_WELL);
+    stroke_chamfer(img, ox + 106, oy + 8, 25, 19, 2, BRONZE_GOLD, 1);
+    draw_text(img, &assets.font, "BP", 10.0, ox + 106, oy + 8, 25, 19, Align::Center, BRONZE_GOLD);
+
+    fill_chamfer(img, ox + 131, oy + 8, 33, 19, 2, BG_OBSIDIAN);
+    stroke_chamfer(img, ox + 131, oy + 8, 33, 19, 2, BRONZE_DARK, 1);
+    draw_text(img, &assets.font, "狂欢", 10.0, ox + 131, oy + 8, 33, 19, Align::Center, TEXT_ASH);
+
+    // Compact sync indicator when update badge is active
+    fill_chamfer(img, ox + 168, oy + 8, 56, 19, 2, RADIANT_WELL);
+    stroke_chamfer(img, ox + 168, oy + 8, 56, 19, 2, RADIANT, 1);
+    fill_diamond(img, ox + 177, oy + 17, 3, WIN_POS);
+    draw_text(img, &assets.font, "直连", 10.0, ox + 183, oy + 8, 38, 19, Align::Left, WIN_POS);
+
+    // Bronze Update Micro-Badge
+    fill_chamfer(img, ox + 229, oy + 7, 70, 21, 3, BRONZE_WELL);
+    stroke_chamfer(img, ox + 229, oy + 7, 70, 21, 3, BRONZE_GOLD, 1);
+    draw_text(
+        img,
+        &assets.font,
+        badge_label,
+        10.5,
+        ox + 229,
+        oy + 7,
+        70,
+        21,
+        Align::Center,
+        BRONZE_GOLD,
+    );
+
+    // Right controls: [AP][顶][新局][—][×]
+    let btns = [
+        (305, 33, "AP", false),
+        (341, 24, "顶", true),
+        (368, 30, "新局", false),
+        (401, 22, "—", false),
+        (426, 22, "×", false),
+    ];
+    for (bx, bw, lbl, act) in btns {
+        fill_chamfer(
+            img,
+            ox + bx,
+            oy + 7,
+            bw,
+            21,
+            2,
+            if act { RADIANT_WELL } else { BG_OBSIDIAN },
+        );
+        stroke_chamfer(
+            img,
+            ox + bx,
+            oy + 7,
+            bw,
+            21,
+            2,
+            if act { RADIANT } else { BRONZE_DARK },
+            1,
+        );
+        draw_text(
+            img,
+            &assets.font,
+            lbl,
+            10.0,
+            ox + bx,
+            oy + 7,
+            bw,
+            21,
+            Align::Center,
+            if act { WIN_POS } else { TEXT_ASH },
+        );
+    }
+
+    // Sub-header & winrate balance bar
+    fill_chamfer(img, ox + 12, oy + 40, 200, 18, 3, BG_SLATE_1);
+    stroke_chamfer(img, ox + 12, oy + 40, 200, 18, 3, BRONZE_DARK, 1);
+    draw_text(
+        img,
+        &assets.font,
+        "排位全选 · 自动识别选人与禁选",
+        10.0,
+        ox + 20,
+        oy + 40,
+        188,
+        18,
+        Align::Left,
+        TEXT_ASH,
+    );
+
+    fill_chamfer(img, ox + 362, oy + 40, 86, 18, 3, RADIANT_WELL);
+    stroke_chamfer(img, ox + 362, oy + 40, 86, 18, 3, RADIANT, 1);
+    draw_text(img, &assets.font, "己方 · 天辉", 10.0, ox + 362, oy + 40, 86, 18, Align::Center, WIN_POS);
+
+    fill_chamfer(img, ox + 12, oy + 62, 436, 22, 3, BG_SLATE_1);
+    stroke_chamfer(img, ox + 12, oy + 62, 436, 22, 3, BRONZE_DARK, 1);
+    draw_text(img, &assets.font, "天辉 53.4%", 11.5, ox + 20, oy + 62, 82, 22, Align::Left, WIN_POS);
+    draw_text(img, &assets.font, "46.6% 夜魇", 11.5, ox + 358, oy + 62, 82, 22, Align::Right, WIN_NEG);
+    fill_rect(img, ox + 104, oy + 71, 134, 5, RADIANT);
+    fill_rect(img, ox + 238, oy + 71, 118, 5, DIRE);
+    fill_diamond(img, ox + 238, oy + 73, 4, TEXT_IVORY);
+
+    // 5v5 Radiant & Dire portraits
+    let rad_heroes = [11u16, 35, 5, 0, 0];
+    let dire_heroes = [1u16, 17, 30, 0, 0];
+    for i in 0..5 {
+        let sx = ox + 12 + (i as i32) * 88;
+        if rad_heroes[i] > 0 {
+            draw_portrait(img, assets, rad_heroes[i], sx, oy + 92, 83, 47, BRONZE_DIM);
+        } else {
+            fill_rect(img, sx, oy + 92, 83, 47, BG_EMPTY);
+            stroke_rect(img, sx, oy + 92, 83, 47, BRONZE_DARK, 1);
+        }
+        fill_rect(img, sx, oy + 92, 83, 2, RADIANT);
+
+        if dire_heroes[i] > 0 {
+            draw_portrait(img, assets, dire_heroes[i], sx, oy + 148, 83, 47, BRONZE_DIM);
+        } else {
+            fill_rect(img, sx, oy + 148, 83, 47, BG_EMPTY);
+            stroke_rect(img, sx, oy + 148, 83, 47, BRONZE_DARK, 1);
+        }
+        fill_rect(img, sx, oy + 148, 83, 2, DIRE);
+    }
+
+    // Top-5 Pick recommendations preview
+    draw_text(
+        img,
+        &assets.font,
+        "己方推荐选用 · 按综合胜率排序",
+        11.0,
+        ox + 12,
+        oy + 206,
+        240,
+        20,
+        Align::Left,
+        BRONZE_GOLD,
+    );
+    let recs = [
+        (29u16, "潮汐猎人", "补先手 · 补前排", "+4.2%"),
+        (97u16, "马格纳斯", "克敌法 · 搭影魔", "+3.6%"),
+        (28u16, "斯拉达", "克蓝猫 · 补物理", "+2.9%"),
+        (86u16, "拉比克", "克巫医 · 补先手", "+2.3%"),
+        (7u16, "撼地者", "补先手 · 强爆发", "+1.8%"),
+    ];
+    for (idx, (hid, name, tags, delta)) in recs.iter().enumerate() {
+        let ry = oy + 232 + (idx as i32) * 66;
+        fill_chamfer(img, ox + 12, ry, 436, 58, 4, if idx == 0 { BRONZE_WELL } else { BG_SLATE_1 });
+        stroke_chamfer(
+            img,
+            ox + 12,
+            ry,
+            436,
+            58,
+            4,
+            if idx == 0 { BRONZE_GOLD } else { BRONZE_DARK },
+            1,
+        );
+        draw_portrait(img, assets, *hid, ox + 20, ry + 8, 75, 42, BRONZE_DIM);
+        draw_text(img, &assets.font, name, 13.0, ox + 104, ry + 8, 140, 22, Align::Left, TEXT_IVORY);
+        draw_text(img, &assets.font, tags, 10.5, ox + 104, ry + 32, 180, 18, Align::Left, TEXT_ASH);
+        draw_text(img, &assets.font, delta, 13.5, ox + 360, ry + 16, 76, 26, Align::Right, WIN_POS);
+    }
+
+    // Footer
+    fill_rect(img, ox + 1, oy + h - 28, w - 2, 1, BRONZE_DARK);
+    draw_text(
+        img,
+        &assets.font,
+        "Alt+B 显隐 · 点击顶栏青铜微标一键原地更新",
+        10.0,
+        ox + 12,
+        oy + h - 26,
+        340,
+        24,
+        Align::Left,
+        TEXT_ASH,
+    );
+    draw_text(
+        img,
+        &assets.font,
+        &format!("v{}", fulcrum::core::updater::CURRENT_VERSION),
+        10.0,
+        ox + w - 70,
+        oy + h - 26,
+        58,
+        24,
+        Align::Right,
+        TEXT_IRON,
+    );
+}
+
+fn render_tool_drawer_with_update_bar(
+    img: &mut RgbaImage,
+    assets: &Assets,
+    db: &RpgCatalogDb,
+    tracker: &BuildTracker,
+    ox: i32,
+    oy: i32,
+) {
+    // Scrim overlay
+    for y in (oy + 34)..(oy + 619) {
+        for x in (ox + 1)..(ox + 359) {
+            blend_px(img, x, y, Rgba([7, 9, 12, 188]), 1.0);
+        }
+    }
+
+    // Drawer panel
+    let px = ox + 10;
+    let py = oy + 42;
+    let pw = 340;
+    let ph = 536;
+    fill_chamfer(img, px, py, pw, ph, 6, BG_OBSIDIAN);
+    stroke_chamfer(img, px, py, pw, ph, 6, BRONZE_GOLD, 1);
+
+    draw_text(
+        img,
+        &assets.font,
+        "工具箱 · 补录与设置",
+        11.5,
+        px + 10,
+        py + 8,
+        170,
+        20,
+        Align::Left,
+        BRONZE_GOLD,
+    );
+
+    // Quick settings buttons
+    fill_chamfer(img, px + pw - 156, py + 8, 72, 20, 2, BRONZE_WELL);
+    stroke_chamfer(img, px + pw - 156, py + 8, 72, 20, 2, BRONZE_GOLD, 1);
+    draw_text(img, &assets.font, "难五开启", 10.0, px + pw - 156, py + 8, 72, 20, Align::Center, BRONZE_GOLD);
+
+    fill_chamfer(img, px + pw - 80, py + 8, 70, 20, 2, BG_SLATE_2);
+    stroke_chamfer(img, px + pw - 80, py + 8, 70, 20, 2, BRONZE_DARK, 1);
+    draw_text(img, &assets.font, "刷新目录", 10.0, px + pw - 80, py + 8, 70, 20, Align::Center, TEXT_IVORY);
+
+    // Section tabs
+    let sw = (pw - 28) / 3;
+    for (idx, (lbl, act)) in [("补录纪念品", true), ("补录强化", false), ("已解锁英雄", false)]
+        .iter()
+        .enumerate()
+    {
+        let tx = px + 10 + (idx as i32) * (sw + 4);
+        fill_chamfer(img, tx, py + 36, sw, 22, 3, if *act { BRONZE_WELL } else { BG_SLATE_2 });
+        stroke_chamfer(img, tx, py + 36, sw, 22, 3, if *act { BRONZE_GOLD } else { BRONZE_DARK }, 1);
+        draw_text(
+            img,
+            &assets.font,
+            lbl,
+            10.0,
+            tx,
+            py + 36,
+            sw,
+            22,
+            Align::Center,
+            if *act { BRONZE_GOLD } else { TEXT_ASH },
+        );
+    }
+
+    // Souvenir grid preview (leaves room for bottom version & update bar)
+    let body_w = pw - 20;
+    let cell_w = (body_w - 6) / 2;
+    let cell_h = 28;
+    let mut entries: Vec<_> = db
+        .catalog
+        .souvenirs
+        .iter()
+        .filter(|s| s.hero_id.is_none() || s.hero_id == tracker.hero_id)
+        .take(24)
+        .collect();
+    entries.truncate(24);
+    for (i, s) in entries.iter().enumerate() {
+        let col = (i % 2) as i32;
+        let row = (i / 2) as i32;
+        let cx = px + 10 + col * (cell_w + 6);
+        let cy = py + 66 + row * (cell_h + 5);
+        if cy + cell_h > py + ph - 40 {
+            break;
+        }
+        fill_chamfer(img, cx, cy, cell_w, cell_h, 3, BG_SLATE_1);
+        stroke_chamfer(img, cx, cy, cell_w, cell_h, 3, BRONZE_DARK, 1);
+        draw_icon_or_emblem(img, assets, Some(s.icon_id), cx + 4, cy + 4, 20, 20, BRONZE_DIM);
+        draw_text(
+            img,
+            &assets.font,
+            &trunc(&s.zh_name, 7),
+            10.0,
+            cx + 28,
+            cy,
+            cell_w - 34,
+            cell_h,
+            Align::Left,
+            TEXT_IVORY,
+        );
+    }
+
+    // Bottom Version & Check Update Bar inside ToolDrawer
+    let bar_y = py + ph - 36;
+    fill_rect(img, px + 10, bar_y, pw - 20, 1, BRONZE_DARK);
+    let ver_txt = format!("当前 v{} · 新版 v0.2.1", fulcrum::core::updater::CURRENT_VERSION);
+    draw_text(
+        img,
+        &assets.font,
+        &ver_txt,
+        10.5,
+        px + 10,
+        bar_y + 6,
+        220,
+        24,
+        Align::Left,
+        TEXT_IVORY,
+    );
+    let btn_x = px + pw - 86;
+    fill_chamfer(img, btn_x, bar_y + 7, 76, 22, 3, BRONZE_WELL);
+    stroke_chamfer(img, btn_x, bar_y + 7, 76, 22, 3, BRONZE_GOLD, 1);
+    draw_text(
+        img,
+        &assets.font,
+        "立即更新",
+        10.5,
+        btn_x,
+        bar_y + 7,
+        76,
+        22,
+        Align::Center,
+        BRONZE_GOLD,
+    );
+}

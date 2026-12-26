@@ -10,6 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_APP,
 };
 
+use crate::core::updater::{UpdateState, CURRENT_VERSION};
 use crate::platform::to_wide_null;
 
 pub const WM_APP_TRAY: u32 = WM_APP + 103;
@@ -18,6 +19,7 @@ pub const CMD_TRAY_TOGGLE_COLLAPSE: usize = 5002;
 pub const CMD_TRAY_REFRESH_META: usize = 5003;
 pub const CMD_TRAY_CLEAR_DRAFT: usize = 5004;
 pub const CMD_TRAY_QUIT: usize = 5005;
+pub const CMD_TRAY_CHECK_UPDATE: usize = 5006;
 
 pub struct TrayIcon {
     hwnd: HWND,
@@ -51,7 +53,7 @@ impl TrayIcon {
         Self { hwnd, icon, added }
     }
 
-    pub fn show_context_menu(&self, visible: bool, collapsed: bool) {
+    pub fn show_context_menu(&self, visible: bool, collapsed: bool, update_state: &UpdateState) {
         unsafe {
             let Ok(menu) = CreatePopupMenu() else {
                 return;
@@ -68,6 +70,18 @@ impl TrayIcon {
             });
             let s_refresh = to_wide_null("后台刷新 OpenDota 高分局数据");
             let s_clear = to_wide_null("清空本局 BP");
+            let update_label = match update_state {
+                UpdateState::Available(m) => {
+                    format!("立即更新至 v{} (当前 v{CURRENT_VERSION})", m.version)
+                }
+                UpdateState::Downloading { .. } => format!(
+                    "正在下载更新 {}% (当前 v{CURRENT_VERSION})",
+                    update_state.progress_percent().unwrap_or(0)
+                ),
+                UpdateState::Checking => format!("正在检查更新 (当前 v{CURRENT_VERSION})"),
+                _ => format!("检查更新 (当前 v{CURRENT_VERSION})"),
+            };
+            let s_update = to_wide_null(&update_label);
             let s_quit = to_wide_null("退出 Fulcrum");
 
             let _ = AppendMenuW(menu, MF_STRING, CMD_TRAY_TOGGLE_SHOW, PCWSTR(s_show.as_ptr()));
@@ -85,6 +99,12 @@ impl TrayIcon {
                 PCWSTR(s_refresh.as_ptr()),
             );
             let _ = AppendMenuW(menu, MF_STRING, CMD_TRAY_CLEAR_DRAFT, PCWSTR(s_clear.as_ptr()));
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                CMD_TRAY_CHECK_UPDATE,
+                PCWSTR(s_update.as_ptr()),
+            );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(menu, MF_STRING, CMD_TRAY_QUIT, PCWSTR(s_quit.as_ptr()));
 

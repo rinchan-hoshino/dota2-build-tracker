@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "fulcrum"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Fulcrum — Zero-login native Direct2D Dota 2 real-time BP draft assistant"
 license = "MIT"
@@ -22,8 +22,10 @@ name = "fulcrum"
 path = "src/lib.rs"
 
 [dependencies]
+ed25519-dalek = { version = "2", default-features = false, features = ["fast"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha2 = "0.10"
 zune-jpeg = "0.5"
 
 [dev-dependencies]

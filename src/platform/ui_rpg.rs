@@ -23,6 +23,7 @@ use crate::core::rpg::shop_solver::{
 };
 use crate::core::rpg::tracker::{BuildLockState, BuildTracker};
 use crate::core::rpg::{RpgPhaseView, RpgPopover};
+use crate::core::updater::UpdateState;
 use crate::platform::d2d::{
     draw_hero_portrait, draw_line, draw_rpg_icon, draw_text_simple, fill_chamfer_rect,
     fill_diamond, fill_linear_gradient_v, fill_rect, rgba, stroke_chamfer_rect, stroke_rect,
@@ -86,6 +87,7 @@ pub struct RpgUiHitMap {
     pub drag_bar: D2D_RECT_F,
     pub btn_app_bp: D2D_RECT_F,
     pub btn_app_rpg: D2D_RECT_F,
+    pub btn_update: D2D_RECT_F,
     pub btn_tool_drawer: D2D_RECT_F,
     pub btn_pin: D2D_RECT_F,
     pub btn_clear: D2D_RECT_F,
@@ -113,6 +115,7 @@ pub struct RpgUiHitMap {
     pub drawer_tab_pool: D2D_RECT_F,
     pub drawer_btn_diff: D2D_RECT_F,
     pub drawer_btn_refresh: D2D_RECT_F,
+    pub drawer_btn_check_update: D2D_RECT_F,
     pub drawer_manual_items: Vec<(D2D_RECT_F, String, bool)>, // (rect, id, is_souvenir)
     pub drawer_hero_cells: Vec<(D2D_RECT_F, u16)>,
 }
@@ -134,6 +137,7 @@ pub struct RpgUiRenderState<'a> {
     pub shop_result: Option<&'a ShopSolveV2Result>,
     pub trio_summary: &'a [RpgTrioSummaryRow],
     pub status_toast: Option<&'a str>,
+    pub update_state: &'a UpdateState,
     pub hover_pos: Option<(f32, f32)>,
 }
 
@@ -563,7 +567,7 @@ fn render_top_bar(
     stroke_chamfer_rect(dc, gfx, hits.btn_app_rpg, 2.5, BRONZE_GOLD, 0.9);
     draw_text_simple(dc, gfx, "狂欢", &f_micro, hits.btn_app_rpg, BRONZE_GOLD);
 
-    // Status indicator
+    // Status indicator (or compact bronze update micro-badge when an update is available)
     let (dot_col, status_txt) = if st.phase == RpgPhaseView::HeroPick {
         (BRONZE_GOLD, "等待选人")
     } else if st.gsi_connected {
@@ -571,15 +575,28 @@ fn render_top_bar(
     } else {
         (TEXT_IRON, "离线模式")
     };
-    fill_diamond(dc, gfx, 156.0, 17.0, 3.0, dot_col);
-    draw_text_simple(
-        dc,
-        gfx,
-        status_txt,
-        &f_lead_sm,
-        rect(163.0, 0.0, 56.0, 34.0),
-        TEXT_ASH,
-    );
+    fill_diamond(dc, gfx, 155.0, 17.0, 3.0, dot_col);
+    if let Some(lbl) = st.update_state.short_badge_label() {
+        let upd_r = rect(162.0, 7.0, 66.0, 20.0);
+        hits.btn_update = upd_r;
+        let bg = if hovered(upd_r, st.hover_pos) {
+            BG_SLATE_HOVER
+        } else {
+            BRONZE_WELL
+        };
+        fill_chamfer_rect(dc, gfx, upd_r, 2.5, bg);
+        stroke_chamfer_rect(dc, gfx, upd_r, 2.5, BRONZE_GOLD, 0.9);
+        draw_text_simple(dc, gfx, &lbl, &f_micro, upd_r, BRONZE_GOLD);
+    } else {
+        draw_text_simple(
+            dc,
+            gfx,
+            status_txt,
+            &f_lead_sm,
+            rect(163.0, 0.0, 56.0, 34.0),
+            TEXT_ASH,
+        );
+    }
 
     // Right controls: [⚙] [顶] [新局] [▴] [×]
     let btn_y = 6.5f32;
@@ -2733,7 +2750,7 @@ fn render_tool_drawer_popover(
                 let row = i / 2;
                 let cx = pr.left + 10.0 + (col as f32) * (cell_w + 6.0);
                 let cy = body_top + (row as f32) * (cell_h + 5.0);
-                if cy + cell_h > pr.bottom - 8.0 {
+                if cy + cell_h > pr.bottom - 42.0 {
                     break;
                 }
                 let cr = rect(cx, cy, cell_w, cell_h);
@@ -2779,7 +2796,7 @@ fn render_tool_drawer_popover(
                 let row = i / cols;
                 let cx = pr.left + 10.0 + (col as f32) * (cell_w + 6.0);
                 let cy = body_top + (row as f32) * (cell_h + 6.0);
-                if cy + cell_h > pr.bottom - 8.0 {
+                if cy + cell_h > pr.bottom - 42.0 {
                     break;
                 }
                 let cr = rect(cx, cy, cell_w, cell_h);
@@ -2815,4 +2832,59 @@ fn render_tool_drawer_popover(
             }
         }
     }
+
+    // Bottom Version & Check Update Bar inside ToolDrawer
+    let bar_y = pr.bottom - 36.0;
+    draw_line(
+        dc,
+        pr.left + 10.0,
+        bar_y,
+        pr.right - 10.0,
+        bar_y,
+        BRONZE_DARK,
+        0.9,
+    );
+    let ver_status = st.update_state.drawer_status_text();
+    let status_col = match st.update_state {
+        UpdateState::Available(_) => BRONZE_GOLD,
+        UpdateState::UpToDate => WIN_POS,
+        UpdateState::Failed(_) => WIN_NEG,
+        _ => TEXT_ASH,
+    };
+    draw_text_simple(
+        dc,
+        gfx,
+        &ver_status,
+        &f_sm,
+        rect(pr.left + 10.0, bar_y + 6.0, pr.right - pr.left - 104.0, 24.0),
+        status_col,
+    );
+
+    let upd_btn = rect(pr.right - 86.0, bar_y + 7.0, 76.0, 22.0);
+    hits.drawer_btn_check_update = upd_btn;
+    let is_avail = matches!(st.update_state, UpdateState::Available(_));
+    let btn_bg = if is_avail {
+        BRONZE_WELL
+    } else if hovered(upd_btn, st.hover_pos) && !st.update_state.is_busy() {
+        BG_SLATE_HOVER
+    } else {
+        BG_SLATE_2
+    };
+    fill_chamfer_rect(dc, gfx, upd_btn, 3.0, btn_bg);
+    stroke_chamfer_rect(
+        dc,
+        gfx,
+        upd_btn,
+        3.0,
+        if is_avail { BRONZE_GOLD } else { BRONZE_DIM },
+        0.9,
+    );
+    draw_text_simple(
+        dc,
+        gfx,
+        st.update_state.drawer_button_label(),
+        &f_btn,
+        upd_btn,
+        if is_avail { BRONZE_GOLD } else { TEXT_IVORY },
+    );
 }

@@ -4,6 +4,7 @@ use crate::core::model::{
     DraftAction, DraftMode, DraftState, HeroDb, Side, SlotTarget, SyncSource, ROLE_NAMES,
 };
 use crate::core::search::SearchHit;
+use crate::core::updater::UpdateState;
 use crate::platform::d2d::{
     draw_hero_portrait, draw_line, draw_text_simple, fill_chamfer_rect, fill_diamond,
     fill_linear_gradient_v, fill_rect, rgba, stroke_chamfer_rect, stroke_rect, GraphicsEngine,
@@ -57,6 +58,7 @@ pub struct UiHitMap {
     pub drag_bar: D2D_RECT_F,
     pub btn_app_bp: D2D_RECT_F,
     pub btn_app_rpg: D2D_RECT_F,
+    pub btn_update: D2D_RECT_F,
     pub btn_mode: D2D_RECT_F,
     pub btn_pin: D2D_RECT_F,
     pub btn_collapse: D2D_RECT_F,
@@ -94,6 +96,7 @@ pub struct UiRenderState<'a> {
     pub dota_found: bool,
     pub vision_active: bool,
     pub status_toast: Option<&'a str>,
+    pub update_state: &'a UpdateState,
     pub hover_pos: Option<(f32, f32)>,
 }
 
@@ -508,26 +511,41 @@ fn render_expanded(
     stroke_chamfer_rect(dc, gfx, hits.btn_app_rpg, 2.5, BRONZE_DARK, 0.8);
     draw_text_simple(dc, gfx, "狂欢", &f_micro, hits.btn_app_rpg, TEXT_ASH);
 
-    // Compact live sync chamfered indicator
-    let (sync_label, sync_dot, sync_fg, sync_bg, sync_bdr) = match st.draft.sync_source {
-        SyncSource::GsiSpectator => ("GSI 观战直连", WIN_POS, WIN_POS, RADIANT_WELL, RADIANT),
-        SyncSource::VisionAuto => ("实况视觉跟盘", BRONZE_GOLD, BRONZE_GOLD, BRONZE_WELL, BRONZE_DIM),
-        SyncSource::GsiPlayer => ("GSI 选人直连", WIN_POS, WIN_POS, RADIANT_WELL, RADIANT),
-        SyncSource::Waiting => ("等待选人", TEXT_IRON, TEXT_ASH, BG_SLATE_2, BRONZE_DARK),
+    // Compact live sync chamfered indicator (tightens slightly only when update micro-badge is lit)
+    let update_badge = st.update_state.short_badge_label();
+    let (sync_label, sync_short, sync_dot, sync_fg, sync_bg, sync_bdr) = match st.draft.sync_source {
+        SyncSource::GsiSpectator => ("GSI 观战直连", "直连", WIN_POS, WIN_POS, RADIANT_WELL, RADIANT),
+        SyncSource::VisionAuto => ("实况视觉跟盘", "视觉", BRONZE_GOLD, BRONZE_GOLD, BRONZE_WELL, BRONZE_DIM),
+        SyncSource::GsiPlayer => ("GSI 选人直连", "直连", WIN_POS, WIN_POS, RADIANT_WELL, RADIANT),
+        SyncSource::Waiting => ("等待选人", "等待", TEXT_IRON, TEXT_ASH, BG_SLATE_2, BRONZE_DARK),
     };
-    let sync_w = 92.0f32;
-    let sync_r = rect(pad + 158.0, 8.0, sync_w, 19.0);
+    let sync_w = if update_badge.is_some() { 54.0f32 } else { 92.0f32 };
+    let sync_r = rect(pad + 156.0, 8.0, sync_w, 19.0);
     fill_chamfer_rect(dc, gfx, sync_r, 3.0, sync_bg);
     stroke_chamfer_rect(dc, gfx, sync_r, 3.0, sync_bdr, 0.8);
     fill_diamond(dc, gfx, sync_r.left + 9.0, sync_r.top + 9.5, 2.8, sync_dot);
     draw_text_simple(
         dc,
         gfx,
-        sync_label,
+        if update_badge.is_some() { sync_short } else { sync_label },
         &f_sm,
         rect(sync_r.left + 15.0, sync_r.top, sync_w - 17.0, 19.0),
         sync_fg,
     );
+
+    // Restrained bronze update micro-badge (zero-footprint when no update is available)
+    if let Some(ref lbl) = update_badge {
+        let upd_r = rect(sync_r.right + 5.0, 7.0, 70.0, 21.0);
+        hits.btn_update = upd_r;
+        let bg = if hovered(upd_r, st.hover_pos) {
+            BG_SLATE_HOVER
+        } else {
+            BRONZE_WELL
+        };
+        fill_chamfer_rect(dc, gfx, upd_r, 3.0, bg);
+        stroke_chamfer_rect(dc, gfx, upd_r, 3.0, BRONZE_GOLD, 1.0);
+        draw_text_simple(dc, gfx, lbl, &f_center, upd_r, BRONZE_GOLD);
+    }
 
     // Right window controls (chamfered dark slate buttons)
     let btn_y = 7.0;

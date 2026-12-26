@@ -9,6 +9,7 @@ pub mod steam;
 pub mod tray;
 pub mod ui;
 pub mod ui_rpg;
+pub mod updater;
 pub mod winhttp;
 
 use crate::core::model::{HeroDb, MetaMatrix, UserPrefs};
