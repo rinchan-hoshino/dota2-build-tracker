@@ -1110,6 +1110,7 @@ fn mine_single_hero(
                 aug_stats,
                 souv_stats,
                 skill_order,
+                guide_zh: String::new(),
             },
         ));
     }
@@ -1595,6 +1596,7 @@ fn mine_neutral_archetypes(
             item_stats,
             aug_stats,
             souv_stats,
+            guide_zh: String::new(),
         });
     }
 

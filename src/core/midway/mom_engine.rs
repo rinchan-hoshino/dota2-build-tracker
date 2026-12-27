@@ -19,7 +19,10 @@ use crate::core::midway::mom_icons::{
 };
 use crate::core::midway::mom_place::{Part, PixelRect, Place, Shot};
 use crate::core::midway::ocr_nn::OcrReader;
-use crate::core::midway::recommend::RecommendationBoard;
+use crate::core::midway::pregame::{
+    self, HeroPickGridOverlay, HeroPickSlotBadge, HeroSlotAvailability, PerkTreeOverlay,
+};
+use crate::core::midway::recommend::{recommend_hero_picks, RecommendationBoard};
 use crate::core::midway::shop::{
     board_has_no_stars, derive_active_targets, HighlightKind, NormRect, OverlayBox, OverlayScene,
     StabilityState,
@@ -57,7 +60,7 @@ pub struct RewardOverlayState {
     pub skip_reason_zh: Option<String>,
 }
 
-/// Pure-GSI skill-up recommendation pill shown beside the bottom-center hero portrait.
+/// Pure-GSI skill-up recommendation rendered directly on the bottom HUD Q/W/E/R skill icon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillUpHint {
     pub key_label: String, // "Q", "W", "E", "R"
@@ -68,6 +71,10 @@ pub struct SkillUpHint {
     pub ready_now: bool,
     /// Hero level at which this skill should be learned (current level if `ready_now`, else next level).
     pub next_level: i32,
+    /// 0-based skill bar icon index (`0 = Q`, `1 = W`, `2 = E`, `total_slots - 1 = R`).
+    pub slot_index: u8,
+    /// Total visible skill slots in the bottom HUD (`4..=6`).
+    pub total_slots: u8,
 }
 
 /// Live run context shared between the Win32 main thread (GSI + session) and the Mode 2 WGC scanner.
@@ -213,12 +220,31 @@ impl CombatDebounce {
     }
 }
 
+/// Raw pre-game hero-pick grid availability scan (before teammate synergy ranking).
+#[derive(Debug, Clone)]
+pub struct RawHeroPickScan {
+    pub available_slots: Vec<(String, NormRect)>,
+    pub locked_count: usize,
+    pub picked_count: usize,
+}
+
+/// Raw pre-game 8×8 perk modal scan (before archetype-specific priority solving).
+#[derive(Debug, Clone)]
+pub struct RawPerkModalScan {
+    pub lit_per_row: [u8; 8],
+    pub available_points: i32,
+    pub total_points: Option<i32>,
+    pub frame_rect: PixelRect,
+}
+
 /// Full structured output from analyzing a single Dota 2 Midway frame.
 #[derive(Debug, Clone)]
 pub struct MomFrameAnalysis {
     pub shop: ShopRead,
     pub raw_reward: Option<Reward>,
     pub reward: Option<RewardOverlayState>,
+    pub hero_pick_scan: Option<RawHeroPickScan>,
+    pub perk_modal_scan: Option<RawPerkModalScan>,
     pub souvenirs: Vec<String>,
     pub mates: Vec<String>,
     pub lives: Option<i32>,
@@ -507,10 +533,59 @@ impl MomVisionEngine {
         let combat_signal = classify_combat_signal(&screen, round, shop.open, reward.is_some());
         let in_combat = matches!(combat_signal, CombatSignal::ActiveCombat);
 
+        // Pre-game screens (only when shop & reward are closed):
+        // 1) 31-Hero Pick Grid (auto-skipping locked & picked slots)
+        // 2) 8×8 Strange Exchange upgrade tree modal
+        let mut hero_pick_scan = None;
+        let mut perk_modal_scan = None;
+        if !shop.open && reward.is_none() {
+            if pregame::is_hero_pick_screen_by_lines(&lines) {
+                let mut available_slots = Vec::new();
+                let mut locked_count = 0usize;
+                let mut picked_count = 0usize;
+                for &(npc, x_norm) in &pregame::HERO_PICK_SLOTS {
+                    let r = pregame::pick_row_norm_rect(
+                        &place,
+                        x_norm,
+                        pregame::HERO_PICK_ROW_Y,
+                        pregame::HERO_PICK_SLOT_W,
+                        pregame::HERO_PICK_ROW_H,
+                    );
+                    let (status, _, _) = pregame::classify_hero_pick_slot(full_shot, r);
+                    match status {
+                        HeroSlotAvailability::Locked => locked_count += 1,
+                        HeroSlotAvailability::Picked => picked_count += 1,
+                        HeroSlotAvailability::Available => {
+                            available_slots.push((npc.to_string(), r));
+                        }
+                    }
+                }
+                if !available_slots.is_empty() {
+                    hero_pick_scan = Some(RawHeroPickScan {
+                        available_slots,
+                        locked_count,
+                        picked_count,
+                    });
+                }
+            } else if pregame::is_perk_modal_by_lines(&lines) {
+                let lit_per_row = pregame::scan_perk_lit_matrix(full_shot, &place);
+                let (available_points, total_points, _) =
+                    pregame::parse_perk_points_from_lines(&lines, &lit_per_row);
+                perk_modal_scan = Some(RawPerkModalScan {
+                    lit_per_row,
+                    available_points,
+                    total_points,
+                    frame_rect: PixelRect::new(0, 0, full_shot.w, full_shot.h),
+                });
+            }
+        }
+
         Ok(MomFrameAnalysis {
             shop,
             raw_reward,
             reward,
+            hero_pick_scan,
+            perk_modal_scan,
             souvenirs,
             mates,
             lives,
@@ -713,14 +788,21 @@ pub fn recommend_skill_up_gsi(
     let ready_now = true;
     let next_level = game.level;
 
-    let key_label = if ult_skill.is_some_and(|u| u.name == next_name) {
-        "R"
+    let visible_slots = game
+        .skills
+        .iter()
+        .filter(|s| !is_sub_or_innate_skill(&s.name))
+        .count()
+        .clamp(4, 6) as u8;
+
+    let (key_label, slot_index) = if ult_skill.is_some_and(|u| u.name == next_name) {
+        ("R", visible_slots.saturating_sub(1))
     } else {
         match basic_skills.iter().position(|s| s.name == next_name) {
-            Some(0) => "Q",
-            Some(1) => "W",
-            Some(2) => "E",
-            _ => "R",
+            Some(0) => ("Q", 0),
+            Some(1) => ("W", 1),
+            Some(2) => ("E", 2),
+            _ => ("R", visible_slots.saturating_sub(1)),
         }
     };
 
@@ -736,6 +818,8 @@ pub fn recommend_skill_up_gsi(
         ability_zh,
         ready_now,
         next_level,
+        slot_index,
+        total_slots: visible_slots,
     })
 }
 
@@ -823,6 +907,61 @@ pub fn build_mom_overlay_scene_full(
 ) -> OverlayScene {
         let shop = &analysis.shop;
         if !shop.open {
+            let hero_pick_grid = analysis.hero_pick_scan.as_ref().map(|scan| {
+                let mate_set: HashSet<&str> = analysis.mates.iter().map(|s| s.as_str()).collect();
+                let mut avail_map = std::collections::HashMap::new();
+                let mut picked_extra = 0usize;
+                for (npc, rect) in &scan.available_slots {
+                    if mate_set.contains(npc.as_str()) {
+                        picked_extra += 1;
+                    } else {
+                        avail_map.insert(npc.as_str(), *rect);
+                    }
+                }
+                let avail_vec: Vec<String> = avail_map.keys().map(|s| (*s).to_string()).collect();
+                let all_recs = recommend_hero_picks(db, &analysis.mates, &avail_vec);
+                let mut badges = Vec::new();
+                for rec in all_recs {
+                    if let Some(&rect) = avail_map.get(rec.hero_npc.as_str()) {
+                        let rank = (badges.len() + 1) as u8;
+                        let pct = rec.score.round() as i32;
+                        let badge_zh = if pct >= 0 {
+                            format!("#{rank} +{pct}%")
+                        } else {
+                            format!("#{rank} {pct}%")
+                        };
+                        badges.push(HeroPickSlotBadge {
+                            rank,
+                            hero_npc: rec.hero_npc,
+                            hero_zh: rec.zh,
+                            score_delta: rec.score,
+                            badge_zh,
+                            rect,
+                        });
+                        if badges.len() >= 5 {
+                            break;
+                        }
+                    }
+                }
+                HeroPickGridOverlay {
+                    badges,
+                    available_count: avail_map.len(),
+                    locked_count: scan.locked_count,
+                    picked_count: scan.picked_count + picked_extra,
+                }
+            });
+
+            let perk_tree: Option<PerkTreeOverlay> = analysis.perk_modal_scan.as_ref().map(|scan| {
+                let place = Place::of(scan.frame_rect);
+                pregame::solve_perk_tree(
+                    &place,
+                    scan.lit_per_row,
+                    scan.available_points,
+                    scan.total_points,
+                    board.archetype,
+                )
+            });
+
             return OverlayScene {
                 shop_open: false,
                 is_final_shop: false,
@@ -835,6 +974,8 @@ pub fn build_mom_overlay_scene_full(
                 occluded_hint: false,
                 boxes: Vec::new(),
                 hero_pick_recs: Vec::new(),
+                hero_pick_grid,
+                perk_tree,
                 reward: analysis.reward.clone(),
                 skill_hint: if analysis.reward.is_none() {
                     skill_hint
@@ -934,11 +1075,11 @@ pub fn build_mom_overlay_scene_full(
                         col_preferred_parents.push(p.as_str());
                     }
                     let can_buy = eff_gold >= col.total || col.total <= 0;
+                    let parent_zh = parent_names.first().map(|s| s.as_str()).unwrap_or("");
                     if can_buy {
                         any_hit = true;
                         col_pin_emitted = true;
                         skip_ordinary_parts = true;
-                        let parent_zh = parent_names.first().map(|s| s.as_str()).unwrap_or("");
                         let col_zh = db
                             .item(&col.id)
                             .map(|it| it.zh.as_str())
@@ -954,6 +1095,19 @@ pub fn build_mom_overlay_scene_full(
                             is_antique: false,
                             label_zh: format!("→ {parent_zh}"),
                             sub_label_zh: Some(sub),
+                        });
+                    } else if !is_final_shop && col.pinned != Some(true) {
+                        any_hit = true;
+                        col_pin_emitted = true;
+                        boxes.push(OverlayBox {
+                            rect: header_rect,
+                            kind: HighlightKind::SuggestPin,
+                            is_antique: false,
+                            label_zh: "锁定此列".to_string(),
+                            sub_label_zh: Some(format!(
+                                "→ {parent_zh} · 差 {}g",
+                                col.total - eff_gold
+                            )),
                         });
                     }
                 }
@@ -984,65 +1138,67 @@ pub fn build_mom_overlay_scene_full(
                     }
                 }
 
-                if let Some(aug) = &part.aug {
-                    let is_target_part = targets.missing_parts.contains_key(&part.id);
-                    let eval = evaluate_augment(
-                        db,
-                        &aug_ctx,
-                        &aug.id,
-                        aug.tier.clamp(1, 4) as u8,
-                        aug.pen.is_some(),
-                        part.price.max(0),
-                        true,
-                        is_target_part,
-                    );
-                    if eval.is_high_value {
-                        let aug_top = (part_rect.y + part_rect.h).clamp(0.0, 0.92);
-                        let aug_h = if part.end > part.y + 0.03 {
-                            ((part.end + 0.022) as f32 - aug_top).clamp(0.058, 0.105)
-                        } else {
-                            0.072
-                        };
-                        let aug_rect = NormRect {
-                            x: part_rect.x,
-                            y: aug_top.min(1.0 - aug_h),
-                            w: part_rect.w,
-                            h: aug_h,
-                        };
-                        let can_buy_part = part.price <= 0 || eff_gold >= part.price;
-                        if can_buy_part {
-                            any_hit = true;
-                            let label = match &eval.placement {
-                                AugmentPlacement::BestItem { item_zh, why_zh, .. } => {
-                                    if *why_zh == "必选充能" {
-                                        format!("必选充能→{item_zh}")
-                                    } else {
-                                        format!("装入 {item_zh}")
-                                    }
-                                }
-                                _ => format!("高价值强化 +{:.1}%", eval.points),
+                if !part.owned && part.price > 0 {
+                    if let Some(aug) = &part.aug {
+                        let is_target_part = targets.missing_parts.contains_key(&part.id);
+                        let eval = evaluate_augment(
+                            db,
+                            &aug_ctx,
+                            &aug.id,
+                            aug.tier.clamp(1, 4) as u8,
+                            aug.pen.is_some(),
+                            part.price.max(0),
+                            true,
+                            is_target_part,
+                        );
+                        if eval.is_high_value {
+                            let aug_top = (part_rect.y + part_rect.h).clamp(0.0, 0.92);
+                            let aug_h = if part.end > part.y + 0.03 {
+                                ((part.end + 0.022) as f32 - aug_top).clamp(0.058, 0.105)
+                            } else {
+                                0.072
                             };
-                            boxes.push(OverlayBox {
-                                rect: aug_rect,
-                                kind: HighlightKind::HighValueAugment,
-                                is_antique: false,
-                                label_zh: label,
-                                sub_label_zh: Some(eval.affix_zh),
-                            });
-                        } else if !is_final_shop && col.pinned != Some(true) && !col_pin_emitted {
-                            any_hit = true;
-                            col_pin_emitted = true;
-                            boxes.push(OverlayBox {
-                                rect: aug_rect,
-                                kind: HighlightKind::SuggestPin,
-                                is_antique: false,
-                                label_zh: "锁定此列".to_string(),
-                                sub_label_zh: Some(format!(
-                                    "{} · 差 {}g",
-                                    eval.affix_zh,
-                                    (part.price - eff_gold).max(0)
-                                )),
-                            });
+                            let aug_rect = NormRect {
+                                x: part_rect.x,
+                                y: aug_top.min(1.0 - aug_h),
+                                w: part_rect.w,
+                                h: aug_h,
+                            };
+                            let can_buy_part = eff_gold >= part.price;
+                            if can_buy_part {
+                                any_hit = true;
+                                let label = match &eval.placement {
+                                    AugmentPlacement::BestItem { item_zh, why_zh, .. } => {
+                                        if *why_zh == "必选充能" {
+                                            format!("必选充能→{item_zh}")
+                                        } else {
+                                            format!("装入 {item_zh}")
+                                        }
+                                    }
+                                    _ => format!("高价值强化 +{:.1}%", eval.points),
+                                };
+                                boxes.push(OverlayBox {
+                                    rect: aug_rect,
+                                    kind: HighlightKind::HighValueAugment,
+                                    is_antique: false,
+                                    label_zh: label,
+                                    sub_label_zh: Some(eval.affix_zh),
+                                });
+                            } else if !is_final_shop && col.pinned != Some(true) && !col_pin_emitted {
+                                any_hit = true;
+                                col_pin_emitted = true;
+                                boxes.push(OverlayBox {
+                                    rect: aug_rect,
+                                    kind: HighlightKind::SuggestPin,
+                                    is_antique: false,
+                                    label_zh: "锁定此列".to_string(),
+                                    sub_label_zh: Some(format!(
+                                        "{} · 差 {}g",
+                                        eval.affix_zh,
+                                        (part.price - eff_gold).max(0)
+                                    )),
+                                });
+                            }
                         }
                     }
                 }
@@ -1260,8 +1416,10 @@ pub fn build_mom_overlay_scene_full(
             occluded_hint,
             boxes,
             hero_pick_recs: Vec::new(),
+            hero_pick_grid: None,
+            perk_tree: None,
             reward: None,
-            // Keep bottom-left skill-up pill visible while shop is open (coordinates do not overlap shop).
+            // Keep bottom HUD Q/W/E/R skill-up highlight visible while shop is open.
             skill_hint,
         }
 }
@@ -1444,6 +1602,8 @@ mod tests {
             },
             raw_reward: None,
             reward: None,
+            hero_pick_scan: None,
+            perk_modal_scan: None,
             souvenirs: vec![],
             mates: vec![],
             lives: None,
@@ -1638,6 +1798,8 @@ mod tests {
             },
             raw_reward: None,
             reward: None,
+            hero_pick_scan: None,
+            perk_modal_scan: None,
             souvenirs: vec![],
             mates: vec![],
             lives: None,
@@ -1655,6 +1817,8 @@ mod tests {
             ability_zh: "潮汐使者".into(),
             ready_now: true,
             next_level: 6,
+            slot_index: 1,
+            total_slots: 4,
         });
         let scene = build_mom_overlay_scene(
             &analysis,
@@ -1980,6 +2144,8 @@ mod tests {
                 shop: shop.clone(),
                 raw_reward: None,
                 reward: None,
+                hero_pick_scan: None,
+                perk_modal_scan: None,
                 souvenirs: vec![],
                 mates: vec![],
                 lives: Some(1),
@@ -2121,6 +2287,8 @@ mod tests {
             },
             raw_reward: None,
             reward: None,
+            hero_pick_scan: None,
+            perk_modal_scan: None,
             souvenirs: vec![],
             mates: vec![],
             lives: Some(2),
@@ -2234,6 +2402,8 @@ mod tests {
             },
             raw_reward: None,
             reward: None,
+            hero_pick_scan: None,
+            perk_modal_scan: None,
             souvenirs: vec![],
             mates: vec![],
             lives: Some(2),
@@ -2446,6 +2616,8 @@ mod tests {
             },
             raw_reward: None,
             reward: None,
+            hero_pick_scan: None,
+            perk_modal_scan: None,
             souvenirs: vec![],
             mates: vec![],
             lives: Some(2),
@@ -2543,6 +2715,8 @@ mod tests {
             },
             raw_reward: None,
             reward: None,
+            hero_pick_scan: None,
+            perk_modal_scan: None,
             souvenirs: vec![],
             mates: vec![],
             lives: Some(2),
@@ -2572,10 +2746,226 @@ mod tests {
             part_boxes[0].label_zh, "→ 瑞斯图尔的奉献",
             "Blades of Attack inside Vladmir's column must attribute to 瑞斯图尔的奉献, not 代达罗斯之殇"
         );
-        assert!(
-            scene.boxes.iter().all(|b| b.kind != HighlightKind::SuggestPin),
-            "unaffordable intermediate column must not emit SuggestPin; got: {:?}",
+        let pin_boxes: Vec<&OverlayBox> = scene
+            .boxes
+            .iter()
+            .filter(|b| b.kind == HighlightKind::SuggestPin)
+            .collect();
+        assert_eq!(
+            pin_boxes.len(),
+            1,
+            "unaffordable intermediate column Vladmir's must emit 1 SuggestPin on header; got: {:?}",
             scene.boxes
         );
+        assert_eq!(pin_boxes[0].label_zh, "锁定此列");
+        assert_eq!(
+            pin_boxes[0].sub_label_zh.as_deref(),
+            Some("→ 瑞斯图尔的奉献 · 差 715g")
+        );
+    }
+
+    #[test]
+    fn v029_unaffordable_intermediate_cyclone_for_wind_waker_emits_pin() {
+        use crate::core::midway::data::Archetype;
+        use crate::core::midway::mom::read::{Aug, Column, Part as ShopPart};
+        use crate::core::midway::recommend::build_recommendation_board;
+        use std::collections::HashMap;
+
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("embedded midway db");
+        let bag = vec![];
+        let stars: HashSet<String> = ["item_wind_waker".to_string()].into_iter().collect();
+        let board = build_recommendation_board(
+            &db,
+            "npc_dota_hero_shredder",
+            Archetype::Magic,
+            &bag,
+            &stars,
+            &HashSet::new(),
+            &HashMap::new(),
+        );
+
+        let analysis = MomFrameAnalysis {
+            shop: ShopRead {
+                open: true,
+                unread: 0,
+                gold: Some(7),
+                cols: vec![Column {
+                    id: "item_cyclone".into(),
+                    total: 2485,
+                    x: 0.4203,
+                    pinned: Some(false),
+                    parts: vec![ShopPart {
+                        id: "item_staff_of_wizardry".into(),
+                        price: 1000,
+                        owned: false,
+                        y: 0.34,
+                        end: 0.42,
+                        aug: Some(Aug {
+                            id: "item_extra_charge".into(),
+                            tier: 4,
+                            pen: None,
+                        }),
+                        seen: true,
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            raw_reward: None,
+            reward: None,
+            hero_pick_scan: None,
+            perk_modal_scan: None,
+            souvenirs: vec![],
+            mates: vec![],
+            lives: Some(2),
+            teammate_inv: vec![],
+            round: Some((6, true)),
+            in_combat: false,
+            combat_signal: CombatSignal::ExplicitSafe,
+            hero_from_screen: None,
+            screen_lines: vec![],
+        };
+
+        let scene = build_mom_overlay_scene_full(
+            &analysis, &db, &board, &bag, 7, true, 0, None, 6, 6, &[], Some(2),
+        );
+        let pin_boxes: Vec<&OverlayBox> = scene
+            .boxes
+            .iter()
+            .filter(|b| b.kind == HighlightKind::SuggestPin)
+            .collect();
+        assert_eq!(
+            pin_boxes.len(),
+            1,
+            "unaffordable intermediate Eul's Scepter (2485g) for starred Wind Waker at 7g must emit exactly 1 SuggestPin (col_pin_emitted prevents stacking); got: {:?}",
+            scene.boxes
+        );
+        assert_eq!(pin_boxes[0].label_zh, "锁定此列");
+        assert_eq!(
+            pin_boxes[0].sub_label_zh.as_deref(),
+            Some("→ 风之杖 · 差 2478g")
+        );
+
+        // Final shop (R14) must suppress SuggestPin
+        let mut final_analysis = analysis;
+        final_analysis.round = Some((14, true));
+        let final_scene = build_mom_overlay_scene_full(
+            &final_analysis, &db, &board, &bag, 7, true, 0, None, 14, 6, &[], Some(2),
+        );
+        assert!(
+            final_scene
+                .boxes
+                .iter()
+                .all(|b| b.kind != HighlightKind::SuggestPin),
+            "final shop R14 must not emit SuggestPin on intermediate column"
+        );
+    }
+
+    #[test]
+    fn owned_part_never_emits_attached_augment_or_pin() {
+        use crate::core::midway::data::Archetype;
+        use crate::core::midway::mom::read::{Aug, Column, Part as ShopPart};
+        use crate::core::midway::recommend::build_recommendation_board;
+        use std::collections::{HashMap, HashSet};
+
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json")).unwrap();
+        let bag = vec!["item_tiara_of_selemene".to_string()];
+        let stars: HashSet<String> = ["item_arcane_armor".to_string()].into_iter().collect();
+        let board = build_recommendation_board(
+            &db,
+            "npc_dota_hero_shredder",
+            Archetype::Magic,
+            &bag,
+            &stars,
+            &HashSet::new(),
+            &HashMap::new(),
+        );
+
+        let analysis = MomFrameAnalysis {
+            shop: ShopRead {
+                open: true,
+                unread: 0,
+                gold: Some(4135),
+                cols: vec![Column {
+                    id: "item_pavise".into(),
+                    total: 772,
+                    x: 0.4203,
+                    pinned: Some(false),
+                    parts: vec![ShopPart {
+                        id: "item_tiara_of_selemene".into(),
+                        price: 0,
+                        owned: true,
+                        y: 0.30,
+                        end: 0.42,
+                        aug: Some(Aug {
+                            id: "item_extra_charge".into(),
+                            tier: 4,
+                            pen: None,
+                        }),
+                        seen: true,
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            raw_reward: None,
+            reward: None,
+            hero_pick_scan: None,
+            perk_modal_scan: None,
+            souvenirs: vec![],
+            mates: vec![],
+            lives: Some(2),
+            teammate_inv: vec![],
+            round: Some((3, true)),
+            in_combat: false,
+            combat_signal: CombatSignal::ExplicitSafe,
+            hero_from_screen: None,
+            screen_lines: vec![],
+        };
+
+        let scene = build_mom_overlay_scene_full(
+            &analysis, &db, &board, &bag, 4135, true, 0, None, 3, 6, &[], Some(2),
+        );
+        assert!(
+            scene.boxes.iter().all(|b| !matches!(
+                b.kind,
+                HighlightKind::HighValueAugment | HighlightKind::SuggestPin
+            )),
+            "owned shop part must NEVER emit HighValueAugment or SuggestPin; got: {:?}",
+            scene.boxes
+        );
+    }
+
+    #[test]
+    fn all_31_heroes_and_neutrals_have_clean_guide_zh() {
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json")).unwrap();
+        assert_eq!(db.raw.heroes.len(), 31);
+        assert_eq!(db.raw.neutral_archetypes.len(), 5);
+        for h in &db.raw.heroes {
+            assert!(!h.build_archetypes.is_empty(), "hero {} has no build_archetypes", h.npc);
+            let mut seen_ids = std::collections::HashSet::new();
+            for a in &h.build_archetypes {
+                assert!(seen_ids.insert(&a.id), "duplicate archetype id {} on {}", a.id, h.npc);
+                let len = a.guide_zh.chars().count();
+                assert!(
+                    (38..=68).contains(&len),
+                    "guide_zh length {} out of 38..=68 for {}: {}",
+                    len,
+                    a.id,
+                    a.guide_zh
+                );
+                for bad in ["；", ";", "——", "—", "item_", "npc_"] {
+                    assert!(!a.guide_zh.contains(bad), "forbidden '{}' in {}", bad, a.id);
+                }
+            }
+        }
+        for n in &db.raw.neutral_archetypes {
+            let len = n.guide_zh.chars().count();
+            assert!((38..=68).contains(&len), "neutral guide_zh length {} for {}", len, n.id);
+            for bad in ["；", ";", "——", "—", "item_", "npc_"] {
+                assert!(!n.guide_zh.contains(bad), "forbidden '{}' in {}", bad, n.id);
+            }
+        }
     }
 }

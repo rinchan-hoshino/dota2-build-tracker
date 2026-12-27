@@ -1,6 +1,7 @@
 use crate::core::midway::augment::{evaluate_augment, AugmentCtx, AugmentEval};
 use crate::core::midway::data::{ItemCategory, MidwayDb};
 use crate::core::midway::mom_engine::{RewardOverlayState, SkillUpHint};
+use crate::core::midway::pregame::{HeroPickGridOverlay, PerkTreeOverlay};
 use crate::core::midway::recipe::CraftNode;
 use crate::core::midway::recommend::{HeroPickRec, RecommendationBoard};
 use std::collections::{HashMap, HashSet};
@@ -113,9 +114,13 @@ pub struct OverlayScene {
     pub boxes: Vec<OverlayBox>,
     /// Hero selection Top 3 floating badges (empty outside hero pick).
     pub hero_pick_recs: Vec<HeroPickRec>,
+    /// Direct 31-hero pick grid overlay (skips locked/picked slots; suppresses duplicate Window 2 picks when active).
+    pub hero_pick_grid: Option<HeroPickGridOverlay>,
+    /// Direct 8×8 Strange Exchange perk tree overlay (highlights optimal unlit nodes by budget).
+    pub perk_tree: Option<PerkTreeOverlay>,
     /// Crumpy / Door Prize / 17-visitor reward popup overlay state.
     pub reward: Option<RewardOverlayState>,
-    /// Pure-GSI skill-up recommendation pill beside bottom-center hero portrait.
+    /// Pure-GSI skill-up recommendation directly on bottom HUD Q/W/E/R skill icon (`ability_points > 0` only).
     pub skill_hint: Option<SkillUpHint>,
 }
 
@@ -671,6 +676,8 @@ impl ShopStabilizer {
             occluded_hint: !is_strictly_locked && self.is_occluded_long(now_ms),
             boxes,
             hero_pick_recs: Vec::new(),
+            hero_pick_grid: None,
+            perk_tree: None,
             reward: None,
             skill_hint: None,
         }

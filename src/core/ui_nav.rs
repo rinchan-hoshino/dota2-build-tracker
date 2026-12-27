@@ -7,6 +7,7 @@ use crate::core::model::{AppMode, OpacityPreset};
 pub const DRAFT_WINDOW_W: f32 = 460.0;
 pub const COLLAPSED_WINDOW_W: f32 = 184.0;
 pub const COLLAPSED_WINDOW_H: f32 = 32.0;
+pub const MIDWAY_COLLAPSED_W: f32 = 280.0;
 pub const TOP_BAR_H: f32 = 36.0;
 
 /// Official Valve Dota 2 launch option required for local Game State Integration.
@@ -161,7 +162,12 @@ impl TopBarLayout {
     /// Compute the ultra-minimal collapsed strip top-bar layout (`184 × 32` DIP):
     /// ONLY `[穿透]` (`x=98, w=36`) and `[展开]` (`x=138, w=38`), ZERO `×` and ZERO other buttons!
     pub fn collapsed() -> Self {
-        let strip = CollapsedStripLayout::standard();
+        Self::collapsed_with_strip(CollapsedStripLayout::standard())
+    }
+
+    /// Compute a collapsed strip top-bar layout from any `CollapsedStripLayout`
+    /// (supports both standard `184×32` and Mode 2 compact guide strip `280×H`).
+    pub fn collapsed_with_strip(strip: CollapsedStripLayout) -> Self {
         Self {
             collapsed: true,
             width: strip.width,
@@ -233,6 +239,8 @@ pub struct CollapsedStripLayout {
     pub drag_rect: NavRect,
     pub btn_click_through: NavRect,
     pub btn_expand: NavRect,
+    /// Optional body rectangle below the `32px` header for Mode 2 archetype combat guide text.
+    pub guide_rect: Option<NavRect>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,6 +258,39 @@ impl CollapsedStripLayout {
             drag_rect: NavRect::new(0.0, 0.0, 96.0, COLLAPSED_WINDOW_H),
             btn_click_through: NavRect::new(98.0, 6.0, 36.0, 20.0),
             btn_expand: NavRect::new(138.0, 6.0, 38.0, 20.0),
+            guide_rect: None,
+        }
+    }
+
+    /// Mode 2 (Midway) compact combat collapsed strip (`280 DIP` wide × adaptive `84..=116 DIP` tall):
+    /// - Top row (`32px`): icon + `{hero} · {archetype}` drag handle (`0..192`) + `[穿透]` (`194..230`) + `[展开]` (`234..272`)
+    /// - Bottom body: `guide_zh` text with `10px` horizontal padding, adaptive 2..=4 lines (never clips last line).
+    pub fn midway_with_guide(guide_zh: &str) -> Self {
+        let trimmed = guide_zh.trim();
+        if trimmed.is_empty() {
+            return Self::standard();
+        }
+        // At 11.5px CJK font inside `280 - 20 - 8 = 252 DIP`, ~20 CJK chars fit safely per line.
+        let char_count = trimmed.chars().count();
+        let est_lines = char_count.div_ceil(20).clamp(2, 4);
+        let body_h = match est_lines {
+            2 => 52.0, // total 84 DIP
+            3 => 68.0, // total 100 DIP
+            _ => 84.0, // total 116 DIP
+        };
+        let total_h = COLLAPSED_WINDOW_H + body_h;
+        Self {
+            width: MIDWAY_COLLAPSED_W,
+            height: total_h,
+            drag_rect: NavRect::new(0.0, 0.0, 192.0, COLLAPSED_WINDOW_H),
+            btn_click_through: NavRect::new(194.0, 6.0, 36.0, 20.0),
+            btn_expand: NavRect::new(234.0, 6.0, 38.0, 20.0),
+            guide_rect: Some(NavRect::new(
+                10.0,
+                COLLAPSED_WINDOW_H + 4.0,
+                MIDWAY_COLLAPSED_W - 20.0,
+                body_h - 8.0,
+            )),
         }
     }
 
@@ -874,6 +915,27 @@ mod tests {
             pm.on_ct_floating_up(Some(CtFloatingButton::Expand)),
             Some(CtFloatingButton::Expand)
         );
+
+        // Mode 2 collapsed combat guide strip (`280 DIP` wide, adaptive height, exact ct_floating_bounds)
+        let empty_strip = CollapsedStripLayout::midway_with_guide("   ");
+        assert_eq!(empty_strip, CollapsedStripLayout::standard());
+
+        let guide_short = "核心围绕大招爆发清场，补出冷却缩减后无限连招收割全场。";
+        let strip_m2 = CollapsedStripLayout::midway_with_guide(guide_short);
+        assert_eq!(strip_m2.width, MIDWAY_COLLAPSED_W);
+        assert!(strip_m2.height >= 84.0 && strip_m2.height <= 116.0);
+        assert!(strip_m2.guide_rect.is_some());
+        assert_eq!(strip_m2.ct_floating_bounds(), NavRect::new(194.0, 6.0, 78.0, 20.0));
+        assert_eq!(
+            strip_m2.hit_test_floating_local(18.0, 10.0),
+            Some(CtFloatingButton::ClickThrough)
+        );
+        assert_eq!(
+            strip_m2.hit_test_floating_local(58.0, 10.0),
+            Some(CtFloatingButton::Expand)
+        );
+        let tb_m2 = TopBarLayout::collapsed_with_strip(strip_m2);
+        assert_layout_invariants(&tb_m2);
     }
 
     #[test]

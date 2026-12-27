@@ -29,8 +29,8 @@ use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{ID2D1DeviceContext, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE};
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
 };
 
 const PAD: f32 = 12.0;
@@ -112,8 +112,28 @@ fn render_midway_collapsed(
 ) -> MidwayUiHitMap {
     let mut hits = MidwayUiHitMap::default();
     let alpha = st.opacity_preset.surface_alphas(st.click_through);
-    hits.top_bar =
-        ui_chrome::render_collapsed_strip(dc, gfx, st.click_through, alpha, st.hover_pos);
+    let guide = st.session.active_guide_zh(st.db);
+    if !guide.trim().is_empty() {
+        let hero_zh = st
+            .db
+            .hero(&st.session.hero_npc)
+            .map(|h| h.zh.as_str())
+            .unwrap_or(&st.session.hero_npc);
+        let arch_zh = st.session.active_archetype_name_zh(st.db);
+        hits.top_bar = ui_chrome::render_midway_collapsed_strip(
+            dc,
+            gfx,
+            hero_zh,
+            arch_zh,
+            guide,
+            st.click_through,
+            alpha,
+            st.hover_pos,
+        );
+    } else {
+        hits.top_bar =
+            ui_chrome::render_collapsed_strip(dc, gfx, st.click_through, alpha, st.hover_pos);
+    }
     hits
 }
 
@@ -356,7 +376,10 @@ fn render_midway_expanded(
                 9.2,
             );
         }
-    } else if !st.session.hero_pick_recs.is_empty() && st.session.manual_hero_preview {
+    } else if !st.session.hero_pick_recs.is_empty()
+        && st.session.manual_hero_preview
+        && st.session.overlay.hero_pick_grid.is_none()
+    {
         let back_r = rect(356.0, 46.0, 88.0, 22.0);
         hits.btn_back_to_picks = back_r;
         ui_chrome::draw_chip(
@@ -479,8 +502,10 @@ fn render_midway_expanded(
 
     let mut cy = viewport.top - st.scroll_y;
 
-    // 4a. Hero Selection Recommendations Section inside Window 2 (ZERO Window 1 top black strip!)
-    let show_hero_picks = !st.session.hero_pick_recs.is_empty() && !st.session.manual_hero_preview;
+    // 4a. Hero Selection Recommendations Section inside Window 2 (hidden when direct hero-pick overlay is active)
+    let show_hero_picks = !st.session.hero_pick_recs.is_empty()
+        && !st.session.manual_hero_preview
+        && st.session.overlay.hero_pick_grid.is_none();
     if show_hero_picks {
         draw_text_simple(
             dc,
@@ -589,6 +614,39 @@ fn render_midway_expanded(
             cy += 50.0;
         }
         cy += 6.0;
+    }
+
+    // 4b. Active Archetype Playstyle Guide (`#13161C` dark backing + left `2px` `#B89758` accent bar + `#D8D2C5` 11.5px)
+    // Placed directly below the archetype strip / optional switch hint and right above `核心装 | 功能装`.
+    let guide_zh = st.session.active_guide_zh(st.db).trim();
+    if !guide_zh.is_empty() {
+        if let Ok(f_guide) = gfx.create_text_format(
+            11.5,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+            true,
+        ) {
+            let text_w = CONTENT_W - 18.0;
+            let (_, measured_h) = gfx.measure_text(guide_zh, &f_guide, text_w);
+            let box_h = (measured_h.ceil() + 12.0).max(38.0);
+            let guide_r = rect(LEFT_COL_X, cy, CONTENT_W, box_h);
+            fill_chamfer_rect(dc, gfx, guide_r, 3.0, bg_slate_1);
+            fill_rect(
+                dc,
+                rect(guide_r.left, guide_r.top + 2.0, 2.0, (box_h - 4.0).max(4.0)),
+                rgba(184, 151, 88, 1.0), // #B89758
+            );
+            draw_text_simple(
+                dc,
+                gfx,
+                guide_zh,
+                &f_guide,
+                rect(guide_r.left + 10.0, guide_r.top + 5.0, text_w, box_h - 9.0),
+                rgba(216, 210, 197, 1.0), // #D8D2C5
+            );
+            cy += box_h + 6.0;
+        }
     }
 
     // 0-Star empty-state light guidance strip (ONLY when 0 stars in active archetype; vanishes immediately on >= 1 star)

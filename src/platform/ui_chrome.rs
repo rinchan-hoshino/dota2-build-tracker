@@ -16,8 +16,8 @@ use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
 };
 
 pub const EXPANDED_W: f32 = DRAFT_WINDOW_W;
@@ -570,6 +570,135 @@ pub fn render_collapsed_strip(
         hover_pos,
         9.2,
     );
+
+    top_bar
+}
+
+/// Mode 2 (Midway) compact combat collapsed strip (`280 DIP` wide × adaptive height):
+/// - Top row (`32 DIP`): brand icon + `{hero_zh} · {arch_zh}` drag handle (`0..192`) + `[穿透]` + `[展开]`
+/// - Bottom body: `#13161C` semi-transparent dark iron backing + left `2px` `#B89758` accent bar
+///   + `#D8D2C5` `11.5px` wrapped `guide_zh` (never clips the last line).
+#[allow(clippy::too_many_arguments)]
+pub fn render_midway_collapsed_strip(
+    dc: &ID2D1DeviceContext,
+    gfx: &GraphicsEngine,
+    hero_zh: &str,
+    arch_zh: &str,
+    guide_zh: &str,
+    click_through: bool,
+    alpha: SurfaceAlphaProfile,
+    hover_pos: Option<(f32, f32)>,
+) -> TopBarLayout {
+    let strip = CollapsedStripLayout::midway_with_guide(guide_zh);
+    if strip.guide_rect.is_none() {
+        return render_collapsed_strip(dc, gfx, click_through, alpha, hover_pos);
+    }
+    let top_bar = TopBarLayout::collapsed_with_strip(strip);
+
+    let bounds = rect(0.5, 0.5, strip.width - 1.0, strip.height - 1.0);
+    fill_chamfer_rect(
+        dc,
+        gfx,
+        bounds,
+        4.5,
+        with_alpha(theme::BG_OBSIDIAN, alpha.bg_alpha),
+    );
+    // Subtle header separator
+    draw_line(
+        dc,
+        6.0,
+        COLLAPSED_H,
+        strip.width - 6.0,
+        COLLAPSED_H,
+        theme::BRONZE_DARK,
+        0.8,
+    );
+    stroke_chamfer_rect(dc, gfx, bounds, 4.5, theme::BRONZE_GOLD, 1.0);
+
+    // Brand icon (`16×16` at `x = 8, y = 8`) + `{hero_zh} · {arch_zh}`
+    gfx.draw_brand_icon(dc, 8.0, 8.0, 16.0, 16.0);
+    let title = truncate_chars(&format!("{hero_zh} · {arch_zh}"), 14);
+    if let Ok(f_title) = gfx.create_text_format(
+        10.5,
+        DWRITE_FONT_WEIGHT_BOLD,
+        DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    ) {
+        draw_text_simple(
+            dc,
+            gfx,
+            &title,
+            &f_title,
+            rect(28.0, 0.0, 162.0, COLLAPSED_H),
+            theme::TEXT_IVORY,
+        );
+    }
+
+    // ONLY two buttons: `[穿透]` (`x=194, w=36`) + `[展开]` (`x=234, w=38`)
+    draw_chip(
+        dc,
+        gfx,
+        nav_to_d2d(strip.btn_click_through),
+        "穿透",
+        click_through,
+        theme::BRONZE_GOLD,
+        theme::BRONZE_WELL,
+        alpha,
+        hover_pos,
+        9.2,
+    );
+    draw_chip(
+        dc,
+        gfx,
+        nav_to_d2d(strip.btn_expand),
+        "展开",
+        false,
+        theme::BRONZE_GOLD,
+        theme::BRONZE_WELL,
+        alpha,
+        hover_pos,
+        9.2,
+    );
+
+    // Compact guide body below header: `#13161C` dark backing + left `2px` `#B89758` bar + `#D8D2C5` `11.5px`
+    if let Some(gr) = strip.guide_rect {
+        let box_r = nav_to_d2d(gr);
+        fill_chamfer_rect(
+            dc,
+            gfx,
+            box_r,
+            3.0,
+            with_alpha(theme::BG_SLATE_1, alpha.card_alpha.min(0.92)),
+        );
+        fill_rect(
+            dc,
+            rect(box_r.left, box_r.top + 2.0, 2.0, (box_r.bottom - box_r.top - 4.0).max(4.0)),
+            crate::platform::d2d::rgba(184, 151, 88, 1.0), // #B89758
+        );
+        if let Ok(f_guide) = gfx.create_text_format(
+            11.5,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+            true,
+        ) {
+            let text_r = D2D_RECT_F {
+                left: box_r.left + 8.0,
+                top: box_r.top + 4.0,
+                right: box_r.right - 6.0,
+                bottom: box_r.bottom - 3.0,
+            };
+            draw_text_simple(
+                dc,
+                gfx,
+                guide_zh.trim(),
+                &f_guide,
+                text_r,
+                crate::platform::d2d::rgba(216, 210, 197, 1.0), // #D8D2C5
+            );
+        }
+    }
 
     top_bar
 }

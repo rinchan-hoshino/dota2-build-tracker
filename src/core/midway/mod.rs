@@ -7,6 +7,7 @@ pub mod mom_engine;
 pub mod mom_icons;
 pub mod mom_place;
 pub mod ocr_nn;
+pub mod pregame;
 pub mod recipe;
 pub mod recommend;
 pub mod shop;
@@ -37,6 +38,7 @@ pub struct ArchetypeCapsule {
     pub win_rate: f32,
     pub role_archetype: Archetype,
     pub is_neutral: bool,
+    pub guide_zh: String,
 }
 
 /// Non-intrusive mid-run suggestion banner (`可转 <流派短名> <XX.X%>` + `×`).
@@ -271,6 +273,48 @@ impl MidwaySession {
     pub fn dismiss_switch_hint(&mut self) {
         if let Some(hint) = self.switch_hint.take() {
             self.dismissed_switch_hints.insert(hint.archetype_id);
+        }
+    }
+
+    /// Return the active archetype's combat playstyle guide (`guide_zh`).
+    pub fn active_guide_zh<'a>(&'a self, db: &'a MidwayDb) -> &'a str {
+        if let Some(cap) = self
+            .visible_archetypes
+            .iter()
+            .find(|c| c.id == self.selected_archetype_id)
+        {
+            if !cap.guide_zh.is_empty() {
+                return cap.guide_zh.as_str();
+            }
+        }
+        db.archetype_guide_zh(&self.hero_npc, &self.selected_archetype_id)
+    }
+
+    /// Return the active archetype's concise Chinese name (e.g. `格斗集结`).
+    pub fn active_archetype_name_zh<'a>(&'a self, db: &'a MidwayDb) -> &'a str {
+        if let Some(cap) = self
+            .visible_archetypes
+            .iter()
+            .find(|c| c.id == self.selected_archetype_id)
+        {
+            return cap.name_zh.as_str();
+        }
+        db.build_archetype(&self.hero_npc, &self.selected_archetype_id)
+            .map(|a| a.name_zh.as_str())
+            .unwrap_or_else(|| self.selected_archetype.zh())
+    }
+
+    /// Fast shutter exit: immediately clear shop boxes when the 40Hz sign shutter detects shop closed.
+    pub fn clear_shop_fast(&mut self) {
+        self.overlay.shop_open = false;
+        self.overlay.boxes.clear();
+        self.overlay.show_reroll_hint = false;
+        self.overlay.occluded_hint = false;
+        self.overlay.is_final_shop = false;
+        self.overlay.no_starred_targets = false;
+        self.stabilizer.reset();
+        if let Some(ref mut a) = self.last_mom_analysis {
+            a.shop.open = false;
         }
     }
 
@@ -633,6 +677,7 @@ impl MidwaySession {
                     win_rate: a.win_rate,
                     role_archetype: a.role_archetype,
                     is_neutral: false,
+                    guide_zh: a.guide_zh.clone(),
                 });
             }
         } else {
@@ -643,6 +688,7 @@ impl MidwaySession {
                     win_rate: 0.0,
                     role_archetype: a,
                     is_neutral: false,
+                    guide_zh: String::new(),
                 });
             }
         }
@@ -658,6 +704,7 @@ impl MidwaySession {
                         win_rate: db.neutral_hero_win_rate(n, &self.hero_npc),
                         role_archetype: n.role_archetype,
                         is_neutral: true,
+                        guide_zh: n.guide_zh.clone(),
                     });
                 }
             }

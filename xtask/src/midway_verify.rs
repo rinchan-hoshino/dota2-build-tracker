@@ -90,6 +90,76 @@ impl Canvas {
         self.fill_rect(x + w - t, y, t, h, col);
     }
 
+    fn stroke_circle(&mut self, cx: f32, cy: f32, radius: f32, thickness: f32, col: Rgba<u8>) {
+        let half = thickness * 0.5;
+        let r_in = (radius - half).max(0.0);
+        let r_out = radius + half;
+        let x0 = ((cx - r_out - 1.0).floor() as i32).max(0);
+        let x1 = ((cx + r_out + 1.0).ceil() as i32).min(self.img.width() as i32 - 1);
+        let y0 = ((cy - r_out - 1.0).floor() as i32).max(0);
+        let y1 = ((cy + r_out + 1.0).ceil() as i32).min(self.img.height() as i32 - 1);
+        for py in y0..=y1 {
+            let dy = py as f32 + 0.5 - cy;
+            for px in x0..=x1 {
+                let dx = px as f32 + 0.5 - cx;
+                let dist = (dx * dx + dy * dy).sqrt();
+                if dist >= r_in - 0.7 && dist <= r_out + 0.7 {
+                    let aa_in = (dist - (r_in - 0.7)).clamp(0.0, 1.0);
+                    let aa_out = ((r_out + 0.7) - dist).clamp(0.0, 1.0);
+                    let cov = aa_in.min(aa_out);
+                    if cov > 0.01 {
+                        let a = ((col[3] as f32) * cov).round().clamp(0.0, 255.0) as u8;
+                        self.blend_px(px, py, Rgba([col[0], col[1], col[2], a]));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Wrap text by character width and draw lines; returns number of lines drawn.
+    fn draw_wrapped_text(
+        &mut self,
+        text: &str,
+        x: i32,
+        y: i32,
+        max_w: i32,
+        px: f32,
+        line_h: i32,
+        max_lines: usize,
+        col: Rgba<u8>,
+    ) -> usize {
+        let mut lines: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        let mut cur_w = 0.0f32;
+        let key_sz = (px * 10.0).round() as u32;
+        for ch in text.chars() {
+            let adv = {
+                let (m, _) = self
+                    .glyph_cache
+                    .entry((ch, key_sz))
+                    .or_insert_with(|| self.font.rasterize(ch, px));
+                m.advance_width
+            };
+            if !cur.is_empty() && cur_w + adv > max_w as f32 {
+                lines.push(cur);
+                cur = String::new();
+                cur_w = 0.0;
+                if lines.len() >= max_lines {
+                    break;
+                }
+            }
+            cur.push(ch);
+            cur_w += adv;
+        }
+        if !cur.is_empty() && lines.len() < max_lines {
+            lines.push(cur);
+        }
+        for (i, line) in lines.iter().enumerate() {
+            self.draw_text_clipped(line, x, y + (i as i32) * line_h, max_w, px, col);
+        }
+        lines.len()
+    }
+
     fn stroke_dashed_rect(
         &mut self,
         x: i32,
@@ -1193,9 +1263,7 @@ fn render_midway_overlay_exact(
     let emerald_border = Rgba([62, 142, 99, 245]);
     let emerald_text = Rgba([74, 222, 128, 255]);
     let bronze_muted_border = Rgba([91, 75, 48, 235]);
-    let skill_border = Rgba([184, 151, 88, 245]);
     let pill_bg = Rgba([14, 17, 23, 238]);
-    let text_ivory = Rgba([238, 232, 218, 255]);
     let text_muted = Rgba([203, 210, 220, 245]);
     let text_crimson = Rgba([235, 118, 118, 245]);
 
@@ -1207,61 +1275,35 @@ fn render_midway_overlay_exact(
         }
     };
 
+    let bright_gold = Rgba([232, 197, 116, 250]);
+    let bright_gold_wash = Rgba([232, 197, 116, 36]);
+    let emerald_wash = Rgba([74, 222, 128, 30]);
+    let dark_halo = Rgba([10, 12, 16, 205]);
+
     let draw_skill_hint = |c: &mut Canvas, hint: &fulcrum::core::midway::mom_engine::SkillUpHint| {
-        let (nx, ny) = place.mid_norm_to_screen(0.285, 0.895);
-        let label = if hint.ready_now {
-            format!("立即加 · {}", hint.ability_zh)
-        } else {
-            format!("下级 Lv{} · {}", hint.next_level, hint.ability_zh)
-        };
-        let key_box_w = 24.0f32;
-        let text_w = (label.chars().count() as f32 * 10.5 + 18.0).clamp(96.0, 230.0);
-        let pill_w = key_box_w + text_w + 14.0;
-        let pill_h = 34.0f32;
-
-        let right = (nx * w_dip).clamp(pill_w + 8.0, (w_dip - 8.0).max(pill_w + 8.0));
-        let left = right - pill_w;
-        let top = (ny * h_dip - pill_h * 0.5).clamp(8.0, (h_dip - pill_h - 8.0).max(8.0));
-
-        let border_col = if hint.ready_now {
-            skill_border
-        } else {
-            bronze_muted_border
-        };
-        let key_col = if hint.ready_now {
-            gold_frame
-        } else {
-            text_muted
-        };
-        let txt_col = if hint.ready_now {
-            text_ivory
-        } else {
-            text_muted
-        };
-
-        let lx = left.round() as i32;
-        let ty = top.round() as i32;
-        let pw = pill_w.round() as i32;
-        let ph = pill_h.round() as i32;
-        c.fill_rect(lx, ty, pw, ph, reward_card_bg);
-        c.stroke_rect(lx, ty, pw, ph, if hint.ready_now { 2 } else { 1 }, border_col);
-
-        let kx = lx + 6;
-        let ky = ty + 6;
-        let kw = key_box_w.round() as i32;
-        let kh = ph - 12;
-        c.fill_rect(kx, ky, kw, kh, Rgba([48, 38, 22, 245]));
-        c.stroke_rect(kx, ky, kw, kh, 1, key_col);
-        c.draw_text_centered(&hint.key_label, kx, ky, kw, kh, 11.5, key_col);
-
-        c.draw_text_clipped(
-            &label,
-            kx + kw + 8,
-            ty + 10,
-            pw - kw - 20,
-            11.5,
-            txt_col,
+        if !hint.ready_now {
+            return;
+        }
+        let nr = fulcrum::core::midway::pregame::hud_skill_slot_rect(
+            &place,
+            hint.slot_index,
+            hint.total_slots,
         );
+        let rl = (nr.x * w_dip).round() as i32;
+        let rt = (nr.y * h_dip).round() as i32;
+        let rw = (nr.w * w_dip).round().max(12.0) as i32;
+        let rh = (nr.h * h_dip).round().max(12.0) as i32;
+        c.fill_rect(rl, rt, rw, rh, bright_gold_wash);
+        c.stroke_rect(rl - 2, rt - 2, rw + 4, rh + 4, 2, bright_gold);
+
+        let pill_w = 50i32;
+        let pill_h = 18i32;
+        let cx = rl + rw / 2;
+        let pl = (cx - pill_w / 2).clamp(4, (w_dip as i32 - pill_w - 4).max(4));
+        let pt = (rt - pill_h - 6).max(4);
+        c.fill_rect(pl, pt, pill_w, pill_h, reward_card_bg);
+        c.stroke_rect(pl, pt, pill_w, pill_h, 1, bright_gold);
+        c.draw_text_centered("↑ 加点", pl, pt, pill_w, pill_h, 10.0, bright_gold);
     };
 
     // 1. Reward / Visitor Overlay when shop is closed
@@ -1386,6 +1428,77 @@ fn render_midway_overlay_exact(
                         };
                         c.draw_text_centered(&pill_txt, lx, ty, pw_i, ph_i, 10.0, txt_col);
                     }
+                }
+            }
+            return;
+        }
+        if let Some(ref grid) = scene.hero_pick_grid {
+            for badge in &grid.badges {
+                let rl = (badge.rect.x * w_dip).round() as i32;
+                let rt = (badge.rect.y * h_dip).round() as i32;
+                let rw = (badge.rect.w * w_dip).round().max(10.0) as i32;
+                let rh = (badge.rect.h * h_dip).round().max(10.0) as i32;
+                let is_top1 = badge.rank == 1;
+                let frame_col = if is_top1 { emerald_text } else { bright_gold };
+                let wash_col = if is_top1 { emerald_wash } else { gold_fill };
+                c.fill_rect(rl, rt, rw, rh, wash_col);
+                c.stroke_rect(
+                    rl - 2,
+                    rt - 2,
+                    rw + 4,
+                    rh + 4,
+                    if is_top1 { 3 } else { 2 },
+                    frame_col,
+                );
+                let pill_w =
+                    ((badge.badge_zh.chars().count() as f32 * 7.8 + 12.0).clamp(52.0, 96.0))
+                        .round() as i32;
+                let pill_h = 18i32;
+                let cx = rl + rw / 2;
+                let pl = (cx - pill_w / 2).clamp(4, (w_dip as i32 - pill_w - 4).max(4));
+                let pt = (rt - pill_h - 5).max(4);
+                c.fill_rect(pl, pt, pill_w, pill_h, reward_card_bg);
+                c.stroke_rect(pl, pt, pill_w, pill_h, 1, frame_col);
+                c.draw_text_centered(&badge.badge_zh, pl, pt, pill_w, pill_h, 10.5, frame_col);
+            }
+            return;
+        }
+        if let Some(ref tree) = scene.perk_tree {
+            if !tree.steps.is_empty() {
+                if tree.available_points > 0 {
+                    let lbl = format!(
+                        "剩余 {} 点 · 按 1→{} 顺序点亮",
+                        tree.available_points,
+                        tree.steps.len()
+                    );
+                    let pw = ((lbl.chars().count() as f32 * 9.5 + 24.0).clamp(180.0, 320.0))
+                        .round() as i32;
+                    let ph = 24i32;
+                    let pl = ((w_dip as i32 - pw) / 2).max(8);
+                    let pt = ((h_dip * 0.145).round() as i32).max(12);
+                    c.fill_rect(pl, pt, pw, ph, reward_card_bg);
+                    c.stroke_rect(pl, pt, pw, ph, 1, bright_gold);
+                    c.draw_text_centered(&lbl, pl, pt, pw, ph, 10.5, bright_gold);
+                }
+                for step in &tree.steps {
+                    let rl = step.rect.x * w_dip;
+                    let rt = step.rect.y * h_dip;
+                    let rw = step.rect.w * w_dip;
+                    let rh = step.rect.h * h_dip;
+                    let cx = rl + rw * 0.5;
+                    let cy = rt + rh * 0.5;
+                    let rad = (rw.min(rh) * 0.52).max(10.0);
+                    c.stroke_circle(cx, cy, rad + 2.0, 2.0, dark_halo);
+                    c.stroke_circle(cx, cy, rad, 2.6, bright_gold);
+                    let bw = if step.order >= 10 { 20 } else { 16 };
+                    let bh = 16;
+                    let bx = (cx + rad * 0.42).round() as i32;
+                    let by = (cy - rad * 1.05).round() as i32;
+                    let bx = bx.clamp(4, (w_dip as i32 - bw - 4).max(4));
+                    let by = by.clamp(4, (h_dip as i32 - bh - 4).max(4));
+                    c.fill_rect(bx, by, bw, bh, reward_card_bg);
+                    c.stroke_rect(bx, by, bw, bh, 1, bright_gold);
+                    c.draw_text_centered(&step.order.to_string(), bx, by, bw, bh, 10.5, bright_gold);
                 }
             }
             return;
@@ -2329,6 +2442,26 @@ fn draw_v028_window2_panel(
         cy += 24;
     }
 
+    // Active Archetype Playstyle Guide (`#13161C` + left `2px` `#B89758` bar + `#D8D2C5` 11.5px wrapped text)
+    let guide_zh = sess.active_guide_zh(db).trim();
+    if !guide_zh.is_empty() {
+        let g_lines = ((guide_zh.chars().count() as f32 * 11.5) / 412.0).ceil().clamp(1.0, 3.0) as i32;
+        let box_h = (g_lines * 15 + 12).max(38);
+        c.fill_rect(ox + pad, cy, 432, box_h, Rgba([19, 22, 28, 255]));
+        c.fill_rect(ox + pad, cy + 2, 2, (box_h - 4).max(4), Rgba([184, 151, 88, 255]));
+        c.draw_wrapped_text(
+            guide_zh,
+            ox + pad + 10,
+            cy + 6,
+            414,
+            11.2,
+            15,
+            3,
+            Rgba([216, 210, 197, 255]),
+        );
+        cy += box_h + 6;
+    }
+
     // 0-Star empty-state light guidance strip (vanishes immediately on >= 1 star)
     let starred_core_cnt = sess.board.core.iter().filter(|r| r.starred).count();
     let starred_util_cnt = sess.board.utility.iter().filter(|r| r.starred).count();
@@ -2922,5 +3055,671 @@ pub fn cmd_render_v028_grid(repo_root: &Path, args: &[String]) -> Result<(), Str
         println!("{} ({}) | {}", hero.zh, hero.short, parts.join(" ; "));
     }
     println!("EMPTY_COL_HEROES: {empty_col_heroes}/{}", db.raw.heroes.len());
+    Ok(())
+}
+
+/// Render the v0.2.9 Mode 2 `280 DIP` collapsed combat strip (or standard `184×32` strip when `guide_zh` is empty),
+/// matching `src/platform/ui_chrome.rs` & `CollapsedStripLayout::midway_with_guide` pixel-for-pixel.
+#[allow(clippy::too_many_arguments)]
+fn draw_v029_collapsed_strip(
+    c: &mut Canvas,
+    ox: i32,
+    oy: i32,
+    brand_icon: &RgbaImage,
+    hero_zh: &str,
+    arch_zh: &str,
+    guide_zh: &str,
+    click_through: bool,
+    show_ct_bounds: bool,
+) -> (i32, i32) {
+    use fulcrum::core::ui_nav::CollapsedStripLayout;
+
+    let strip = if guide_zh.trim().is_empty() {
+        CollapsedStripLayout::standard()
+    } else {
+        CollapsedStripLayout::midway_with_guide(guide_zh)
+    };
+    let w = strip.width.round() as i32;
+    let h = strip.height.round() as i32;
+    let top_h = 32i32;
+
+    c.fill_rect(ox, oy, w, h, C_BG_OBSIDIAN);
+    c.stroke_rect(ox, oy, w, h, 1, C_BRONZE);
+    c.blit_rgba(brand_icon, ox + 8, oy + 8, 16, 16);
+
+    if strip.guide_rect.is_none() {
+        c.draw_text_clipped("FULCRUM", ox + 28, oy + 10, 66, 10.5, C_IVORY);
+    } else {
+        let title = truncate_chars(&format!("{hero_zh} · {arch_zh}"), 14);
+        c.draw_text_clipped(&title, ox + 28, oy + 10, 162, 10.5, C_IVORY);
+        c.fill_rect(ox + 6, oy + top_h, w - 12, 1, C_BRONZE_DARK);
+    }
+
+    let ct = strip.btn_click_through;
+    let ex = strip.btn_expand;
+    let (ct_bg, ct_bdr, ct_fg) = if click_through {
+        (C_BRONZE_WELL, C_BRONZE, C_BRONZE)
+    } else {
+        (C_SLATE_2, C_BRONZE_DARK, C_IVORY)
+    };
+    let (ct_x, ct_y, ct_w, ct_h) = (
+        ox + ct.left.round() as i32,
+        oy + ct.top.round() as i32,
+        ct.width().round() as i32,
+        ct.height().round() as i32,
+    );
+    c.fill_rect(ct_x, ct_y, ct_w, ct_h, ct_bg);
+    c.stroke_rect(ct_x, ct_y, ct_w, ct_h, 1, ct_bdr);
+    c.draw_text_centered("穿透", ct_x, ct_y, ct_w, ct_h, 9.2, ct_fg);
+
+    let (ex_x, ex_y, ex_w, ex_h) = (
+        ox + ex.left.round() as i32,
+        oy + ex.top.round() as i32,
+        ex.width().round() as i32,
+        ex.height().round() as i32,
+    );
+    c.fill_rect(ex_x, ex_y, ex_w, ex_h, C_SLATE_2);
+    c.stroke_rect(ex_x, ex_y, ex_w, ex_h, 1, C_BRONZE_DARK);
+    c.draw_text_centered("展开", ex_x, ex_y, ex_w, ex_h, 9.2, C_IVORY);
+
+    if show_ct_bounds {
+        let fb = strip.ct_floating_bounds();
+        c.stroke_dashed_rect(
+            ox + fb.left.round() as i32 - 2,
+            oy + fb.top.round() as i32 - 2,
+            fb.width().round() as i32 + 4,
+            fb.height().round() as i32 + 4,
+            1,
+            4,
+            3,
+            C_WIN_POS,
+        );
+    }
+
+    if let Some(gr) = strip.guide_rect {
+        let gx = ox + gr.left.round() as i32;
+        let gy = oy + gr.top.round() as i32;
+        let gw = gr.width().round() as i32;
+        let gh = gr.height().round() as i32;
+        c.fill_rect(gx, gy, gw, gh, Rgba([19, 22, 28, 240]));
+        c.fill_rect(gx, gy + 2, 2, (gh - 4).max(4), Rgba([184, 151, 88, 255]));
+        c.draw_wrapped_text(
+            guide_zh.trim(),
+            gx + 8,
+            gy + 4,
+            gw - 12,
+            11.0,
+            15,
+            5,
+            Rgba([216, 210, 197, 255]),
+        );
+    }
+
+    (w, h)
+}
+
+/// Render all 3 v0.2.9 final verification sheets (`<= 1800px` wide) under `/Users/rin/.rin/work/fulcrum/v029-verify/`:
+/// 1) `verify-v029-ui-guides.png` — Expanded archetype guide_zh + Collapsed 280 DIP combat strips (short/long + ct_floating_bounds)
+/// 2) `verify-v029-pregame-overlays.png` — Real 4K Hero Pick Grid direct overlay + Real 8×8 Perk Tree gold ring overlay
+/// 3) `verify-v029-hud-skill-and-shop.png` — 2×2 grid: HUD skill-up (1pt vs 0pt) + Timbersaw Owned-Part 4K + Timbersaw 7g Eul's 4K
+pub fn cmd_render_v029_verify(repo_root: &Path, args: &[String]) -> Result<(), String> {
+    use fulcrum::core::midway::data::Archetype;
+    use fulcrum::core::midway::mom::build::Ctx;
+    use fulcrum::core::midway::mom_engine::{MomVisionEngine, SkillUpHint};
+    use fulcrum::core::midway::mom_place::Shot;
+    use fulcrum::core::midway::recommend::build_recommendation_board;
+    use std::collections::{HashMap, HashSet};
+
+    let out_dir = args
+        .first()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/Users/rin/.rin/work/fulcrum/v029-verify"));
+    std::fs::create_dir_all(&out_dir)
+        .map_err(|e| format!("create {}: {e}", out_dir.display()))?;
+
+    let assets = repo_root.join("assets");
+    let db = MidwayDb::from_json(
+        &std::fs::read(assets.join("midway_data.json"))
+            .map_err(|e| format!("read midway_data.json: {e}"))?,
+    )?;
+    let hero_db = HeroDb::from_json(
+        &std::fs::read(assets.join("meta_matrix.json"))
+            .map_err(|e| format!("read meta_matrix.json: {e}"))?,
+    )?;
+    let items_bin = std::fs::read(assets.join("midway_items.bin"))
+        .map_err(|e| format!("read midway_items.bin: {e}"))?;
+    let heroes_bin = std::fs::read(assets.join("hero_portraits.bin"))
+        .map_err(|e| format!("read hero_portraits.bin: {e}"))?;
+    let item_atlas = PortraitAtlas::parse(&items_bin)?;
+    let hero_atlas = PortraitAtlas::parse(&heroes_bin)?;
+    let brand_icon = image::open(assets.join("icon.png"))
+        .map_err(|e| format!("open icon.png: {e}"))?
+        .to_rgba8();
+
+    let models_dir = std::env::var("FULCRUM_MODELS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            PathBuf::from("/Users/rin/.rin/Projects/midway-of-madness-cn/src/app/res/linux")
+        });
+    let engine = MomVisionEngine::load_from_dir(&models_dir)?;
+
+    // ==================== SHEET 1: verify-v029-ui-guides.png (1340 × 672) ====================
+    let mut s_timber = MidwaySession::new(&db, BTreeMap::new(), false);
+    s_timber.select_hero(&db, "npc_dota_hero_shredder");
+    s_timber.live_match_active = true;
+    s_timber.gold = 2485;
+    s_timber.round = 6;
+    if let Some(first_core) = s_timber.board.core.first().map(|r| r.item_id.clone()) {
+        s_timber.toggle_star(&db, &first_core);
+    }
+
+    let mut s_kunkka = MidwaySession::new(&db, BTreeMap::new(), false);
+    s_kunkka.select_hero(&db, "npc_dota_hero_kunkka");
+    s_kunkka.live_match_active = true;
+    s_kunkka.gold = 1850;
+    s_kunkka.round = 4;
+    if let Some(second_arch) = s_kunkka.visible_archetypes.get(1).map(|c| c.id.clone()) {
+        s_kunkka.select_archetype_id(&db, &second_arch);
+    }
+    if let Some(first_core) = s_kunkka.board.core.first().map(|r| r.item_id.clone()) {
+        s_kunkka.toggle_star(&db, &first_core);
+    }
+
+    // Find a short (~40 chars) and long (~64 chars) guide_zh from actual 79 baked guides
+    let (mut short_hero, mut short_arch, mut short_guide) =
+        ("伐木机".to_string(), "法系锯盘".to_string(), s_timber.active_guide_zh(&db).to_string());
+    let (mut long_hero, mut long_arch, mut long_guide) =
+        ("昆卡".to_string(), "物理水刀".to_string(), s_kunkka.active_guide_zh(&db).to_string());
+    let mut min_len = usize::MAX;
+    let mut max_len = 0usize;
+    for h in &db.raw.heroes {
+        for a in &h.build_archetypes {
+            let n = a.guide_zh.chars().count();
+            if n < min_len {
+                min_len = n;
+                short_hero = h.zh.clone();
+                short_arch = a.name_zh.clone();
+                short_guide = a.guide_zh.clone();
+            }
+            if n > max_len {
+                max_len = n;
+                long_hero = h.zh.clone();
+                long_arch = a.name_zh.clone();
+                long_guide = a.guide_zh.clone();
+            }
+        }
+    }
+
+    let ui_w = 1340u32;
+    let ui_h = 672u32;
+    let mut ui_sheet = Canvas::new(ui_w, ui_h, C_BG_OUTER)?;
+    ui_sheet.draw_text_clipped(
+        "Fulcrum v0.2.9 流派玩法讲解验收 · 展开态 dark-iron 讲解条 + 折叠态 280 DIP 实战条（短/长文案 & [穿透]/[展开] 浮点区对齐）",
+        20,
+        12,
+        1300,
+        13.5,
+        C_BRONZE,
+    );
+
+    ui_sheet.draw_text_clipped(
+        "1. 展开态 · 伐木机流派讲解（紧贴流派胶囊下、双列标题上）",
+        20,
+        38,
+        460,
+        11.2,
+        C_WIN_POS,
+    );
+    draw_v028_window2_panel(
+        &mut ui_sheet,
+        20,
+        56,
+        &brand_icon,
+        &db,
+        &hero_db,
+        &item_atlas,
+        &hero_atlas,
+        &s_timber,
+    );
+
+    ui_sheet.draw_text_clipped(
+        "2. 展开态 · 切英雄/切流派瞬时联动更新讲解文案",
+        500,
+        38,
+        460,
+        11.2,
+        C_WIN_POS,
+    );
+    draw_v028_window2_panel(
+        &mut ui_sheet,
+        500,
+        56,
+        &brand_icon,
+        &db,
+        &hero_db,
+        &item_atlas,
+        &hero_atlas,
+        &s_kunkka,
+    );
+
+    // Right column: 3 collapsed strips
+    let rx = 990i32;
+    let mut ry = 56i32;
+    ui_sheet.draw_text_clipped(
+        &format!("3a. 折叠态 280 DIP · 最短文案 ({min_len} 字)"),
+        rx,
+        38,
+        330,
+        11.0,
+        C_WIN_POS,
+    );
+    let (_, h1) = draw_v029_collapsed_strip(
+        &mut ui_sheet,
+        rx,
+        ry,
+        &brand_icon,
+        &short_hero,
+        &short_arch,
+        &short_guide,
+        false,
+        false,
+    );
+    ry += h1 + 26;
+
+    ui_sheet.draw_text_clipped(
+        &format!("3b. 折叠态 280 DIP · 最长文案 ({max_len} 字) + 穿透态"),
+        rx,
+        ry,
+        330,
+        11.0,
+        C_WIN_POS,
+    );
+    ry += 18;
+    let (_, h2) = draw_v029_collapsed_strip(
+        &mut ui_sheet,
+        rx,
+        ry,
+        &brand_icon,
+        &long_hero,
+        &long_arch,
+        &long_guide,
+        true,
+        true,
+    );
+    ry += h2 + 8;
+    ui_sheet.draw_text_clipped(
+        "绿虚框 = ct_floating_bounds() [x=194..272, y=6..26]",
+        rx,
+        ry,
+        330,
+        9.8,
+        C_WIN_POS,
+    );
+    ry += 28;
+
+    ui_sheet.draw_text_clipped(
+        "3c. 对照：排位 Mode 1 标准 184×32 折叠条",
+        rx,
+        ry,
+        330,
+        11.0,
+        C_ASH,
+    );
+    ry += 18;
+    let _ = draw_v029_collapsed_strip(
+        &mut ui_sheet,
+        rx,
+        ry,
+        &brand_icon,
+        "",
+        "",
+        "",
+        false,
+        false,
+    );
+
+    let out1 = out_dir.join("verify-v029-ui-guides.png");
+    ui_sheet
+        .img
+        .save(&out1)
+        .map_err(|e| format!("save {}: {e}", out1.display()))?;
+    println!("Rendered v0.2.9 Sheet 1: {} ({}x{})", out1.display(), ui_w, ui_h);
+
+    // ==================== SHEET 2: verify-v029-pregame-overlays.png (1640 × 1540) ====================
+    let render_overlay_1080 = |bg: &RgbaImage,
+                               scene: &fulcrum::core::midway::shop::OverlayScene|
+     -> Result<RgbaImage, String> {
+        let dip_w = 1920u32;
+        let dip_h = 1080u32;
+        let scale = bg.width() as f32 / dip_w as f32;
+        let mut c = Canvas::new(dip_w, dip_h, C_BG_OUTER)?;
+        c.img = DynamicImage::ImageRgba8(bg.clone())
+            .resize_exact(dip_w, dip_h, FilterType::Lanczos3)
+            .to_rgba8();
+        render_midway_overlay_exact(&mut c, scene, bg.width(), bg.height(), scale);
+        Ok(c.img)
+    };
+
+    let pick_rgba = image::open("/Users/rin/.rin/work/fulcrum/pregame-heropick-ref.png")
+        .map_err(|e| format!("open pregame-heropick-ref.png: {e}"))?
+        .to_rgba8();
+    let pick_shot = Shot::from_rgba_scaled(
+        pick_rgba.width(),
+        pick_rgba.height(),
+        pick_rgba.as_raw(),
+        0,
+    );
+    let pick_ctx = Ctx::default();
+    let pick_analysis = engine.analyze_shot(&pick_shot, &pick_ctx, 1.0)?;
+    let pick_board = build_recommendation_board(
+        &db,
+        "npc_dota_hero_kunkka",
+        Archetype::Physical,
+        &[],
+        &HashSet::new(),
+        &HashSet::new(),
+        &HashMap::new(),
+    );
+    let pick_scene =
+        engine.build_overlay_scene(&pick_analysis, &db, &pick_board, &[], 0, false, 0, None);
+    let pick_ov = render_overlay_1080(&pick_rgba, &pick_scene)?;
+
+    let perk_raw = image::open("/Users/rin/.rin/work/fulcrum/pregame-perk-ref.png")
+        .map_err(|e| format!("open pregame-perk-ref.png: {e}"))?
+        .to_rgba8();
+    let perk_rgba = if perk_raw.height() > perk_raw.width() {
+        let fh = (perk_raw.width() * 9 / 16).min(perk_raw.height());
+        image::imageops::crop_imm(&perk_raw, 0, perk_raw.height() - fh, perk_raw.width(), fh)
+            .to_image()
+    } else {
+        perk_raw
+    };
+    let perk_shot = Shot::from_rgba_scaled(
+        perk_rgba.width(),
+        perk_rgba.height(),
+        perk_rgba.as_raw(),
+        0,
+    );
+    let perk_analysis = engine.analyze_shot(&perk_shot, &pick_ctx, 1.0)?;
+    let perk_scene =
+        engine.build_overlay_scene(&perk_analysis, &db, &pick_board, &[], 0, false, 0, None);
+    let perk_ov = render_overlay_1080(&perk_rgba, &perk_scene)?;
+
+    let p2_pad = 20i32;
+    let p2_w = 1600u32;
+    let p2_h = 900u32;
+    let p2_sheet_w = p2_w + (p2_pad as u32) * 2;
+    let p2_sheet_h = (42 + 2 * (26 + p2_h as i32) + 16 + p2_pad) as u32;
+    let mut pregame_sheet = Canvas::new(p2_sheet_w, p2_sheet_h, C_BG_OUTER)?;
+    pregame_sheet.draw_text_clipped(
+        "Fulcrum v0.2.9 局前直贴叠加层验收 · (1) 真实4K选人网格直贴（自动跳过18带锁+1已选） (2) 真实8×8升级树金环序号（剩余27点）",
+        p2_pad,
+        12,
+        p2_w as i32,
+        14.0,
+        C_BRONZE,
+    );
+
+    let pick_summary = pick_scene
+        .hero_pick_grid
+        .as_ref()
+        .map(|g| {
+            format!(
+                "[1/2] 真实4K选人网格直贴 · 可选{} / 带锁{} / 已选{} · Top5 零推荐锁定/已选英雄",
+                g.available_count, g.locked_count, g.picked_count
+            )
+        })
+        .unwrap_or_else(|| "[1/2] HeroPick".to_string());
+    let perk_summary = perk_scene
+        .perk_tree
+        .as_ref()
+        .map(|t| {
+            format!(
+                "[2/2] 真实8×8升级树直贴 · 已点亮={:?} (消耗{}点) · 剩余{}点 · 按1→{}顺序点亮",
+                t.lit_per_row,
+                t.spent_points,
+                t.available_points,
+                t.steps.len()
+            )
+        })
+        .unwrap_or_else(|| "[2/2] PerkTree".to_string());
+
+    let mut y2 = 42i32;
+    for (title, img) in [(&pick_summary, &pick_ov), (&perk_summary, &perk_ov)] {
+        pregame_sheet.fill_rect(p2_pad, y2, p2_w as i32, 26, C_SLATE_1);
+        pregame_sheet.stroke_rect(p2_pad, y2, p2_w as i32, 26, 1, C_BRONZE_DIM);
+        pregame_sheet.draw_text_clipped(title, p2_pad + 10, y2 + 6, p2_w as i32 - 20, 11.8, C_WIN_POS);
+        y2 += 26;
+        let scaled = DynamicImage::ImageRgba8(img.clone())
+            .resize_exact(p2_w, p2_h, FilterType::Lanczos3)
+            .to_rgba8();
+        for py_i in 0..p2_h {
+            for px_i in 0..p2_w {
+                pregame_sheet.img.put_pixel(
+                    p2_pad as u32 + px_i,
+                    y2 as u32 + py_i,
+                    *scaled.get_pixel(px_i, py_i),
+                );
+            }
+        }
+        pregame_sheet.stroke_rect(p2_pad, y2, p2_w as i32, p2_h as i32, 1, C_BRONZE_DIM);
+        y2 += p2_h as i32 + 16;
+    }
+
+    let out2 = out_dir.join("verify-v029-pregame-overlays.png");
+    pregame_sheet
+        .img
+        .save(&out2)
+        .map_err(|e| format!("save {}: {e}", out2.display()))?;
+    println!(
+        "Rendered v0.2.9 Sheet 2: {} ({}x{})",
+        out2.display(),
+        p2_sheet_w,
+        p2_sheet_h
+    );
+
+    // ==================== SHEET 3: verify-v029-hud-skill-and-shop.png (1720 × 1060) ====================
+    let timber_owned_rgba = image::open(
+        "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586714752120524851/input/0-image.png",
+    )
+    .map_err(|e| format!("open timber_owned 4k: {e}"))?
+    .to_rgba8();
+    let timber_eul_rgba = image::open(
+        "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586719047544733717/input/0-image.png",
+    )
+    .map_err(|e| format!("open timber_eul 4k: {e}"))?
+    .to_rgba8();
+
+    // Panel (1) & (2): Bottom HUD Q/W/E/R direct skill-up on real 4K Timbersaw capture (1pt vs 0pt)
+    let skill_scene_on = fulcrum::core::midway::shop::OverlayScene {
+        shop_open: false,
+        skill_hint: Some(SkillUpHint {
+            ability_id: "shredder_timber_chain".to_string(),
+            key_label: "W".to_string(),
+            ability_zh: "伐木锯链".to_string(),
+            next_level: 3,
+            ready_now: true,
+            slot_index: 1,
+            total_slots: 4,
+        }),
+        ..Default::default()
+    };
+    let skill_scene_off = fulcrum::core::midway::shop::OverlayScene {
+        shop_open: false,
+        skill_hint: None,
+        ..Default::default()
+    };
+    let hud_on_full = render_overlay_1080(&timber_owned_rgba, &skill_scene_on)?;
+    let hud_off_full = render_overlay_1080(&timber_owned_rgba, &skill_scene_off)?;
+    // Crop lower-center HUD region (x=24%..76%, y=71%..100% -> 998×313) for razor-sharp Q/W/E/R inspection
+    let crop_hud = |img: &RgbaImage| -> RgbaImage {
+        let cx0 = (img.width() as f32 * 0.24) as u32;
+        let cy0 = (img.height() as f32 * 0.68) as u32;
+        let cw = (img.width() as f32 * 0.52) as u32;
+        let ch = img.height() - cy0;
+        image::imageops::crop_imm(img, cx0, cy0, cw, ch).to_image()
+    };
+    let hud_on_crop = crop_hud(&hud_on_full);
+    let hud_off_crop = crop_hud(&hud_off_full);
+
+    // Panel (3): Real 4K Timbersaw Owned-Part shop (owned Wizard Hat & Robe -> ZERO HighValueAugment/SuggestPin)
+    let timber_owned_shot = Shot::from_rgba_scaled(
+        timber_owned_rgba.width(),
+        timber_owned_rgba.height(),
+        timber_owned_rgba.as_raw(),
+        0,
+    );
+    let timber_owned_bag = vec!["item_tiara_of_selemene".to_string()];
+    let timber_owned_ctx = Ctx {
+        hero: "npc_dota_hero_shredder".to_string(),
+        diff: 6,
+        round: 3,
+        bag: timber_owned_bag.clone(),
+        gold: 4135,
+        factor: 1.0,
+        cap: 9,
+        ..Default::default()
+    };
+    let timber_owned_res = engine.analyze_shot(&timber_owned_shot, &timber_owned_ctx, 1.0)?;
+    let timber_stars: HashSet<String> = ["item_wind_waker".to_string()].into_iter().collect();
+    let timber_board = build_recommendation_board(
+        &db,
+        "npc_dota_hero_shredder",
+        Archetype::Magic,
+        &timber_owned_bag,
+        &timber_stars,
+        &HashSet::new(),
+        &HashMap::new(),
+    );
+    let timber_owned_scene = engine.build_overlay_scene(
+        &timber_owned_res,
+        &db,
+        &timber_board,
+        &timber_owned_bag,
+        4135,
+        true,
+        0,
+        None,
+    );
+    let shop_owned_ov = render_overlay_1080(&timber_owned_rgba, &timber_owned_scene)?;
+
+    // Panel (4): Real 4K Timbersaw 7g Eul's shop (Wind Waker starred -> Col 2 Eul's SuggestPin)
+    let timber_eul_shot = Shot::from_rgba_scaled(
+        timber_eul_rgba.width(),
+        timber_eul_rgba.height(),
+        timber_eul_rgba.as_raw(),
+        0,
+    );
+    let timber_eul_ctx = Ctx {
+        hero: "npc_dota_hero_shredder".to_string(),
+        diff: 6,
+        round: 6,
+        bag: vec![],
+        gold: 7,
+        factor: 1.0,
+        cap: 9,
+        ..Default::default()
+    };
+    let timber_eul_res = engine.analyze_shot(&timber_eul_shot, &timber_eul_ctx, 1.0)?;
+    let eul_board = build_recommendation_board(
+        &db,
+        "npc_dota_hero_shredder",
+        Archetype::Magic,
+        &[],
+        &timber_stars,
+        &HashSet::new(),
+        &HashMap::new(),
+    );
+    let timber_eul_scene = engine.build_overlay_scene(
+        &timber_eul_res,
+        &db,
+        &eul_board,
+        &[],
+        7,
+        true,
+        0,
+        None,
+    );
+    let shop_eul_ov = render_overlay_1080(&timber_eul_rgba, &timber_eul_scene)?;
+
+    let s3_pad = 20i32;
+    let s3_gap = 20i32;
+    let cell_w = 830u32;
+    let row1_h = 280u32;
+    let row2_h = 467u32;
+    let s3_w = (s3_pad as u32) * 2 + cell_w * 2 + s3_gap as u32; // 1720px <= 1800px
+    let s3_h = (44 + 26 + row1_h as i32 + 16 + 26 + row2_h as i32 + s3_pad) as u32;
+    let mut hud_sheet = Canvas::new(s3_w, s3_h, C_BG_OUTER)?;
+    hud_sheet.draw_text_clipped(
+        "Fulcrum v0.2.9 技能底栏直贴与商店缺陷修复四格验收 · (1) 有技能点亮框 (2) 0技能点零绘制 (3) 已拥有散件零紫框 (4) 7g风杖半成品列顶锁定",
+        s3_pad,
+        12,
+        s3_w as i32 - s3_pad * 2,
+        13.5,
+        C_BRONZE,
+    );
+
+    let cells: [(i32, i32, u32, u32, &str, &RgbaImage); 4] = [
+        (
+            s3_pad,
+            44,
+            cell_w,
+            row1_h,
+            "(1) 真实4K底栏 Q/W/E/R 技能加点直贴框（有未用技能点 · 亮W + ↑ 加点）",
+            &hud_on_crop,
+        ),
+        (
+            s3_pad + cell_w as i32 + s3_gap,
+            44,
+            cell_w,
+            row1_h,
+            "(2) 0 技能点对照（严格零绘制，无任何残留框或下一级提示）",
+            &hud_off_crop,
+        ),
+        (
+            s3_pad,
+            44 + 26 + row1_h as i32 + 16,
+            cell_w,
+            row2_h,
+            "(3) 伐木机4K商店（已拥有巫师帽/法师长袍 · 零 HighValueAugment / 零误框）",
+            &shop_owned_ov,
+        ),
+        (
+            s3_pad + cell_w as i32 + s3_gap,
+            44 + 26 + row1_h as i32 + 16,
+            cell_w,
+            row2_h,
+            "(4) 伐木机7g收藏风之杖（第2列 EUL的神圣法杖 顶栏亮出 锁定此列 · → 风之杖）",
+            &shop_eul_ov,
+        ),
+    ];
+
+    for (cx, cy, cw, ch, title, img) in cells {
+        hud_sheet.fill_rect(cx, cy, cw as i32, 26, C_SLATE_1);
+        hud_sheet.stroke_rect(cx, cy, cw as i32, 26, 1, C_BRONZE_DIM);
+        hud_sheet.draw_text_clipped(title, cx + 8, cy + 6, cw as i32 - 16, 11.2, C_WIN_POS);
+        let scaled = DynamicImage::ImageRgba8(img.clone())
+            .resize_exact(cw, ch, FilterType::Lanczos3)
+            .to_rgba8();
+        let iy = cy + 26;
+        for py_i in 0..ch {
+            for px_i in 0..cw {
+                hud_sheet.img.put_pixel(
+                    cx as u32 + px_i,
+                    iy as u32 + py_i,
+                    *scaled.get_pixel(px_i, py_i),
+                );
+            }
+        }
+        hud_sheet.stroke_rect(cx, iy, cw as i32, ch as i32, 1, C_BRONZE_DIM);
+    }
+
+    let out3 = out_dir.join("verify-v029-hud-skill-and-shop.png");
+    hud_sheet
+        .img
+        .save(&out3)
+        .map_err(|e| format!("save {}: {e}", out3.display()))?;
+    println!("Rendered v0.2.9 Sheet 3: {} ({}x{})", out3.display(), s3_w, s3_h);
+
     Ok(())
 }

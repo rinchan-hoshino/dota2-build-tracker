@@ -96,6 +96,9 @@ pub struct HeroBuildArchetype {
     /// Archetype-conditioned top skill order (first 10 non-attribute abilities).
     #[serde(default)]
     pub skill_order: Vec<String>,
+    /// Concise, mechanism-grounded Chinese combat playstyle guide (38-68 chars, shown expanded & collapsed).
+    #[serde(default)]
+    pub guide_zh: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -125,6 +128,9 @@ pub struct NeutralBuildArchetype {
     /// Conditioned souvenir win deltas (`souv_short -> delta_pct`).
     #[serde(default)]
     pub souv_stats: BTreeMap<String, f32>,
+    /// Concise, mechanism-grounded Chinese combat playstyle guide (38-68 chars, shown expanded & collapsed).
+    #[serde(default)]
+    pub guide_zh: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -598,5 +604,18 @@ impl MidwayDb {
         } else {
             Some(&arch.skill_order)
         }
+    }
+
+    /// Return the mechanism-grounded Chinese combat playstyle guide for `(hero_npc, arch_id)`.
+    pub fn archetype_guide_zh(&self, hero_npc: &str, arch_id: &str) -> &str {
+        if arch_id.starts_with("neutral:") {
+            if let Some(n) = self.neutral_archetype(arch_id) {
+                return n.guide_zh.as_str();
+            }
+        }
+        if let Some(a) = self.build_archetype(hero_npc, arch_id) {
+            return a.guide_zh.as_str();
+        }
+        ""
     }
 }

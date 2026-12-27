@@ -19,6 +19,10 @@ const CRUMPY_4K_PNG: &str = "/Users/rin/.rin/app-support/chat-media/discord/1576
 const V026_SHOP_4K_PNG: &str = "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586663733692727296/input/0-image.png";
 const V026_RUBICK_4K_PNG: &str = "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586662338721747035/input/0-image.png";
 const V026_CRUMPY_4K_PNG: &str = "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586664469906587728/input/0-image.png";
+const V029_TIMBER_OWNED_4K_PNG: &str = "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586714752120524851/input/0-image.png";
+const V029_TIMBER_EUL_4K_PNG: &str = "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586719047544733717/input/0-image.png";
+const V029_HEROPICK_REF_PNG: &str = "/Users/rin/.rin/work/fulcrum/pregame-heropick-ref.png";
+const V029_PERK_REF_PNG: &str = "/Users/rin/.rin/work/fulcrum/pregame-perk-ref.png";
 
 /// Deterministically pack `dist/midway-models-v1.zip` (fixed timestamp 2026-01-01 00:00:00,
 /// sorted file order, deflate compression) and print its exact SHA-256.
@@ -147,7 +151,7 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
     let db = MidwayDb::from_json(&db_bytes)?;
 
     // ---- 1. Real 4K Chinese Shop PNG ----
-    println!("\n[1/2] Verifying 4K Chinese Shop PNG: {}", shop_path.display());
+    println!("\n[1/9] Verifying 4K Chinese Shop PNG: {}", shop_path.display());
     let shop_shot = load_png_as_shot(&shop_path)?;
     let t_shop = Instant::now();
     let shop_ctx = Ctx {
@@ -302,7 +306,7 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
 
     // ---- 2. Real 4K Chinese Crumpy Souvenir PNG ----
     println!(
-        "\n[2/2] Verifying 4K Chinese Crumpy PNG: {}",
+        "\n[2/9] Verifying 4K Chinese Crumpy PNG: {}",
         crumpy_path.display()
     );
     let crumpy_shot = load_png_as_shot(&crumpy_path)?;
@@ -369,7 +373,7 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
     }
 
     // ---- 3. Real 4K v0.2.6 Shop PNG (Kunkka Lv6, 1,197g, purchased greyed-out LTO Bracer) ----
-    println!("\n[3/5] Verifying v0.2.6 4K Shop PNG: {V026_SHOP_4K_PNG}");
+    println!("\n[3/9] Verifying v0.2.6 4K Shop PNG: {V026_SHOP_4K_PNG}");
     let v026_shop_shot = load_png_as_shot(Path::new(V026_SHOP_4K_PNG))?;
     let v026_bag = vec![
         "item_phase_boots".to_string(),
@@ -388,9 +392,12 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         cap: 9,
         ..Default::default()
     };
+    let t_v026_shop = Instant::now();
     let v026_shop_res = engine.analyze_shot(&v026_shop_shot, &v026_shop_ctx, 1.0)?;
+    let v026_shop_ms = t_v026_shop.elapsed().as_secs_f64() * 1000.0;
     println!(
-        "  v0.2.6 Shop: open={}, unread={}, gold={:?}, offers={:?}, souvs={:?}",
+        "  v0.2.6 Shop ({:.0}ms): open={}, unread={}, gold={:?}, offers={:?}, souvs={:?}",
+        v026_shop_ms,
         v026_shop_res.shop.open,
         v026_shop_res.shop.unread,
         v026_shop_res.shop.gold,
@@ -483,7 +490,7 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
     }
 
     // ---- 4. Real 4K v0.2.6 Rubick Visitor PNG (Kunkka Lv3, 893g) ----
-    println!("\n[4/5] Verifying v0.2.6 4K Rubick PNG: {V026_RUBICK_4K_PNG}");
+    println!("\n[4/9] Verifying v0.2.6 4K Rubick PNG: {V026_RUBICK_4K_PNG}");
     let v026_rubick_shot = load_png_as_shot(Path::new(V026_RUBICK_4K_PNG))?;
     let v026_rubick_ctx = Ctx {
         hero: "npc_dota_hero_kunkka".to_string(),
@@ -495,13 +502,16 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         cap: 9,
         ..Default::default()
     };
+    let t_rubick = Instant::now();
     let v026_rubick_res = engine.analyze_shot(&v026_rubick_shot, &v026_rubick_ctx, 1.0)?;
+    let rubick_ms = t_rubick.elapsed().as_secs_f64() * 1000.0;
     let rubick_rw = v026_rubick_res
         .reward
         .as_ref()
         .ok_or_else(|| "FAIL: v0.2.6 Rubick PNG returned reward == None".to_string())?;
     println!(
-        "  v0.2.6 Rubick: npc={}, pick_idx={:?}, skip={}, cards={:?}",
+        "  v0.2.6 Rubick ({:.0}ms): npc={}, pick_idx={:?}, skip={}, cards={:?}",
+        rubick_ms,
         rubick_rw.npc_en,
         rubick_rw.pick_idx,
         rubick_rw.skip,
@@ -521,7 +531,7 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
     }
 
     // ---- 5. Real 4K v0.2.6 Crumpy PNG (Kunkka Lv7, 1,827g, owned bottom-right souvenir) ----
-    println!("\n[5/5] Verifying v0.2.6 4K Crumpy PNG: {V026_CRUMPY_4K_PNG}");
+    println!("\n[5/9] Verifying v0.2.6 4K Crumpy PNG: {V026_CRUMPY_4K_PNG}");
     let v026_crumpy_shot = load_png_as_shot(Path::new(V026_CRUMPY_4K_PNG))?;
     let v026_crumpy_ctx = Ctx {
         hero: "npc_dota_hero_kunkka".to_string(),
@@ -533,14 +543,16 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         cap: 9,
         ..Default::default()
     };
+    let t_crumpy2 = Instant::now();
     let v026_crumpy_res = engine.analyze_shot(&v026_crumpy_shot, &v026_crumpy_ctx, 1.0)?;
+    let crumpy2_ms = t_crumpy2.elapsed().as_secs_f64() * 1000.0;
     let crumpy2_rw = v026_crumpy_res
         .reward
         .as_ref()
         .ok_or_else(|| "FAIL: v0.2.6 Crumpy PNG returned reward == None".to_string())?;
     println!(
-        "  v0.2.6 Crumpy: npc={}, souvs={:?}, pick_idx={:?}, skip={}",
-        crumpy2_rw.npc_en, v026_crumpy_res.souvenirs, crumpy2_rw.pick_idx, crumpy2_rw.skip
+        "  v0.2.6 Crumpy ({:.0}ms): npc={}, souvs={:?}, pick_idx={:?}, skip={}",
+        crumpy2_ms, crumpy2_rw.npc_en, v026_crumpy_res.souvenirs, crumpy2_rw.pick_idx, crumpy2_rw.skip
     );
     for (idx, c) in crumpy2_rw.cards.iter().enumerate() {
         println!(
@@ -558,6 +570,308 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         return Err("FAIL: v0.2.6 Crumpy Souvenir Augment still falsely says 没有对应的纪念品".into());
     }
 
-    println!("\nALL 5 REAL-4K HARD GATES PASSED!");
+    // ---- 6. Real 4K v0.2.9 Timbersaw Owned Wizard Hat PNG (zero HighValueAugment / zero SuggestPin on owned part) ----
+    println!("\n[6/9] Verifying v0.2.9 4K Timbersaw Owned-Part PNG: {V029_TIMBER_OWNED_4K_PNG}");
+    let timber_owned_shot = load_png_as_shot(Path::new(V029_TIMBER_OWNED_4K_PNG))?;
+    let timber_owned_bag = vec!["item_tiara_of_selemene".to_string()];
+    let timber_owned_ctx = Ctx {
+        hero: "npc_dota_hero_shredder".to_string(),
+        diff: 6,
+        round: 3,
+        bag: timber_owned_bag.clone(),
+        gold: 4135,
+        factor: 1.0,
+        cap: 9,
+        ..Default::default()
+    };
+    let t_timber1 = Instant::now();
+    let timber_owned_res = engine.analyze_shot(&timber_owned_shot, &timber_owned_ctx, 1.0)?;
+    let timber1_ms = t_timber1.elapsed().as_secs_f64() * 1000.0;
+    let timber1_cols: Vec<(&str, i32, usize)> = timber_owned_res
+        .shop
+        .cols
+        .iter()
+        .map(|c| (c.id.as_str(), c.total, c.parts.len()))
+        .collect();
+    println!(
+        "  Timbersaw Owned ({:.0}ms): open={}, unread={}, gold={:?}, cols={:?}, offers={:?}",
+        timber1_ms,
+        timber_owned_res.shop.open,
+        timber_owned_res.shop.unread,
+        timber_owned_res.shop.gold,
+        timber1_cols,
+        timber_owned_res
+            .shop
+            .offers
+            .iter()
+            .map(|o| (&o.id, o.lto, o.price))
+            .collect::<Vec<_>>()
+    );
+    for col in &timber_owned_res.shop.cols {
+        for p in &col.parts {
+            if p.owned || p.aug.is_some() {
+                println!(
+                    "    col={} part={} owned={} price={} aug={:?}",
+                    col.id, p.id, p.owned, p.price, p.aug
+                );
+            }
+        }
+    }
+    if !timber_owned_res.shop.open || timber_owned_res.shop.unread != 0 {
+        return Err(format!(
+            "FAIL: Timbersaw Owned 4K PNG must open with unread == 0 (open={}, unread={})",
+            timber_owned_res.shop.open, timber_owned_res.shop.unread
+        ));
+    }
+    let timber1_stars: HashSet<String> = ["item_wind_waker".to_string()].into_iter().collect();
+    let timber1_board = build_recommendation_board(
+        &db,
+        "npc_dota_hero_shredder",
+        Archetype::Magic,
+        &timber_owned_bag,
+        &timber1_stars,
+        &HashSet::new(),
+        &HashMap::new(),
+    );
+    let timber1_overlay = engine.build_overlay_scene(
+        &timber_owned_res,
+        &db,
+        &timber1_board,
+        &timber_owned_bag,
+        4135,
+        true,
+        0,
+        None,
+    );
+    println!("  Timbersaw Owned overlay boxes: {:?}", timber1_overlay.boxes);
+    // Ensure NO HighValueAugment or SuggestPin box is emitted on any owned part!
+    for col in &timber_owned_res.shop.cols {
+        for p in &col.parts {
+            if p.owned {
+                let bad = timber1_overlay.boxes.iter().any(|b| {
+                    matches!(
+                        b.kind,
+                        fulcrum::core::midway::shop::HighlightKind::HighValueAugment
+                            | fulcrum::core::midway::shop::HighlightKind::SuggestPin
+                    ) && (b.rect.x + b.rect.w * 0.5 - col.x as f32).abs() < 0.08
+                        && (b.rect.y - p.y as f32).abs() < 0.12
+                });
+                if bad {
+                    return Err(format!(
+                        "FAIL: owned part {} in col {} falsely emitted HighValueAugment/SuggestPin",
+                        p.id, col.id
+                    ));
+                }
+            }
+        }
+    }
+
+    // ---- 7. Real 4K v0.2.9 Timbersaw 7g Wind Waker -> Eul's Scepter (item_cyclone) Col-2 SuggestPin ----
+    println!("\n[7/9] Verifying v0.2.9 4K Timbersaw 7g Eul's PNG: {V029_TIMBER_EUL_4K_PNG}");
+    let timber_eul_shot = load_png_as_shot(Path::new(V029_TIMBER_EUL_4K_PNG))?;
+    let timber_eul_ctx = Ctx {
+        hero: "npc_dota_hero_shredder".to_string(),
+        diff: 6,
+        round: 6,
+        bag: vec![],
+        gold: 7,
+        factor: 1.0,
+        cap: 9,
+        ..Default::default()
+    };
+    let t_timber2 = Instant::now();
+    let timber_eul_res = engine.analyze_shot(&timber_eul_shot, &timber_eul_ctx, 1.0)?;
+    let timber2_ms = t_timber2.elapsed().as_secs_f64() * 1000.0;
+    let timber2_cols: Vec<(&str, i32, Option<bool>)> = timber_eul_res
+        .shop
+        .cols
+        .iter()
+        .map(|c| (c.id.as_str(), c.total, c.pinned))
+        .collect();
+    println!(
+        "  Timbersaw 7g Eul's ({:.0}ms): open={}, unread={}, gold={:?}, cols={:?}, offers={:?}",
+        timber2_ms,
+        timber_eul_res.shop.open,
+        timber_eul_res.shop.unread,
+        timber_eul_res.shop.gold,
+        timber2_cols,
+        timber_eul_res
+            .shop
+            .offers
+            .iter()
+            .map(|o| (&o.id, o.lto, o.price))
+            .collect::<Vec<_>>()
+    );
+    if !timber_eul_res.shop.open || timber_eul_res.shop.unread != 0 {
+        return Err(format!(
+            "FAIL: Timbersaw 7g Eul's 4K PNG must open with unread == 0 (open={}, unread={})",
+            timber_eul_res.shop.open, timber_eul_res.shop.unread
+        ));
+    }
+    if !timber_eul_res.shop.cols.iter().any(|c| c.id == "item_cyclone") {
+        return Err(format!(
+            "FAIL: Timbersaw 7g Eul's 4K PNG did not recognize item_cyclone (EUL的神圣法杖)! cols={timber2_cols:?}"
+        ));
+    }
+    let eul_stars: HashSet<String> = ["item_wind_waker".to_string()].into_iter().collect();
+    let eul_board = build_recommendation_board(
+        &db,
+        "npc_dota_hero_shredder",
+        Archetype::Magic,
+        &[],
+        &eul_stars,
+        &HashSet::new(),
+        &HashMap::new(),
+    );
+    let eul_overlay =
+        engine.build_overlay_scene(&timber_eul_res, &db, &eul_board, &[], 7, true, 0, None);
+    println!("  Timbersaw 7g Eul's overlay boxes: {:?}", eul_overlay.boxes);
+    let has_eul_pin = eul_overlay.boxes.iter().any(|b| {
+        b.kind == fulcrum::core::midway::shop::HighlightKind::SuggestPin
+            && b.label_zh == "锁定此列"
+            && b.sub_label_zh
+                .as_deref()
+                .is_some_and(|s| s.contains("→ 风之杖"))
+    });
+    if !has_eul_pin {
+        return Err(format!(
+            "FAIL: Timbersaw 7g Eul's overlay missing SuggestPin '锁定此列' / '→ 风之杖'; got: {:?}",
+            eul_overlay.boxes
+        ));
+    }
+
+    // ---- 8. Pre-Game 31-Hero Pick Grid Real 4K Capture ----
+    println!("\n[8/9] Verifying Pre-Game Hero Pick Grid PNG: {V029_HEROPICK_REF_PNG}");
+    let pick_shot = load_png_as_shot(Path::new(V029_HEROPICK_REF_PNG))?;
+    let pick_ctx = Ctx::default();
+    let t_pick = Instant::now();
+    let pick_res = engine.analyze_shot(&pick_shot, &pick_ctx, 1.0)?;
+    let pick_ms = t_pick.elapsed().as_secs_f64() * 1000.0;
+    let pick_board = build_recommendation_board(
+        &db,
+        "npc_dota_hero_kunkka",
+        Archetype::Physical,
+        &[],
+        &HashSet::new(),
+        &HashSet::new(),
+        &HashMap::new(),
+    );
+    let pick_overlay =
+        engine.build_overlay_scene(&pick_res, &db, &pick_board, &[], 0, false, 0, None);
+    let pick_grid = pick_overlay
+        .hero_pick_grid
+        .as_ref()
+        .ok_or_else(|| "FAIL: pregame-heropick-ref.png did not produce hero_pick_grid".to_string())?;
+    println!(
+        "  HeroPick ({:.0}ms): available={}, locked={}, picked={}, badges={:?}",
+        pick_ms,
+        pick_grid.available_count,
+        pick_grid.locked_count,
+        pick_grid.picked_count,
+        pick_grid
+            .badges
+            .iter()
+            .map(|b| (&b.hero_npc, &b.badge_zh))
+            .collect::<Vec<_>>()
+    );
+    if pick_grid.locked_count == 0 {
+        return Err("FAIL: pregame-heropick-ref.png expected locked_count > 0".into());
+    }
+    if pick_grid.badges.is_empty() {
+        return Err("FAIL: pregame-heropick-ref.png expected >= 1 recommended hero badge".into());
+    }
+    // Verify ZERO locked or picked heroes appear in badges
+    let pick_place = fulcrum::core::midway::mom_place::Place::of(
+        fulcrum::core::midway::mom_place::PixelRect::new(0, 0, pick_shot.w, pick_shot.h),
+    );
+    for badge in &pick_grid.badges {
+        let (status, sat, white) =
+            fulcrum::core::midway::pregame::classify_hero_pick_slot(&pick_shot, badge.rect);
+        if status != fulcrum::core::midway::pregame::HeroSlotAvailability::Available {
+            return Err(format!(
+                "FAIL: recommended hero {} is {:?} (sat={sat:.3}, white={white:.3})",
+                badge.hero_npc, status
+            ));
+        }
+        let _ = &pick_place;
+    }
+
+    // ---- 9. Pre-Game 8×8 Strange Exchange Upgrade Tree Real Capture ----
+    println!("\n[9/9] Verifying Pre-Game 8×8 Perk Tree PNG: {V029_PERK_REF_PNG}");
+    let perk_raw = image::open(V029_PERK_REF_PNG)
+        .map_err(|e| format!("open {V029_PERK_REF_PNG}: {e}"))?
+        .to_rgba8();
+    // `pregame-perk-ref.png` is a 1600×1814 vertical stack of two 1600×900 16:9 captures
+    // (top = locked hero screen, bottom = 8×8 Strange Exchange modal). Crop the bottom 16:9 frame.
+    let perk_frame = if perk_raw.height() > perk_raw.width() {
+        let frame_h = (perk_raw.width() * 9 / 16).min(perk_raw.height());
+        let y0 = perk_raw.height() - frame_h;
+        image::imageops::crop_imm(&perk_raw, 0, y0, perk_raw.width(), frame_h).to_image()
+    } else {
+        perk_raw
+    };
+    let perk_shot = Shot::from_rgba_scaled(
+        perk_frame.width(),
+        perk_frame.height(),
+        perk_frame.as_raw(),
+        0,
+    );
+    let t_perk = Instant::now();
+    let perk_res = engine.analyze_shot(&perk_shot, &pick_ctx, 1.0)?;
+    let perk_ms = t_perk.elapsed().as_secs_f64() * 1000.0;
+    let perk_overlay =
+        engine.build_overlay_scene(&perk_res, &db, &pick_board, &[], 0, false, 0, None);
+    let perk_tree = perk_overlay
+        .perk_tree
+        .as_ref()
+        .ok_or_else(|| "FAIL: pregame-perk-ref.png did not produce perk_tree".to_string())?;
+    println!(
+        "  PerkTree ({:.0}ms): available={}, total={:?}, spent={}, lit={:?}, steps={}",
+        perk_ms,
+        perk_tree.available_points,
+        perk_tree.total_points,
+        perk_tree.spent_points,
+        perk_tree.lit_per_row,
+        perk_tree.steps.len()
+    );
+    if perk_tree.available_points != 27 {
+        return Err(format!(
+            "FAIL: pregame-perk-ref.png expected available_points == 27, got {}",
+            perk_tree.available_points
+        ));
+    }
+    let mut sim_lit = perk_tree.lit_per_row;
+    let mut total_step_cost = 0i32;
+    for st in &perk_tree.steps {
+        if st.col != sim_lit[st.row as usize] {
+            return Err(format!(
+                "FAIL: perk step {:?} violates prerequisite chain (expected col {})",
+                st, sim_lit[st.row as usize]
+            ));
+        }
+        sim_lit[st.row as usize] += 1;
+        total_step_cost += st.cost as i32;
+    }
+    if total_step_cost > 27 || total_step_cost < 25 {
+        return Err(format!(
+            "FAIL: perk step cost {total_step_cost} out of expected 25..=27 budget"
+        ));
+    }
+
+    let total_7_ms =
+        shop_ms + crumpy_ms + v026_shop_ms + rubick_ms + crumpy2_ms + timber1_ms + timber2_ms;
+    println!(
+        "\n7x 4K OCR Timing Summary: total={:.0}ms, avg={:.0}ms/frame [shop1={:.0}ms, crumpy1={:.0}ms, shop2={:.0}ms, rubick={:.0}ms, crumpy2={:.0}ms, timber_owned={:.0}ms, timber_eul={:.0}ms]",
+        total_7_ms,
+        total_7_ms / 7.0,
+        shop_ms,
+        crumpy_ms,
+        v026_shop_ms,
+        rubick_ms,
+        crumpy2_ms,
+        timber1_ms,
+        timber2_ms
+    );
+    println!("\nALL 9 REAL-4K & PREGAME HARD GATES PASSED!");
     Ok(())
 }

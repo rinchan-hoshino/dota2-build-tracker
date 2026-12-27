@@ -186,6 +186,10 @@ impl AppState {
         self.close_popover();
         self.midway_active_flag
             .store(mode == AppMode::Midway, Ordering::Relaxed);
+        if self.shell.collapsed {
+            self.apply_window_size();
+            self.sync_click_through_windows();
+        }
         self.sync_midway_overlay();
         self.render();
     }
@@ -223,9 +227,20 @@ impl AppState {
         unsafe { GetDpiForWindow(self.hwnd).max(96) as f32 }
     }
 
+    fn current_collapsed_strip(&self) -> CollapsedStripLayout {
+        if self.app_mode == AppMode::Midway {
+            let guide = self.midway_session.active_guide_zh(&self.midway_db);
+            if !guide.trim().is_empty() {
+                return CollapsedStripLayout::midway_with_guide(guide);
+            }
+        }
+        CollapsedStripLayout::standard()
+    }
+
     fn current_dip_size(&self) -> (f32, f32) {
         if self.shell.collapsed {
-            (COLLAPSED_W, COLLAPSED_H)
+            let strip = self.current_collapsed_strip();
+            (strip.width, strip.height)
         } else {
             (EXPANDED_W, EXPANDED_H)
         }
@@ -410,7 +425,7 @@ impl AppState {
                     let dpi = self.dpi();
                     let scale = dpi / 96.0;
                     let target_rect = if self.shell.collapsed {
-                        Some(CollapsedStripLayout::standard().ct_floating_bounds())
+                        Some(self.current_collapsed_strip().ct_floating_bounds())
                     } else {
                         TopBarLayout::expanded(self.app_mode, false).btn_click_through
                     };
@@ -874,6 +889,10 @@ impl AppState {
             self.dota_client_rect = upd.dota_client_rect;
             let now = self.now_ms();
 
+            if upd.shop_closed_fast {
+                self.midway_session.clear_shop_fast();
+                dirty = true;
+            }
             if let Some(status) = upd.model_sync_status {
                 if self.model_sync_status != status {
                     self.model_sync_status = status;
@@ -899,6 +918,10 @@ impl AppState {
             }
             if dirty {
                 self.sync_midway_capture_ctx();
+                if self.shell.collapsed && self.app_mode == AppMode::Midway {
+                    self.apply_window_size();
+                    self.sync_click_through_windows();
+                }
             }
             self.sync_midway_overlay();
         }
@@ -1884,9 +1907,9 @@ unsafe extern "system" fn ct_btn_wndproc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let hit_btn_for_point = |collapsed: bool, lx: f32, ly: f32| -> Option<CtFloatingButton> {
-        if collapsed {
-            CollapsedStripLayout::standard().hit_test_floating_local(lx, ly)
+    let hit_btn_for_point = |app: &AppState, lx: f32, ly: f32| -> Option<CtFloatingButton> {
+        if app.shell.collapsed {
+            app.current_collapsed_strip().hit_test_floating_local(lx, ly)
         } else {
             Some(CtFloatingButton::ClickThrough)
         }
@@ -1912,7 +1935,7 @@ unsafe extern "system" fn ct_btn_wndproc(
                                 app.ct_btn_tracking_leave = true;
                             }
                         }
-                        let hov = hit_btn_for_point(app.shell.collapsed, lx, ly);
+                        let hov = hit_btn_for_point(app, lx, ly);
                         if app.ct_btn_hovered_btn != hov {
                             app.ct_btn_hovered_btn = hov;
                             app.render_ct_btn();
@@ -1951,7 +1974,7 @@ unsafe extern "system" fn ct_btn_wndproc(
                 APP.with(|cell| {
                     if let Ok(mut guard) = cell.try_borrow_mut() {
                         if let Some(app) = guard.as_mut() {
-                            if let Some(btn) = hit_btn_for_point(app.shell.collapsed, lx, ly) {
+                            if let Some(btn) = hit_btn_for_point(app, lx, ly) {
                                 need_capture = app.ct_press.on_ct_floating_down(btn);
                             }
                         }
@@ -1983,7 +2006,7 @@ unsafe extern "system" fn ct_btn_wndproc(
                             release_capture = true;
                         }
                         let release_hit = if inside {
-                            hit_btn_for_point(app.shell.collapsed, lx, ly)
+                            hit_btn_for_point(app, lx, ly)
                         } else {
                             None
                         };
@@ -2028,7 +2051,7 @@ unsafe extern "system" fn ct_btn_wndproc(
             APP.with(|cell| {
                 if let Ok(guard) = cell.try_borrow() {
                     if let Some(app) = guard.as_ref() {
-                        if app.shell.visible && !app.shell.collapsed && app.shell.click_through {
+                        if app.shell.visible && app.shell.click_through {
                             app.render_ct_btn();
                         }
                     }

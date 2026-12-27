@@ -4,7 +4,7 @@ use crate::core::midway::models_sync::{
     MIDWAY_MODELS_SHA256, MIDWAY_MODELS_URL, MIN_MODELS_ZIP_SIZE,
 };
 use crate::core::midway::mom_engine::{MidwayCaptureCtx, MomFrameAnalysis, MomVisionEngine};
-use crate::core::midway::mom_place::Shot;
+use crate::core::midway::mom_place::{sign, PixelRect, Place, Shot};
 use crate::core::midway::ocr_nn::default_local_models_dir;
 use crate::core::vision::{
     copy_padded_bgra_rows, scan_draft_header, slice_bgra_client_rgb24, top_bar_ban_rects,
@@ -63,6 +63,8 @@ pub struct MidwayVisionUpdate {
     pub dota_foreground: bool,
     pub dota_client_rect: Option<(i32, i32, u32, u32)>,
     pub mom_analysis: Option<MomFrameAnalysis>,
+    /// True when the 40Hz lightweight sign shutter detected shop exit (`<=33ms`, skipping OCR).
+    pub shop_closed_fast: bool,
     pub model_sync_status: Option<ModelSyncStatus>,
     pub teammates: Option<Vec<String>>,
     pub teammate_auras: Option<Vec<String>>,
@@ -155,6 +157,7 @@ pub struct WindowCaptureSurface {
     win_h: u32,
     client_dx: i32,
     client_dy: i32,
+    frame_seq: u64,
     bgra: Vec<u8>,
 }
 
@@ -441,6 +444,7 @@ impl WindowCaptureSurface {
                 if ok {
                     self.win_w = copy_w;
                     self.win_h = copy_h;
+                    self.frame_seq = self.frame_seq.wrapping_add(1);
                     sess.has_frame = true;
                 }
                 ok
@@ -464,6 +468,49 @@ impl WindowCaptureSurface {
             w,
             h,
         )
+    }
+
+    /// Crop a small client-area rectangle directly from the latest BGRA frame (zero full-frame copy).
+    pub fn slice_client_bgra_rect(&self, r: PixelRect, cw: u32, ch: u32) -> Option<Shot> {
+        if cw == 0 || ch == 0 || self.win_w == 0 || self.win_h == 0 {
+            return None;
+        }
+        let x0 = r.left.clamp(0, cw as i32) as u32;
+        let y0 = r.top.clamp(0, ch as i32) as u32;
+        let x1 = r.right.clamp(x0 as i32, cw as i32) as u32;
+        let y1 = r.bottom.clamp(y0 as i32, ch as i32) as u32;
+        let rw = x1.saturating_sub(x0);
+        let rh = y1.saturating_sub(y0);
+        if rw == 0 || rh == 0 {
+            return None;
+        }
+        let sx0 = (self.client_dx.max(0) as u32).saturating_add(x0);
+        let sy0 = (self.client_dy.max(0) as u32).saturating_add(y0);
+        if sx0 + rw > self.win_w || sy0 + rh > self.win_h {
+            return None;
+        }
+        let row_bytes = (rw as usize) * 4;
+        let stride = (self.win_w as usize) * 4;
+        let mut out = vec![0u8; (rh as usize) * row_bytes];
+        for y in 0..(rh as usize) {
+            let src_off = (sy0 as usize + y) * stride + (sx0 as usize) * 4;
+            let dst_off = y * row_bytes;
+            out[dst_off..dst_off + row_bytes]
+                .copy_from_slice(&self.bgra[src_off..src_off + row_bytes]);
+        }
+        Some(Shot::from_bgra(rw as i32, rh as i32, out))
+    }
+
+    /// Lightweight `<0.2ms` SHOP/商店 sign shutter check directly on the latest WGC buffer
+    /// (crops only the two tiny vertical sign strips instead of copying the full 4K frame).
+    /// Returns `Some((sign_open, min_sign_distance))`.
+    pub fn detect_shop_sign_fast(&self, place: &Place, cw: u32, ch: u32) -> Option<(bool, f32)> {
+        let n_shot = self.slice_client_bgra_rect(place.sign(false), cw, ch)?;
+        let w_shot = self.slice_client_bgra_rect(place.sign(true), cw, ch)?;
+        let n_sig = sign::sig(&n_shot);
+        let w_sig = sign::sig(&w_shot);
+        let d_min = sign::sign(&n_sig).min(sign::sign(&w_sig));
+        Some((sign::is(&n_sig) || sign::is(&w_sig), d_min))
     }
 
     /// Extract the full Dota 2 client area `(0, 0, cw, ch)` as a tightly packed BGRA `Shot`
@@ -719,6 +766,9 @@ pub fn spawn_midway_vision_scanner(
         let mut last_fg = false;
         let mut last_shop_open = false;
         let mut last_factor: f64 = 1.0;
+        let mut last_ocr_at = std::time::Instant::now() - Duration::from_secs(10);
+        let mut sign_close_streak: u8 = 0;
+        let mut last_frame_seq: u64 = 0;
         let mut prev_auras: Vec<String> = Vec::new();
         let mut surface = WindowCaptureSurface::default();
 
@@ -748,6 +798,7 @@ pub fn spawn_midway_vision_scanner(
                         dota_foreground: fg,
                         dota_client_rect: rect,
                         mom_analysis: None,
+                        shop_closed_fast: false,
                         model_sync_status: Some(status),
                         teammates: None,
                         teammate_auras: None,
@@ -801,6 +852,7 @@ pub fn spawn_midway_vision_scanner(
                 if last_fg || last_shop_open {
                     last_fg = false;
                     last_shop_open = false;
+                    sign_close_streak = 0;
                     last_frame_hash = 0;
                     steady_hits = 0;
                     notify(
@@ -810,6 +862,7 @@ pub fn spawn_midway_vision_scanner(
                             dota_foreground: false,
                             dota_client_rect: None,
                             mom_analysis: None,
+                            shop_closed_fast: false,
                             model_sync_status: None,
                             teammates: None,
                             teammate_auras: None,
@@ -854,6 +907,7 @@ pub fn spawn_midway_vision_scanner(
                 if last_fg || last_shop_open || last_rect.is_some() {
                     last_fg = false;
                     last_shop_open = false;
+                    sign_close_streak = 0;
                     last_rect = None;
                     last_frame_hash = 0;
                     steady_hits = 0;
@@ -864,6 +918,7 @@ pub fn spawn_midway_vision_scanner(
                             dota_foreground: false,
                             dota_client_rect: None,
                             mom_analysis: None,
+                            shop_closed_fast: false,
                             model_sync_status: None,
                             teammates: None,
                             teammate_auras: None,
@@ -883,6 +938,7 @@ pub fn spawn_midway_vision_scanner(
                 if last_fg || last_shop_open {
                     last_fg = false;
                     last_shop_open = false;
+                    sign_close_streak = 0;
                     last_frame_hash = 0;
                     steady_hits = 0;
                     notify(
@@ -892,6 +948,7 @@ pub fn spawn_midway_vision_scanner(
                             dota_foreground: false,
                             dota_client_rect: last_rect,
                             mom_analysis: None,
+                            shop_closed_fast: false,
                             model_sync_status: None,
                             teammates: None,
                             teammate_auras: None,
@@ -933,6 +990,7 @@ pub fn spawn_midway_vision_scanner(
                             dota_foreground: true,
                             dota_client_rect: Some(cur_rect),
                             mom_analysis: None,
+                            shop_closed_fast: false,
                             model_sync_status: None,
                             teammates: None,
                             teammate_auras: None,
@@ -944,94 +1002,148 @@ pub fn spawn_midway_vision_scanner(
             };
 
             let frame_captured = surface.capture_window(dh, origin);
+            let new_frame = surface.frame_seq != last_frame_seq;
+            last_frame_seq = surface.frame_seq;
             let mut emitted_analysis: Option<MomFrameAnalysis> = None;
             let mut emitted_auras: Option<Vec<String>> = None;
+            let mut wake_on_open = false;
 
             if frame_captured {
-                if let Some(shot) = surface.slice_client_bgra_shot(cw, ch) {
-                    let h = shot_sample_hash_bgra(&shot);
-                    if h != 0 && h == last_frame_hash && steady_hits >= 2 {
-                        // Frame completely static across >=2 scans: skip redundant OCR!
-                    } else {
-                        if h != 0 && h == last_frame_hash {
-                            steady_hits = steady_hits.saturating_add(1);
-                        } else {
-                            last_frame_hash = h;
-                            steady_hits = 1;
+                // 40Hz–60Hz lightweight SHOP sign shutter (`<0.2ms`, zero full-frame copy):
+                // - Shop close: confirm in 1–2 ticks (`<=33ms`) and clear overlay immediately without OCR!
+                // - Shop open: wake OCR on the exact same tick (zero 250ms sleep penalty).
+                let place = Place::of(PixelRect::new(0, 0, cw as i32, ch as i32));
+                if let Some((sign_open, min_dist)) = surface.detect_shop_sign_fast(&place, cw, ch) {
+                    if last_shop_open && !sign_open {
+                        sign_close_streak = sign_close_streak.saturating_add(1);
+                        if sign_close_streak >= 2 || (new_frame && min_dist > 22.0) {
+                            last_shop_open = false;
+                            sign_close_streak = 0;
+                            last_frame_hash = 0;
+                            steady_hits = 0;
+                            notify(
+                                &tx,
+                                MidwayVisionUpdate {
+                                    dota_window_found: true,
+                                    dota_foreground: true,
+                                    dota_client_rect: Some(cur_rect),
+                                    mom_analysis: None,
+                                    shop_closed_fast: true,
+                                    model_sync_status: None,
+                                    teammates: None,
+                                    teammate_auras: None,
+                                },
+                            );
+                            std::thread::sleep(Duration::from_millis(25));
+                            continue;
                         }
+                    } else if sign_open {
+                        sign_close_streak = 0;
+                        if !last_shop_open {
+                            wake_on_open = true;
+                        }
+                    } else {
+                        sign_close_streak = 0;
+                    }
+                }
 
-                        let snap_ctx = shared_ctx
-                            .lock()
-                            .ok()
-                            .map(|g| g.clone())
-                            .unwrap_or_default();
-                        let my_bag = snap_ctx.bag.clone();
-                        let bag_age = snap_ctx.bag_updated_at.elapsed();
-                        let eff_factor = if snap_ctx.factor > 0.5 {
-                            snap_ctx.factor
+                let ocr_interval = if last_shop_open {
+                    Duration::from_millis(90)
+                } else {
+                    Duration::from_millis(240)
+                };
+                let ocr_due = wake_on_open || rect_changed || last_ocr_at.elapsed() >= ocr_interval;
+
+                if ocr_due {
+                    last_ocr_at = std::time::Instant::now();
+                    if let Some(shot) = surface.slice_client_bgra_shot(cw, ch) {
+                        let h = shot_sample_hash_bgra(&shot);
+                        if !wake_on_open && h != 0 && h == last_frame_hash && steady_hits >= 2 {
+                            // Frame completely static across >=2 scans: skip redundant OCR!
                         } else {
-                            last_factor
-                        };
-                        let ctx = snap_ctx.to_mom_ctx();
-
-                        if let Ok(analysis) = eng.analyze_shot(&shot, &ctx, eff_factor) {
-                            last_shop_open = analysis.shop.open;
-                            if analysis.shop.factor > 0.5 {
-                                last_factor = analysis.shop.factor;
+                            if h != 0 && h == last_frame_hash {
+                                steady_hits = steady_hits.saturating_add(1);
+                            } else {
+                                last_frame_hash = h;
+                                steady_hits = 1;
                             }
-                            if let Ok(mut g) = shared_ctx.lock() {
-                                // Never overwrite authoritative Valve GSI gold with OCR shop.gold.
-                                if !g.gsi_gold_active {
-                                    if let Some(gold) = analysis.shop.gold {
-                                        g.gold = gold;
-                                    }
+
+                            let snap_ctx = shared_ctx
+                                .lock()
+                                .ok()
+                                .map(|g| g.clone())
+                                .unwrap_or_default();
+                            let my_bag = snap_ctx.bag.clone();
+                            let bag_age = snap_ctx.bag_updated_at.elapsed();
+                            let eff_factor = if snap_ctx.factor > 0.5 {
+                                snap_ctx.factor
+                            } else {
+                                last_factor
+                            };
+                            let ctx = snap_ctx.to_mom_ctx();
+
+                            if let Ok(analysis) = eng.analyze_shot(&shot, &ctx, eff_factor) {
+                                last_shop_open = analysis.shop.open;
+                                if last_shop_open {
+                                    sign_close_streak = 0;
                                 }
                                 if analysis.shop.factor > 0.5 {
-                                    g.factor = analysis.shop.factor;
+                                    last_factor = analysis.shop.factor;
                                 }
-                                if let Some((r, _)) = analysis.round {
-                                    g.round = r.clamp(1, 15);
-                                }
-                                for s in &analysis.souvenirs {
-                                    if !g.souvs.contains(s) {
-                                        g.souvs.push(s.clone());
+                                if let Ok(mut g) = shared_ctx.lock() {
+                                    // Never overwrite authoritative Valve GSI gold with OCR shop.gold.
+                                    if !g.gsi_gold_active {
+                                        if let Some(gold) = analysis.shop.gold {
+                                            g.gold = gold;
+                                        }
+                                    }
+                                    if analysis.shop.factor > 0.5 {
+                                        g.factor = analysis.shop.factor;
+                                    }
+                                    if let Some((r, _)) = analysis.round {
+                                        g.round = r.clamp(1, 15);
+                                    }
+                                    for s in &analysis.souvenirs {
+                                        if !g.souvs.contains(s) {
+                                            g.souvs.push(s.clone());
+                                        }
+                                    }
+                                    if !analysis.mates.is_empty() {
+                                        g.team = analysis.mates.clone();
                                     }
                                 }
-                                if !analysis.mates.is_empty() {
-                                    g.team = analysis.mates.clone();
-                                }
-                            }
 
-                            // 2-frame confirmed teammate aura extraction when inspecting a teammate
-                            if !analysis.shop.open
-                                && !my_bag.is_empty()
-                                && bag_age >= Duration::from_millis(1500)
-                                && !analysis.teammate_inv.is_empty()
-                            {
-                                let non_mine = analysis
-                                    .teammate_inv
-                                    .iter()
-                                    .filter(|id| !my_bag.iter().any(|b| b == *id))
-                                    .count();
-                                let mut auras = Vec::new();
-                                if non_mine >= 2 {
-                                    for id in &analysis.teammate_inv {
-                                        if let Some(g) = midway_db.aura_group_of(id) {
-                                            if !auras.contains(&g.key) {
-                                                auras.push(g.key.clone());
+                                // 2-frame confirmed teammate aura extraction when inspecting a teammate
+                                if !analysis.shop.open
+                                    && !my_bag.is_empty()
+                                    && bag_age >= Duration::from_millis(1500)
+                                    && !analysis.teammate_inv.is_empty()
+                                {
+                                    let non_mine = analysis
+                                        .teammate_inv
+                                        .iter()
+                                        .filter(|id| !my_bag.iter().any(|b| b == *id))
+                                        .count();
+                                    let mut auras = Vec::new();
+                                    if non_mine >= 2 {
+                                        for id in &analysis.teammate_inv {
+                                            if let Some(g) = midway_db.aura_group_of(id) {
+                                                if !auras.contains(&g.key) {
+                                                    auras.push(g.key.clone());
+                                                }
                                             }
                                         }
                                     }
+                                    if !auras.is_empty() && auras == prev_auras {
+                                        emitted_auras = Some(auras.clone());
+                                    }
+                                    prev_auras = auras;
+                                } else {
+                                    prev_auras.clear();
                                 }
-                                if !auras.is_empty() && auras == prev_auras {
-                                    emitted_auras = Some(auras.clone());
-                                }
-                                prev_auras = auras;
-                            } else {
-                                prev_auras.clear();
-                            }
 
-                            emitted_analysis = Some(analysis);
+                                emitted_analysis = Some(analysis);
+                            }
                         }
                     }
                 }
@@ -1045,6 +1157,7 @@ pub fn spawn_midway_vision_scanner(
                         dota_foreground: true,
                         dota_client_rect: Some(cur_rect),
                         mom_analysis: emitted_analysis,
+                        shop_closed_fast: false,
                         model_sync_status: None,
                         teammates: None,
                         teammate_auras: emitted_auras,
@@ -1052,7 +1165,8 @@ pub fn spawn_midway_vision_scanner(
                 );
             }
 
-            let sleep_ms = if last_shop_open { 90 } else { 260 };
+            // 60Hz (16ms) shutter while shop is open for <=33ms instant close; 40Hz (25ms) otherwise in fg.
+            let sleep_ms = if last_shop_open { 16 } else { 25 };
             std::thread::sleep(Duration::from_millis(sleep_ms));
         }
     });

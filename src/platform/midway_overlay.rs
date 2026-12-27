@@ -10,10 +10,11 @@
 
 use crate::core::midway::mom_engine::{RewardOverlayState, SkillUpHint};
 use crate::core::midway::mom_place::{PixelRect, Place};
+use crate::core::midway::pregame::{hud_skill_slot_rect, HeroPickGridOverlay, PerkTreeOverlay};
 use crate::core::midway::shop::{HighlightKind, NormRect, OverlayScene};
 use crate::platform::d2d::{
-    draw_text_simple, fill_chamfer_rect, fill_rect, rgba, stroke_dashed_rect, stroke_rect,
-    DCompTarget, GraphicsEngine,
+    draw_text_simple, fill_chamfer_rect, fill_rect, rgba, stroke_circle, stroke_dashed_rect,
+    stroke_rect, DCompTarget, GraphicsEngine,
 };
 use crate::platform::to_wide_null;
 
@@ -23,7 +24,7 @@ use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    DWRITE_TEXT_ALIGNMENT_CENTER,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -60,11 +61,13 @@ const REWARD_CARD_BG: D2D1_COLOR_F = rgba(18, 22, 30, 0.94); // #12161E 94%
 const REWARD_PILL_BG: D2D1_COLOR_F = rgba(18, 22, 30, 0.88); // #12161E 88%
 const EMERALD_BORDER: D2D1_COLOR_F = rgba(62, 142, 99, 0.96); // #3E8E63
 const EMERALD_TEXT: D2D1_COLOR_F = rgba(74, 222, 128, 1.0); // #4ADE80
+const EMERALD_WASH: D2D1_COLOR_F = rgba(74, 222, 128, 0.12);
 const BRONZE_MUTED_BORDER: D2D1_COLOR_F = rgba(91, 75, 48, 0.92); // #5B4B30
-const SKILL_BORDER: D2D1_COLOR_F = rgba(184, 151, 88, 0.96); // #B89758
+const BRIGHT_GOLD: D2D1_COLOR_F = rgba(232, 197, 116, 0.98); // #E8C574
+const BRIGHT_GOLD_WASH: D2D1_COLOR_F = rgba(232, 197, 116, 0.14);
+const DARK_HALO: D2D1_COLOR_F = rgba(10, 12, 16, 0.80);
 
 const PILL_BG: D2D1_COLOR_F = rgba(14, 17, 23, 0.93);
-const TEXT_IVORY: D2D1_COLOR_F = rgba(238, 232, 218, 1.0);
 const TEXT_MUTED: D2D1_COLOR_F = rgba(203, 210, 220, 0.96); // #CBD2DC
 const TEXT_CRIMSON: D2D1_COLOR_F = rgba(235, 118, 118, 0.96);
 
@@ -157,9 +160,11 @@ impl MidwayOverlayWindow {
         dota_rect: Option<(i32, i32, u32, u32)>,
         scene: &OverlayScene,
     ) {
-        // Spec §3.1: Hero selection overlay is COMPLETELY REMOVED from Window 1.
-        let has_content =
-            scene.shop_open || scene.reward.is_some() || scene.skill_hint.is_some();
+        let has_content = scene.shop_open
+            || scene.reward.is_some()
+            || scene.skill_hint.is_some()
+            || scene.hero_pick_grid.is_some()
+            || scene.perk_tree.is_some();
         let Some((x, y, w, h)) = dota_rect else {
             self.hide_and_clear(gfx);
             return;
@@ -377,78 +382,160 @@ fn render_reward_overlay(
     }
 }
 
-fn render_skill_up_pill(
+fn render_hero_pick_grid_overlay(
+    dc: &ID2D1DeviceContext,
+    gfx: &GraphicsEngine,
+    grid: &HeroPickGridOverlay,
+    w_dip: f32,
+    h_dip: f32,
+    f_bold: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+) {
+    for badge in &grid.badges {
+        let r = D2D_RECT_F {
+            left: badge.rect.x * w_dip,
+            top: badge.rect.y * h_dip,
+            right: (badge.rect.x + badge.rect.w) * w_dip,
+            bottom: (badge.rect.y + badge.rect.h) * h_dip,
+        };
+        let is_top1 = badge.rank == 1;
+        let frame_col = if is_top1 { EMERALD_TEXT } else { BRIGHT_GOLD };
+        let wash_col = if is_top1 { EMERALD_WASH } else { GOLD_FILL };
+
+        // Outer crisp frame around portrait (zero face occlusion)
+        let outer = D2D_RECT_F {
+            left: r.left - 1.5,
+            top: r.top - 1.5,
+            right: r.right + 1.5,
+            bottom: r.bottom + 1.5,
+        };
+        fill_rect(dc, r, wash_col);
+        stroke_rect(dc, outer, frame_col, if is_top1 { 2.4 } else { 2.0 });
+
+        // Compact `#1 +XX%` badge strictly ABOVE portrait top edge (never covers hero face!)
+        let pill_w = (badge.badge_zh.chars().count() as f32 * 7.8 + 12.0).clamp(52.0, 96.0);
+        let pill_h = 18.0f32;
+        let cx = (r.left + r.right) * 0.5;
+        let left = (cx - pill_w * 0.5).clamp(4.0, (w_dip - pill_w - 4.0).max(4.0));
+        let top = (outer.top - pill_h - 3.0).max(4.0);
+        let pill = D2D_RECT_F {
+            left,
+            top,
+            right: left + pill_w,
+            bottom: top + pill_h,
+        };
+        fill_chamfer_rect(dc, gfx, pill, 2.5, REWARD_CARD_BG);
+        stroke_rect(dc, pill, frame_col, 1.1);
+        draw_text_simple(dc, gfx, &badge.badge_zh, f_bold, pill, frame_col);
+    }
+}
+
+fn render_perk_tree_overlay(
+    dc: &ID2D1DeviceContext,
+    gfx: &GraphicsEngine,
+    tree: &PerkTreeOverlay,
+    w_dip: f32,
+    h_dip: f32,
+    f_bold: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    f_sub: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+) {
+    if tree.steps.is_empty() {
+        return;
+    }
+
+    // Compact summary pill above the 8×8 perk grid
+    if tree.available_points > 0 {
+        let lbl = format!("剩余 {} 点 · 按 1→{} 顺序点亮", tree.available_points, tree.steps.len());
+        let pw = (lbl.chars().count() as f32 * 9.5 + 24.0).clamp(180.0, 320.0);
+        let ph = 24.0f32;
+        let left = ((w_dip - pw) * 0.5).max(8.0);
+        let top = (h_dip * 0.145).max(12.0);
+        let pill = D2D_RECT_F {
+            left,
+            top,
+            right: left + pw,
+            bottom: top + ph,
+        };
+        fill_chamfer_rect(dc, gfx, pill, 3.5, REWARD_CARD_BG);
+        stroke_rect(dc, pill, BRIGHT_GOLD, 1.2);
+        draw_text_simple(dc, gfx, &lbl, f_sub, pill, BRIGHT_GOLD);
+    }
+
+    for step in &tree.steps {
+        let r = D2D_RECT_F {
+            left: step.rect.x * w_dip,
+            top: step.rect.y * h_dip,
+            right: (step.rect.x + step.rect.w) * w_dip,
+            bottom: (step.rect.y + step.rect.h) * h_dip,
+        };
+        let cx = (r.left + r.right) * 0.5;
+        let cy = (r.top + r.bottom) * 0.5;
+        let rad = ((r.right - r.left).min(r.bottom - r.top) * 0.52).max(10.0);
+
+        // Dark outer contrast halo + bright gold ring
+        stroke_circle(dc, cx, cy, rad + 2.0, DARK_HALO, 1.6);
+        stroke_circle(dc, cx, cy, rad, BRIGHT_GOLD, 2.5);
+
+        // Numbered order badge (`1`, `2`, `3`, ...) at top-right of the circle
+        let bw = if step.order >= 10 { 20.0 } else { 16.0 };
+        let bh = 16.0f32;
+        let bx = (cx + rad * 0.42).clamp(4.0, (w_dip - bw - 4.0).max(4.0));
+        let by = (cy - rad * 1.05).clamp(4.0, (h_dip - bh - 4.0).max(4.0));
+        let badge = D2D_RECT_F {
+            left: bx,
+            top: by,
+            right: bx + bw,
+            bottom: by + bh,
+        };
+        fill_chamfer_rect(dc, gfx, badge, 2.5, REWARD_CARD_BG);
+        stroke_rect(dc, badge, BRIGHT_GOLD, 1.1);
+        draw_text_simple(dc, gfx, &step.order.to_string(), f_bold, badge, BRIGHT_GOLD);
+    }
+}
+
+/// Direct bottom-HUD Q/W/E/R skill icon highlight (`ability_points > 0` ONLY; 0 points = zero drawing).
+fn render_skill_up_direct(
     dc: &ID2D1DeviceContext,
     gfx: &GraphicsEngine,
     hint: &SkillUpHint,
-    client_w: u32,
-    client_h: u32,
-    scale: f32,
-    f_bold: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
-    f_lead: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    place: &Place,
+    w_dip: f32,
+    h_dip: f32,
+    f_sub: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
 ) {
-    let place = Place::of(PixelRect::new(0, 0, client_w as i32, client_h as i32));
-    // Position cleanly to the left of the bottom-center Dota 2 hero portrait HUD via Place normalized coords.
-    let (nx, ny) = place.mid_norm_to_screen(0.285, 0.895);
-    let w_dip = client_w as f32 / scale;
-    let h_dip = client_h as f32 / scale;
-
-    let label = if hint.ready_now {
-        format!("立即加 · {}", hint.ability_zh)
-    } else {
-        format!("下级 Lv{} · {}", hint.next_level, hint.ability_zh)
+    if !hint.ready_now {
+        return;
+    }
+    let nr = hud_skill_slot_rect(place, hint.slot_index, hint.total_slots);
+    let r = D2D_RECT_F {
+        left: nr.x * w_dip,
+        top: nr.y * h_dip,
+        right: (nr.x + nr.w) * w_dip,
+        bottom: (nr.y + nr.h) * h_dip,
     };
-    let key_box_w = 24.0f32;
-    let text_w = (label.chars().count() as f32 * 10.5 + 18.0).clamp(96.0, 230.0);
-    let pill_w = key_box_w + text_w + 14.0;
-    let pill_h = 34.0f32;
+    let outer = D2D_RECT_F {
+        left: r.left - 1.5,
+        top: r.top - 1.5,
+        right: r.right + 1.5,
+        bottom: r.bottom + 1.5,
+    };
+    fill_rect(dc, r, BRIGHT_GOLD_WASH);
+    stroke_rect(dc, outer, BRIGHT_GOLD, 2.4);
 
-    let right = (nx * w_dip).clamp(pill_w + 8.0, (w_dip - 8.0).max(pill_w + 8.0));
-    let left = right - pill_w;
-    let top = (ny * h_dip - pill_h * 0.5).clamp(8.0, (h_dip - pill_h - 8.0).max(8.0));
-    let pill_r = D2D_RECT_F {
+    // Compact `↑ 加点` tag strictly above the skill icon top edge
+    let pill_w = 48.0f32;
+    let pill_h = 18.0f32;
+    let cx = (r.left + r.right) * 0.5;
+    let left = (cx - pill_w * 0.5).clamp(4.0, (w_dip - pill_w - 4.0).max(4.0));
+    let top = (outer.top - pill_h - 4.0).max(4.0);
+    let pill = D2D_RECT_F {
         left,
         top,
-        right,
+        right: left + pill_w,
         bottom: top + pill_h,
     };
-
-    let border_col = if hint.ready_now {
-        SKILL_BORDER
-    } else {
-        BRONZE_MUTED_BORDER
-    };
-    let key_col = if hint.ready_now {
-        GOLD_FRAME
-    } else {
-        TEXT_MUTED
-    };
-    let txt_col = if hint.ready_now {
-        TEXT_IVORY
-    } else {
-        TEXT_MUTED
-    };
-
-    fill_chamfer_rect(dc, gfx, pill_r, 4.0, REWARD_CARD_BG);
-    stroke_rect(dc, pill_r, border_col, if hint.ready_now { 1.5 } else { 1.1 });
-
-    let key_r = D2D_RECT_F {
-        left: pill_r.left + 6.0,
-        top: pill_r.top + 6.0,
-        right: pill_r.left + 6.0 + key_box_w,
-        bottom: pill_r.bottom - 6.0,
-    };
-    fill_chamfer_rect(dc, gfx, key_r, 2.5, rgba(48, 38, 22, 0.96));
-    stroke_rect(dc, key_r, key_col, 1.0);
-    draw_text_simple(dc, gfx, &hint.key_label, f_bold, key_r, key_col);
-
-    let lbl_r = D2D_RECT_F {
-        left: key_r.right + 8.0,
-        top: pill_r.top,
-        right: pill_r.right - 6.0,
-        bottom: pill_r.bottom,
-    };
-    draw_text_simple(dc, gfx, &label, f_lead, lbl_r, txt_col);
+    fill_chamfer_rect(dc, gfx, pill, 2.5, REWARD_CARD_BG);
+    stroke_rect(dc, pill, BRIGHT_GOLD, 1.1);
+    draw_text_simple(dc, gfx, "↑ 加点", f_sub, pill, BRIGHT_GOLD);
 }
 
 /// Pure Direct2D rendering routine for `OverlayScene` (also usable offscreen for verification captures).
@@ -483,25 +570,24 @@ pub fn render_midway_overlay(
     ) else {
         return;
     };
-    let Ok(f_lead) = gfx.create_text_format(
-        11.5,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-    ) else {
-        return;
-    };
 
-    // 1. Reward / Visitor Overlay (Crumpy / Door Prize / 17 Visitors) when shop is closed
+    // 1. Non-shop overlays: Reward / Hero Pick Grid / 8×8 Perk Tree / Bottom HUD Skill-Up
     if !scene.shop_open {
         if let Some(ref reward) = scene.reward {
             render_reward_overlay(dc, gfx, reward, w_dip, h_dip, &f_bold, &f_sub);
             return;
         }
-        // 2. Pure-GSI Skill-Up Pill beside bottom-center hero portrait
+        if let Some(ref grid) = scene.hero_pick_grid {
+            render_hero_pick_grid_overlay(dc, gfx, grid, w_dip, h_dip, &f_bold);
+            return;
+        }
+        if let Some(ref tree) = scene.perk_tree {
+            render_perk_tree_overlay(dc, gfx, tree, w_dip, h_dip, &f_bold, &f_sub);
+            return;
+        }
+        // Pure-GSI Skill-Up direct highlight on bottom HUD Q/W/E/R icon (`ability_points > 0` only)
         if let Some(ref hint) = scene.skill_hint {
-            render_skill_up_pill(dc, gfx, hint, client_w, client_h, scale, &f_bold, &f_lead);
+            render_skill_up_direct(dc, gfx, hint, &place, w_dip, h_dip, &f_sub);
         }
         return;
     }
@@ -691,8 +777,8 @@ pub fn render_midway_overlay(
         );
     }
 
-    // 6. Keep pure-GSI Skill-Up Pill visible beside bottom-center hero portrait even while shop is open!
+    // 6. Keep pure-GSI Skill-Up direct highlight on bottom HUD icon visible even while shop is open
     if let Some(ref hint) = scene.skill_hint {
-        render_skill_up_pill(dc, gfx, hint, client_w, client_h, scale, &f_bold, &f_lead);
+        render_skill_up_direct(dc, gfx, hint, &place, w_dip, h_dip, &f_sub);
     }
 }

@@ -153,7 +153,9 @@ pub const REC_MODEL_FILE: &str = "PP-OCRv6_rec_small.onnx";
 pub const LETTERS_FILE: &str = "letters.txt";
 
 /// Height of the downscaled picture used for text detection.
-const DETECT_HIGH: f64 = 630.0;
+/// Empirically calibrated across 7 real 4K Chinese Dota 2 captures + 2 pregame captures
+/// (`width = 1920, DETECT_HIGH = 608.0`: 100% zero-regression vs 2000/630, ~6.1% faster).
+const DETECT_HIGH: f64 = 608.0;
 
 fn detect_wide(w: f64, h: f64) -> i32 {
     (DETECT_HIGH * if w < h * 1.2 { 16.0 / 9.0 } else { w / h }) as i32
@@ -232,7 +234,7 @@ impl OcrReader {
                 let abc = std::fs::read_to_string(dir.join(LETTERS_FILE))
                     .map_err(|e| format!("read {LETTERS_FILE}: {e}"))?;
                 let e = Arc::new(Eyes::new(&det_bytes, &[(&rec_bytes, &abc)])?);
-                e.warm(2000, 1125, (DETECT_HIGH * 16.0 / 9.0) as i32);
+                e.warm(1920, 1080, (DETECT_HIGH * 16.0 / 9.0) as i32);
                 *guard = Some((dir.to_path_buf(), e.clone()));
                 e
             }
@@ -256,7 +258,7 @@ impl OcrReader {
     }
 
     pub fn width(&self) -> i32 {
-        2000
+        1920
     }
 
     /// Run full-frame detection + recognition and translate via `Tongue` if configured.
