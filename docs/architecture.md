@@ -56,10 +56,10 @@ src/
   - Game phase (`HeroSelection`, `StrategyTime`, `InGame`, `PostGame`), `map.customgamename`, `map.matchid`.
   - Player hero (`hero.name`, `hero.id`), total gold (`player.gold`), Aghanim's Shard/Scepter ownership, and complete 6+3+6 owned inventory (`items.slot0..5`, `backpack0..2`, `stash0..5`).
   - Spectator/tournament full `draft` block for Mode 1.
-- **Passive Local-ROI GDI Vision (`capture.rs`)**:
-  - Always sets `SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)` on both Fulcrum windows so Fulcrum never occludes its own captures.
+- **Passive Window-Only `PrintWindow` Vision (`capture.rs`)**:
+  - Uses `PrintWindow(dota_hwnd, hdc_mem, PW_RENDERFULLCONTENT)` with a reusable `WindowCaptureSurface` (at most one capture per scan tick, slicing all ROIs in-memory). Because `PrintWindow` captures only Dota 2's own DWM surface, Fulcrum windows NEVER pollute vision capture and NEVER set `WDA_EXCLUDEFROMCAPTURE` (remaining normally capturable by QQ/OBS/screenshot tools).
   - **Mode 2 sleep discipline**: Scanner idles at low-duty `300–350ms` sleep whenever `AppMode != Midway`, Dota 2 is minimized, or neither Dota 2 nor Fulcrum is foreground; polls at `180ms` during combat and `55ms` while the shop is open.
-  - **Shop Sign & Steady-State Hash**: Captures only the vertical 3/4-column `SHOP`/`商店` sign strips (`<0.3ms`). Only when open does it capture `shop_core_roi` (plus a one-shot top-bar `stage_roi` OCR to auto-track the current round for R11 early-filler exit and R13+ thresholds). A 16×10 quantized luminance FNV-1a hash (`roi_sample_hash_rgb24`) skips all icon matching and OCR once 2 consecutive identical frames lock.
+  - **Shop Sign & Steady-State Hash**: Slices only the vertical 3/4-column `SHOP`/`商店` sign strips (`<0.3ms`). Only when open does it inspect `shop_core_roi` (plus a one-shot silent top-bar `stage_roi` OCR to auto-track the current round internally for R11 early-filler exit and R13+ thresholds—never exposed in UI). A 16×10 quantized luminance FNV-1a hash (`roi_sample_hash_rgb24`) skips all icon matching and OCR once 2 consecutive identical frames lock.
   - **Fast Icon Templates + Targeted WinRT OCR**: Item headers and parts match against `assets/midway_items.bin` 6×4 RGB fingerprints (`<0.1ms`, strict dual threshold `L1 <= 0.120` & `margin >= 0.023`). Local WinRT `Windows.Media.Ocr` (`zh-Hans-CN` + `en-US`) runs strictly on:
     1. Tiny part augment strips and right-side `AUGMENTS` offers **only after** the `<0.2ms` color-variance pre-filter (`detect_augment_strip_tier`) fires;
     2. Individual shop column title ROIs **only when** icon template matching fails (e.g., occluded by the mouse cursor);
@@ -80,9 +80,13 @@ src/
    - Core bucket: `0` starred → highlight top auto-recommended Core items (including promoted antiques); `>=1` starred → highlight **only** starred Core items.
    - Utility bucket: `0` starred → **zero** utility items highlighted on screen; `>=1` starred → highlight **only** starred Utility items.
    - Stars are persisted per `(hero_npc, archetype)` key in `UserPrefs.midway_stars`. Switching archetypes preserves isolated Star buckets while continuing to remind the player about any uncompleted item for which components are already in the bag.
-3. **Dual-Window Focus & Click-Through Discipline**:
-   - **Window 1 (`midway_overlay.rs`)**: Permanently `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOPMOST`, returning `HTTRANSPARENT` and `MA_NOACTIVATE` unconditionally; completely cleared and hidden during combat (`!shop_open && hero_pick_recs.is_empty()`) or Mode 1.
-   - **Window 2 (`app.rs` + `midway_ui.rs`)**: Uses `WS_EX_NOACTIVATE`, defaults to primary screen right inner edge (`12px` inset), remembers cross-monitor drags, never auto-collapses, toggles click-through via `Alt+T`, and supports holding `Alt` (`50ms` `GetAsyncKeyState(VK_MENU)` polling, zero global hooks) for temporary interactive takeover.
+3. **True-DPI Creation & Dual-HWND Single-Button Click-Through Discipline**:
+   - **Unified Brand Icon**: Both Mode 1 and Mode 2 top bars and collapsed capsules render `assets/icon.png` directly via WIC -> cached `ID2D1Bitmap1`.
+   - **True-DPI Pre-Creation Sizing**: Before `CreateWindowExW`, `app.rs` queries `MonitorFromPoint` + `GetDpiForMonitor(..., MDT_EFFECTIVE_DPI)` and creates the main HWND directly at physical pixel size (`(dip * scale).round()`), preventing Win11 4K 150% DWM hit-test truncation.
+   - **Window 1 (`midway_overlay.rs`)**: Permanently `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOPMOST` (zero `WDA_EXCLUDEFROMCAPTURE`), returning `HTTRANSPARENT` and `MA_NOACTIVATE` unconditionally; completely cleared and hidden during combat (`!shop_open && hero_pick_recs.is_empty()`) or Mode 1.
+   - **Window 2 (`app.rs` + `ui.rs` / `midway_ui.rs`)**:
+     - **Interactive mode (`click_through == false`)**: Pure `WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` (+ `WS_EX_TOPMOST` when pinned), strictly WITHOUT `WS_EX_LAYERED` or `WS_EX_TRANSPARENT`. 100% of the physical window is solid and clickable.
+     - **Click-through mode (`click_through == true`)**: Main HWND adds `WS_EX_LAYERED | WS_EX_TRANSPARENT` so all clicks pass through to Dota 2, while an owned `FulcrumClickThroughBtnClass` popup HWND (pure `WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`, rendered via `ClickThroughBtnRenderer`) floats at the exact physical coordinates of `btn_click_through` (`x=290, y=7.5, w=32, h=21` DIP in both modes) so the `穿透` button itself is ALWAYS clickable. Zero `Alt+T`, zero Alt-hold polling, zero automatic click-through switching. Anti-lockout invariants couple collapse and click-through cleanly.
 
 ## 5. Pure-Rust Offline Asset & Release Pipeline (`xtask`)
 

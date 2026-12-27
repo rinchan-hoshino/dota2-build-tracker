@@ -8,7 +8,7 @@ use crate::core::updater::{UpdateState, CURRENT_VERSION};
 pub const DRAFT_WINDOW_W: f32 = 460.0;
 pub const COLLAPSED_WINDOW_W: f32 = 324.0;
 pub const COLLAPSED_WINDOW_H: f32 = 40.0;
-pub const TOP_BAR_H: f32 = 34.0;
+pub const TOP_BAR_H: f32 = 36.0;
 
 /// Official Valve Dota 2 launch option required for local Game State Integration.
 pub const GSI_LAUNCH_OPTION: &str = "-gamestateintegration";
@@ -98,34 +98,49 @@ pub struct TopBarLayout {
 }
 
 impl TopBarLayout {
-    /// Compute the expanded top-bar layout.
-    pub fn expanded(has_update_badge: bool) -> Self {
-        let pad = 10.0f32;
-        let btn_y = 7.0f32;
+    /// Compute the expanded top-bar layout for the given `AppMode`.
+    /// `btn_click_through` and all right-side controls occupy identical coordinates in both modes.
+    pub fn expanded(app_mode: AppMode, has_update_badge: bool) -> Self {
+        let btn_y = 7.5f32;
         let btn_h = 21.0f32;
 
-        // Right controls: [BP|迷乱] [AP/CM] [穿透] [置顶] [重置] [▴] [×] (strictly right-aligned with 2px gaps)
-        let btn_close = NavRect::new(DRAFT_WINDOW_W - pad - 20.0, btn_y, 20.0, btn_h); // 430..450
-        let btn_collapse = NavRect::new(btn_close.left - 22.0, btn_y, 20.0, btn_h); // 408..428
-        let btn_clear = NavRect::new(btn_collapse.left - 30.0, btn_y, 28.0, btn_h); // 378..406
-        let btn_pin = NavRect::new(btn_clear.left - 30.0, btn_y, 28.0, btn_h); // 348..376
-        let btn_click_through = NavRect::new(btn_pin.left - 30.0, btn_y, 28.0, btn_h); // 318..346
-        let btn_draft_mode = NavRect::new(btn_click_through.left - 28.0, btn_y, 26.0, btn_h); // 290..316
-        let btn_app_mode = NavRect::new(btn_draft_mode.left - 50.0, btn_y, 48.0, btn_h); // 240..288
+        // Right controls: [穿透] [置顶] [重置] [▴] [×] — identical in Mode 1 and Mode 2
+        let btn_close = NavRect::new(426.0, btn_y, 24.0, btn_h);
+        let btn_collapse = NavRect::new(398.0, btn_y, 24.0, btn_h);
+        let btn_clear = NavRect::new(362.0, btn_y, 32.0, btn_h);
+        let btn_pin = NavRect::new(326.0, btn_y, 32.0, btn_h);
+        let btn_click_through = NavRect::new(290.0, btn_y, 32.0, btn_h);
 
-        // Left area: emblem + FULCRUM wordmark (0..92), then live sync pill + optional update badge
-        let gap_left = 94.0f32;
-        let gap_right = btn_app_mode.left - 4.0; // 236
-        let (sync_rect, btn_update) = if has_update_badge {
-            let sr = NavRect::new(gap_left, 7.5, 76.0, 20.0); // 94..170
-            let upd_left = sr.right + 4.0; // 174
-            let upd_w = (gap_right - upd_left).clamp(0.0, 62.0);
-            (Some(sr), Some(NavRect::new(upd_left, btn_y, upd_w, btn_h)))
-        } else {
-            (Some(NavRect::new(gap_left, 7.5, 108.0, 20.0)), None)
+        let (btn_app_mode, btn_draft_mode) = match app_mode {
+            AppMode::DraftBp => (
+                NavRect::new(186.0, btn_y, 68.0, btn_h),
+                Some(NavRect::new(258.0, btn_y, 28.0, btn_h)),
+            ),
+            AppMode::Midway => (
+                NavRect::new(218.0, btn_y, 68.0, btn_h),
+                None,
+            ),
         };
 
-        // Draggable segments cover the brand area and the open middle span without overlapping any button.
+        // Left area: 18x18 brand icon (x=12..30) + FULCRUM wordmark (x=36..102),
+        // then optional sync status pill or update badge before `btn_app_mode`.
+        let gap_left = 108.0f32;
+        let gap_right = btn_app_mode.left - 4.0;
+        let (sync_rect, btn_update) = if has_update_badge {
+            let upd_w = (gap_right - gap_left).clamp(44.0, 62.0);
+            let upd_left = (gap_right - upd_w).max(gap_left);
+            (None, Some(NavRect::new(upd_left, btn_y, upd_w, btn_h)))
+        } else {
+            let sync_w = (gap_right - gap_left).max(0.0);
+            let sr = if sync_w >= 48.0 {
+                Some(NavRect::new(gap_left, 8.0, sync_w.min(96.0), 20.0))
+            } else {
+                None
+            };
+            (sr, None)
+        };
+
+        // Draggable segments cover the brand area and open middle span without overlapping any button.
         let mut drag_segments = Vec::new();
         if let Some(upd) = btn_update {
             drag_segments.push(NavRect::new(0.0, 0.0, upd.left - 2.0, TOP_BAR_H));
@@ -135,7 +150,7 @@ impl TopBarLayout {
                 drag_segments.push(NavRect::new(mid_left, 0.0, mid_right - mid_left, TOP_BAR_H));
             }
         } else {
-            drag_segments.push(NavRect::new(0.0, 0.0, btn_app_mode.left - 2.0, TOP_BAR_H));
+            drag_segments.push(NavRect::new(0.0, 0.0, btn_app_mode.left, TOP_BAR_H));
         }
 
         Self {
@@ -145,7 +160,7 @@ impl TopBarLayout {
             sync_rect,
             btn_app_mode: Some(btn_app_mode),
             btn_update,
-            btn_draft_mode: Some(btn_draft_mode),
+            btn_draft_mode,
             btn_click_through: Some(btn_click_through),
             btn_pin: Some(btn_pin),
             btn_clear: Some(btn_clear),
@@ -155,9 +170,10 @@ impl TopBarLayout {
         }
     }
 
-    /// Compute the collapsed mini-capsule top-bar layout.
+    /// Compute the collapsed mini-capsule top-bar layout (`324 × 40` DIP).
     pub fn collapsed() -> Self {
-        let btn_collapse = NavRect::new(COLLAPSED_WINDOW_W - 28.0, 7.0, 22.0, 26.0);
+        let btn_close = NavRect::new(294.0, 9.5, 22.0, 21.0);
+        let btn_collapse = NavRect::new(268.0, 9.5, 22.0, 21.0);
         let drag = NavRect::new(0.0, 0.0, btn_collapse.left - 2.0, COLLAPSED_WINDOW_H);
         Self {
             collapsed: true,
@@ -171,7 +187,7 @@ impl TopBarLayout {
             btn_pin: None,
             btn_clear: None,
             btn_collapse,
-            btn_close: None,
+            btn_close: Some(btn_close),
             drag_segments: vec![drag],
         }
     }
@@ -311,13 +327,12 @@ impl TrayMenuSnapshot {
 }
 
 /// Pure cross-platform desktop window shell state machine.
-/// Keeps click-through, Alt hold temporary takeover, manual-only collapse, and focus rules deterministic.
+/// Keeps single-button click-through, anti-lockout invariants, manual-only collapse, and focus rules deterministic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowShellState {
     pub visible: bool,
     pub collapsed: bool,
     pub click_through: bool,
-    pub alt_temp_interactive: bool,
     pub dragging: bool,
     pub search_active: bool,
     pub pinned_topmost: bool,
@@ -330,7 +345,6 @@ impl Default for WindowShellState {
             visible: true,
             collapsed: false,
             click_through: false,
-            alt_temp_interactive: false,
             dragging: false,
             search_active: false,
             pinned_topmost: true,
@@ -340,9 +354,9 @@ impl Default for WindowShellState {
 }
 
 impl WindowShellState {
-    /// True when mouse events should pass straight through the HUD to Dota 2.
+    /// True when mouse events should pass straight through the main HUD to Dota 2.
     pub fn effective_click_through(&self) -> bool {
-        self.click_through && !self.alt_temp_interactive
+        self.click_through
     }
 
     /// Never steal foreground focus from Dota 2 on normal clicks; only allow activation when typing in search.
@@ -350,40 +364,28 @@ impl WindowShellState {
         self.search_active
     }
 
-    /// Poll `Alt` key state while in click-through mode. Returns `true` if effective state changed.
-    pub fn on_alt_poll(&mut self, alt_down: bool) -> bool {
-        if !self.click_through {
-            if self.alt_temp_interactive {
-                self.alt_temp_interactive = false;
-                return true;
-            }
-            return false;
-        }
-        if self.dragging {
-            return false;
-        }
-        if alt_down != self.alt_temp_interactive {
-            self.alt_temp_interactive = alt_down;
-            return true;
-        }
-        false
-    }
-
-    /// Toggle click-through cleanly; always clears temporary Alt override and any stuck drag capture.
+    /// Toggle click-through cleanly.
+    /// Anti-lockout invariant: turning click-through ON while collapsed automatically expands
+    /// so the dedicated `穿透` toggle button is always reachable on screen.
     pub fn toggle_click_through(&mut self) {
         self.click_through = !self.click_through;
-        self.alt_temp_interactive = false;
         self.dragging = false;
         if self.click_through {
             self.search_active = false;
+            self.collapsed = false;
         }
     }
 
     /// Manual-only collapse toggle (never triggered automatically by GSI or timers).
+    /// Anti-lockout invariant: collapsing while click-through is ON automatically disables
+    /// click-through so the collapsed capsule remains clickable.
     pub fn toggle_collapse(&mut self) {
         self.collapsed = !self.collapsed;
         self.search_active = false;
         self.dragging = false;
+        if self.collapsed {
+            self.click_through = false;
+        }
     }
 
     /// Toggle window visibility cleanly.
@@ -486,15 +488,32 @@ mod tests {
     #[test]
     fn top_bar_zero_overlap_invariants_across_all_states() {
         for has_update in [false, true] {
-            let layout = TopBarLayout::expanded(has_update);
-            assert_layout_invariants(&layout);
+            let bp = TopBarLayout::expanded(AppMode::DraftBp, has_update);
+            let midway = TopBarLayout::expanded(AppMode::Midway, has_update);
+            assert_layout_invariants(&bp);
+            assert_layout_invariants(&midway);
+
+            // Mode 1 has AP/CM button; Mode 2 has NO draft/round button.
+            assert!(bp.btn_draft_mode.is_some());
+            assert!(midway.btn_draft_mode.is_none());
+
+            // `btn_click_through` MUST occupy identical coordinates in both modes.
+            assert_eq!(bp.btn_click_through, midway.btn_click_through);
+            assert_eq!(
+                bp.btn_click_through,
+                Some(NavRect::new(290.0, 7.5, 32.0, 21.0))
+            );
+
             if has_update {
-                let (ux, uy) = layout.btn_update.expect("update btn").center();
-                assert_eq!(layout.hit_test(ux, uy), Some(TopBarAction::TriggerUpdate));
+                for layout in [&bp, &midway] {
+                    let (ux, uy) = layout.btn_update.expect("update btn").center();
+                    assert_eq!(layout.hit_test(ux, uy), Some(TopBarAction::TriggerUpdate));
+                }
             }
         }
         let collapsed = TopBarLayout::collapsed();
         assert_layout_invariants(&collapsed);
+        assert!(collapsed.btn_close.is_some());
     }
 
     #[test]
@@ -529,18 +548,12 @@ mod tests {
         assert!(!snapshot.collapsed);
 
         // 2. Simulate modal TrackPopupMenu(..., TPM_RETURNCMD | TPM_NONOTIFY):
-        //    While the popup menu is open, background WM_TIMER (Alt poll) and WM_APP_GSI_UPDATE
-        //    fire re-entrantly and call borrow_mut(). This MUST NOT panic!
+        //    While the popup menu is open, background WM_APP_GSI_UPDATE fires re-entrantly
+        //    and calls borrow_mut(). This MUST NOT panic!
         let selected_cmd_id: usize = {
             {
                 let mut st = cell.borrow_mut();
-                assert!(st.on_alt_poll(true));
-                assert!(!st.effective_click_through());
-            }
-            {
-                let mut st = cell.borrow_mut();
                 st.on_gsi_hero_selection(true);
-                assert!(st.on_alt_poll(false));
                 assert!(st.effective_click_through());
             }
             TrayCommand::ToggleClickThrough.id()
@@ -568,11 +581,16 @@ mod tests {
         assert!(st.click_through);
         assert!(st.effective_click_through());
 
-        // Holding Alt temporarily makes HUD interactive; releasing restores pass-through
-        assert!(st.on_alt_poll(true));
+        // Anti-lockout: collapsing while click-through is ON automatically disables click-through
+        st.toggle_collapse();
+        assert!(st.collapsed);
+        assert!(!st.click_through);
         assert!(!st.effective_click_through());
-        assert!(st.on_alt_poll(false));
-        assert!(st.effective_click_through());
+
+        // Anti-lockout: enabling click-through while collapsed automatically expands
+        st.toggle_click_through();
+        assert!(st.click_through);
+        assert!(!st.collapsed);
 
         // GSI transitions never auto-collapse the window into a strip
         st.on_gsi_hero_selection(true);
@@ -591,16 +609,17 @@ mod tests {
         // Manual collapse + Alt+B expands instead of staying stuck as a strip
         st.toggle_collapse();
         assert!(st.collapsed);
+        assert!(!st.click_through);
         st.on_toggle_hotkey();
         assert!(st.visible);
         assert!(!st.collapsed);
 
-        // Toggling click-through off clears any stale Alt temp state and dragging
-        st.alt_temp_interactive = true;
+        // Toggling click-through off clears dragging
+        st.toggle_click_through();
+        assert!(st.click_through);
         st.dragging = true;
         st.toggle_click_through();
         assert!(!st.click_through);
-        assert!(!st.alt_temp_interactive);
         assert!(!st.dragging);
 
         // Only opening search allows mouse activation

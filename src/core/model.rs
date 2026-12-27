@@ -448,10 +448,6 @@ impl DraftState {
     }
 }
 
-fn default_click_through_hotkey() -> String {
-    "Alt+T".to_string()
-}
-
 /// Layered surface transparency preset for DirectComposition premultiplied rendering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum OpacityPreset {
@@ -506,23 +502,9 @@ impl OpacityPreset {
     }
 
     /// Compute layered DirectComposition alpha values:
-    /// - Holding `Alt` in click-through mode softly restores ~96% opacity as immediate feedback.
     /// - Click-through mode softens backdrop to ~60-62% and cards to ~68-72% while keeping text/icons 96-100% sharp.
     /// - Normal interactive mode honors the selected preset.
-    pub fn surface_alphas(
-        self,
-        click_through: bool,
-        alt_temp_interactive: bool,
-    ) -> SurfaceAlphaProfile {
-        if alt_temp_interactive {
-            return SurfaceAlphaProfile {
-                bg_alpha: 0.96,
-                card_alpha: 0.98,
-                well_alpha: 0.96,
-                border_alpha: 1.0,
-                foreground_alpha: 1.0,
-            };
-        }
+    pub fn surface_alphas(self, click_through: bool) -> SurfaceAlphaProfile {
         if click_through {
             return match self {
                 OpacityPreset::Standard => SurfaceAlphaProfile {
@@ -604,8 +586,6 @@ pub struct UserPrefs {
     pub hotkey: String,
     #[serde(default)]
     pub click_through: bool,
-    #[serde(default = "default_click_through_hotkey")]
-    pub click_through_hotkey: String,
     #[serde(default)]
     pub opacity_preset: OpacityPreset,
     /// Per-(hero, archetype) independent Star lists for Mode 2 (Midway of Madness).
@@ -626,7 +606,6 @@ impl Default for UserPrefs {
             collapsed: false,
             hotkey: "Alt+B".to_string(),
             click_through: false,
-            click_through_hotkey: default_click_through_hotkey(),
             opacity_preset: OpacityPreset::Standard,
             midway_stars: std::collections::BTreeMap::new(),
             midway_early_fill: true,
@@ -691,12 +670,12 @@ mod tests {
             "app_mode": "RpgGuide",
             "rpg_unlocked_heroes": [1, 2],
             "rpg_difficulty_tier": 5,
-            "rpg_rescan_hotkey": "Alt+R"
+            "rpg_rescan_hotkey": "Alt+R",
+            "click_through_hotkey": "Ctrl+F9"
         }"#;
         let prefs: UserPrefs = serde_json::from_str(legacy).expect("legacy prefs should parse");
         assert!(prefs.comfort_heroes.contains(&11));
         assert!(!prefs.click_through);
-        assert_eq!(prefs.click_through_hotkey, "Alt+T");
         assert_eq!(prefs.opacity_preset, OpacityPreset::Standard);
     }
 
@@ -704,7 +683,6 @@ mod tests {
     fn user_prefs_roundtrip_preserves_click_through_and_opacity() {
         let mut prefs = UserPrefs::default();
         prefs.click_through = true;
-        prefs.click_through_hotkey = "Ctrl+Alt+T".to_string();
         prefs.opacity_preset = OpacityPreset::LightGlass;
         prefs.comfort_heroes.insert(123);
 
@@ -716,20 +694,16 @@ mod tests {
     #[test]
     fn surface_alpha_profile_keeps_foreground_crisp_and_softens_click_through() {
         for preset in OpacityPreset::ALL {
-            let ct = preset.surface_alphas(true, false);
+            let ct = preset.surface_alphas(true);
             assert!((0.59..=0.63).contains(&ct.bg_alpha), "click-through bg: {:?}", ct);
             assert!((0.67..=0.73).contains(&ct.card_alpha), "click-through card: {:?}", ct);
             assert!(ct.foreground_alpha >= 0.95, "foreground must stay crisp: {:?}", ct);
 
-            let alt = preset.surface_alphas(true, true);
-            assert!((alt.bg_alpha - 0.96).abs() < 0.01, "alt restore bg: {:?}", alt);
-            assert!((alt.foreground_alpha - 1.0).abs() < 0.001);
-
-            let normal = preset.surface_alphas(false, false);
+            let normal = preset.surface_alphas(false);
             assert!(normal.foreground_alpha >= 0.95);
         }
-        assert!((OpacityPreset::Standard.surface_alphas(false, false).bg_alpha - 0.96).abs() < 0.01);
-        assert!((OpacityPreset::LightGlass.surface_alphas(false, false).bg_alpha - 0.78).abs() < 0.01);
-        assert!((OpacityPreset::Translucent.surface_alphas(false, false).bg_alpha - 0.62).abs() < 0.01);
+        assert!((OpacityPreset::Standard.surface_alphas(false).bg_alpha - 0.96).abs() < 0.01);
+        assert!((OpacityPreset::LightGlass.surface_alphas(false).bg_alpha - 0.78).abs() < 0.01);
+        assert!((OpacityPreset::Translucent.surface_alphas(false).bg_alpha - 0.62).abs() < 0.01);
     }
 }

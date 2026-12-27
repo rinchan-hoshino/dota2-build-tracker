@@ -95,7 +95,7 @@ pub fn recommend_archetype(
                 Archetype::Frontline => {
                     if mate_front == 0 {
                         team_gap += 2.5;
-                        team_note = Some("队内缺前排抗伤".to_string());
+                        team_note = Some("前排".to_string());
                     } else if mate_front >= 2 {
                         team_gap -= 1.2;
                     }
@@ -103,7 +103,7 @@ pub fn recommend_archetype(
                 Archetype::Physical => {
                     if mate_phys == 0 {
                         team_gap += 1.8;
-                        team_note = Some("队内缺物理主C".to_string());
+                        team_note = Some("物理".to_string());
                     } else if mate_phys >= 2 {
                         team_gap -= 1.0;
                     }
@@ -111,16 +111,16 @@ pub fn recommend_archetype(
                 Archetype::Magic => {
                     if mate_magic == 0 {
                         team_gap += 1.8;
-                        team_note = Some("队内缺法系爆发".to_string());
+                        team_note = Some("法伤".to_string());
                     } else if mate_phys >= 2 {
                         team_gap += 1.2;
-                        team_note = Some("队内已有双物理，补法伤".to_string());
+                        team_note = Some("法伤".to_string());
                     }
                 }
                 Archetype::Support => {
                     if mate_heal == 0 {
                         team_gap += 2.0;
-                        team_note = Some("队内缺治疗保人".to_string());
+                        team_note = Some("治疗".to_string());
                     } else if mate_heal >= 2 {
                         team_gap -= 2.0;
                     }
@@ -156,14 +156,14 @@ pub fn recommend_archetype(
 
     let partial_info = teammates.is_empty() && souvenirs.is_empty();
     let reason_zh = match (best_souv_note, best_team_note) {
-        (Some(sn), Some(tn)) => format!("推荐【{}】：{} + {}", best_arch.zh(), sn, tn),
-        (Some(sn), None) => format!("推荐【{}】：开局纪念品「{}」高度契合", best_arch.zh(), sn),
-        (None, Some(tn)) => format!("推荐【{}】：{}", best_arch.zh(), tn),
+        (Some(sn), Some(tn)) => format!("纪念品契合：{} · 补团队{}", sn, tn),
+        (Some(sn), None) => format!("纪念品契合：{}", sn),
+        (None, Some(tn)) => format!("补团队{}", tn),
         (None, None) => {
             if partial_info {
-                format!("暂按单英雄胜率主推【{}】（可随时手切）", best_arch.zh())
+                "单英雄最高胜率".to_string()
             } else {
-                format!("推荐【{}】：本英雄高难胜率最稳路线", best_arch.zh())
+                "高难最高胜率".to_string()
             }
         }
     };

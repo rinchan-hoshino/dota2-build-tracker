@@ -93,7 +93,6 @@ pub struct MidwayRenderState<'a> {
     pub collapsed: bool,
     pub pinned_topmost: bool,
     pub click_through: bool,
-    pub alt_temp_interactive: bool,
     pub opacity_preset: OpacityPreset,
     pub gsi_connected: bool,
     pub show_aura_bar: bool,
@@ -153,9 +152,7 @@ fn render_midway_collapsed(
     st: &MidwayRenderState<'_>,
 ) -> MidwayUiHitMap {
     let mut hits = MidwayUiHitMap::default();
-    let alpha = st
-        .opacity_preset
-        .surface_alphas(st.click_through, st.alt_temp_interactive);
+    let alpha = st.opacity_preset.surface_alphas(st.click_through);
     let top_bar = TopBarLayout::collapsed();
     hits.top_bar = top_bar.clone();
 
@@ -183,31 +180,25 @@ fn render_midway_collapsed(
         return hits;
     };
 
-    let hero_zh = st
-        .db
-        .hero(&st.session.hero_npc)
-        .map(|h| h.zh.as_str())
-        .unwrap_or("迷乱奇境");
-    if let Some(hid) = st.hero_db.hero_id_by_npc(&st.session.hero_npc) {
-        let pr = rect(10.0, 8.0, 42.0, 24.0);
-        if !draw_hero_portrait(dc, gfx, hid, pr, false) {
-            fill_rect(dc, pr, BG_SLATE_2);
-        }
-        stroke_rect(dc, pr, BRONZE_DIM, 1.0);
-    }
+    // Left official brand icon (16x16 DIP)
+    gfx.draw_brand_icon(dc, 10.0, 12.0, 16.0, 16.0);
 
     let starred_n = st.session.current_stars().len();
-    let label = format!(
-        "{hero_zh} · {} · R{} · 锁{starred_n}",
-        st.session.selected_archetype.zh(),
-        st.session.round
-    );
+    let label = if let Some(h) = st.db.hero(&st.session.hero_npc) {
+        if starred_n > 0 {
+            format!("{} · {} · 锁{starred_n}", h.zh, st.session.selected_archetype.zh())
+        } else {
+            format!("{} · {}", h.zh, st.session.selected_archetype.zh())
+        }
+    } else {
+        "迷乱奇境 · 等待对局".to_string()
+    };
     draw_text_simple(
         dc,
         gfx,
         &label,
         &f_bold,
-        rect(58.0, 0.0, 232.0, COLLAPSED_H),
+        rect(34.0, 0.0, 226.0, COLLAPSED_H),
         TEXT_IVORY,
     );
 
@@ -216,6 +207,14 @@ fn render_midway_collapsed(
         fill_chamfer_rect(dc, gfx, btn_exp, 2.0, with_alpha(BG_SLATE_HOVER, alpha.card_alpha));
     }
     draw_text_simple(dc, gfx, "▾", &f_center, btn_exp, BRONZE_GOLD);
+
+    if let Some(clr) = top_bar.btn_close {
+        let btn_cls = nav_to_d2d(clr);
+        if hovered(btn_cls, st.hover_pos) {
+            fill_chamfer_rect(dc, gfx, btn_cls, 2.0, with_alpha(BG_SLATE_HOVER, alpha.card_alpha));
+        }
+        draw_text_simple(dc, gfx, "×", &f_center, btn_cls, TEXT_ASH);
+    }
     hits
 }
 
@@ -227,9 +226,7 @@ fn render_midway_expanded(
     let mut hits = MidwayUiHitMap::default();
     let pad = 12.0f32;
     let inner_w = EXPANDED_W - pad * 2.0;
-    let alpha = st
-        .opacity_preset
-        .surface_alphas(st.click_through, st.alt_temp_interactive);
+    let alpha = st.opacity_preset.surface_alphas(st.click_through);
     let bg_obsidian = with_alpha(BG_OBSIDIAN, alpha.bg_alpha);
     let bg_slate_1 = with_alpha(BG_SLATE_1, alpha.card_alpha);
     let bg_slate_2 = with_alpha(BG_SLATE_2, alpha.card_alpha);
@@ -320,20 +317,17 @@ fn render_midway_expanded(
 
     // 1. Top Header Bar (strictly driven by `TopBarLayout`)
     let update_badge = st.update_state.short_badge_label();
-    let top_bar = TopBarLayout::expanded(update_badge.is_some());
+    let top_bar = TopBarLayout::expanded(crate::core::model::AppMode::Midway, update_badge.is_some());
     hits.top_bar = top_bar.clone();
 
-    let emb = rect(pad, 10.0, 14.0, 14.0);
-    fill_chamfer_rect(dc, gfx, emb, 3.0, bg_obsidian);
-    stroke_chamfer_rect(dc, gfx, emb, 3.0, BRONZE_GOLD, 1.0);
-    draw_line(dc, pad + 3.0, 17.5, pad + 11.0, 14.5, BRONZE_GOLD, 1.4);
-    fill_diamond(dc, gfx, pad + 7.0, 19.5, 2.2, BRONZE_GOLD);
+    // Official brand icon (`assets/icon.png`) at (12, 9, 18, 18)
+    gfx.draw_brand_icon(dc, 12.0, 9.0, 18.0, 18.0);
     draw_text_simple(
         dc,
         gfx,
         "FULCRUM",
         &f_brand,
-        rect(pad + 17.0, 2.0, 66.0, 32.0),
+        rect(36.0, 2.0, 68.0, 34.0),
         TEXT_IVORY,
     );
 
@@ -382,10 +376,11 @@ fn render_midway_expanded(
         draw_text_simple(dc, gfx, lbl, &f_center, upd_r, BRONZE_GOLD);
     }
 
-    // [BP | 迷乱] segmented capsule (active on 迷乱)
+    // [BP | 迷乱] segmented capsule (active on 迷乱: BP 218..250, 迷乱 250..286)
     if let Some(amr) = top_bar.btn_app_mode {
         let r = nav_to_d2d(amr);
-        let half = amr.width() * 0.5;
+        let bp_w = 32.0f32;
+        let midway_w = (amr.width() - bp_w).max(1.0);
         fill_chamfer_rect(
             dc,
             gfx,
@@ -397,15 +392,15 @@ fn render_midway_expanded(
                 bg_slate_2
             },
         );
-        fill_rect(dc, rect(r.left + half, r.top + 1.0, half - 1.0, amr.height() - 2.0), antique_well);
+        fill_rect(dc, rect(r.left + bp_w, r.top + 1.0, midway_w - 1.0, amr.height() - 2.0), antique_well);
         stroke_chamfer_rect(dc, gfx, r, 3.0, ANTIQUE_PURP, 0.95);
-        draw_text_simple(dc, gfx, "BP", &f_micro, rect(r.left, r.top, half, amr.height()), TEXT_IRON);
+        draw_text_simple(dc, gfx, "BP", &f_micro, rect(r.left, r.top, bp_w, amr.height()), TEXT_IRON);
         draw_text_simple(
             dc,
             gfx,
             "迷乱",
             &f_micro,
-            rect(r.left + half, r.top, half, amr.height()),
+            rect(r.left + bp_w, r.top, midway_w, amr.height()),
             ANTIQUE_PURP,
         );
     }
@@ -429,19 +424,9 @@ fn render_midway_expanded(
         draw_text_simple(dc, gfx, label, &f_micro, r, fg);
     };
 
-    // In Mode 2, the 26px slot acts as quick Round indicator / hero cycle button
-    if let Some(dmr) = top_bar.btn_draft_mode {
-        let r = nav_to_d2d(dmr);
-        draw_hdr_btn(r, &format!("R{}", st.session.round), false, BRONZE_GOLD, bronze_well);
-    }
     if let Some(ctr) = top_bar.btn_click_through {
         let r = nav_to_d2d(ctr);
-        let (lbl, act) = if st.alt_temp_interactive {
-            ("点选", true)
-        } else {
-            ("穿透", st.click_through)
-        };
-        draw_hdr_btn(r, lbl, act, BRONZE_GOLD, bronze_well);
+        draw_hdr_btn(r, "穿透", st.click_through, BRONZE_GOLD, bronze_well);
     }
     if let Some(pr) = top_bar.btn_pin {
         draw_hdr_btn(nav_to_d2d(pr), "置顶", st.pinned_topmost, BRONZE_GOLD, bronze_well);
@@ -484,14 +469,16 @@ fn render_midway_expanded(
         rect(pad + 62.0, y + 4.0, 110.0, 17.0),
         TEXT_IVORY,
     );
-    draw_text_simple(
-        dc,
-        gfx,
-        &format!("R{} · {} 金", st.session.round, st.session.gold),
-        &f_sm,
-        rect(pad + 62.0, y + 21.0, 118.0, 15.0),
-        BRONZE_GOLD,
-    );
+    if st.session.gold > 0 {
+        draw_text_simple(
+            dc,
+            gfx,
+            &format!("{} 金", st.session.gold),
+            &f_sm,
+            rect(pad + 62.0, y + 21.0, 118.0, 15.0),
+            BRONZE_GOLD,
+        );
+    }
 
     // Clickable Souvenir & Teammate Aura quick chips on right side of hero strip
     let aura_btn = rect(EXPANDED_W - pad - 82.0, y + 8.0, 76.0, 24.0);
@@ -623,27 +610,22 @@ fn render_midway_expanded(
 
     let mut cy = viewport.top - st.scroll_y;
 
-    // --- Core Section Header + [过渡:开/关] Toggle ---
-    let core_hdr = rect(pad, cy, inner_w - 78.0, 20.0);
+    // --- Core Section Header + [过渡] Toggle ---
+    let core_hdr = rect(pad, cy, inner_w - 52.0, 20.0);
     let core_title = if starred_core_cnt > 0 {
-        format!("核心装（含古董）· 已锁 {starred_core_cnt} 件 · 商店仅亮已锁")
+        format!("核心装 · 已锁 {starred_core_cnt}")
     } else {
-        "核心装（含古董）· 默认亮推荐核心".to_string()
+        "核心装".to_string()
     };
     draw_text_simple(dc, gfx, &core_title, &f_sm, core_hdr, BRONZE_GOLD);
 
-    let early_btn = rect(pad + inner_w - 74.0, cy, 74.0, 19.0);
+    let early_btn = rect(pad + inner_w - 46.0, cy, 46.0, 19.0);
     if early_btn.bottom >= viewport.top && early_btn.top <= viewport.bottom {
         hits.btn_early_fill = early_btn;
     }
-    let early_lbl = if st.session.early_fill_enabled {
-        "过渡:开"
-    } else {
-        "过渡:关"
-    };
     draw_hdr_btn(
         early_btn,
-        early_lbl,
+        "过渡",
         st.session.early_fill_enabled,
         WARN_AMBER,
         bronze_well,
@@ -680,9 +662,9 @@ fn render_midway_expanded(
     // --- Utility Section Header ---
     cy += 4.0;
     let util_title = if starred_util_cnt > 0 {
-        format!("功能装 · 已锁 {starred_util_cnt} 件 · 商店仅亮已锁")
+        format!("功能装 · 已锁 {starred_util_cnt}")
     } else {
-        "功能装 · 未收藏则画面不亮".to_string()
+        "功能装".to_string()
     };
     draw_text_simple(dc, gfx, &util_title, &f_sm, rect(pad, cy, inner_w, 20.0), TEAL_ACCENT);
     cy += 22.0;
@@ -733,10 +715,7 @@ fn render_midway_expanded(
     draw_text_simple(
         dc,
         gfx,
-        &format!(
-            "{arrow} 跨池整活装（{} 件 · 可星标追踪）",
-            st.session.board.off_pool.len()
-        ),
+        &format!("{arrow} 跨池 ({})", st.session.board.off_pool.len()),
         &f_sm,
         rect(off_hdr.left + 8.0, off_hdr.top, inner_w - 16.0, 22.0),
         COPPER_OFFPOOL,
@@ -795,23 +774,33 @@ fn render_midway_expanded(
     // 5. Footer Status Bar
     let fy = EXPANDED_H - footer_h;
     draw_line(dc, 8.0, fy, EXPANDED_W - 8.0, fy, BRONZE_DARK, 0.8);
+    let shop_status = match st.session.stabilizer.state {
+        StabilityState::Locked => "商店已识别",
+        _ => "等待商店",
+    };
     draw_text_simple(
         dc,
         gfx,
-        "点击装备展开合成树 · Alt+T穿透(按住Alt点选) · Alt+B隐藏",
+        shop_status,
         &f_sm,
-        rect(pad, fy + 1.0, inner_w - 60.0, footer_h - 2.0),
-        TEXT_IRON,
+        rect(pad, fy + 1.0, inner_w - 68.0, footer_h - 2.0),
+        if st.session.stabilizer.state == StabilityState::Locked {
+            TEAL_ACCENT
+        } else {
+            TEXT_IRON
+        },
     );
-    let bag_note = format!("包 {}", st.session.bag.len());
-    draw_text_simple(
-        dc,
-        gfx,
-        &bag_note,
-        &f_right,
-        rect(EXPANDED_W - pad - 56.0, fy + 1.0, 56.0, footer_h - 2.0),
-        TEXT_ASH,
-    );
+    if !st.session.bag.is_empty() {
+        let bag_note = format!("背包 {}", st.session.bag.len());
+        draw_text_simple(
+            dc,
+            gfx,
+            &bag_note,
+            &f_right,
+            rect(EXPANDED_W - pad - 64.0, fy + 1.0, 64.0, footer_h - 2.0),
+            TEXT_ASH,
+        );
+    }
 
     // Crisp outer chassis border
     stroke_chamfer_rect(dc, gfx, frame, 8.0, BRONZE_DIM, 1.0);
@@ -996,7 +985,7 @@ fn draw_item_card(
                 draw_text_simple(
                     dc,
                     gfx,
-                    "✦ 配件已齐，留钱等商店刷出",
+                    "配件齐 · 等商店刷出",
                     f_sm,
                     rect(tree_box.left + 8.0, ty, tree_box.right - tree_box.left - 96.0, 18.0),
                     ANTIQUE_PURP,

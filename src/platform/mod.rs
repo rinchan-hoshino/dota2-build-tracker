@@ -27,6 +27,9 @@ pub const EMBEDDED_MIDWAY_DATA: &[u8] = include_bytes!("../../assets/midway_data
 /// Embedded Mode 2 (Midway of Madness) 199-item icon atlas (`FPA1` binary format).
 pub const EMBEDDED_MIDWAY_ITEMS: &[u8] = include_bytes!("../../assets/midway_items.bin");
 
+/// Embedded official Fulcrum brand icon PNG (裂地对峙方印).
+pub const EMBEDDED_BRAND_ICON: &[u8] = include_bytes!("../../assets/icon.png");
+
 pub fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }

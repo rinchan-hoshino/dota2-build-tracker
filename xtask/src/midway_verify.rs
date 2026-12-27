@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use fontdue::{Font, FontSettings};
 use fulcrum::core::atlas::PortraitAtlas;
+use fulcrum::core::engine::recommend;
 use fulcrum::core::midway::data::{Archetype, ItemCategory, MidwayDb};
 use fulcrum::core::midway::recipe::CraftNode;
 use fulcrum::core::midway::recommend::RecommendedItem;
@@ -15,7 +16,8 @@ use fulcrum::core::midway::shop::{
     RawShopFrame,
 };
 use fulcrum::core::midway::MidwaySession;
-use fulcrum::core::model::HeroDb;
+use fulcrum::core::model::{AppMode, DraftMode, DraftState, HeroDb, Side, SlotTarget, SyncSource};
+use fulcrum::core::ui_nav::TopBarLayout;
 use image::imageops::FilterType;
 use image::{DynamicImage, Rgba, RgbaImage};
 
@@ -240,6 +242,10 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
         .map_err(|e| format!("read hero_portraits.bin: {e}"))?;
     let meta_bytes = std::fs::read(assets.join("meta_matrix.json"))
         .map_err(|e| format!("read meta_matrix.json: {e}"))?;
+
+    let brand_icon = image::open(assets.join("icon.png"))
+        .map_err(|e| format!("open assets/icon.png: {e}"))?
+        .to_rgba8();
 
     let db = MidwayDb::from_json(&midway_bytes)?;
     let hero_db = HeroDb::from_json(&meta_bytes)?;
@@ -471,6 +477,7 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
         &mut canvas,
         24,
         68,
+        &brand_icon,
         &db,
         &hero_db,
         &item_atlas,
@@ -481,7 +488,7 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
 
     // Panel 2: Side panel expanded craft tree + antique ready + off-pool (460x600 at x=508, y=68)
     canvas.draw_text_clipped(
-        "② 迷乱侧边小窗 · 展开古董/多配方合成树 + 跨池整活装",
+        "② 迷乱侧边小窗 · 展开古董/多配方合成树 + 跨池",
         508,
         46,
         460,
@@ -492,6 +499,7 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
         &mut canvas,
         508,
         68,
+        &brand_icon,
         &db,
         &hero_db,
         &item_atlas,
@@ -542,6 +550,7 @@ fn draw_side_panel(
     c: &mut Canvas,
     ox: i32,
     oy: i32,
+    brand_icon: &RgbaImage,
     db: &MidwayDb,
     hero_db: &HeroDb,
     item_atlas: &PortraitAtlas<'_>,
@@ -559,57 +568,54 @@ fn draw_side_panel(
     c.fill_rect(ox + 8, oy + 1, pw - 16, 2, C_BRONZE);
     c.fill_rect(ox + 1, oy + 34, pw - 2, 1, C_BRONZE_DARK);
 
-    // Top bar brand + sync + [BP | 迷乱] + controls
-    c.fill_rect(ox + 12, oy + 10, 14, 14, C_BG_OBSIDIAN);
-    c.stroke_rect(ox + 12, oy + 10, 14, 14, 1, C_BRONZE);
-    c.draw_text_clipped("FULCRUM", ox + 30, oy + 10, 66, 13.0, C_IVORY);
+    // Top bar: real assets/icon.png (18x18) + FULCRUM + sync + [BP | 迷乱] + controls (NO R1!)
+    c.blit_rgba(brand_icon, ox + 12, oy + 9, 18, 18);
+    c.draw_text_clipped("FULCRUM", ox + 36, oy + 10, 66, 13.0, C_IVORY);
 
-    c.fill_rect(ox + 96, oy + 8, 86, 19, C_TEAL_WELL);
-    c.stroke_rect(ox + 96, oy + 8, 86, 19, 1, C_TEAL);
-    c.draw_text_centered("迷乱同步", ox + 96, oy + 8, 86, 19, 10.5, C_TEAL);
-
-    // [BP | 迷乱]
-    c.fill_rect(ox + 240, oy + 7, 48, 21, C_SLATE_2);
-    c.fill_rect(ox + 264, oy + 8, 23, 19, C_ANTIQUE_WELL);
-    c.stroke_rect(ox + 240, oy + 7, 48, 21, 1, C_ANTIQUE);
-    c.draw_text_centered("BP", ox + 240, oy + 7, 24, 21, 9.5, C_IRON);
-    c.draw_text_centered("迷乱", ox + 264, oy + 7, 24, 21, 9.5, C_ANTIQUE);
-
-    for (bx, bw, lbl, act) in [
-        (290, 26, format!("R{}", sess.round), false),
-        (318, 28, "穿透".to_string(), false),
-        (348, 28, "置顶".to_string(), true),
-        (378, 28, "重置".to_string(), false),
-        (408, 20, "▴".to_string(), false),
-        (430, 20, "×".to_string(), false),
-    ] {
-        c.fill_rect(
-            ox + bx,
-            oy + 7,
-            bw,
-            21,
-            if act { C_BRONZE_WELL } else { C_SLATE_2 },
-        );
-        c.stroke_rect(
-            ox + bx,
-            oy + 7,
-            bw,
-            21,
-            1,
-            if act { C_BRONZE } else { C_BRONZE_DARK },
-        );
-        c.draw_text_centered(
-            &lbl,
-            ox + bx,
-            oy + 7,
-            bw,
-            21,
-            9.5,
-            if act { C_BRONZE } else { C_ASH },
-        );
+    let tb = TopBarLayout::expanded(AppMode::Midway, false);
+    if let Some(sr) = tb.sync_rect {
+        let sx = ox + sr.left.round() as i32;
+        let sy = oy + sr.top.round() as i32;
+        let sw = (sr.right - sr.left).round() as i32;
+        let sh = (sr.bottom - sr.top).round() as i32;
+        c.fill_rect(sx, sy, sw, sh, C_TEAL_WELL);
+        c.stroke_rect(sx, sy, sw, sh, 1, C_TEAL);
+        c.draw_text_centered("迷乱同步", sx, sy, sw, sh, 10.0, C_TEAL);
     }
 
-    // Hero status strip
+    // [BP | 迷乱] at exact TopBarLayout coords (x=218..286)
+    if let Some(mp) = tb.btn_app_mode {
+        let mx = ox + mp.left.round() as i32;
+        let my = oy + mp.top.round() as i32;
+        let mw = (mp.right - mp.left).round() as i32;
+        let mh = (mp.bottom - mp.top).round() as i32;
+        let half = mw / 2;
+        c.fill_rect(mx, my, mw, mh, C_SLATE_2);
+        c.fill_rect(mx + half, my + 1, mw - half - 1, mh - 2, C_ANTIQUE_WELL);
+        c.stroke_rect(mx, my, mw, mh, 1, C_ANTIQUE);
+        c.draw_text_centered("BP", mx, my, half, mh, 9.5, C_IRON);
+        c.draw_text_centered("迷乱", mx + half, my, mw - half, mh, 9.5, C_ANTIQUE);
+    }
+
+    for (rect_opt, lbl, act) in [
+        (tb.btn_click_through, "穿透", false),
+        (tb.btn_pin, "置顶", true),
+        (tb.btn_clear, "重置", false),
+        (Some(tb.btn_collapse), "▴", false),
+        (tb.btn_close, "×", false),
+    ] {
+        if let Some(r) = rect_opt {
+            let bx = ox + r.left.round() as i32;
+            let by = oy + r.top.round() as i32;
+            let bw = (r.right - r.left).round() as i32;
+            let bh = (r.bottom - r.top).round() as i32;
+            c.fill_rect(bx, by, bw, bh, if act { C_BRONZE_WELL } else { C_SLATE_2 });
+            c.stroke_rect(bx, by, bw, bh, 1, if act { C_BRONZE } else { C_BRONZE_DARK });
+            c.draw_text_centered(lbl, bx, by, bw, bh, 9.5, if act { C_BRONZE } else { C_ASH });
+        }
+    }
+
+    // Hero status strip (ZERO R{round}!)
     let mut y = oy + 40;
     c.fill_rect(ox + pad, y, inner_w, 40, C_SLATE_1);
     c.stroke_rect(ox + pad, y, inner_w, 40, 1, C_BRONZE_DARK);
@@ -624,14 +630,16 @@ fn draw_side_panel(
         .map(|h| h.zh.as_str())
         .unwrap_or("狙击手");
     c.draw_text_clipped(hero_zh, ox + pad + 62, y + 5, 110, 13.0, C_IVORY);
-    c.draw_text_clipped(
-        &format!("R{} · {} 金", sess.round, sess.gold),
-        ox + pad + 62,
-        y + 22,
-        120,
-        10.5,
-        C_BRONZE,
-    );
+    if sess.gold > 0 {
+        c.draw_text_clipped(
+            &format!("{} 金", sess.gold),
+            ox + pad + 62,
+            y + 22,
+            120,
+            10.5,
+            C_BRONZE,
+        );
+    }
 
     // Souvenir & Aura chips
     c.fill_rect(ox + pw - pad - 160, y + 8, 72, 24, C_SLATE_2);
@@ -672,18 +680,18 @@ fn draw_side_panel(
     }
     c.draw_text_clipped(&sess.archetype_rec.reason_zh, ox + pad + 8, y + 27, inner_w - 16, 10.0, C_ASH);
 
-    // Core Section Header + [过渡:开]
+    // Core Section Header + [过渡]
     y += 52;
     let starred_core = sess.board.core.iter().filter(|r| r.starred).count();
     let core_hdr = if starred_core > 0 {
-        format!("核心装（含古董）· 已锁 {starred_core} 件 · 商店仅亮已锁")
+        format!("核心装 · 已锁 {starred_core}")
     } else {
-        "核心装（含古董）· 默认亮推荐核心".to_string()
+        "核心装".to_string()
     };
-    c.draw_text_clipped(&core_hdr, ox + pad, y + 2, inner_w - 82, 10.5, C_BRONZE);
-    c.fill_rect(ox + pw - pad - 72, y, 72, 19, C_BRONZE_WELL);
-    c.stroke_rect(ox + pw - pad - 72, y, 72, 19, 1, C_AMBER);
-    c.draw_text_centered("过渡:开", ox + pw - pad - 72, y, 72, 19, 10.0, C_AMBER);
+    c.draw_text_clipped(&core_hdr, ox + pad, y + 2, inner_w - 60, 10.5, C_BRONZE);
+    c.fill_rect(ox + pw - pad - 44, y, 44, 19, C_BRONZE_WELL);
+    c.stroke_rect(ox + pw - pad - 44, y, 44, 19, 1, C_AMBER);
+    c.draw_text_centered("过渡", ox + pw - pad - 44, y, 44, 19, 10.0, C_AMBER);
     y += 23;
 
     let max_y = oy + ph - 26;
@@ -698,7 +706,13 @@ fn draw_side_panel(
     // Utility Section
     if y + 66 < max_y {
         y += 2;
-        c.draw_text_clipped("功能装 · 未收藏则画面不亮", ox + pad, y + 2, inner_w, 10.5, C_TEAL);
+        let starred_util = sess.board.utility.iter().filter(|r| r.starred).count();
+        let util_hdr = if starred_util > 0 {
+            format!("功能装 · 已锁 {starred_util}")
+        } else {
+            "功能装".to_string()
+        };
+        c.draw_text_clipped(&util_hdr, ox + pad, y + 2, inner_w, 10.5, C_TEAL);
         y += 21;
         let max_util = if sess.show_off_pool { 1 } else { 2 };
         for rec in sess.board.utility.iter().take(max_util) {
@@ -716,7 +730,7 @@ fn draw_side_panel(
         c.stroke_rect(ox + pad, y, inner_w, 22, 1, C_COPPER);
         let arrow = if sess.show_off_pool { "▾" } else { "▸" };
         c.draw_text_clipped(
-            &format!("{arrow} 跨池整活装（{} 件 · 可星标追踪）", sess.board.off_pool.len()),
+            &format!("{arrow} 跨池 ({})", sess.board.off_pool.len()),
             ox + pad + 8,
             y + 5,
             inner_w - 16,
@@ -734,18 +748,24 @@ fn draw_side_panel(
         }
     }
 
-    // Footer
+    // Slim status-only Footer (ZERO instructions, ZERO hotkeys)
     let fy = oy + ph - 22;
     c.fill_rect(ox + 8, fy, pw - 16, 1, C_BRONZE_DARK);
-    c.draw_text_clipped(
-        "点击装备展开合成树 · Alt+T穿透(按住Alt点选) · Alt+B隐藏",
-        ox + pad,
-        fy + 5,
-        inner_w - 50,
-        9.5,
-        C_IRON,
-    );
-    c.draw_text_right(&format!("包 {}", sess.bag.len()), ox + pw - pad, fy + 5, 9.5, C_ASH);
+    let shop_status = if !shop_ids.is_empty() {
+        "商店已识别"
+    } else {
+        "等待商店"
+    };
+    c.draw_text_clipped(shop_status, ox + pad, fy + 5, inner_w - 60, 9.5, C_TEAL);
+    if !sess.bag.is_empty() {
+        c.draw_text_right(
+            &format!("背包 {}", sess.bag.len()),
+            ox + pw - pad,
+            fy + 5,
+            9.5,
+            C_ASH,
+        );
+    }
     c.stroke_rect(ox, oy, pw, ph, 1, C_BRONZE_DIM);
 }
 
@@ -869,7 +889,7 @@ fn draw_panel_card(
         if rec.craft.antique_wait_shop_roll || rec.craft.variant_count > 1 {
             if rec.craft.antique_wait_shop_roll {
                 c.draw_text_clipped(
-                    "✦ 配件已齐，留钱等商店刷出",
+                    "配件齐 · 等商店刷出",
                     x + 14,
                     ty + 2,
                     w - 110,
@@ -1119,4 +1139,457 @@ fn draw_overlay_panel(
         10.5,
         C_ASH,
     );
+}
+
+
+/// Unified 3-column verification sheet (`1520 × 700 <= 1800px`) for the 2026-12-27 Fulcrum fix:
+/// ① Mode 1 BP Expanded (`460×600`)
+/// ② Mode 2 Midway Expanded (`460×600`, no `R1` button, aligned `穿透`, clean copy/footer)
+/// ③ Dual-Mode Collapsed Capsules (`324×40`) + Click-Through Floating `穿透` Button HWND preview
+pub fn cmd_render_fix_verify(repo_root: &Path, args: &[String]) -> Result<(), String> {
+    let out_path = args
+        .first()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/Users/rin/.rin/work/fulcrum-fix-verify.png"));
+
+    let assets = repo_root.join("assets");
+    let brand_icon = image::open(assets.join("icon.png"))
+        .map_err(|e| format!("open assets/icon.png: {e}"))?
+        .to_rgba8();
+    let midway_bytes = std::fs::read(assets.join("midway_data.json"))
+        .map_err(|e| format!("read midway_data.json: {e}"))?;
+    let items_bin = std::fs::read(assets.join("midway_items.bin"))
+        .map_err(|e| format!("read midway_items.bin: {e}"))?;
+    let heroes_bin = std::fs::read(assets.join("hero_portraits.bin"))
+        .map_err(|e| format!("read hero_portraits.bin: {e}"))?;
+    let meta_bytes = std::fs::read(assets.join("meta_matrix.json"))
+        .map_err(|e| format!("read meta_matrix.json: {e}"))?;
+
+    let db = MidwayDb::from_json(&midway_bytes)?;
+    let hero_db = HeroDb::from_json(&meta_bytes)?;
+    let item_atlas = PortraitAtlas::parse(&items_bin)?;
+    let hero_atlas = PortraitAtlas::parse(&heroes_bin)?;
+
+    // Mode 1 realistic AP draft
+    let mut ap_draft = DraftState {
+        mode: DraftMode::AllPick,
+        sync_source: SyncSource::VisionAuto,
+        my_side: Some(Side::Radiant),
+        ..Default::default()
+    };
+    ap_draft.set_slot(SlotTarget::RadiantPick(0), Some(11)); // SF
+    ap_draft.set_slot(SlotTarget::RadiantPick(1), Some(35)); // Sniper
+    ap_draft.set_slot(SlotTarget::RadiantPick(2), Some(5)); // CM
+    ap_draft.set_slot(SlotTarget::DirePick(0), Some(1)); // AM
+    ap_draft.set_slot(SlotTarget::DirePick(1), Some(17)); // Storm
+    ap_draft.set_slot(SlotTarget::DirePick(2), Some(30)); // WD
+    for bid in [2u16, 14, 74, 44, 13] {
+        ap_draft.add_ap_ban(bid);
+    }
+    let mut comfort = HashSet::new();
+    comfort.insert(29);
+    comfort.insert(97);
+    let bp_report = recommend(&hero_db, &ap_draft, &comfort, 5);
+
+    // Mode 2 realistic Sniper Physical session
+    let mut sess = MidwaySession::new(&db, BTreeMap::new(), true);
+    sess.select_hero(&db, "npc_dota_hero_sniper");
+    sess.round = 6;
+    sess.gold = 2650;
+    sess.teammates = vec![
+        "npc_dota_hero_axe".into(),
+        "npc_dota_hero_dazzle".into(),
+        "npc_dota_hero_crystal_maiden".into(),
+    ];
+    sess.teammate_auras.insert("lifesteal".into());
+    sess.bag = vec!["item_lesser_crit".into(), "item_demon_edge".into()];
+    sess.recompute(&db, 1000);
+
+    let sheet_w = 1520u32;
+    let sheet_h = 700u32;
+    let mut canvas = Canvas::new(sheet_w, sheet_h, C_BG_OUTER)?;
+
+    canvas.draw_text_clipped(
+        "Fulcrum 修复验收拼图 · 真 assets/icon.png · 无 R1 暴露 · 穿透单按钮对齐 · 零教程废话",
+        24,
+        14,
+        1470,
+        19.0,
+        C_BRONZE,
+    );
+
+    // Panel 1: Mode 1 BP Expanded (460x600 at x=24, y=68)
+    canvas.draw_text_clipped(
+        "① Mode 1 排位 BP 展开态 (460×600)",
+        24,
+        46,
+        460,
+        13.5,
+        C_ASH,
+    );
+    draw_bp_panel(
+        &mut canvas,
+        24,
+        68,
+        &brand_icon,
+        &hero_db,
+        &hero_atlas,
+        &ap_draft,
+        &bp_report,
+    );
+
+    // Panel 2: Mode 2 Midway Expanded (460x600 at x=508, y=68)
+    canvas.draw_text_clipped(
+        "② Mode 2 迷乱奇境展开态 (460×600 · 无 R1 · 穿透 x=290 对齐)",
+        508,
+        46,
+        460,
+        13.5,
+        C_ASH,
+    );
+    draw_side_panel(
+        &mut canvas,
+        508,
+        68,
+        &brand_icon,
+        &db,
+        &hero_db,
+        &item_atlas,
+        &hero_atlas,
+        &sess,
+        &HashSet::from(["item_broadsword".to_string()]),
+    );
+
+    // Panel 3: Right column (x=992..1496) — Collapsed Capsules + Click-Through Floating Button Preview
+    let rx = 992;
+    canvas.draw_text_clipped(
+        "③ 双模式折叠胶囊 (324×40) & 穿透态悬浮按钮",
+        rx,
+        46,
+        500,
+        13.5,
+        C_ASH,
+    );
+
+    // 3a. Mode 1 Collapsed Capsule
+    canvas.draw_text_clipped("Mode 1 BP 折叠胶囊", rx, 76, 324, 12.0, C_BRONZE);
+    draw_collapsed_capsule(&mut canvas, rx, 98, &brand_icon, "6/10 · 选人", false);
+
+    // 3b. Mode 2 Collapsed Capsule (active hero + 2 stars, ZERO R{round}!)
+    canvas.draw_text_clipped("Mode 2 迷乱折叠胶囊（有锁星 · 无 R 回合）", rx, 162, 400, 12.0, C_ANTIQUE);
+    draw_collapsed_capsule(&mut canvas, rx, 184, &brand_icon, "狙击手 · 物理 · 锁2", true);
+
+    // 3c. Mode 2 Collapsed Capsule (idle)
+    canvas.draw_text_clipped("Mode 2 迷乱折叠胶囊（待机）", rx, 248, 400, 12.0, C_ASH);
+    draw_collapsed_capsule(&mut canvas, rx, 270, &brand_icon, "迷乱奇境 · 等待对局", true);
+
+    // 3d. Click-Through Floating Button HWND alignment preview (full 460px width)
+    canvas.draw_text_clipped(
+        "穿透开启态：主窗穿透 + 独立悬浮「穿透」按钮 HWND (x=290 永远可点)",
+        rx,
+        344,
+        500,
+        12.0,
+        C_AMBER,
+    );
+    draw_click_through_strip(&mut canvas, rx, 368, &brand_icon, AppMode::DraftBp);
+    draw_click_through_strip(&mut canvas, rx, 418, &brand_icon, AppMode::Midway);
+
+    // 3e. Brand icon 1:1 magnified preview (64x64) to verify real assets/icon.png
+    canvas.draw_text_clipped("左上角图标源：assets/icon.png（裂地对峙方印）", rx, 492, 460, 12.0, C_BRONZE);
+    canvas.fill_rect(rx, 516, 460, 152, C_SLATE_1);
+    canvas.stroke_rect(rx, 516, 460, 152, 1, C_BRONZE_DARK);
+    canvas.blit_rgba(&brand_icon, rx + 20, 540, 96, 96);
+    canvas.stroke_rect(rx + 20, 540, 96, 96, 1, C_BRONZE_DIM);
+    canvas.draw_text_clipped("· Mode 1 展开顶栏：18×18 DIP (x=12, y=9)", rx + 136, 546, 310, 11.5, C_IVORY);
+    canvas.draw_text_clipped("· Mode 2 展开顶栏：18×18 DIP (x=12, y=9)", rx + 136, 570, 310, 11.5, C_IVORY);
+    canvas.draw_text_clipped("· 双模式折叠胶囊：16×16 DIP (x=10, y=12)", rx + 136, 594, 310, 11.5, C_IVORY);
+    canvas.draw_text_clipped("· 无 WDA_EXCLUDEFROMCAPTURE 防截屏", rx + 136, 618, 310, 11.5, C_GREEN);
+
+    if let Some(parent) = out_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    canvas
+        .img
+        .save(&out_path)
+        .map_err(|e| format!("save {}: {e}", out_path.display()))?;
+    println!(
+        "Rendered fix verification sheet: {} ({}x{})",
+        out_path.display(),
+        sheet_w,
+        sheet_h
+    );
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_bp_panel(
+    c: &mut Canvas,
+    ox: i32,
+    oy: i32,
+    brand_icon: &RgbaImage,
+    hero_db: &HeroDb,
+    hero_atlas: &PortraitAtlas<'_>,
+    draft: &DraftState,
+    report: &fulcrum::core::engine::DraftReport,
+) {
+    let pw = 460;
+    let ph = 600;
+    let pad = 12;
+    let inner_w = pw - pad * 2;
+
+    c.fill_rect(ox, oy, pw, ph, C_BG_OBSIDIAN);
+    c.fill_rect(ox + 1, oy + 1, pw - 2, 34, C_SLATE_1);
+    c.fill_rect(ox + 8, oy + 1, pw - 16, 2, C_BRONZE);
+    c.fill_rect(ox + 1, oy + 34, pw - 2, 1, C_BRONZE_DARK);
+
+    // Top bar: real assets/icon.png (18x18) + FULCRUM + [BP | 迷乱] + AP + 穿透 + 置顶 + 重置 + ▴ + ×
+    c.blit_rgba(brand_icon, ox + 12, oy + 9, 18, 18);
+    c.draw_text_clipped("FULCRUM", ox + 36, oy + 10, 66, 13.0, C_IVORY);
+
+    let tb = TopBarLayout::expanded(AppMode::DraftBp, false);
+    if let Some(sr) = tb.sync_rect {
+        let sx = ox + sr.left.round() as i32;
+        let sy = oy + sr.top.round() as i32;
+        let sw = (sr.right - sr.left).round() as i32;
+        let sh = (sr.bottom - sr.top).round() as i32;
+        c.fill_rect(sx, sy, sw, sh, C_TEAL_WELL);
+        c.stroke_rect(sx, sy, sw, sh, 1, C_TEAL);
+        c.draw_text_centered("自动识别", sx, sy, sw, sh, 10.0, C_TEAL);
+    }
+
+    if let Some(mp) = tb.btn_app_mode {
+        let mx = ox + mp.left.round() as i32;
+        let my = oy + mp.top.round() as i32;
+        let mw = (mp.right - mp.left).round() as i32;
+        let mh = (mp.bottom - mp.top).round() as i32;
+        let half = mw / 2;
+        c.fill_rect(mx, my, mw, mh, C_SLATE_2);
+        c.fill_rect(mx + 1, my + 1, half - 1, mh - 2, C_BRONZE_WELL);
+        c.stroke_rect(mx, my, mw, mh, 1, C_BRONZE);
+        c.draw_text_centered("BP", mx, my, half, mh, 9.5, C_BRONZE);
+        c.draw_text_centered("迷乱", mx + half, my, mw - half, mh, 9.5, C_IRON);
+    }
+
+    for (rect_opt, lbl, act) in [
+        (tb.btn_draft_mode, "AP", false),
+        (tb.btn_click_through, "穿透", false),
+        (tb.btn_pin, "置顶", true),
+        (tb.btn_clear, "重置", false),
+        (Some(tb.btn_collapse), "▴", false),
+        (tb.btn_close, "×", false),
+    ] {
+        if let Some(r) = rect_opt {
+            let bx = ox + r.left.round() as i32;
+            let by = oy + r.top.round() as i32;
+            let bw = (r.right - r.left).round() as i32;
+            let bh = (r.bottom - r.top).round() as i32;
+            c.fill_rect(bx, by, bw, bh, if act { C_BRONZE_WELL } else { C_SLATE_2 });
+            c.stroke_rect(bx, by, bw, bh, 1, if act { C_BRONZE } else { C_BRONZE_DARK });
+            c.draw_text_centered(lbl, bx, by, bw, bh, 9.5, if act { C_BRONZE } else { C_ASH });
+        }
+    }
+
+    // Subtitle bar: clean `排位全选` (zero tutorial copy!)
+    let mut y = oy + 42;
+    c.fill_rect(ox + pad, y, inner_w, 24, C_SLATE_1);
+    c.stroke_rect(ox + pad, y, inner_w, 24, 1, C_BRONZE_DARK);
+    c.draw_text_clipped("排位全选", ox + pad + 8, y + 6, 120, 11.0, C_BRONZE);
+    let rad_pct = (report.balance.radiant_win_prob * 100.0).round() as i32;
+    c.draw_text_right(
+        &format!("天辉 {rad_pct}% : {}% 夜魇", 100 - rad_pct),
+        ox + pw - pad - 8,
+        y + 6,
+        10.5,
+        C_IVORY,
+    );
+
+    // Radiant & Dire Pick slots
+    y += 30;
+    c.draw_text_clipped("天辉已选", ox + pad, y, 80, 10.5, C_GREEN);
+    c.draw_text_clipped("夜魇已选", ox + pad + 224, y, 80, 10.5, C_COPPER);
+    y += 16;
+    for i in 0..5 {
+        let rx = ox + pad + i as i32 * 43;
+        c.fill_rect(rx, y, 39, 24, C_SLATE_2);
+        if let Some(hid) = draft.radiant_picks[i] {
+            if let Some(im) = decode_atlas_image(hero_atlas, hid) {
+                c.blit_rgba(&im, rx + 1, y + 1, 37, 22);
+            }
+        }
+        c.stroke_rect(rx, y, 39, 24, 1, C_GREEN);
+
+        let dx = ox + pad + 224 + i as i32 * 43;
+        c.fill_rect(dx, y, 39, 24, C_SLATE_2);
+        if let Some(hid) = draft.dire_picks[i] {
+            if let Some(im) = decode_atlas_image(hero_atlas, hid) {
+                c.blit_rgba(&im, dx + 1, y + 1, 37, 22);
+            }
+        }
+        c.stroke_rect(dx, y, 39, 24, 1, C_COPPER);
+    }
+
+    // AP Bans row
+    y += 32;
+    c.draw_text_clipped("禁用", ox + pad, y + 3, 34, 10.0, C_ASH);
+    let bans: Vec<u16> = draft
+        .radiant_bans
+        .iter()
+        .chain(draft.dire_bans.iter())
+        .flatten()
+        .copied()
+        .take(6)
+        .collect();
+    for (idx, bid) in bans.into_iter().enumerate() {
+        let bx = ox + pad + 36 + idx as i32 * 36;
+        if let Some(im) = decode_atlas_image(hero_atlas, bid) {
+            c.blit_rgba(&im, bx, y, 32, 18);
+        }
+        c.stroke_rect(bx, y, 32, 18, 1, C_IRON);
+    }
+
+    // Recommendations header + 5 real recommended rows
+    y += 28;
+    c.draw_text_clipped("推荐选人", ox + pad, y, 120, 11.5, C_BRONZE);
+    y += 20;
+    for (idx, rec) in report.recommendations.iter().take(5).enumerate() {
+        let rh = 62;
+        c.fill_rect(ox + pad, y, inner_w, rh, if idx == 0 { C_BRONZE_WELL } else { C_SLATE_1 });
+        c.stroke_rect(
+            ox + pad,
+            y,
+            inner_w,
+            rh,
+            1,
+            if idx == 0 { C_BRONZE } else { C_BRONZE_DARK },
+        );
+        if let Some(im) = decode_atlas_image(hero_atlas, rec.hero_id) {
+            c.blit_rgba(&im, ox + pad + 8, y + 11, 64, 38);
+        }
+        c.stroke_rect(ox + pad + 8, y + 11, 64, 38, 1, C_BRONZE_DIM);
+        let hname = hero_db
+            .by_id
+            .get(&rec.hero_id)
+            .and_then(|&idx| hero_db.matrix.heroes.get(idx))
+            .map(|h| h.zh.as_str())
+            .unwrap_or("英雄");
+        c.draw_text_clipped(hname, ox + pad + 80, y + 10, 160, 13.5, C_IVORY);
+        c.draw_text_right(
+            &format!("{:+.1}%", rec.delta_pct),
+            ox + pw - pad - 12,
+            y + 10,
+            13.0,
+            C_GREEN,
+        );
+        let reason = rec.reasons.first().cloned().unwrap_or_default();
+        c.draw_text_clipped(&reason, ox + pad + 80, y + 32, inner_w - 94, 10.5, C_ASH);
+        y += rh + 8;
+    }
+
+    c.stroke_rect(ox, oy, pw, ph, 1, C_BRONZE_DIM);
+}
+
+fn draw_collapsed_capsule(
+    c: &mut Canvas,
+    ox: i32,
+    oy: i32,
+    brand_icon: &RgbaImage,
+    label: &str,
+    midway_accent: bool,
+) {
+    let w = 324;
+    let h = 40;
+    let bdr = if midway_accent { C_ANTIQUE } else { C_BRONZE };
+    c.fill_rect(ox, oy, w, h, C_SLATE_1);
+    c.fill_rect(ox + 8, oy + 1, w - 16, 2, bdr);
+    c.stroke_rect(ox, oy, w, h, 1, bdr);
+
+    // Real assets/icon.png (16x16 at x=10, y=12)
+    c.blit_rgba(brand_icon, ox + 10, oy + 12, 16, 16);
+    c.draw_text_clipped(label, ox + 34, oy + 13, 224, 12.5, C_IVORY);
+
+    let tb = TopBarLayout::collapsed();
+    for (r, lbl) in [
+        (tb.btn_collapse, "▾"),
+        (tb.btn_close.expect("collapsed btn_close"), "×"),
+    ] {
+        let bx = ox + r.left.round() as i32;
+        let by = oy + r.top.round() as i32;
+        let bw = (r.right - r.left).round() as i32;
+        let bh = (r.bottom - r.top).round() as i32;
+        c.fill_rect(bx, by, bw, bh, C_SLATE_2);
+        c.stroke_rect(bx, by, bw, bh, 1, C_BRONZE_DARK);
+        c.draw_text_centered(lbl, bx, by, bw, bh, 10.0, C_ASH);
+    }
+}
+
+fn draw_click_through_strip(
+    c: &mut Canvas,
+    ox: i32,
+    oy: i32,
+    brand_icon: &RgbaImage,
+    mode: AppMode,
+) {
+    let pw = 460;
+    let ph = 36;
+    // Dimmed click-through main bar
+    c.fill_rect(ox, oy, pw, ph, Rgba([16, 19, 25, 255]));
+    c.stroke_rect(ox, oy, pw, ph, 1, C_BRONZE_DARK);
+    c.blit_rgba(brand_icon, ox + 12, oy + 9, 18, 18);
+    c.draw_text_clipped("FULCRUM", ox + 36, oy + 10, 66, 13.0, C_IRON);
+
+    let tb = TopBarLayout::expanded(mode, false);
+    if let Some(mp) = tb.btn_app_mode {
+        let mx = ox + mp.left.round() as i32;
+        let my = oy + mp.top.round() as i32;
+        let mw = (mp.right - mp.left).round() as i32;
+        let mh = (mp.bottom - mp.top).round() as i32;
+        c.fill_rect(mx, my, mw, mh, Rgba([22, 26, 33, 255]));
+        c.stroke_rect(mx, my, mw, mh, 1, C_BRONZE_DARK);
+        c.draw_text_centered(
+            if mode == AppMode::DraftBp { "BP | 迷乱" } else { "BP | 迷乱" },
+            mx,
+            my,
+            mw,
+            mh,
+            9.0,
+            C_IRON,
+        );
+    }
+    if let Some(dm) = tb.btn_draft_mode {
+        let bx = ox + dm.left.round() as i32;
+        let by = oy + dm.top.round() as i32;
+        let bw = (dm.right - dm.left).round() as i32;
+        let bh = (dm.bottom - dm.top).round() as i32;
+        c.fill_rect(bx, by, bw, bh, Rgba([22, 26, 33, 255]));
+        c.stroke_rect(bx, by, bw, bh, 1, C_BRONZE_DARK);
+        c.draw_text_centered("AP", bx, by, bw, bh, 9.0, C_IRON);
+    }
+    for (rect_opt, lbl) in [
+        (tb.btn_pin, "置顶"),
+        (tb.btn_clear, "重置"),
+        (Some(tb.btn_collapse), "▴"),
+        (tb.btn_close, "×"),
+    ] {
+        if let Some(r) = rect_opt {
+            let bx = ox + r.left.round() as i32;
+            let by = oy + r.top.round() as i32;
+            let bw = (r.right - r.left).round() as i32;
+            let bh = (r.bottom - r.top).round() as i32;
+            c.fill_rect(bx, by, bw, bh, Rgba([22, 26, 33, 255]));
+            c.stroke_rect(bx, by, bw, bh, 1, C_BRONZE_DARK);
+            c.draw_text_centered(lbl, bx, by, bw, bh, 9.0, C_IRON);
+        }
+    }
+
+    // Dedicated floating `穿透` button HWND (amber-lit, solid, always clickable!)
+    if let Some(ct) = tb.btn_click_through {
+        let bx = ox + ct.left.round() as i32;
+        let by = oy + ct.top.round() as i32;
+        let bw = (ct.right - ct.left).round() as i32;
+        let bh = (ct.bottom - ct.top).round() as i32;
+        c.fill_rect(bx, by, bw, bh, Rgba([68, 48, 20, 255]));
+        c.stroke_rect(bx, by, bw, bh, 1, Rgba([218, 174, 88, 255]));
+        c.draw_text_centered("穿透", bx, by, bw, bh, 9.5, Rgba([240, 204, 128, 255]));
+    }
 }

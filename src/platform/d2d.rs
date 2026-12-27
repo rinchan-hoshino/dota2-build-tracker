@@ -57,7 +57,9 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Shell::SHCreateMemStream;
 
 use crate::core::atlas::PortraitAtlas;
-use crate::platform::{to_wide_null, EMBEDDED_MIDWAY_ITEMS, EMBEDDED_PORTRAIT_ATLAS};
+use crate::platform::{
+    to_wide_null, EMBEDDED_BRAND_ICON, EMBEDDED_MIDWAY_ITEMS, EMBEDDED_PORTRAIT_ATLAS,
+};
 
 #[inline]
 pub const fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
@@ -82,6 +84,7 @@ pub struct GraphicsEngine {
     portrait_cache: RefCell<HashMap<(u16, bool), ID2D1Bitmap1>>,
     item_atlas: Option<PortraitAtlas<'static>>,
     item_cache: RefCell<HashMap<u16, ID2D1Bitmap1>>,
+    brand_icon_bitmap: RefCell<Option<ID2D1Bitmap1>>,
     dash_stroke_style: Option<ID2D1StrokeStyle>,
 }
 
@@ -184,6 +187,7 @@ impl GraphicsEngine {
                 portrait_cache: RefCell::new(HashMap::new()),
                 item_atlas,
                 item_cache: RefCell::new(HashMap::new()),
+                brand_icon_bitmap: RefCell::new(None),
                 dash_stroke_style,
             })
         }
@@ -237,6 +241,58 @@ impl GraphicsEngine {
 
     pub fn dash_style(&self) -> Option<&ID2D1StrokeStyle> {
         self.dash_stroke_style.as_ref()
+    }
+
+    /// Lazily decode the embedded official `assets/icon.png` brand emblem via WIC into a cached `ID2D1Bitmap1`.
+    pub fn get_or_load_brand_icon(&self, dc: &ID2D1DeviceContext) -> Option<ID2D1Bitmap1> {
+        if let Some(ref bmp) = *self.brand_icon_bitmap.borrow() {
+            return Some(bmp.clone());
+        }
+        let (w, h, pbgra) = self.decode_wic_pbgra(EMBEDDED_BRAND_ICON).ok()?;
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+            ..Default::default()
+        };
+        let size = D2D_SIZE_U {
+            width: w,
+            height: h,
+        };
+        let bmp = unsafe {
+            dc.CreateBitmap(size, Some(pbgra.as_ptr() as *const _), w * 4, &props)
+                .ok()?
+        };
+        *self.brand_icon_bitmap.borrow_mut() = Some(bmp.clone());
+        Some(bmp)
+    }
+
+    /// Render the official `assets/icon.png` brand icon at DIP coordinates `(x, y, w, h)`.
+    pub fn draw_brand_icon(&self, dc: &ID2D1DeviceContext, x: f32, y: f32, w: f32, h: f32) -> bool {
+        let Some(bmp) = self.get_or_load_brand_icon(dc) else {
+            return false;
+        };
+        let dest = D2D_RECT_F {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        unsafe {
+            ID2D1RenderTarget::DrawBitmap(
+                dc,
+                &bmp,
+                Some(&dest),
+                1.0,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            );
+        }
+        true
     }
 
     /// Lazily decode an embedded hero portrait via WIC into a hardware `ID2D1Bitmap1`.
@@ -768,6 +824,69 @@ impl DCompTarget {
                 let _ = dcomp.Commit();
             }
         }
+    }
+}
+
+/// Lightweight DirectComposition renderer for the dedicated floating `穿透` button HWND.
+/// Shares `GraphicsEngine`'s D3D11/D2D/DComp device and renders the active amber-lit `穿透` button.
+pub struct ClickThroughBtnRenderer {
+    target: DCompTarget,
+}
+
+impl ClickThroughBtnRenderer {
+    pub fn new(
+        gfx: &GraphicsEngine,
+        hwnd: HWND,
+        phys_w: u32,
+        phys_h: u32,
+        dpi: f32,
+    ) -> Result<Self, String> {
+        let target = DCompTarget::new(gfx, hwnd, phys_w, phys_h, dpi)?;
+        Ok(Self { target })
+    }
+
+    pub fn resize(&mut self, phys_w: u32, phys_h: u32, dpi: f32) -> Result<(), String> {
+        self.target.resize(phys_w, phys_h, dpi)
+    }
+
+    pub fn render(&self, gfx: &GraphicsEngine, scale: f32, hovered: bool) {
+        let s = scale.max(0.5);
+        let dip_w = (self.target.width_px as f32) / s;
+        let dip_h = (self.target.height_px as f32) / s;
+        let r = D2D_RECT_F {
+            left: 0.5,
+            top: 0.5,
+            right: (dip_w - 0.5).max(1.0),
+            bottom: (dip_h - 0.5).max(1.0),
+        };
+        let bg = if hovered {
+            rgba(96, 68, 28, 0.98)
+        } else {
+            rgba(68, 48, 20, 0.96)
+        };
+        let border = if hovered {
+            rgba(246, 206, 120, 1.0)
+        } else {
+            rgba(218, 174, 88, 0.98)
+        };
+        let fg = if hovered {
+            rgba(255, 240, 202, 1.0)
+        } else {
+            rgba(240, 204, 128, 1.0)
+        };
+        self.target.begin_frame();
+        fill_chamfer_rect(&self.target.dc, gfx, r, 2.5, bg);
+        stroke_chamfer_rect(&self.target.dc, gfx, r, 2.5, border, 1.1);
+        if let Ok(fmt) = gfx.create_text_format(
+            9.5,
+            windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_CENTER,
+            windows::Win32::Graphics::DirectWrite::DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+        ) {
+            draw_text_simple(&self.target.dc, gfx, "穿透", &fmt, r, fg);
+        }
+        self.target.end_frame(gfx);
     }
 }
 

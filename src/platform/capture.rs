@@ -21,13 +21,15 @@ use windows::Media::Ocr::OcrEngine;
 use windows::Security::Cryptography::CryptographicBuffer;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
-    GetDC, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    DIB_RGB_COLORS, SRCCOPY,
+    ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
+    GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    HBITMAP, HDC, HGDIOBJ,
 };
+use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetClientRect, GetForegroundWindow, IsIconic, PostMessageW, WM_APP,
+    FindWindowW, GetClientRect, GetForegroundWindow, GetWindowRect, IsIconic, PostMessageW,
+    PW_RENDERFULLCONTENT, WM_APP,
 };
 
 pub const WM_APP_VISION_UPDATE: u32 = WM_APP + 111;
@@ -51,36 +53,122 @@ pub struct MidwayVisionUpdate {
     pub detected_round: Option<i32>,
 }
 
-/// Pure passive GDI screen capture of a screen rectangle into tightly packed RGB24.
-/// Zero game memory access, zero DLL injection.
-pub fn capture_screen_rgb24(x: i32, y: i32, w: u32, h: u32) -> Option<Vec<u8>> {
-    if w == 0 || h == 0 {
-        return None;
-    }
-    unsafe {
-        let hdc_screen = GetDC(HWND::default());
-        if hdc_screen.is_invalid() {
-            return None;
+/// Reusable per-thread GDI surface for window-scoped capture via
+/// `PrintWindow(dota_hwnd, hdc_mem, PW_RENDERFULLCONTENT)`.
+/// Captures `dota_hwnd`'s own DWM surface at most ONCE per scan tick and slices all ROIs
+/// in-memory so Fulcrum's overlay windows never occlude vision capture.
+pub struct WindowCaptureSurface {
+    hdc_mem: HDC,
+    hbm: HBITMAP,
+    old_obj: HGDIOBJ,
+    win_w: u32,
+    win_h: u32,
+    client_dx: i32,
+    client_dy: i32,
+    bgra: Vec<u8>,
+}
+
+impl Default for WindowCaptureSurface {
+    fn default() -> Self {
+        Self {
+            hdc_mem: HDC::default(),
+            hbm: HBITMAP::default(),
+            old_obj: HGDIOBJ::default(),
+            win_w: 0,
+            win_h: 0,
+            client_dx: 0,
+            client_dy: 0,
+            bgra: Vec::new(),
         }
-        let hdc_mem = CreateCompatibleDC(hdc_screen);
-        let hbm = CreateCompatibleBitmap(hdc_screen, w as i32, h as i32);
-        let old = SelectObject(hdc_mem, hbm);
+    }
+}
 
-        let ok = BitBlt(
-            hdc_mem,
-            0,
-            0,
-            w as i32,
-            h as i32,
-            hdc_screen,
-            x,
-            y,
-            SRCCOPY,
-        )
-        .is_ok();
+impl Drop for WindowCaptureSurface {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
 
-        let mut rgb = Vec::new();
-        if ok {
+impl WindowCaptureSurface {
+    fn release(&mut self) {
+        unsafe {
+            if !self.hdc_mem.is_invalid() {
+                if !self.old_obj.is_invalid() {
+                    SelectObject(self.hdc_mem, self.old_obj);
+                    self.old_obj = HGDIOBJ::default();
+                }
+                if !self.hbm.is_invalid() {
+                    let _ = DeleteObject(self.hbm);
+                    self.hbm = HBITMAP::default();
+                }
+                let _ = DeleteDC(self.hdc_mem);
+                self.hdc_mem = HDC::default();
+            }
+        }
+        self.win_w = 0;
+        self.win_h = 0;
+    }
+
+    fn ensure_size(&mut self, w: u32, h: u32) -> bool {
+        if w == 0 || h == 0 {
+            return false;
+        }
+        if self.win_w == w
+            && self.win_h == h
+            && !self.hdc_mem.is_invalid()
+            && !self.hbm.is_invalid()
+        {
+            return true;
+        }
+        self.release();
+        unsafe {
+            let hdc_screen = GetDC(HWND::default());
+            if hdc_screen.is_invalid() {
+                return false;
+            }
+            let hdc_mem = CreateCompatibleDC(hdc_screen);
+            if hdc_mem.is_invalid() {
+                let _ = ReleaseDC(HWND::default(), hdc_screen);
+                return false;
+            }
+            let hbm = CreateCompatibleBitmap(hdc_screen, w as i32, h as i32);
+            let _ = ReleaseDC(HWND::default(), hdc_screen);
+            if hbm.is_invalid() {
+                let _ = DeleteDC(hdc_mem);
+                return false;
+            }
+            let old_obj = SelectObject(hdc_mem, hbm);
+            self.hdc_mem = hdc_mem;
+            self.hbm = hbm;
+            self.old_obj = old_obj;
+            self.win_w = w;
+            self.win_h = h;
+            self.bgra.resize((w as usize) * (h as usize) * 4, 0);
+            true
+        }
+    }
+
+    /// Capture `hwnd`'s full DWM window surface once into the reusable BGRA scratch buffer.
+    /// Computes client-area offset `(client_dx, client_dy)` from `GetWindowRect` and `client_screen_origin`.
+    pub fn capture_window(&mut self, hwnd: HWND, client_screen_origin: POINT) -> bool {
+        unsafe {
+            let mut win_rect = RECT::default();
+            if GetWindowRect(hwnd, &mut win_rect).is_err() {
+                return false;
+            }
+            let w = (win_rect.right - win_rect.left).max(0) as u32;
+            let h = (win_rect.bottom - win_rect.top).max(0) as u32;
+            if !self.ensure_size(w, h) {
+                return false;
+            }
+            self.client_dx = client_screen_origin.x - win_rect.left;
+            self.client_dy = client_screen_origin.y - win_rect.top;
+
+            if !PrintWindow(hwnd, self.hdc_mem, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool()
+            {
+                return false;
+            }
+
             let mut bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -93,36 +181,46 @@ pub fn capture_screen_rgb24(x: i32, y: i32, w: u32, h: u32) -> Option<Vec<u8>> {
                 },
                 ..Default::default()
             };
-            let mut bgra = vec![0u8; (w as usize) * (h as usize) * 4];
             let lines = GetDIBits(
-                hdc_mem,
-                hbm,
+                self.hdc_mem,
+                self.hbm,
                 0,
                 h,
-                Some(bgra.as_mut_ptr() as *mut _),
+                Some(self.bgra.as_mut_ptr() as *mut _),
                 &mut bmi,
                 DIB_RGB_COLORS,
             );
-            if lines > 0 {
-                rgb.reserve((w as usize) * (h as usize) * 3);
-                for px in bgra.chunks_exact(4) {
-                    rgb.push(px[2]); // R
-                    rgb.push(px[1]); // G
-                    rgb.push(px[0]); // B
-                }
+            lines > 0
+        }
+    }
+
+    /// Slice a client-area ROI `(cx, cy, w, h)` from the last captured frame into tightly packed RGB24.
+    pub fn slice_client_rgb24(&self, cx: i32, cy: i32, w: u32, h: u32) -> Option<Vec<u8>> {
+        if w == 0 || h == 0 || self.win_w == 0 || self.win_h == 0 {
+            return None;
+        }
+        let wx = cx + self.client_dx;
+        let wy = cy + self.client_dy;
+        if wx < 0 || wy < 0 {
+            return None;
+        }
+        let x0 = wx as u32;
+        let y0 = wy as u32;
+        if x0.checked_add(w)? > self.win_w || y0.checked_add(h)? > self.win_h {
+            return None;
+        }
+        let stride = (self.win_w as usize) * 4;
+        let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
+        for row in 0..(h as usize) {
+            let row_off = ((y0 as usize) + row) * stride + (x0 as usize) * 4;
+            let row_slice = &self.bgra[row_off..row_off + (w as usize) * 4];
+            for px in row_slice.chunks_exact(4) {
+                rgb.push(px[2]); // R
+                rgb.push(px[1]); // G
+                rgb.push(px[0]); // B
             }
         }
-
-        SelectObject(hdc_mem, old);
-        let _ = DeleteObject(hbm);
-        let _ = DeleteDC(hdc_mem);
-        let _ = ReleaseDC(HWND::default(), hdc_screen);
-
-        if rgb.len() == (w as usize) * (h as usize) * 3 {
-            Some(rgb)
-        } else {
-            None
-        }
+        Some(rgb)
     }
 }
 
@@ -272,6 +370,7 @@ pub fn spawn_vision_scanner(
 ) {
     std::thread::spawn(move || {
         let title_w = to_wide_null("Dota 2");
+        let mut surface = WindowCaptureSurface::default();
         let mut last_found = false;
         let mut last_picks = [None; 10];
         let mut last_bans: Vec<u16> = Vec::new();
@@ -325,11 +424,11 @@ pub fn spawn_vision_scanner(
             let mut detected_picks = [None; 10];
             let mut detected_bans = Vec::new();
 
-            if !templates.is_empty() {
-                // Capture only the top draft header strip (y = 0..ban_bottom) in one lightweight BitBlt
+            if !templates.is_empty() && surface.capture_window(dh, origin) {
+                // Slice only the top draft header strip (y = 0..ban_bottom) from the single PrintWindow frame
                 let ban_rects = top_bar_ban_rects(cw, ch);
                 let header_h = (ban_rects[0].y + ban_rects[0].h + 4).min(ch);
-                if let Some(header_rgb) = capture_screen_rgb24(origin.x, origin.y, cw, header_h) {
+                if let Some(header_rgb) = surface.slice_client_rgb24(0, 0, cw, header_h) {
                     let needed = (cw as usize) * (header_h as usize) * 3;
                     if header_rgb.len() == needed {
                         let scan = scan_draft_header(&header_rgb, cw, ch, &templates, 0.72);
@@ -399,6 +498,7 @@ pub fn spawn_midway_vision_scanner(
         let mut confirmed_mates: Vec<String> = Vec::new();
         let mut prev_auras: Vec<String> = Vec::new();
         let mut last_detected_round: Option<i32> = None;
+        let mut surface = WindowCaptureSurface::default();
 
         loop {
             if !midway_active.load(Ordering::Relaxed) {
@@ -523,24 +623,35 @@ pub fn spawn_midway_vision_scanner(
             let geom = ShopGeometry::from_client(cw, ch);
             let now_ms = start.elapsed().as_millis() as u64;
 
-            // 1. Ultra-fast vertical SHOP sign strips (<0.3ms)
+            // Capture Dota 2's window surface AT MOST ONCE per tick; slice all ROIs in-memory
+            let frame_captured = surface.capture_window(dh, origin);
+
+            // 1. Ultra-fast vertical SHOP sign strips (<0.3ms in-memory slice)
             let (sx3, sy3, sw3, sh3) = geom.shop_sign_rect(false);
-            let sig3 = capture_screen_rgb24(origin.x + sx3, origin.y + sy3, sw3, sh3)
-                .and_then(|rgb| extract_shop_sign_sig(&rgb, sw3, sh3));
+            let sig3 = if frame_captured {
+                surface
+                    .slice_client_rgb24(sx3, sy3, sw3, sh3)
+                    .and_then(|rgb| extract_shop_sign_sig(&rgb, sw3, sh3))
+            } else {
+                None
+            };
             let (sx4, sy4, sw4, sh4) = geom.shop_sign_rect(true);
-            let sig4 = capture_screen_rgb24(origin.x + sx4, origin.y + sy4, sw4, sh4)
-                .and_then(|rgb| extract_shop_sign_sig(&rgb, sw4, sh4));
+            let sig4 = if frame_captured {
+                surface
+                    .slice_client_rgb24(sx4, sy4, sw4, sh4)
+                    .and_then(|rgb| extract_shop_sign_sig(&rgb, sw4, sh4))
+            } else {
+                None
+            };
 
             let shop_open = shop_watch.update(sig3.as_ref(), sig4.as_ref());
             let mut emitted_frame: Option<RawShopFrame> = None;
             let mut emitted_round: Option<i32> = None;
 
             // One-shot top-bar stage/round OCR when shop opens so R11 exit & R13+ thresholds stay automatic
-            if shop_open && !was_shop_open {
+            if frame_captured && shop_open && !was_shop_open {
                 let (stx, sty, stw, sth) = geom.stage_roi();
-                if let Some(st_rgb) =
-                    capture_screen_rgb24(origin.x + stx, origin.y + sty, stw, sth)
-                {
+                if let Some(st_rgb) = surface.slice_client_rgb24(stx, sty, stw, sth) {
                     if let Some(txt) = ocr.recognize_rgb24(&st_rgb, stw, sth) {
                         if let Some(r) = parse_round_from_ocr(&txt) {
                             if last_detected_round != Some(r) {
@@ -555,7 +666,9 @@ pub fn spawn_midway_vision_scanner(
             if shop_open {
                 let cols = if shop_watch.four_columns { 4 } else { 3 };
                 let (rx, ry, rw, rh) = geom.shop_core_roi(cols);
-                if let Some(roi_rgb) = capture_screen_rgb24(origin.x + rx, origin.y + ry, rw, rh) {
+                if let Some(roi_rgb) =
+                    frame_captured.then(|| surface.slice_client_rgb24(rx, ry, rw, rh)).flatten()
+                {
                     let h = roi_sample_hash_rgb24(&roi_rgb, rw, rh);
                     if h != 0 && h == last_roi_hash && steady_hash_hits >= 2 {
                         // Steady-state locked shop: 0 icon matching & 0 OCR work!
@@ -758,13 +871,13 @@ pub fn spawn_midway_vision_scanner(
             let mut emitted_mates: Option<Vec<String>> = None;
             let mut emitted_auras: Option<Vec<String>> = None;
 
-            if !shop_open && periodic_tick % 4 == 0 {
+            if frame_captured && !shop_open && periodic_tick % 4 == 0 {
                 // Top-left 3 teammate portraits strip
                 let mate_rects = geom.teammate_portrait_rects();
                 let top_w = (mate_rects[2].0 + mate_rects[2].2 as i32 + 8).min(cw as i32) as u32;
                 let top_h = (mate_rects[0].1 + mate_rects[0].3 as i32 + 8).min(ch as i32) as u32;
                 if top_w >= 100 && top_h >= 40 {
-                    if let Some(top_rgb) = capture_screen_rgb24(origin.x, origin.y, top_w, top_h) {
+                    if let Some(top_rgb) = surface.slice_client_rgb24(0, 0, top_w, top_h) {
                         // Reuse full client coordinate space via a thin wrapper matching top-left strip
                         let mut found = Vec::new();
                         for (mx, my, mw, mh) in mate_rects {
@@ -837,9 +950,7 @@ pub fn spawn_midway_vision_scanner(
                     let bw = (max_x - min_x).max(0) as u32;
                     let bh = (max_y - min_y).max(0) as u32;
                     if bw >= 80 && bh >= 60 {
-                        if let Some(bar_rgb) =
-                            capture_screen_rgb24(origin.x + min_x, origin.y + min_y, bw, bh)
-                        {
+                        if let Some(bar_rgb) = surface.slice_client_rgb24(min_x, min_y, bw, bh) {
                             let mut detected = Vec::new();
                             for (ix, iy, iw, ih) in inv_rects {
                                 let lx = (ix - min_x).max(0) as u32;

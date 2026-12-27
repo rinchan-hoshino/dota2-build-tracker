@@ -8,31 +8,36 @@ use std::time::Instant;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromPoint, ValidateRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
-    GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    GetDpiForMonitor, GetDpiForSystem, GetDpiForWindow, SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
 };
 use windows::Win32::UI::Input::Ime::{
     ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, ImmSetCompositionWindow, CFS_POINT,
     COMPOSITIONFORM, GCS_COMPSTR, GCS_RESULTSTR,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey,
-    HOT_KEY_MODIFIERS, VK_BACK, VK_DOWN, VK_ESCAPE, VK_MENU, VK_RETURN, VK_UP,
+    RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, UnregisterHotKey,
+    HOT_KEY_MODIFIERS, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
-    GetWindowLongW, GetWindowRect, KillTimer, LoadCursorW, LoadIconW, PostMessageW,
-    PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer,
-    SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos, ShowWindow, TranslateMessage,
-    CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG,
-    ICON_SMALL, IDC_ARROW, IDI_APPLICATION, MA_NOACTIVATE, MSG, SM_CXSCREEN, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CHAR, WM_COMMAND,
-    WM_DESTROY, WM_DPICHANGED, WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
-    WM_RBUTTONUP, WM_SETICON, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
+    GetMessageW, GetSystemMetrics, GetWindowLongW, GetWindowRect, KillTimer, LoadCursorW,
+    LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow,
+    SetTimer, SetWindowLongW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
+    GWL_EXSTYLE, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW,
+    IDI_APPLICATION, MA_NOACTIVATE, MSG, SM_CXSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
+    SW_SHOWNOACTIVATE, WM_APP, WM_CHAR, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_HOTKEY,
+    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCHITTEST, WM_PAINT,
+    WM_RBUTTONUP, WM_SETICON, WM_TIMER, WM_WINDOWPOSCHANGED, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::core::atlas::PortraitAtlas;
@@ -48,7 +53,7 @@ use crate::core::model::{
 };
 use crate::core::search::{search_heroes, SearchHit};
 use crate::core::ui_nav::{
-    TopBarAction, TrayCommand, TrayMenuSnapshot, WindowShellState, GSI_LAUNCH_OPTION,
+    TopBarAction, TopBarLayout, TrayCommand, TrayMenuSnapshot, WindowShellState, GSI_LAUNCH_OPTION,
 };
 use crate::core::updater::UpdateState;
 use crate::core::vision::build_hero_templates_from_atlas;
@@ -56,7 +61,7 @@ use crate::platform::capture::{
     spawn_midway_vision_scanner, spawn_vision_scanner, MidwayVisionUpdate, VisionUpdate,
     WM_APP_MIDWAY_VISION, WM_APP_VISION_UPDATE,
 };
-use crate::platform::d2d::{point_in_rect, DCompTarget, GraphicsEngine};
+use crate::platform::d2d::{point_in_rect, ClickThroughBtnRenderer, DCompTarget, GraphicsEngine};
 use crate::platform::gsi_server::{spawn_gsi_server, WM_APP_GSI_UPDATE};
 use crate::platform::midway_overlay::MidwayOverlayWindow;
 use crate::platform::midway_ui::{render_midway_ui, MidwayRenderState, MidwayUiHitMap};
@@ -79,13 +84,12 @@ use crate::platform::{
 };
 
 const HOTKEY_ID: i32 = 1;
-const HOTKEY_CLICK_THROUGH_ID: i32 = 3;
-const TIMER_ALT_POLL_ID: usize = 101;
-const TIMER_ALT_POLL_MS: u32 = 50;
 const TIMER_COPY_FEEDBACK_ID: usize = 102;
 const TIMER_COPY_FEEDBACK_MS: u32 = 2_000;
 const WM_APP_META_REFRESHED: u32 = WM_APP + 112;
 const WM_APP_REAPPLY_DPI: u32 = WM_APP + 113;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const CT_BTN_CLASS_NAME: &str = "FulcrumClickThroughBtnClass";
 
 thread_local! {
     static PENDING_DPI_REAPPLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -95,6 +99,12 @@ struct AppState {
     gfx: GraphicsEngine,
     hwnd: HWND,
     target: DCompTarget,
+    ct_btn_hwnd: HWND,
+    ct_btn_renderer: ClickThroughBtnRenderer,
+    ct_btn_size: (u32, u32),
+    ct_btn_dpi: f32,
+    ct_btn_hovered: bool,
+    ct_btn_tracking_leave: bool,
     _tray: Option<TrayIcon>,
     db: Arc<HeroDb>,
     prefs: UserPrefs,
@@ -251,7 +261,6 @@ impl AppState {
                     collapsed: self.shell.collapsed,
                     pinned_topmost: self.shell.pinned_topmost,
                     click_through: self.shell.click_through,
-                    alt_temp_interactive: self.shell.alt_temp_interactive,
                     opacity_preset: self.shell.opacity_preset,
                     active_slot: self.active_slot,
                     search_active: self.shell.search_active,
@@ -279,7 +288,6 @@ impl AppState {
                     collapsed: self.shell.collapsed,
                     pinned_topmost: self.shell.pinned_topmost,
                     click_through: self.shell.click_through,
-                    alt_temp_interactive: self.shell.alt_temp_interactive,
                     opacity_preset: self.shell.opacity_preset,
                     gsi_connected: self.gsi_connected,
                     show_aura_bar: self.midway_show_aura_bar,
@@ -295,15 +303,23 @@ impl AppState {
         self.target.end_frame(&self.gfx);
     }
 
-    fn apply_click_through_style(&self) {
+    fn render_ct_btn(&self) {
+        let scale = self.dpi() / 96.0;
+        self.ct_btn_renderer
+            .render(&self.gfx, scale, self.ct_btn_hovered);
+    }
+
+    fn sync_click_through_windows(&mut self) {
+        let active_ct =
+            self.shell.visible && !self.shell.collapsed && self.shell.effective_click_through();
         unsafe {
             let cur = GetWindowLongW(self.hwnd, GWL_EXSTYLE);
-            let mut next = cur | (WS_EX_LAYERED.0 as i32);
-            if self.shell.effective_click_through() {
-                next |= WS_EX_TRANSPARENT.0 as i32;
+            let ct_flags = (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as i32;
+            let next = if active_ct {
+                cur | ct_flags
             } else {
-                next &= !(WS_EX_TRANSPARENT.0 as i32);
-            }
+                cur & !ct_flags
+            };
             if next != cur {
                 let _ = SetWindowLongW(self.hwnd, GWL_EXSTYLE, next);
                 let _ = SetWindowPos(
@@ -316,15 +332,47 @@ impl AppState {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                 );
             }
-        }
-    }
 
-    fn sync_alt_poll_timer(&self) {
-        unsafe {
-            if self.shell.click_through {
-                let _ = SetTimer(self.hwnd, TIMER_ALT_POLL_ID, TIMER_ALT_POLL_MS, None);
+            if active_ct {
+                let mut wr = RECT::default();
+                if GetWindowRect(self.hwnd, &mut wr).is_ok() {
+                    let dpi = self.dpi();
+                    let scale = dpi / 96.0;
+                    if let Some(btn) =
+                        TopBarLayout::expanded(self.app_mode, false).btn_click_through
+                    {
+                        let bx = wr.left + (btn.left * scale).round() as i32;
+                        let by = wr.top + (btn.top * scale).round() as i32;
+                        let bw = ((btn.right - btn.left) * scale).round().max(1.0) as i32;
+                        let bh = ((btn.bottom - btn.top) * scale).round().max(1.0) as i32;
+                        if (bw as u32, bh as u32) != self.ct_btn_size
+                            || (dpi - self.ct_btn_dpi).abs() > 0.5
+                        {
+                            let _ = self.ct_btn_renderer.resize(bw as u32, bh as u32, dpi);
+                            self.ct_btn_size = (bw as u32, bh as u32);
+                            self.ct_btn_dpi = dpi;
+                        }
+                        let z = if self.shell.pinned_topmost {
+                            HWND_TOPMOST
+                        } else {
+                            HWND_NOTOPMOST
+                        };
+                        let _ = SetWindowPos(
+                            self.ct_btn_hwnd,
+                            z,
+                            bx,
+                            by,
+                            bw,
+                            bh,
+                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        );
+                        self.render_ct_btn();
+                    }
+                }
             } else {
-                let _ = KillTimer(self.hwnd, TIMER_ALT_POLL_ID);
+                self.ct_btn_hovered = false;
+                self.ct_btn_tracking_leave = false;
+                let _ = ShowWindow(self.ct_btn_hwnd, SW_HIDE);
             }
         }
     }
@@ -340,13 +388,16 @@ impl AppState {
 
     fn toggle_click_through(&mut self) {
         self.release_drag_if_active();
+        let prev_collapsed = self.shell.collapsed;
         self.shell.toggle_click_through();
         if !self.shell.search_active {
             self.close_popover();
         }
+        if prev_collapsed != self.shell.collapsed {
+            self.apply_window_size();
+        }
         self.sync_prefs_from_shell();
-        self.apply_click_through_style();
-        self.sync_alt_poll_timer();
+        self.sync_click_through_windows();
         save_prefs(&self.prefs);
         self.render();
     }
@@ -393,16 +444,6 @@ impl AppState {
                     };
                     self.recompute();
                     self.render();
-                } else {
-                    let next_r = if self.midway_session.round >= 14 {
-                        1
-                    } else {
-                        self.midway_session.round + 1
-                    };
-                    let now = self.now_ms();
-                    self.midway_session.set_round_manual(&self.midway_db, next_r, now);
-                    self.sync_midway_overlay();
-                    self.render();
                 }
             }
             TopBarAction::ToggleClickThrough => {
@@ -412,6 +453,7 @@ impl AppState {
                 self.shell.pinned_topmost = !self.shell.pinned_topmost;
                 self.sync_prefs_from_shell();
                 self.apply_window_size();
+                self.sync_click_through_windows();
                 save_prefs(&self.prefs);
                 self.render();
             }
@@ -552,6 +594,7 @@ impl AppState {
         self.close_popover();
         self.sync_prefs_from_shell();
         self.apply_window_size();
+        self.sync_click_through_windows();
         save_prefs(&self.prefs);
         self.render();
     }
@@ -570,6 +613,7 @@ impl AppState {
             };
             let _ = ShowWindow(self.hwnd, cmd);
         }
+        self.sync_click_through_windows();
         if self.shell.visible {
             self.render();
         }
@@ -650,6 +694,7 @@ impl AppState {
                 unsafe {
                     let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                 }
+                self.sync_click_through_windows();
             }
             self.recompute();
             self.render();
@@ -993,8 +1038,17 @@ fn to_dip(hwnd: HWND, lparam: LPARAM) -> (f32, f32) {
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_DESTROY => {
-            let _ = KillTimer(hwnd, TIMER_ALT_POLL_ID);
             let _ = KillTimer(hwnd, TIMER_COPY_FEEDBACK_ID);
+            let ct_hwnd = APP.with(|cell| {
+                cell.try_borrow()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|app| app.ct_btn_hwnd))
+            });
+            if let Some(h) = ct_hwnd {
+                if !h.0.is_null() {
+                    let _ = DestroyWindow(h);
+                }
+            }
             PostQuitMessage(0);
             return LRESULT(0);
         }
@@ -1026,21 +1080,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_TIMER => {
             let tid = wparam.0;
-            if tid == TIMER_ALT_POLL_ID {
-                APP.with(|cell| {
-                    if let Some(app) = cell.borrow_mut().as_mut() {
-                        if !app.shell.click_through {
-                            let _ = KillTimer(hwnd, TIMER_ALT_POLL_ID);
-                        }
-                        let alt_down = GetAsyncKeyState(VK_MENU.0 as i32) < 0;
-                        if app.shell.on_alt_poll(alt_down) {
-                            app.apply_click_through_style();
-                            app.render();
-                        }
-                    }
-                });
-                return LRESULT(0);
-            } else if tid == TIMER_COPY_FEEDBACK_ID {
+            if tid == TIMER_COPY_FEEDBACK_ID {
                 let _ = KillTimer(hwnd, TIMER_COPY_FEEDBACK_ID);
                 APP.with(|cell| {
                     if let Some(app) = cell.borrow_mut().as_mut() {
@@ -1064,6 +1104,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         if !app.shell.visible {
                             app.close_popover();
                             let _ = ShowWindow(app.hwnd, SW_HIDE);
+                            app.sync_click_through_windows();
                         } else {
                             if prev_collapsed != app.shell.collapsed {
                                 app.sync_prefs_from_shell();
@@ -1071,14 +1112,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                 save_prefs(&app.prefs);
                             }
                             let _ = ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
+                            app.sync_click_through_windows();
                             app.render();
                         }
-                    }
-                });
-            } else if id == HOTKEY_CLICK_THROUGH_ID {
-                APP.with(|cell| {
-                    if let Some(app) = cell.borrow_mut().as_mut() {
-                        app.toggle_click_through();
                     }
                 });
             }
@@ -1093,6 +1129,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     app.apply_window_size();
                     save_prefs(&app.prefs);
                     let _ = ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
+                    app.sync_click_through_windows();
                     app.render();
                 }
             });
@@ -1186,11 +1223,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             });
             return LRESULT(0);
         }
+        WM_MOVE | WM_WINDOWPOSCHANGED => {
+            APP.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(app) = guard.as_mut() {
+                        if app.shell.visible && !app.shell.collapsed && app.shell.click_through {
+                            app.sync_click_through_windows();
+                        }
+                    }
+                }
+            });
+        }
         WM_DPICHANGED => {
             let applied = APP.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(app) = guard.as_mut() {
                         app.apply_window_size();
+                        app.sync_click_through_windows();
                         app.render();
                     }
                     true
@@ -1214,6 +1263,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(app) = guard.as_mut() {
                         app.apply_window_size();
+                        app.sync_click_through_windows();
                         app.render();
                     }
                     true
@@ -1391,13 +1441,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         app.shell.dragging = false;
                         let _ = ReleaseCapture();
                         save_prefs(&app.prefs);
-                        if app.shell.click_through {
-                            let alt_down = GetAsyncKeyState(VK_MENU.0 as i32) < 0;
-                            if app.shell.on_alt_poll(alt_down) {
-                                app.apply_click_through_style();
-                                app.render();
-                            }
-                        }
                     }
                 }
             });
@@ -1527,12 +1570,139 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
+unsafe extern "system" fn ct_btn_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => {
+            return LRESULT(MA_NOACTIVATE as isize);
+        }
+        WM_MOUSEMOVE => {
+            APP.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(app) = guard.as_mut() {
+                        if !app.ct_btn_tracking_leave {
+                            let mut tme = TRACKMOUSEEVENT {
+                                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: hwnd,
+                                dwHoverTime: 0,
+                            };
+                            if TrackMouseEvent(&mut tme).is_ok() {
+                                app.ct_btn_tracking_leave = true;
+                            }
+                        }
+                        if !app.ct_btn_hovered {
+                            app.ct_btn_hovered = true;
+                            app.render_ct_btn();
+                        }
+                    }
+                }
+            });
+            return LRESULT(0);
+        }
+        WM_MOUSELEAVE => {
+            APP.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(app) = guard.as_mut() {
+                        app.ct_btn_tracking_leave = false;
+                        if app.ct_btn_hovered {
+                            app.ct_btn_hovered = false;
+                            app.render_ct_btn();
+                        }
+                    }
+                }
+            });
+            return LRESULT(0);
+        }
+        WM_LBUTTONUP => {
+            let px = (lparam.0 & 0xFFFF) as i16 as i32;
+            let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut rc = RECT::default();
+            let inside = GetClientRect(hwnd, &mut rc).is_ok()
+                && px >= rc.left
+                && px < rc.right
+                && py >= rc.top
+                && py < rc.bottom;
+            if inside {
+                APP.with(|cell| {
+                    if let Ok(mut guard) = cell.try_borrow_mut() {
+                        if let Some(app) = guard.as_mut() {
+                            app.ct_btn_hovered = false;
+                            app.ct_btn_tracking_leave = false;
+                            app.toggle_click_through();
+                        }
+                    }
+                });
+            }
+            return LRESULT(0);
+        }
+        WM_PAINT => {
+            let _ = ValidateRect(hwnd, None);
+            APP.with(|cell| {
+                if let Ok(guard) = cell.try_borrow() {
+                    if let Some(app) = guard.as_ref() {
+                        if app.shell.visible && !app.shell.collapsed && app.shell.click_through {
+                            app.render_ct_btn();
+                        }
+                    }
+                }
+            });
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+fn query_dpi_at_point(x: i32, y: i32) -> f32 {
+    unsafe {
+        let hmon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        if !hmon.0.is_null() {
+            let mut dpi_x: u32 = 0;
+            let mut dpi_y: u32 = 0;
+            if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
+                && dpi_x >= 96
+            {
+                return dpi_x as f32;
+            }
+        }
+        GetDpiForSystem().max(96) as f32
+    }
+}
+
+fn primary_work_area() -> RECT {
+    unsafe {
+        let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTONEAREST);
+        if !hmon.0.is_null() {
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                return mi.rcWork;
+            }
+        }
+        let screen_w = GetSystemMetrics(SM_CXSCREEN).max(1280);
+        RECT {
+            left: 0,
+            top: 0,
+            right: screen_w,
+            bottom: 900,
+        }
+    }
+}
+
 fn create_main_window(
     gfx: &GraphicsEngine,
     x: i32,
     y: i32,
-    w_dip: f32,
-    h_dip: f32,
+    phys_w: i32,
+    phys_h: i32,
+    dpi: f32,
     pinned: bool,
     click_through: bool,
 ) -> Result<(HWND, DCompTarget), String> {
@@ -1555,13 +1725,14 @@ fn create_main_window(
         };
         let _ = RegisterClassW(&wc);
 
-        let mut ex =
-            WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE;
+        // Pure WS_EX_NOREDIRECTIONBITMAP in interactive mode (NO WS_EX_LAYERED / WS_EX_TRANSPARENT).
+        // Add WS_EX_LAYERED | WS_EX_TRANSPARENT strictly when click_through is ON.
+        let mut ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         if pinned {
             ex |= WS_EX_TOPMOST;
         }
         if click_through {
-            ex |= WS_EX_TRANSPARENT;
+            ex |= WS_EX_LAYERED | WS_EX_TRANSPARENT;
         }
         let hwnd = CreateWindowExW(
             ex,
@@ -1570,17 +1741,14 @@ fn create_main_window(
             WS_POPUP,
             x,
             y,
-            w_dip as i32,
-            h_dip as i32,
+            phys_w,
+            phys_h,
             None,
             None,
             hinst,
             None,
         )
         .map_err(|e| format!("CreateWindowExW failed: {e}"))?;
-
-        // Prevent Fulcrum's own window from being captured by GDI BitBlt when scanning Dota 2
-        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
 
         if !hicon.0.is_null() {
             let _ = SendMessageW(
@@ -1597,21 +1765,73 @@ fn create_main_window(
             );
         }
 
-        let dpi = GetDpiForWindow(hwnd).max(96) as f32;
-        let scale = dpi / 96.0;
-        let w_px = (w_dip * scale).round() as i32;
-        let h_px = (h_dip * scale).round() as i32;
+        let actual_dpi = GetDpiForWindow(hwnd).max(96) as f32;
+        let use_dpi = if actual_dpi >= 96.0 { actual_dpi } else { dpi };
         let _ = SetWindowPos(
             hwnd,
             if pinned { HWND_TOPMOST } else { HWND_NOTOPMOST },
             x,
             y,
-            w_px,
-            h_px,
+            phys_w,
+            phys_h,
             SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
-        let target = DCompTarget::new(gfx, hwnd, w_px as u32, h_px as u32, dpi)?;
+        let target = DCompTarget::new(gfx, hwnd, phys_w as u32, phys_h as u32, use_dpi)?;
         Ok((hwnd, target))
+    }
+}
+
+fn create_click_through_btn_window(
+    gfx: &GraphicsEngine,
+    main_hwnd: HWND,
+    pinned: bool,
+    dpi: f32,
+) -> Result<(HWND, ClickThroughBtnRenderer, (u32, u32)), String> {
+    let class_w = to_wide_null(CT_BTN_CLASS_NAME);
+    let title_w = to_wide_null("FulcrumClickThroughBtn");
+    unsafe {
+        let hinst = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
+        let hcursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
+        let wc = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(ct_btn_wndproc),
+            hInstance: hinst.into(),
+            hCursor: hcursor,
+            lpszClassName: PCWSTR(class_w.as_ptr()),
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+
+        let scale = (dpi / 96.0).max(0.5);
+        let btn = TopBarLayout::expanded(AppMode::DraftBp, false)
+            .btn_click_through
+            .expect("btn_click_through");
+        let bw = ((btn.right - btn.left) * scale).round().max(1.0) as i32;
+        let bh = ((btn.bottom - btn.top) * scale).round().max(1.0) as i32;
+
+        // Pure WS_EX_NOREDIRECTIONBITMAP — NEVER WS_EX_LAYERED or WS_EX_TRANSPARENT.
+        let mut ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        if pinned {
+            ex |= WS_EX_TOPMOST;
+        }
+        let ct_hwnd = CreateWindowExW(
+            ex,
+            PCWSTR(class_w.as_ptr()),
+            PCWSTR(title_w.as_ptr()),
+            WS_POPUP,
+            0,
+            0,
+            bw,
+            bh,
+            main_hwnd,
+            None,
+            hinst,
+            None,
+        )
+        .map_err(|e| format!("CreateWindowExW (ct_btn) failed: {e}"))?;
+
+        let renderer = ClickThroughBtnRenderer::new(gfx, ct_hwnd, bw as u32, bh as u32, dpi)?;
+        Ok((ct_hwnd, renderer, (bw as u32, bh as u32)))
     }
 }
 
@@ -1642,32 +1862,44 @@ pub fn run_app() -> Result<(), String> {
     let shell = WindowShellState {
         visible: true,
         collapsed: prefs.collapsed,
-        click_through: prefs.click_through,
-        alt_temp_interactive: false,
+        click_through: prefs.click_through && !prefs.collapsed,
         dragging: false,
         search_active: false,
         pinned_topmost: prefs.pinned_topmost,
         opacity_preset: prefs.opacity_preset,
     };
 
-    let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1280);
-    // Anchor 12px inside the primary monitor's right edge by default (remembering cross-monitor drags in prefs)
-    let init_x = prefs.window_x.unwrap_or((screen_w - (EXPANDED_W as i32) - 12).max(0));
-    let init_y = prefs.window_y.unwrap_or(90);
     let (w_dip, h_dip) = if shell.collapsed {
         (COLLAPSED_W, COLLAPSED_H)
     } else {
         (EXPANDED_W, EXPANDED_H)
     };
+    let work = primary_work_area();
+    let probe_x = prefs.window_x.unwrap_or(work.right.saturating_sub(16));
+    let probe_y = prefs.window_y.unwrap_or(work.top + 90);
+    let init_dpi = query_dpi_at_point(probe_x, probe_y);
+    let init_scale = init_dpi / 96.0;
+    let phys_w = (w_dip * init_scale).round() as i32;
+    let phys_h = (h_dip * init_scale).round() as i32;
+    // Anchor 12px inside the primary monitor's work-area right edge by default
+    let init_x = prefs
+        .window_x
+        .unwrap_or((work.right - phys_w - 12).max(work.left));
+    let init_y = prefs.window_y.unwrap_or(work.top + 90);
+
     let (hwnd, target) = create_main_window(
         &gfx,
         init_x,
         init_y,
-        w_dip,
-        h_dip,
+        phys_w,
+        phys_h,
+        init_dpi,
         shell.pinned_topmost,
         shell.click_through,
     )?;
+    let actual_dpi = unsafe { GetDpiForWindow(hwnd).max(96) as f32 };
+    let (ct_btn_hwnd, ct_btn_renderer, ct_btn_size) =
+        create_click_through_btn_window(&gfx, hwnd, shell.pinned_topmost, actual_dpi)?;
     let tray = Some(TrayIcon::new(hwnd));
 
     if let Ok(spec) = HotkeySpec::parse(&prefs.hotkey) {
@@ -1678,23 +1910,6 @@ pub fn run_app() -> Result<(), String> {
                 HOT_KEY_MODIFIERS(spec.modifier_flags()),
                 spec.vk,
             );
-        }
-    }
-    let ct_spec = HotkeySpec::parse(&prefs.click_through_hotkey)
-        .or_else(|_| HotkeySpec::parse("Alt+T"));
-    if let Ok(spec) = ct_spec {
-        unsafe {
-            let _ = RegisterHotKey(
-                hwnd,
-                HOTKEY_CLICK_THROUGH_ID,
-                HOT_KEY_MODIFIERS(spec.modifier_flags()),
-                spec.vk,
-            );
-        }
-    }
-    if shell.click_through {
-        unsafe {
-            let _ = SetTimer(hwnd, TIMER_ALT_POLL_ID, TIMER_ALT_POLL_MS, None);
         }
     }
 
@@ -1763,6 +1978,12 @@ pub fn run_app() -> Result<(), String> {
         gfx,
         hwnd,
         target,
+        ct_btn_hwnd,
+        ct_btn_renderer,
+        ct_btn_size,
+        ct_btn_dpi: actual_dpi,
+        ct_btn_hovered: false,
+        ct_btn_tracking_leave: false,
         _tray: tray,
         db,
         prefs,
@@ -1812,6 +2033,7 @@ pub fn run_app() -> Result<(), String> {
         dota_foreground: false,
     };
     state.render();
+    state.sync_click_through_windows();
 
     APP.with(|cell| {
         *cell.borrow_mut() = Some(state);
@@ -1824,7 +2046,6 @@ pub fn run_app() -> Result<(), String> {
             DispatchMessageW(&msg);
         }
         let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
-        let _ = UnregisterHotKey(hwnd, HOTKEY_CLICK_THROUGH_ID);
     }
 
     APP.with(|cell| {
@@ -1908,7 +2129,6 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             collapsed: false,
             pinned_topmost: true,
             click_through: false,
-            alt_temp_interactive: false,
             opacity_preset: OpacityPreset::Standard,
             active_slot: None,
             search_active: false,
@@ -1968,7 +2188,6 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             collapsed: false,
             pinned_topmost: true,
             click_through: false,
-            alt_temp_interactive: false,
             opacity_preset: OpacityPreset::Standard,
             active_slot: None,
             search_active: false,
@@ -2006,7 +2225,6 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             collapsed: true,
             pinned_topmost: true,
             click_through: false,
-            alt_temp_interactive: false,
             opacity_preset: OpacityPreset::Standard,
             active_slot: None,
             search_active: false,

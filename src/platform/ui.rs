@@ -90,7 +90,6 @@ pub struct UiRenderState<'a> {
     pub collapsed: bool,
     pub pinned_topmost: bool,
     pub click_through: bool,
-    pub alt_temp_interactive: bool,
     pub opacity_preset: OpacityPreset,
     pub active_slot: Option<SlotTarget>,
     pub search_active: bool,
@@ -230,9 +229,7 @@ fn render_collapsed(
     st: &UiRenderState<'_>,
 ) -> UiHitMap {
     let mut hits = UiHitMap::default();
-    let alpha = st
-        .opacity_preset
-        .surface_alphas(st.click_through, st.alt_temp_interactive);
+    let alpha = st.opacity_preset.surface_alphas(st.click_through);
     let top_bar = TopBarLayout::collapsed();
     hits.top_bar = top_bar.clone();
     let bounds = rect(0.5, 0.5, COLLAPSED_W - 1.0, COLLAPSED_H - 1.0);
@@ -288,71 +285,44 @@ fn render_collapsed(
         return hits;
     };
 
-    // Lead side winrate plate
-    let rad_pct = (st.report.balance.radiant_win_prob * 100.0).round() as i32;
-    let dire_pct = 100 - rad_pct;
-    let (lead_txt, lead_col, lead_bg, lead_bdr) = if rad_pct >= 50 {
-        (format!("天辉 {rad_pct}%"), WIN_POS, RADIANT_WELL, RADIANT)
-    } else {
-        (format!("夜魇 {dire_pct}%"), WIN_NEG, DIRE_WELL, DIRE)
-    };
-    let pill_r = rect(10.0, 8.0, 68.0, 24.0);
-    fill_chamfer_rect(dc, gfx, pill_r, 3.0, lead_bg);
-    stroke_chamfer_rect(dc, gfx, pill_r, 3.0, lead_bdr, 0.8);
-    draw_text_simple(dc, gfx, &lead_txt, &f_bold, pill_r, lead_col);
+    // Left official brand icon (16x16 DIP)
+    gfx.draw_brand_icon(dc, 10.0, 12.0, 16.0, 16.0);
 
-    // Mode mini plate (`禁` or `选`)
-    let is_ban = st.report.action_mode == DraftAction::Ban;
-    let mode_r = rect(84.0, 10.0, 22.0, 20.0);
-    fill_chamfer_rect(dc, gfx, mode_r, 2.0, if is_ban { DIRE_WELL } else { BRONZE_WELL });
-    stroke_chamfer_rect(dc, gfx, mode_r, 2.0, if is_ban { DIRE } else { BRONZE_DIM }, 0.8);
+    // Middle concise summary (`x = 34..260`)
+    let picked_count = st.draft.radiant_picks.len() + st.draft.dire_picks.len();
+    let turn_label = if st.report.action_mode == DraftAction::Ban {
+        "禁选"
+    } else {
+        "选人"
+    };
+    let summary = if picked_count > 0 {
+        format!("{picked_count}/10 · {turn_label}")
+    } else {
+        "等待选人".to_string()
+    };
     draw_text_simple(
         dc,
         gfx,
-        if is_ban { "禁" } else { "选" },
-        &f_micro,
-        mode_r,
-        if is_ban { WIN_NEG } else { BRONZE_GOLD },
+        &summary,
+        &f_lead,
+        rect(34.0, 0.0, 226.0, COLLAPSED_H),
+        TEXT_IVORY,
     );
 
-    // Top 2 Hero Mini 16:9 Portraits + short names
-    let top2: Vec<_> = st.report.recommendations.iter().take(2).collect();
-    if top2.is_empty() {
-        draw_text_simple(
-            dc,
-            gfx,
-            "等待选人阶段...",
-            &f_lead,
-            rect(112.0, 0.0, 160.0, COLLAPSED_H),
-            TEXT_ASH,
-        );
-    } else {
-        let mut x = 112.0f32;
-        for rec in top2 {
-            let pr = rect(x, 9.0, 39.0, 22.0);
-            if !draw_hero_portrait(dc, gfx, rec.hero_id, pr, false) {
-                fill_rect(dc, pr, BG_SLATE_2);
-            }
-            stroke_rect(dc, pr, if is_ban { DIRE } else { BRONZE_DIM }, 1.0);
-            let short_zh = truncate_chars(&rec.zh, 5);
-            draw_text_simple(
-                dc,
-                gfx,
-                &short_zh,
-                &f_lead,
-                rect(x + 42.0, 0.0, 46.0, COLLAPSED_H),
-                TEXT_IVORY,
-            );
-            x += 92.0;
-        }
-    }
-
-    // Expand chevron button
+    // Expand chevron & hide buttons
     hits.btn_collapse = nav_to_d2d(top_bar.btn_collapse);
     if hovered(hits.btn_collapse, st.hover_pos) {
         fill_chamfer_rect(dc, gfx, hits.btn_collapse, 2.0, with_alpha(BG_SLATE_HOVER, alpha.card_alpha));
     }
     draw_text_simple(dc, gfx, "▾", &f_bold, hits.btn_collapse, BRONZE_GOLD);
+
+    if let Some(clr) = top_bar.btn_close {
+        hits.btn_close = nav_to_d2d(clr);
+        if hovered(hits.btn_close, st.hover_pos) {
+            fill_chamfer_rect(dc, gfx, hits.btn_close, 2.0, with_alpha(BG_SLATE_HOVER, alpha.card_alpha));
+        }
+        draw_text_simple(dc, gfx, "×", &f_micro, hits.btn_close, TEXT_ASH);
+    }
 
     if let Some(&seg) = top_bar.drag_segments.first() {
         hits.drag_bar = nav_to_d2d(seg);
@@ -368,9 +338,7 @@ fn render_expanded(
     let mut hits = UiHitMap::default();
     let pad = 12.0f32;
     let inner_w = EXPANDED_W - pad * 2.0;
-    let alpha = st
-        .opacity_preset
-        .surface_alphas(st.click_through, st.alt_temp_interactive);
+    let alpha = st.opacity_preset.surface_alphas(st.click_through);
     let bg_obsidian = with_alpha(BG_OBSIDIAN, alpha.bg_alpha);
     let bg_slate_1 = with_alpha(BG_SLATE_1, alpha.card_alpha);
     let bg_slate_2 = with_alpha(BG_SLATE_2, alpha.card_alpha);
@@ -384,8 +352,8 @@ fn render_expanded(
     fill_chamfer_rect(dc, gfx, frame, 8.0, bg_obsidian);
 
     // Subtle top Radiant emerald / Dire crimson ambient wash clipped cleanly inside 8px chamfer
-    fill_chamfer_rect(dc, gfx, rect(1.0, 1.0, EXPANDED_W - 2.0, 34.0), 8.0, bg_slate_1);
-    fill_rect(dc, rect(1.0, 10.0, EXPANDED_W - 2.0, 24.5), bg_slate_1);
+    fill_chamfer_rect(dc, gfx, rect(1.0, 1.0, EXPANDED_W - 2.0, 36.0), 8.0, bg_slate_1);
+    fill_rect(dc, rect(1.0, 10.0, EXPANDED_W - 2.0, 26.5), bg_slate_1);
     fill_linear_gradient_v(
         dc,
         rect(8.0, 1.0, (EXPANDED_W - 16.0) * 0.5, 24.0),
@@ -405,7 +373,7 @@ fn render_expanded(
         rect(9.0 + (EXPANDED_W - 18.0) * 0.5, 1.0, (EXPANDED_W - 18.0) * 0.5, 1.8),
         DIRE,
     );
-    draw_line(dc, 1.0, 34.5, EXPANDED_W - 1.0, 34.5, BRONZE_DARK, 1.0);
+    draw_line(dc, 1.0, 36.5, EXPANDED_W - 1.0, 36.5, BRONZE_DARK, 1.0);
 
     let Ok(f_brand) = gfx.create_text_format(
         12.5,
@@ -480,24 +448,20 @@ fn render_expanded(
         return hits;
     };
 
-    // 1. Top Header Bar (y: 0..34) driven by unified `TopBarLayout`
+    // 1. Top Header Bar (y: 0..36) driven by unified `TopBarLayout`
     let update_badge = st.update_state.short_badge_label();
-    let top_bar = TopBarLayout::expanded(update_badge.is_some());
+    let top_bar = TopBarLayout::expanded(crate::core::model::AppMode::DraftBp, update_badge.is_some());
     hits.top_bar = top_bar.clone();
 
-    // Forged bronze balance mini-emblem
-    let emb = rect(pad, 10.0, 14.0, 14.0);
-    fill_chamfer_rect(dc, gfx, emb, 3.0, bg_obsidian);
-    stroke_chamfer_rect(dc, gfx, emb, 3.0, BRONZE_GOLD, 1.0);
-    draw_line(dc, pad + 3.0, 17.5, pad + 11.0, 14.5, BRONZE_GOLD, 1.4);
-    fill_diamond(dc, gfx, pad + 7.0, 19.5, 2.2, BRONZE_GOLD);
+    // Official brand icon (`assets/icon.png`) at (12, 9, 18, 18)
+    gfx.draw_brand_icon(dc, 12.0, 9.0, 18.0, 18.0);
 
     draw_text_simple(
         dc,
         gfx,
         "FULCRUM",
         &f_brand,
-        rect(pad + 17.0, 2.0, 66.0, 32.0),
+        rect(36.0, 2.0, 68.0, 34.0),
         TEXT_IVORY,
     );
 
@@ -578,10 +542,11 @@ fn render_expanded(
             if active { accent } else { TEXT_ASH },
         );
     };
-    // [BP | 迷乱] segmented mode switch pill (active on BP)
+    // [BP | 迷乱] segmented mode switch pill (active on BP: 186..218, 迷乱: 218..254)
     if let Some(amr) = top_bar.btn_app_mode {
         let r = nav_to_d2d(amr);
-        let half = amr.width() * 0.5;
+        let bp_w = 32.0f32;
+        let midway_w = (amr.width() - bp_w).max(1.0);
         fill_chamfer_rect(
             dc,
             gfx,
@@ -595,7 +560,7 @@ fn render_expanded(
         );
         fill_rect(
             dc,
-            rect(r.left + 1.0, r.top + 1.0, half - 1.0, amr.height() - 2.0),
+            rect(r.left + 1.0, r.top + 1.0, bp_w - 1.0, amr.height() - 2.0),
             bronze_well,
         );
         stroke_chamfer_rect(dc, gfx, r, 3.0, BRONZE_GOLD, 0.9);
@@ -604,7 +569,7 @@ fn render_expanded(
             gfx,
             "BP",
             &f_micro,
-            rect(r.left, r.top, half, amr.height()),
+            rect(r.left, r.top, bp_w, amr.height()),
             BRONZE_GOLD,
         );
         draw_text_simple(
@@ -612,7 +577,7 @@ fn render_expanded(
             gfx,
             "迷乱",
             &f_micro,
-            rect(r.left + half, r.top, half, amr.height()),
+            rect(r.left + bp_w, r.top, midway_w, amr.height()),
             TEXT_IRON,
         );
     }
@@ -703,15 +668,15 @@ fn render_expanded(
             fill_rect(dc, rect(sx, meta_y + 6.0, seg_w.max(2.0), 6.0), col);
         }
     } else {
-        let ap_r = rect(pad, meta_y, 200.0, 18.0);
+        let ap_r = rect(pad, meta_y, 76.0, 18.0);
         fill_chamfer_rect(dc, gfx, ap_r, 3.0, BG_SLATE_1);
         stroke_chamfer_rect(dc, gfx, ap_r, 3.0, BRONZE_DARK, 0.8);
         draw_text_simple(
             dc,
             gfx,
-            "排位全选 · 自动识别选人与禁选",
+            "排位全选",
             &f_sm,
-            rect(pad + 8.0, meta_y, 188.0, 18.0),
+            rect(pad + 8.0, meta_y, 64.0, 18.0),
             TEXT_ASH,
         );
 
@@ -1126,7 +1091,7 @@ fn render_expanded(
     if st.report.recommendations.is_empty() {
         let empty_r = rect(pad, list_y + 24.0, inner_w, 40.0);
         let msg = if st.draft.comfort_only {
-            "常用英雄为空，点击推荐行左侧 ★ 加入本地常用英雄"
+            "暂无常用英雄"
         } else {
             "暂无匹配候选英雄"
         };
@@ -1369,7 +1334,7 @@ fn render_expanded(
     } else if st.dota_found {
         "已检测到客户端"
     } else {
-        "OpenDota 高分局数据 · Alt+B 显示/隐藏 · Alt+T 鼠标穿透"
+        "等待客户端"
     };
     draw_text_simple(
         dc,

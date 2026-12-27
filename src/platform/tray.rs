@@ -41,7 +41,7 @@ impl TrayIcon {
             hIcon: icon,
             ..Default::default()
         };
-        let tip = to_wide_null("Fulcrum Dota 2 排位 BP 实时助手");
+        let tip = to_wide_null("Fulcrum · Dota 2 助手");
         let n = tip.len().min(nid.szTip.len());
         nid.szTip[..n].copy_from_slice(&tip[..n]);
 
@@ -71,7 +71,7 @@ pub fn show_tray_context_menu(hwnd: HWND, snap: &TrayMenuSnapshot) -> Option<Tra
         });
         let s_mode_bp = to_wide_null("模式：排位 BP 助手");
         let s_mode_midway = to_wide_null("模式：迷乱奇境助手");
-        let s_ct = to_wide_null("鼠标穿透 (Alt+T)");
+        let s_ct = to_wide_null("鼠标穿透");
         let s_op_std = to_wide_null(OpacityPreset::Standard.zh_menu_label());
         let s_op_light = to_wide_null(OpacityPreset::LightGlass.zh_menu_label());
         let s_op_trans = to_wide_null(OpacityPreset::Translucent.zh_menu_label());
