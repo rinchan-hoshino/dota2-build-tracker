@@ -123,6 +123,7 @@ struct AppState {
     gsi_rx: Receiver<GsiSnapshot>,
     vision_rx: Receiver<VisionUpdate>,
     hero_selection_flag: Arc<AtomicBool>,
+    bp_capture_suppressed: Arc<AtomicBool>,
     meta_rx: Receiver<Result<MetaMatrix, String>>,
     meta_tx: mpsc::Sender<Result<MetaMatrix, String>>,
     gsi_connected: bool,
@@ -668,6 +669,9 @@ impl AppState {
                 self.app_mode == AppMode::DraftBp && in_hero_sel && !snap.is_spectator,
                 Ordering::Relaxed,
             );
+            // Suppress Mode 1 WGC capture once GSI confirms we are not in player HeroSelection/StrategyTime
+            self.bp_capture_suppressed
+                .store(snap.is_spectator || !in_hero_sel, Ordering::Relaxed);
 
             apply_gsi_snapshot(&mut self.draft, &snap);
 
@@ -1921,11 +1925,15 @@ pub fn run_app() -> Result<(), String> {
     ));
 
     let hero_selection_flag = Arc::new(AtomicBool::new(false));
+    let bp_capture_suppressed = Arc::new(AtomicBool::new(false));
+    let midway_active_flag = Arc::new(AtomicBool::new(false));
     let (vis_tx, vision_rx) = mpsc::channel();
     spawn_vision_scanner(
         hwnd.0 as isize,
         hero_templates.clone(),
         hero_selection_flag.clone(),
+        midway_active_flag.clone(),
+        bp_capture_suppressed.clone(),
         vis_tx,
     );
 
@@ -1948,7 +1956,6 @@ pub fn run_app() -> Result<(), String> {
         prefs.midway_stars.clone(),
         prefs.midway_early_fill,
     );
-    let midway_active_flag = Arc::new(AtomicBool::new(false));
     let midway_shared_bag = Arc::new(Mutex::new((Vec::new(), Instant::now())));
     let midway_shared_hero = Arc::new(Mutex::new(midway_session.hero_npc.clone()));
     let (mw_vis_tx, midway_vision_rx) = mpsc::channel();
@@ -2002,6 +2009,7 @@ pub fn run_app() -> Result<(), String> {
         gsi_rx,
         vision_rx,
         hero_selection_flag,
+        bp_capture_suppressed,
         meta_rx,
         meta_tx,
         gsi_connected: false,

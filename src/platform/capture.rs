@@ -17,7 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use windows::core::{Interface, HSTRING, PCWSTR};
+use windows::core::{IInspectable, Interface, HSTRING, PCWSTR};
+use windows::Foundation::{EventRegistrationToken, TypedEventHandler};
 use windows::Globalization::Language;
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem,
@@ -125,7 +126,9 @@ impl WgcDevice {
 
 struct WgcSession {
     hwnd: HWND,
-    _item: GraphicsCaptureItem,
+    item: GraphicsCaptureItem,
+    closed_token: Option<EventRegistrationToken>,
+    item_closed: Arc<AtomicBool>,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     pool_size: SizeInt32,
@@ -136,6 +139,9 @@ struct WgcSession {
 
 impl Drop for WgcSession {
     fn drop(&mut self) {
+        if let Some(tok) = self.closed_token {
+            let _ = self.item.RemoveClosed(tok);
+        }
         let _ = self.session.Close();
         let _ = self.pool.Close();
     }
@@ -202,15 +208,31 @@ impl WindowCaptureSurface {
             if item_size.Width <= 0 || item_size.Height <= 0 {
                 return false;
             }
+            let item_closed = Arc::new(AtomicBool::new(false));
+            let closed_flag = item_closed.clone();
+            let closed_token = item
+                .Closed(&TypedEventHandler::<GraphicsCaptureItem, IInspectable>::new(
+                    move |_, _| {
+                        closed_flag.store(true, Ordering::Relaxed);
+                        Ok(())
+                    },
+                ))
+                .ok();
             let Ok(pool) = Direct3D11CaptureFramePool::CreateFreeThreaded(
                 &winrt_device,
                 DirectXPixelFormat::B8G8R8A8UIntNormalized,
                 2,
                 item_size,
             ) else {
+                if let Some(tok) = closed_token {
+                    let _ = item.RemoveClosed(tok);
+                }
                 return false;
             };
             let Ok(session) = pool.CreateCaptureSession(&item) else {
+                if let Some(tok) = closed_token {
+                    let _ = item.RemoveClosed(tok);
+                }
                 let _ = pool.Close();
                 return false;
             };
@@ -218,13 +240,18 @@ impl WindowCaptureSurface {
             let _ = session.SetIsCursorCaptureEnabled(false);
             let _ = session.SetIsBorderRequired(false);
             if session.StartCapture().is_err() {
+                if let Some(tok) = closed_token {
+                    let _ = item.RemoveClosed(tok);
+                }
                 let _ = session.Close();
                 let _ = pool.Close();
                 return false;
             }
             self.session = Some(WgcSession {
                 hwnd,
-                _item: item,
+                item,
+                closed_token,
+                item_closed,
                 pool,
                 session,
                 pool_size: item_size,
@@ -260,7 +287,12 @@ impl WindowCaptureSurface {
     /// Drains the frame pool to keep only the newest frame, reuses the cached frame when stationary,
     /// and strictly copies rows using `mapped.RowPitch`.
     pub fn capture_window(&mut self, hwnd: HWND, client_screen_origin: POINT) -> bool {
-        let newly_started = if self.session.as_ref().map(|s| s.hwnd) != Some(hwnd) {
+        let needs_restart = self
+            .session
+            .as_ref()
+            .map(|s| s.hwnd != hwnd || s.item_closed.load(Ordering::Relaxed))
+            .unwrap_or(true);
+        let newly_started = if needs_restart {
             if !self.start_session(hwnd) {
                 return false;
             }
@@ -581,6 +613,8 @@ pub fn spawn_vision_scanner(
     hwnd_raw: isize,
     templates: Arc<Vec<HeroTemplate>>,
     hero_selection_active: Arc<AtomicBool>,
+    midway_active: Arc<AtomicBool>,
+    bp_capture_suppressed: Arc<AtomicBool>,
     tx: Sender<VisionUpdate>,
 ) {
     std::thread::spawn(move || {
@@ -600,6 +634,15 @@ pub fn spawn_vision_scanner(
                 1500
             };
             std::thread::sleep(Duration::from_millis(interval_ms));
+
+            // Strict mutual exclusion with Mode 2 WGC session, and zero capture once GSI
+            // confirms Dota 2 has left Hero Selection / Strategy Time (no-GSI stays active).
+            if midway_active.load(Ordering::Relaxed)
+                || bp_capture_suppressed.load(Ordering::Relaxed)
+            {
+                surface.stop();
+                continue;
+            }
 
             let dota_hwnd = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title_w.as_ptr())).ok() };
             let Some(dh) = dota_hwnd.filter(|h| !h.0.is_null()) else {
