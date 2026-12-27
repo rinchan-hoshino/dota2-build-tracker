@@ -341,6 +341,7 @@ fn ability_prefix_zh(affix_zh: &str) -> String {
     // Natural semantic 2-4 char short names for abilities > 4 chars (NEVER blind char truncation)
     let mapped = match base.as_str() {
         "狂战士之吼" => "狂战怒吼",
+        "狂战士之怒" => "狂战之怒",
         "舒格斯尖啸" => "法系尖啸",
         "压倒性优势" => "压倒优势",
         "格斗士集结" => "格斗集结",
@@ -374,6 +375,15 @@ fn ability_prefix_zh(affix_zh: &str) -> String {
         "太虚之径" => "太虚之径",
         "巨腹闪电" | "巨腹闪电战" => "巨腹闪电",
         "大屿灵药" => "大屿灵药",
+        "查克拉魔法" => "查克拉",
+        "霹雳铁手" => "霹雳铁手",
+        "旋风飞斧近战" | "旋风飞斧远程" | "旋风飞斧" => "旋风飞斧",
+        "战斗专注" => "战斗专注",
+        "蛙力千钧" => "蛙力千钧",
+        "动人之舐" => "动人之舐",
+        "致盲之光" => "致盲之光",
+        "回音重斩" => "回音重斩",
+        "弹无虚发" => "弹无虚发",
         other => other,
     };
     let mut cleaned = mapped.to_string();
@@ -414,49 +424,17 @@ fn has_repeated_bigram(s: &str) -> bool {
 fn disambiguate_archetype_name(
     base_name: &str,
     role: Archetype,
+    ranked_hero_augs: &[(String, String, f32)],
     top_items: &[String],
     used_names: &mut HashSet<String>,
 ) -> String {
     if used_names.insert(base_name.to_string()) {
         return base_name.to_string();
     }
-    let role_prefix = role.zh();
-    let chars: Vec<char> = base_name.chars().collect();
-    let tail2: String = if chars.len() >= 2 {
-        chars[chars.len() - 2..].iter().collect()
-    } else {
-        base_name.to_string()
-    };
-    let head2: String = chars.iter().take(2).collect();
 
-    let mut candidates: Vec<String> = Vec::new();
-    if !base_name.starts_with(role_prefix) {
-        candidates.push(format!("{role_prefix}{tail2}"));
-        candidates.push(format!("{role_prefix}{head2}"));
-    }
-    // Distinguish by dominant item trait when role prefix collides
-    let trait_prefix = if top_items.iter().take(3).any(|i| i == "item_octarine_core" || i == "item_refresher") {
-        "冷却"
-    } else if top_items.iter().take(3).any(|i| i == "item_greater_crit" || i == "item_revenants_brooch") {
-        "暴击"
-    } else if top_items.iter().take(3).any(|i| i == "item_heart" || i == "item_shivas_guard" || i == "item_blade_mail") {
-        "肉盾"
-    } else if top_items.iter().take(3).any(|i| i == "item_mjollnir" || i == "item_moon_shard" || i == "item_butterfly") {
-        "攻速"
-    } else {
-        match role {
-            Archetype::Physical => "狂战",
-            Archetype::Magic => "法伤",
-            Archetype::Frontline => "承伤",
-            Archetype::Support => "团队",
-        }
-    };
-    candidates.push(format!("{trait_prefix}{tail2}"));
-    for alt_prefix in ["速攻", "爆发", "持续", "承伤", "灵动", "团队"] {
-        candidates.push(format!("{alt_prefix}{tail2}"));
-    }
-
-    for cand in candidates {
+    // 1. Prefer the cluster's next distinct complete official hero skill name (ZERO char slicing!)
+    for (_, aug_zh, _) in ranked_hero_augs {
+        let cand = ability_prefix_zh(aug_zh);
         let len = cand.chars().count();
         if (2..=4).contains(&len)
             && !has_repeated_bigram(&cand)
@@ -467,10 +445,46 @@ fn disambiguate_archetype_name(
             return cand;
         }
     }
-    // Guaranteed clean fallback without digits or repeated bigrams
-    for fallback in ["物理核心", "法系核心", "前排核心", "辅助核心"] {
-        if used_names.insert(fallback.to_string()) {
-            return fallback.to_string();
+
+    // 2. If all hero skills are already taken, fall back to complete 4-char playstyle names (never slice `base_name`).
+    let mut fallbacks: Vec<&str> = Vec::new();
+    if top_items
+        .iter()
+        .take(3)
+        .any(|i| i == "item_octarine_core" || i == "item_refresher" || i == "item_dc_spell_prism")
+    {
+        fallbacks.push("冷却法核");
+    }
+    if top_items
+        .iter()
+        .take(3)
+        .any(|i| i == "item_greater_crit" || i == "item_revenants_brooch" || i == "item_echo_sabre")
+    {
+        fallbacks.push("连击暴击");
+    }
+    if top_items
+        .iter()
+        .take(3)
+        .any(|i| i == "item_mjollnir" || i == "item_moon_shard" || i == "item_butterfly")
+    {
+        fallbacks.push("攻速爆发");
+    }
+    if top_items
+        .iter()
+        .take(3)
+        .any(|i| i == "item_heart" || i == "item_shivas_guard" || i == "item_blade_mail")
+    {
+        fallbacks.push("前排承伤");
+    }
+    match role {
+        Archetype::Physical => fallbacks.extend(["物理输出", "爆发核心", "持续输出", "攻速核心"]),
+        Archetype::Magic => fallbacks.extend(["法系输出", "法核爆发", "技能冷却", "法伤核心"]),
+        Archetype::Frontline => fallbacks.extend(["前排核心", "承伤反打", "团队前排", "续航承伤"]),
+        Archetype::Support => fallbacks.extend(["团队辅助", "功能辅助", "光环辅助", "辅助核心"]),
+    }
+    for cand in fallbacks {
+        if used_names.insert(cand.to_string()) {
+            return cand.to_string();
         }
     }
     base_name.to_string()
@@ -538,13 +552,7 @@ fn clean_archetype_name(
                 Some(("supp_grave", "辅助薄葬"))
             }
         }
-        "snapfire" => {
-            if top_items.iter().take(3).any(|i| i == "item_dc_ballista") {
-                Some(("phys_ballista", "弩炮铁手"))
-            } else {
-                Some(("phys_hydra", "怪蛇铁手"))
-            }
-        }
+        "snapfire" => Some(("phys_shredder", "霹雳铁手")),
         "kez" => {
             if top_aug_id.contains("sai")
                 || top_aug_id.contains("falcon")
@@ -1003,7 +1011,7 @@ fn mine_single_hero(
             }
         }
         let mut aug_stats = BTreeMap::new();
-        let mut top_hero_aug = (String::new(), String::new(), 0.0f32);
+        let mut ranked_hero_augs: Vec<(String, String, f32)> = Vec::new();
         let hero_prefix = format!("{}_", hero.short);
         for (aid, (ac, aw)) in aug_cnt {
             if ac < 8 {
@@ -1018,15 +1026,18 @@ fn mine_single_hero(
                 || aid.starts_with(&hero_prefix);
             if is_hero {
                 let rate = ac as f32 / cn as f32;
-                if rate > top_hero_aug.2 {
-                    let zh = affixes_map
-                        .get(aid)
-                        .map(|a| a.zh.clone())
-                        .unwrap_or_default();
-                    top_hero_aug = (aid.to_string(), zh, rate);
-                }
+                let zh = affixes_map
+                    .get(aid)
+                    .map(|a| a.zh.clone())
+                    .unwrap_or_default();
+                ranked_hero_augs.push((aid.to_string(), zh, rate));
             }
         }
+        ranked_hero_augs.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+        let top_hero_aug = ranked_hero_augs
+            .first()
+            .cloned()
+            .unwrap_or_else(|| (String::new(), String::new(), 0.0f32));
 
         // Archetype-conditioned souvenir deltas
         let mut souv_cnt: HashMap<&str, (usize, usize)> = HashMap::new();
@@ -1074,7 +1085,13 @@ fn mine_single_hero(
         let role = infer_role_archetype(hero, &top_item_ids, items_map);
         let (mut slug, raw_name_zh) =
             clean_archetype_name(&hero.short, role, &top_hero_aug.0, &top_hero_aug.1, &top_item_ids);
-        let name_zh = disambiguate_archetype_name(&raw_name_zh, role, &top_item_ids, &mut used_names);
+        let name_zh = disambiguate_archetype_name(
+            &raw_name_zh,
+            role,
+            &ranked_hero_augs,
+            &top_item_ids,
+            &mut used_names,
+        );
         if name_zh != raw_name_zh {
             slug = format!("{}_{}", slug, c + 1);
         }

@@ -611,8 +611,8 @@ fn is_sub_or_innate_skill(name: &str) -> bool {
 /// - Filters `game.skills` to the hero's genuine 4 core skills (3 basic + 1 ultimate) using
 ///   `data.skills[&hero]["o"]` + `s.ult` so innate/sub-abilities (e.g. `kunkka_return`) never inflate `spent`.
 /// - Aligns `early_ult` with `mom/engine.rs:343` (`Some(3)` / `Some(4)` / `None`).
-/// - When `free > 0`, returns `ready_now = true` ("立即加").
-/// - When `free == 0`, reads `sk.plan` and returns `ready_now = false` ("下级 LvN") instead of `None`.
+/// - When `free > 0`, returns `Some(SkillUpHint)` with `ready_now = true` ("立即加").
+/// - When `free == 0`, returns `None` (no next-level preview pill).
 pub fn recommend_skill_up_gsi(
     data: &MomData,
     game: &MomGame,
@@ -706,13 +706,12 @@ pub fn recommend_skill_up_gsi(
         .max();
 
     let sk = advise::skills(data, game, &base, 0, early_ult);
-    let (next_name, ready_now, next_level) = if sk.free > 0 {
-        let name = sk.next?;
-        (name, true, game.level)
-    } else {
-        let (lvl, name) = sk.plan.into_iter().find(|(_, n)| !n.is_empty())?;
-        (name, false, lvl)
-    };
+    if sk.free <= 0 {
+        return None;
+    }
+    let next_name = sk.next?;
+    let ready_now = true;
+    let next_level = game.level;
 
     let key_label = if ult_skill.is_some_and(|u| u.name == next_name) {
         "R"
@@ -1783,13 +1782,12 @@ mod tests {
             }
         }"#;
         let snap0 = parse_gsi_payload(payload_free0, &empty_hero_db).unwrap();
-        let h0 = recommend_skill_up_gsi(data, &snap0.mom_game, &[])
-            .expect("Kunkka Lv6 free=0 must still show next-level plan");
-        assert!(!h0.ready_now);
-        assert_eq!(h0.next_level, 7);
-        assert!(matches!(h0.key_label.as_str(), "Q" | "W" | "E" | "R"));
+        assert!(
+            recommend_skill_up_gsi(data, &snap0.mom_game, &[]).is_none(),
+            "Kunkka Lv6 free=0 must return None (no next-level preview when ability_points == 0)"
+        );
 
-        // Sweep ALL 31 Midway heroes in both free=1 and free=0 states: ZERO silent None!
+        // Sweep ALL 31 Midway heroes in both free=1 (Some ready_now) and free=0 (None):
         let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
             .expect("embedded midway db");
         assert_eq!(db.raw.heroes.len(), 31);
@@ -1835,10 +1833,11 @@ mod tests {
                 ability_points: Some(0),
                 ..g_free1
             };
-            let rec0 = recommend_skill_up_gsi(data, &g_free0, &[])
-                .unwrap_or_else(|| panic!("hero {} free=0 returned None", hero.npc));
-            assert!(!rec0.ready_now, "hero {} free=0 should be plan mode", hero.npc);
-            assert!(rec0.next_level > g_free0.level);
+            assert!(
+                recommend_skill_up_gsi(data, &g_free0, &[]).is_none(),
+                "hero {} free=0 must return None",
+                hero.npc
+            );
         }
     }
 

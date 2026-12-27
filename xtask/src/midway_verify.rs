@@ -2510,10 +2510,7 @@ fn draw_v028_window2_panel(
 /// 2) `verify-v028-shop-overlay.png` (3-panel real 4K narrow + 0-star + wide 5-col shop overlay verification)
 pub fn cmd_render_v028_grid(repo_root: &Path, args: &[String]) -> Result<(), String> {
     use fulcrum::core::midway::mom::build::Ctx;
-    use fulcrum::core::midway::mom::read::{Column, Offer, Part as ShopPart, ShopRead};
-    use fulcrum::core::midway::mom_engine::{
-        build_mom_overlay_scene_full, CombatSignal, MomFrameAnalysis, MomVisionEngine,
-    };
+    use fulcrum::core::midway::mom_engine::{build_mom_overlay_scene_full, MomVisionEngine};
     use fulcrum::core::midway::mom_place::Shot;
 
     let out_dir = args
@@ -2644,6 +2641,7 @@ pub fn cmd_render_v028_grid(repo_root: &Path, args: &[String]) -> Result<(), Str
 
     const SHOP_4K_A: &str = "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586663733692727296/input/0-image.png";
     const SHOP_4K_B: &str = "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586639284524290170/input/0-image.png";
+    const SHOP_4K_C_WIDE5: &str = "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586708887065731114/input/0-image.png";
 
     let rgba_a = image::open(SHOP_4K_A)
         .map_err(|e| format!("open shop A: {e}"))?
@@ -2737,117 +2735,75 @@ pub fn cmd_render_v028_grid(repo_root: &Path, args: &[String]) -> Result<(), Str
         Some(2),
     );
 
-    // Panel C: Wide 5-column (4+1) shop geometry verification (`FOUR = [0.1844, 0.3417, 0.4990, 0.6563]`, right `0.8155`)
+    // Panel C: Real 4K 5-column (4+1) wide shop screenshot (Owner 19:34 Legion Commander, 2275g, 2 lives non-final,
+    // bag holds Perseverance, starred Ristul's Devotion + Spell Prism + Daedalus).
+    // Verifies: 5-column alignment + intermediate column headers (Vladmir's & Quickening Charm) direct buy
+    // without Blades of Attack cross-attributing to Daedalus + 2-life non-final zero buy-life prompt.
+    let rgba_c = image::open(SHOP_4K_C_WIDE5)
+        .map_err(|e| format!("open shop C (real 5-col 4K): {e}"))?
+        .to_rgba8();
+    let shot_c = Shot::from_rgba_scaled(rgba_c.width(), rgba_c.height(), rgba_c.as_raw(), 0);
+    let bag_c = vec!["item_pers".to_string()];
+    let ctx_c = Ctx {
+        hero: "npc_dota_hero_legion_commander".to_string(),
+        diff: 6,
+        round: 6,
+        bag: bag_c.clone(),
+        gold: 2275,
+        factor: 1.0,
+        cap: 9,
+        ..Ctx::default()
+    };
+    let mut analysis_c = engine.analyze_shot(&shot_c, &ctx_c, 1.0)?;
+    analysis_c.lives = Some(2);
     let mut stars_c = HashSet::new();
-    stars_c.insert("item_desolator".to_string());
+    stars_c.insert("item_ristuls_devotion".to_string());
+    stars_c.insert("item_dc_spell_prism".to_string());
     stars_c.insert("item_greater_crit".to_string());
     let board_c = fulcrum::core::midway::recommend::build_recommendation_board(
         &db,
-        "npc_dota_hero_kunkka",
+        "npc_dota_hero_legion_commander",
         fulcrum::core::midway::data::Archetype::Physical,
-        &[],
+        &bag_c,
         &stars_c,
         &HashSet::new(),
         &HashMap::new(),
     );
-    let analysis_c = MomFrameAnalysis {
-        shop: ShopRead {
-            open: true,
-            factor: 1.0,
-            unread: 0,
-            gold: Some(2600),
-            life: Some(800),
-            life_max: false,
-            reroll: Some((50, 0)),
-            cols: vec![
-                Column {
-                    id: "item_desolator".into(),
-                    total: 3500,
-                    x: 0.185,
-                    pinned: Some(false),
-                    sure: true,
-                    parts: vec![ShopPart {
-                        id: "item_mithril_hammer".into(),
-                        price: 1600,
-                        owned: false,
-                        y: 0.278,
-                        end: 0.33,
-                        aug: None,
-                        seen: true,
-                    }],
-                    ..Default::default()
-                },
-                Column {
-                    id: "item_power_treads".into(),
-                    total: 1400,
-                    x: 0.342,
-                    sure: true,
-                    ..Default::default()
-                },
-                Column {
-                    id: "item_greater_crit".into(),
-                    total: 5200,
-                    x: 0.498,
-                    pinned: Some(false),
-                    sure: true,
-                    parts: vec![ShopPart {
-                        id: "item_broadsword".into(),
-                        price: 1000,
-                        owned: false,
-                        y: 0.346,
-                        end: 0.40,
-                        aug: None,
-                        seen: true,
-                    }],
-                    ..Default::default()
-                },
-                Column {
-                    id: "item_black_king_bar".into(),
-                    total: 4050,
-                    x: 0.656,
-                    sure: true,
-                    ..Default::default()
-                },
-            ],
-            offers: vec![Offer {
-                id: "item_desolator".into(),
-                price: 2400,
-                lto: true,
-                x: 0.815,
-                y: 0.324,
-                sure: true,
-                ..Default::default()
-            }],
-            ..Default::default()
-        },
-        raw_reward: None,
-        reward: None,
-        souvenirs: vec![],
-        mates: vec![],
-        lives: Some(0),
-        teammate_inv: vec![],
-        round: Some((7, true)),
-        in_combat: false,
-        combat_signal: CombatSignal::ExplicitSafe,
-        hero_from_screen: None,
-        screen_lines: vec![],
-    };
-    let mut scene_c = build_mom_overlay_scene_full(
+    let scene_c = build_mom_overlay_scene_full(
         &analysis_c,
         &db,
         &board_c,
-        &[],
-        2600,
+        &bag_c,
+        2275,
         true,
         0,
         None,
-        7,
+        6,
         6,
         &[],
-        Some(0),
+        Some(2),
     );
-    // Also force reroll halo visible on Panel C solely to visually verify exact reroll button alignment!
-    scene_c.show_reroll_hint = true;
+    println!(
+        "Panel C (real 5-col 4K): cols={:?}, offers={:?}, life={:?}, boxes={:?}",
+        analysis_c
+            .shop
+            .cols
+            .iter()
+            .map(|c| (&c.id, c.total, c.x))
+            .collect::<Vec<_>>(),
+        analysis_c
+            .shop
+            .offers
+            .iter()
+            .map(|o| (&o.id, o.lto, o.price, o.x, o.y))
+            .collect::<Vec<_>>(),
+        analysis_c.shop.life,
+        scene_c
+            .boxes
+            .iter()
+            .map(|b| (format!("{:?}", b.kind), &b.label_zh, &b.sub_label_zh))
+            .collect::<Vec<_>>(),
+    );
 
     let render_overlay_1080 = |bg: &RgbaImage,
                                scene: &fulcrum::core::midway::shop::OverlayScene|
@@ -2865,7 +2821,7 @@ pub fn cmd_render_v028_grid(repo_root: &Path, args: &[String]) -> Result<(), Str
 
     let ov_a = render_overlay_1080(&rgba_a, &scene_a)?;
     let ov_b = render_overlay_1080(&rgba_b, &scene_b)?;
-    let ov_c = render_overlay_1080(&rgba_b, &scene_c)?;
+    let ov_c = render_overlay_1080(&rgba_c, &scene_c)?;
 
     let pad = 20i32;
     let pw = 1600u32;
@@ -2877,7 +2833,7 @@ pub fn cmd_render_v028_grid(repo_root: &Path, args: &[String]) -> Result<(), Str
     let ov_sheet_h = (header_h + 3 * (bar_h + ph as i32) + 2 * gap + pad) as u32;
     let mut ov_sheet = Canvas::new(ov_sheet_w, ov_sheet_h, C_BG_OUTER)?;
     ov_sheet.draw_text_clipped(
-        "Fulcrum v0.2.8 商店叠加层实景对齐验收 · 原版1:1坐标 / 窄店(0.737) vs 宽店(0.8155)买命 / 0收藏胶囊 / 砍普通散件锁列",
+        "Fulcrum v0.2.8 商店叠加层实景对齐验收 · 原版1:1坐标 / 窄店(3+1) vs 真实4K宽店(4+1) / 半成品列顶直购 / 2命不催买命",
         pad,
         12,
         pw as i32,
@@ -2894,7 +2850,7 @@ pub fn cmd_render_v028_grid(repo_root: &Path, args: &[String]) -> Result<(), Str
         scene_b.boxes.len()
     );
     let t_c = format!(
-        "[3/3] 5列宽店(4+1列) 几何实测 · FOUR=[0.1844,0.3417,0.4990,0.6563] + 右列0命必买命(cx=0.8155) + 刷新按钮(0.535,0.824) | boxes={}",
+        "[3/3] 真实4K实拍(军团2275g·2命·持坚韧球) · 祭品&加速护符半成品列顶直购(零攻击之爪串台) + 2命不催买命 | boxes={}",
         scene_c.boxes.len()
     );
 
