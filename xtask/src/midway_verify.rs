@@ -11,7 +11,8 @@ use fulcrum::core::engine::recommend;
 use fulcrum::core::midway::data::{ItemCategory, MidwayDb};
 use fulcrum::core::midway::recipe::CraftNode;
 use fulcrum::core::midway::recommend::{
-    item_matches_other_category, OtherCategory, RecommendedItem, RECOMMEND_WIN_POINTS_THRESHOLD,
+    format_win_points, item_matches_other_category, rounded_win_points_tenths, OtherCategory,
+    RecommendedItem, RECOMMEND_WIN_POINTS_TENTHS_THRESHOLD,
 };
 use fulcrum::core::midway::{search_midway_heroes, MidwaySession};
 use fulcrum::core::model::{AppMode, DraftMode, DraftState, HeroDb, Side, SlotTarget, SyncSource};
@@ -884,22 +885,24 @@ fn draw_compact_card(
         if rec.starred { C_BRONZE } else { C_IRON },
     );
 
-    let wp = rec.win_points;
-    let wp_lbl = if wp > 0.05 {
-        format!("+{wp:.1}%")
-    } else if wp < -0.05 {
-        format!("-{:.1}%", wp.abs())
-    } else {
-        "0.0%".to_string()
-    };
-    let wp_col = if wp >= RECOMMEND_WIN_POINTS_THRESHOLD {
+    let tenths = rounded_win_points_tenths(rec.win_points);
+    let wp_lbl = format_win_points(rec.win_points);
+    let wp_col = if !rec.in_native_pool {
+        C_ASH
+    } else if tenths >= RECOMMEND_WIN_POINTS_TENTHS_THRESHOLD {
         C_WIN_POS
-    } else if wp >= 0.0 {
+    } else if tenths >= 0 {
         C_ASH
     } else {
         C_WIN_NEG
     };
-    c.draw_text_clipped(&wp_lbl, x + 40, y + 26, 62, 10.0, wp_col);
+    c.draw_text_clipped(&wp_lbl, x + 40, y + 26, 44, 10.0, wp_col);
+
+    if !rec.in_native_pool {
+        c.fill_rect(x + 84, y + 26, 24, 13, C_SLATE_2);
+        c.stroke_rect(x + 84, y + 26, 24, 13, 1, C_BRONZE_DARK);
+        c.draw_text_centered("他池", x + 84, y + 26, 24, 13, 8.5, C_IRON);
+    }
 
     let (price_lbl, price_col) = if !sess.live_match_active {
         (format!("{}g", rec.cost), C_ASH)

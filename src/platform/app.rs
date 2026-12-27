@@ -1343,7 +1343,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
-                    if app.app_mode == AppMode::Midway && !app.shell.collapsed {
+                    if app.app_mode == AppMode::Midway
+                        && !app.shell.collapsed
+                        && !app.midway_hero_picker_open
+                    {
                         let step = -(delta as f32 / 120.0) * 44.0;
                         app.midway_scroll_y =
                             (app.midway_scroll_y + step).clamp(0.0, app.midway_hits.max_scroll);
@@ -1472,10 +1475,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_LBUTTONUP => {
             let (dx, dy) = to_dip(hwnd, lparam);
+            let mut release_capture = false;
+            let mut should_toggle_ct = false;
+            let mut should_save_prefs = false;
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
                     if app.ct_press.main_ct_btn_pressed {
-                        let _ = ReleaseCapture();
+                        release_capture = true;
                         let top_bar = match app.app_mode {
                             AppMode::DraftBp => &app.hits.top_bar,
                             AppMode::Midway => &app.midway_hits.top_bar,
@@ -1483,18 +1489,31 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         let inside = top_bar
                             .btn_click_through
                             .is_some_and(|r| r.contains(dx, dy));
-                        if app.ct_press.on_main_lbutton_up(inside) {
-                            app.toggle_click_through();
-                        }
-                        return;
-                    }
-                    if app.shell.dragging {
+                        should_toggle_ct = app.ct_press.on_main_lbutton_up(inside);
+                    } else if app.shell.dragging {
                         app.shell.dragging = false;
-                        let _ = ReleaseCapture();
-                        save_prefs(&app.prefs);
+                        release_capture = true;
+                        should_save_prefs = true;
                     }
                 }
             });
+            // ReleaseCapture fires WM_CAPTURECHANGED synchronously: call AFTER dropping borrow_mut()!
+            if release_capture {
+                let _ = ReleaseCapture();
+            }
+            if should_toggle_ct {
+                APP.with(|cell| {
+                    if let Some(app) = cell.borrow_mut().as_mut() {
+                        app.toggle_click_through();
+                    }
+                });
+            } else if should_save_prefs {
+                APP.with(|cell| {
+                    if let Some(app) = cell.borrow().as_ref() {
+                        save_prefs(&app.prefs);
+                    }
+                });
+            }
             return LRESULT(0);
         }
         WM_CAPTURECHANGED | WM_CANCELMODE => {
@@ -1738,20 +1757,35 @@ unsafe extern "system" fn ct_btn_wndproc(
                 && px < rc.right
                 && py >= rc.top
                 && py < rc.bottom;
+            let mut release_capture = false;
+            let mut should_toggle = false;
             APP.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(app) = guard.as_mut() {
                         if app.ct_press.ct_btn_pressed {
-                            let _ = ReleaseCapture();
+                            release_capture = true;
                         }
                         if app.ct_press.on_ct_btn_lbutton_up(inside) {
                             app.ct_btn_hovered = false;
                             app.ct_btn_tracking_leave = false;
-                            app.toggle_click_through();
+                            should_toggle = true;
                         }
                     }
                 }
             });
+            // ReleaseCapture fires WM_CAPTURECHANGED synchronously: call AFTER dropping borrow_mut()!
+            if release_capture {
+                let _ = ReleaseCapture();
+            }
+            if should_toggle {
+                APP.with(|cell| {
+                    if let Ok(mut guard) = cell.try_borrow_mut() {
+                        if let Some(app) = guard.as_mut() {
+                            app.toggle_click_through();
+                        }
+                    }
+                });
+            }
             return LRESULT(0);
         }
         WM_CAPTURECHANGED | WM_CANCELMODE => {

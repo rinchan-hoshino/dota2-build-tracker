@@ -6,8 +6,8 @@
 use crate::core::midway::data::{Archetype, ItemCategory, MidwayDb};
 use crate::core::midway::recipe::{resolve_craft_tree, CraftNode};
 use crate::core::midway::recommend::{
-    item_matches_other_category, ItemBucket, OtherCategory, RecommendedItem,
-    RECOMMEND_WIN_POINTS_THRESHOLD,
+    format_win_points, item_matches_other_category, rounded_win_points_tenths, ItemBucket,
+    OtherCategory, RecommendedItem, RECOMMEND_WIN_POINTS_TENTHS_THRESHOLD,
 };
 use crate::core::midway::shop::StabilityState;
 use crate::core::midway::{search_midway_heroes, MidwaySession};
@@ -1094,18 +1094,14 @@ fn draw_compact_item_card(
         if rec.starred { BRONZE_GOLD } else { TEXT_IRON },
     );
 
-    // Line 2 Left: Real equal-wealth win-rate delta (`+X.X%` / `-X.X%` / `0.0%`)
-    let wp = rec.win_points;
-    let wp_lbl = if wp > 0.05 {
-        format!("+{wp:.1}%")
-    } else if wp < -0.05 {
-        format!("-{:.1}%", wp.abs())
-    } else {
-        "0.0%".to_string()
-    };
-    let wp_col = if wp >= RECOMMEND_WIN_POINTS_THRESHOLD {
+    // Line 2 Left: Real equal-wealth win-rate delta (`+X.X%` / `-X.X%` / `0.0%`), single-rule rounded
+    let tenths = rounded_win_points_tenths(rec.win_points);
+    let wp_lbl = format_win_points(rec.win_points);
+    let wp_col = if !rec.in_native_pool {
+        TEXT_ASH
+    } else if tenths >= RECOMMEND_WIN_POINTS_TENTHS_THRESHOLD {
         WIN_POS
-    } else if wp >= 0.0 {
+    } else if tenths >= 0 {
         TEXT_ASH
     } else {
         WIN_NEG
@@ -1115,9 +1111,17 @@ fn draw_compact_item_card(
         gfx,
         &wp_lbl,
         f_sm_bold,
-        rect(x + 40.0, y + 24.0, 62.0, 17.0),
+        rect(x + 40.0, y + 24.0, 44.0, 17.0),
         wp_col,
     );
+
+    // Subtle muted `他池` badge on line 2 for off-pool items inside `其他` (zero crowding on line 1)
+    if !rec.in_native_pool {
+        let tag_r = rect(x + 84.0, y + 26.0, 24.0, 13.0);
+        fill_chamfer_rect(dc, gfx, tag_r, 2.0, bg_slate_2);
+        stroke_rect(dc, tag_r, BRONZE_DARK, 0.7);
+        draw_text_simple(dc, gfx, "他池", f_micro, tag_r, TEXT_IRON);
+    }
 
     // Line 2 Right: Honest Price / Live Craft Status
     let (price_lbl, price_col) = if !st.session.live_match_active {

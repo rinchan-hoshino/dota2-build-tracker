@@ -30,7 +30,7 @@ src/
 │       ├── mod.rs             # MidwaySession runtime coordinator
 │       ├── data.rs            # Embedded midway_data.json indexed database
 │       ├── archetype.rs       # Opening build archetype recommendation & isolated Star buckets
-│       ├── recommend.rs       # Single-metric (>= +2.0% win_points) Core/Utility dual-column engine & 5-category `其他` pool
+│       ├── recommend.rs       # Single-metric (in_native_pool && display >= +2.0% win_points) Core/Utility dual-column engine & 5-category `其他` pool
 │       ├── recipe.rs          # Multi-recipe optimal craft tree & antique ready-to-roll state
 │       ├── augment.rs         # Attached-part & standalone augment legality, socket & ROI scoring
 │       ├── shop.rs            # 2-frame anti-jitter ShopStabilizer & OverlayScene builder

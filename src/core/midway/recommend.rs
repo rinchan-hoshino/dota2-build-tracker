@@ -3,15 +3,36 @@ use crate::core::midway::recipe::{has_any_owned_component, resolve_craft_tree, C
 use std::collections::HashSet;
 
 /// Single authoritative real-data win-rate delta threshold (percentage points, equal-wealth final-boss winrate)
-/// for entering the primary recommended `核心装` / `功能装` dual columns.
+/// for entering the primary recommended `核心装` / `功能装` dual columns (native hero pool only).
 pub const RECOMMEND_WIN_POINTS_THRESHOLD: f32 = 2.0;
+/// Threshold in rounded tenths of a percentage point (`+2.0%` == `20`), guaranteeing the bucket
+/// predicate and displayed `+X.X%` string NEVER disagree on rounding boundaries (e.g. `1.993` -> `+2.0%`).
+pub const RECOMMEND_WIN_POINTS_TENTHS_THRESHOLD: i32 = 20;
+
+/// Single source of truth for rounding `win_points` to displayed tenths of a percentage point.
+#[inline]
+pub fn rounded_win_points_tenths(wp: f32) -> i32 {
+    (wp * 10.0).round() as i32
+}
+
+/// Format `win_points` consistently with `rounded_win_points_tenths` (`+X.X%` / `-X.X%` / `0.0%`).
+pub fn format_win_points(wp: f32) -> String {
+    let tenths = rounded_win_points_tenths(wp);
+    if tenths > 0 {
+        format!("+{:.1}%", (tenths as f32) / 10.0)
+    } else if tenths < 0 {
+        format!("-{:.1}%", ((-tenths) as f32) / 10.0)
+    } else {
+        "0.0%".to_string()
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemBucket {
     Core,
     Utility,
-    /// Item routed to the collapsible `其他` section (out-of-archetype, out-of-native-pool,
-    /// or below `RECOMMEND_WIN_POINTS_THRESHOLD`).
+    /// Item routed to the collapsible `其他` section (out-of-native-pool, out-of-archetype,
+    /// or `rounded_win_points_tenths(win_points) < 20`, i.e., displayed `< +2.0%`).
     Other,
 }
 
@@ -115,7 +136,7 @@ pub struct HeroPickRec {
 }
 
 /// Build the real-data dual-column recommendation board for `(hero_npc, arch)`.
-/// Single authoritative metric (`win_points >= RECOMMEND_WIN_POINTS_THRESHOLD`),
+/// Primary Core/Utility require `in_native_pool && rounded_win_points_tenths(win_points) >= 20` (`+2.0%`),
 /// zero hidden boosts/penalties, zero fixed item-count caps, zero negative-winrate promotion.
 pub fn build_recommendation_board(
     db: &MidwayDb,
@@ -175,7 +196,8 @@ pub fn build_recommendation_board(
             continue;
         };
 
-        let passes_threshold = in_native_pool && pts >= RECOMMEND_WIN_POINTS_THRESHOLD;
+        let passes_threshold =
+            in_native_pool && rounded_win_points_tenths(pts) >= RECOMMEND_WIN_POINTS_TENTHS_THRESHOLD;
         let force_surface = starred || has_owned_parts;
 
         let bucket = if force_surface {
@@ -384,17 +406,46 @@ mod tests {
                 default_arch
             );
 
-            // Every unstarred item in core & utility MUST satisfy win_points >= 2.0 (zero negative-winrate antiques!)
+            // Every unstarred item in core & utility MUST satisfy in_native_pool && display >= +2.0%
             for item in board.core.iter().chain(board.utility.iter()) {
                 assert!(
-                    item.win_points >= RECOMMEND_WIN_POINTS_THRESHOLD,
-                    "hero {} item {} in {:?} has win_points {} < {}",
+                    item.in_native_pool,
+                    "hero {} unstarred item {} in {:?} must be in native pool",
+                    hero.npc, item.item_id, item.bucket
+                );
+                assert!(
+                    rounded_win_points_tenths(item.win_points) >= RECOMMEND_WIN_POINTS_TENTHS_THRESHOLD,
+                    "hero {} item {} in {:?} has rounded win_points {} ({}) < +2.0%",
                     hero.npc,
                     item.item_id,
                     item.bucket,
-                    item.win_points,
-                    RECOMMEND_WIN_POINTS_THRESHOLD
+                    format_win_points(item.win_points),
+                    item.win_points
                 );
+            }
+
+            // ZERO native-pool items that match the active archetype or utility role with display >= +2.0%
+            // may ever land in `Other` (eliminates 1.993 -> "+2.0%" boundary disagreement!).
+            for rec in &board.other {
+                if rec.in_native_pool
+                    && rounded_win_points_tenths(rec.win_points)
+                        >= RECOMMEND_WIN_POINTS_TENTHS_THRESHOLD
+                {
+                    let it = db.item(&rec.item_id).expect("item exists");
+                    let arch_match = it.archetypes.is_empty() || it.archetypes.contains(&default_arch);
+                    let is_utility = (db.aura_group_of(&it.id).is_some()
+                        && !matches!(default_arch, Archetype::Support | Archetype::Frontline))
+                        || it.is_utility_base
+                        || (it.is_boots && !arch_match);
+                    assert!(
+                        !arch_match && !is_utility,
+                        "hero {} native item {} ({}) with {} landed in `other` despite matching core/utility",
+                        hero.npc,
+                        rec.item_id,
+                        rec.zh,
+                        format_win_points(rec.win_points)
+                    );
+                }
             }
 
             // Strictly descending by win_points
@@ -449,9 +500,31 @@ mod tests {
 
         // Contains below-threshold items (< 2.0%)
         assert!(
-            board.other.iter().any(|r| r.win_points < RECOMMEND_WIN_POINTS_THRESHOLD),
+            board
+                .other
+                .iter()
+                .any(|r| rounded_win_points_tenths(r.win_points)
+                    < RECOMMEND_WIN_POINTS_TENTHS_THRESHOLD),
             "`other` must contain below-threshold items"
         );
+
+        // Verify rounding boundary consistency (1.993 -> +2.0% enters primary board if native)
+        assert_eq!(rounded_win_points_tenths(1.993), 20);
+        assert_eq!(format_win_points(1.993), "+2.0%");
+        assert_eq!(format_win_points(-0.04), "0.0%");
+        assert_eq!(format_win_points(-1.26), "-1.3%");
+
+        // Verify 31-hero search filter helper (empty -> 31, Chinese, English, Bex)
+        assert_eq!(crate::core::midway::search_midway_heroes(&db, "").len(), 31);
+        assert!(crate::core::midway::search_midway_heroes(&db, "贝克斯")
+            .iter()
+            .any(|h| h.npc == "npc_dota_hero_bex"));
+        assert!(crate::core::midway::search_midway_heroes(&db, "bex")
+            .iter()
+            .any(|h| h.npc == "npc_dota_hero_bex"));
+        assert!(crate::core::midway::search_midway_heroes(&db, "狙击")
+            .iter()
+            .any(|h| h.npc == "npc_dota_hero_sniper"));
 
         // All 5 OtherCategory tabs produce non-empty strictly descending lists
         for cat in OtherCategory::ALL {
