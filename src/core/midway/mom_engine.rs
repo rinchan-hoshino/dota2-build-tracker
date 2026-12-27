@@ -7,7 +7,7 @@ use crate::core::midway::augment::{evaluate_augment, AugmentCtx, AugmentPlacemen
 use crate::core::midway::data::MidwayDb;
 use crate::core::midway::mom::{
     advise::{self, Reward},
-    build::Ctx,
+    build::{Ctx, OwnAug},
     data::Data as MomData,
     engine::round_of,
     game::Game as MomGame,
@@ -62,6 +62,68 @@ pub struct SkillUpHint {
     pub key_label: String, // "Q", "W", "E", "R"
     pub ability_id: String,
     pub ability_zh: String,
+}
+
+/// Live run context shared between the Win32 main thread (GSI + session) and the Mode 2 WGC scanner.
+/// Eliminates hardcoded defaults (`gold = 0`, `round = 1`, `diff = 6`, empty souvenirs/teammates)
+/// when invoking `MomVisionEngine::analyze_shot`.
+#[derive(Debug, Clone)]
+pub struct MidwayCaptureCtx {
+    pub hero: String,
+    pub diff: i32,
+    pub round: i32,
+    pub gold: i32,
+    pub factor: f64,
+    pub bag: Vec<String>,
+    pub bag_updated_at: std::time::Instant,
+    pub scepter: bool,
+    pub shard: bool,
+    pub souvs: Vec<String>,
+    pub augs: Vec<OwnAug>,
+    pub team: Vec<String>,
+    pub mate_items: Vec<String>,
+}
+
+impl Default for MidwayCaptureCtx {
+    fn default() -> Self {
+        Self {
+            hero: String::new(),
+            diff: 6,
+            round: 1,
+            gold: 0,
+            factor: 1.0,
+            bag: Vec::new(),
+            bag_updated_at: std::time::Instant::now(),
+            scepter: false,
+            shard: false,
+            souvs: Vec::new(),
+            augs: Vec::new(),
+            team: Vec::new(),
+            mate_items: Vec::new(),
+        }
+    }
+}
+
+impl MidwayCaptureCtx {
+    /// Convert into `mom::build::Ctx` forwarding every live field with zero loss.
+    pub fn to_mom_ctx(&self) -> Ctx {
+        Ctx {
+            hero: self.hero.clone(),
+            diff: self.diff.max(1),
+            round: self.round.clamp(1, 15),
+            bag: self.bag.clone(),
+            gold: self.gold.max(0),
+            factor: if self.factor > 0.5 { self.factor } else { 1.0 },
+            team: self.team.clone(),
+            mate_items: self.mate_items.clone(),
+            scepter: self.scepter,
+            shard: self.shard,
+            souvs: self.souvs.clone(),
+            augs: self.augs.clone(),
+            cap: 9,
+            ..Ctx::default()
+        }
+    }
 }
 
 /// Three-way classification of a single Midway frame for combat-state debouncing.
@@ -961,5 +1023,110 @@ mod tests {
             .filter(|b| b.kind == HighlightKind::SuggestPin)
             .count();
         assert_eq!(pin_count, 1, "column must emit at most 1 SuggestPin box");
+    }
+
+    #[test]
+    fn midway_capture_ctx_forwards_all_live_fields_to_mom_ctx() {
+        let cap = MidwayCaptureCtx {
+            hero: "npc_dota_hero_kunkka".to_string(),
+            diff: 4,
+            round: 7,
+            gold: 893,
+            factor: 1.04,
+            bag: vec!["item_power_treads".to_string()],
+            bag_updated_at: std::time::Instant::now(),
+            scepter: true,
+            shard: true,
+            souvs: vec!["item_dark_carnival_relic_clasureme_cloak".to_string()],
+            augs: vec![OwnAug {
+                id: "affix_test".to_string(),
+                tier: 2,
+                on: Some("item_power_treads".to_string()),
+            }],
+            team: vec!["npc_dota_hero_sniper".to_string()],
+            mate_items: vec!["item_vladmir".to_string()],
+        };
+        let ctx = cap.to_mom_ctx();
+        assert_eq!(ctx.hero, "npc_dota_hero_kunkka");
+        assert_eq!(ctx.diff, 4);
+        assert_eq!(ctx.round, 7);
+        assert_eq!(ctx.gold, 893);
+        assert!((ctx.factor - 1.04).abs() < 1e-6);
+        assert_eq!(ctx.bag, vec!["item_power_treads"]);
+        assert!(ctx.scepter);
+        assert!(ctx.shard);
+        assert_eq!(ctx.souvs, vec!["item_dark_carnival_relic_clasureme_cloak"]);
+        assert_eq!(ctx.augs.len(), 1);
+        assert_eq!(ctx.team, vec!["npc_dota_hero_sniper"]);
+        assert_eq!(ctx.mate_items, vec!["item_vladmir"]);
+        assert_eq!(ctx.cap, 9);
+    }
+
+    #[test]
+    fn rubick_visitor_respects_live_gold_893_vs_100() {
+        let data = embedded_mom_data_zh();
+        let screen = Screen {
+            ar: 16.0 / 9.0,
+            lines: vec![
+                mk_line("PURCHASE THE TOME", "购买书", 0.30, 0.41),
+                mk_line("500", "500", 0.30, 0.56),
+                mk_line("PURCHASE THE SCROLL", "购买卷轴", 0.48, 0.41),
+                mk_line("250", "250", 0.48, 0.56),
+                mk_line("LEAVE", "离开", 0.66, 0.41),
+            ],
+            pins: vec![],
+            icons: vec![],
+        };
+
+        // With 893 gold: player can afford both 500g Tome and 250g Scroll -> ZERO "金钱不足"!
+        let ctx_893 = MidwayCaptureCtx {
+            hero: "npc_dota_hero_kunkka".to_string(),
+            diff: 1,
+            round: 2,
+            gold: 893,
+            ..MidwayCaptureCtx::default()
+        }
+        .to_mom_ctx();
+        let r_893 = advise::reward(data, &screen, &ctx_893).expect("Rubick reward recognized");
+        assert_eq!(r_893.npc, "Rubick");
+        assert_eq!(r_893.opts.len(), 3);
+        for opt in &r_893.opts {
+            assert!(
+                !opt.why.contains("金钱不足") && !opt.why.contains("can't pay"),
+                "893g must NOT report insufficient gold on {:?}: why={}",
+                opt.id,
+                opt.why
+            );
+        }
+
+        // With 300 gold: can afford 250g Scroll, cannot afford 500g Tome -> Leave must NOT say "金钱不足"
+        let ctx_300 = MidwayCaptureCtx {
+            hero: "npc_dota_hero_kunkka".to_string(),
+            diff: 1,
+            round: 2,
+            gold: 300,
+            ..MidwayCaptureCtx::default()
+        }
+        .to_mom_ctx();
+        let r_300 = advise::reward(data, &screen, &ctx_300).expect("Rubick reward recognized");
+        let leave_300 = r_300.opts.iter().find(|o| o.id == "leave").unwrap();
+        assert!(!leave_300.why.contains("金钱不足"));
+
+        // With 100 gold: neither 500g nor 250g is affordable -> both paid options report "金钱不足"
+        let ctx_100 = MidwayCaptureCtx {
+            hero: "npc_dota_hero_kunkka".to_string(),
+            diff: 1,
+            round: 2,
+            gold: 100,
+            ..MidwayCaptureCtx::default()
+        }
+        .to_mom_ctx();
+        let r_100 = advise::reward(data, &screen, &ctx_100).expect("Rubick reward recognized");
+        let paid_cant_pay = r_100
+            .opts
+            .iter()
+            .filter(|o| o.id != "leave" && o.why.contains("金钱不足"))
+            .count();
+        assert_eq!(paid_cant_pay, 2, "100g must mark both 500g and 250g as 金钱不足");
     }
 }

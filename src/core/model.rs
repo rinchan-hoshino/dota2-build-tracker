@@ -22,6 +22,32 @@ pub struct MetaMatrix {
     pub heroes: Vec<HeroData>,
 }
 
+impl MetaMatrix {
+    /// Ensure every hero present in `baseline` (e.g. Valve/Midway-only heroes like `id=150 贝克斯`
+    /// not yet returned by OpenDota) exists in `self.heroes`.
+    pub fn merge_missing_heroes_from(&mut self, baseline: &MetaMatrix) {
+        let mut existing_ids: HashSet<u16> = self.heroes.iter().map(|h| h.id).collect();
+        let mut existing_npcs: HashSet<String> = self
+            .heroes
+            .iter()
+            .map(|h| h.npc.to_ascii_lowercase())
+            .collect();
+        let mut added = false;
+        for h in &baseline.heroes {
+            let npc_lower = h.npc.to_ascii_lowercase();
+            if !existing_ids.contains(&h.id) && !existing_npcs.contains(&npc_lower) {
+                self.heroes.push(h.clone());
+                existing_ids.insert(h.id);
+                existing_npcs.insert(npc_lower);
+                added = true;
+            }
+        }
+        if added {
+            self.heroes.sort_by_key(|h| h.id);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HeroData {
     pub id: u16,
@@ -55,6 +81,31 @@ impl HeroDb {
         let matrix: MetaMatrix =
             serde_json::from_slice(bytes).map_err(|e| format!("Invalid meta_matrix.json: {e}"))?;
         Ok(Self::from_matrix(matrix))
+    }
+
+    /// Load `HeroDb` using `embedded_bytes` as the authoritative baseline:
+    /// - Only adopts `local_bytes` if it parses cleanly, has `>= 100` heroes, matches or exceeds
+    ///   `schema_version`, and its `updated_at` is not older than the embedded baseline.
+    /// - Always merges any hero present in `embedded_bytes` but missing from `local_bytes`
+    ///   (such as `id=150 贝克斯`), so stale v0.2.4 caches or OpenDota refreshes never erase portraits.
+    pub fn load_with_embedded_baseline(
+        local_bytes: Option<&[u8]>,
+        embedded_bytes: &[u8],
+    ) -> Result<Self, String> {
+        let embedded: MetaMatrix = serde_json::from_slice(embedded_bytes)
+            .map_err(|e| format!("Invalid embedded meta_matrix.json: {e}"))?;
+        if let Some(bytes) = local_bytes {
+            if let Ok(mut local) = serde_json::from_slice::<MetaMatrix>(bytes) {
+                if local.heroes.len() >= 100
+                    && local.schema_version >= embedded.schema_version
+                    && local.updated_at >= embedded.updated_at
+                {
+                    local.merge_missing_heroes_from(&embedded);
+                    return Ok(Self::from_matrix(local));
+                }
+            }
+        }
+        Ok(Self::from_matrix(embedded))
     }
 
     pub fn from_matrix(matrix: MetaMatrix) -> Self {
@@ -709,5 +760,28 @@ mod tests {
         assert!((OpacityPreset::Standard.surface_alphas(false).bg_alpha - 0.96).abs() < 0.01);
         assert!((OpacityPreset::LightGlass.surface_alphas(false).bg_alpha - 0.78).abs() < 0.01);
         assert!((OpacityPreset::Translucent.surface_alphas(false).bg_alpha - 0.62).abs() < 0.01);
+    }
+
+    #[test]
+    fn load_with_embedded_baseline_preserves_bex_150_over_stale_or_refreshed_127_cache() {
+        let embedded_bytes = include_bytes!("../../assets/meta_matrix.json");
+        let mut stale: MetaMatrix =
+            serde_json::from_slice(embedded_bytes).expect("embedded meta_matrix parses");
+        stale.heroes.retain(|h| h.id != 150);
+        assert_eq!(stale.heroes.len(), 127);
+
+        // Case 1: Older cached v0.2.4 meta_matrix.json (127 heroes, older updated_at) -> falls back to embedded 128
+        stale.updated_at = "2025-01-01T00:00:00Z".to_string();
+        let stale_json = serde_json::to_vec(&stale).unwrap();
+        let db1 = HeroDb::load_with_embedded_baseline(Some(&stale_json), embedded_bytes).unwrap();
+        assert_eq!(db1.hero_id_by_npc("npc_dota_hero_bex"), Some(150));
+        assert!(db1.matrix.heroes.len() >= 128);
+
+        // Case 2: Newer OpenDota refresh lacking Valve-only hero 150 -> merges 150 back in!
+        stale.updated_at = "2099-12-31T23:59:59Z".to_string();
+        let newer_json = serde_json::to_vec(&stale).unwrap();
+        let db2 = HeroDb::load_with_embedded_baseline(Some(&newer_json), embedded_bytes).unwrap();
+        assert_eq!(db2.hero_id_by_npc("npc_dota_hero_bex"), Some(150));
+        assert!(db2.matrix.heroes.len() >= 128);
     }
 }

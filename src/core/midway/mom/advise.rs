@@ -152,7 +152,7 @@ pub fn reward(d: &Data, sc: &Screen, c: &Ctx) -> Option<Reward> {
             let price = sc.lines.iter().filter(|x| x.y > l.y && x.y < l.y + 0.24 && (x.x + x.w / 2.0 - mid).abs() < 0.03 && x.s.chars().all(|c| c.is_ascii_digit() || ",. ".contains(c))).flat_map(|x| numbers(&x.s)).find(|n| *n >= 100).unwrap_or(0);
             if price > c.gold { v = -3.0; why = "you can't pay it"; } else if k.3 == "scrap" { /* the item is gone afterwards */ v -= 1.0; }
             o.push(mk(k.3, d.tr(k.4), v, d.tr(why), l)); }
-        if !o.is_empty() { if let Some(l) = ls.iter().find(|l| l.0 == "leave" && l.1.y > 0.38 && l.1.y < 0.46) { let why = if who == "Recycleseus" { "keep your items" } else if o.iter().any(|x| x.score <= -3.0) { "you can't pay it" } else { "" }; o.push(mk("leave", d.tr("Leave"), 0.0, d.tr(why), l.1)); } return done(who, o); }
+        if !o.is_empty() { if let Some(l) = ls.iter().find(|l| l.0 == "leave" && l.1.y > 0.38 && l.1.y < 0.46) { let why = if who == "Recycleseus" { "keep your items" } else if o.iter().all(|x| x.score <= -3.0) { "you can't pay it" } else { "" }; o.push(mk("leave", d.tr("Leave"), 0.0, d.tr(why), l.1)); } return done(who, o); }
     }
     // the clowns: an effect with a downside, or gold
     let mut o: Vec<Opt> = Vec::new(); let mut npc = ("", "");

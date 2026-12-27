@@ -3,8 +3,7 @@ use crate::core::midway::models_sync::{
     validate_models_url, verify_and_extract_models_zip, ModelSyncStatus, MAX_MODELS_ZIP_SIZE,
     MIDWAY_MODELS_SHA256, MIDWAY_MODELS_URL, MIN_MODELS_ZIP_SIZE,
 };
-use crate::core::midway::mom::build::Ctx;
-use crate::core::midway::mom_engine::{MomFrameAnalysis, MomVisionEngine};
+use crate::core::midway::mom_engine::{MidwayCaptureCtx, MomFrameAnalysis, MomVisionEngine};
 use crate::core::midway::mom_place::Shot;
 use crate::core::midway::ocr_nn::default_local_models_dir;
 use crate::core::vision::{
@@ -700,8 +699,7 @@ pub fn spawn_midway_vision_scanner(
     hwnd_raw: isize,
     midway_db: Arc<MidwayDb>,
     midway_active: Arc<AtomicBool>,
-    shared_bag: Arc<Mutex<(Vec<String>, Instant)>>,
-    shared_hero: Arc<Mutex<String>>,
+    shared_ctx: Arc<Mutex<MidwayCaptureCtx>>,
     tx: Sender<MidwayVisionUpdate>,
 ) {
     std::thread::spawn(move || {
@@ -720,6 +718,7 @@ pub fn spawn_midway_vision_scanner(
         let mut last_rect: Option<(i32, i32, u32, u32)> = None;
         let mut last_fg = false;
         let mut last_shop_open = false;
+        let mut last_factor: f64 = 1.0;
         let mut prev_auras: Vec<String> = Vec::new();
         let mut surface = WindowCaptureSurface::default();
 
@@ -961,27 +960,44 @@ pub fn spawn_midway_vision_scanner(
                             steady_hits = 1;
                         }
 
-                        let hero_npc = shared_hero
+                        let snap_ctx = shared_ctx
                             .lock()
                             .ok()
                             .map(|g| g.clone())
                             .unwrap_or_default();
-                        let (my_bag, bag_age) = shared_bag
-                            .lock()
-                            .ok()
-                            .map(|g| (g.0.clone(), g.1.elapsed()))
-                            .unwrap_or_else(|| (Vec::new(), Duration::ZERO));
-
-                        let ctx = Ctx {
-                            hero: hero_npc,
-                            diff: 6,
-                            round: 1,
-                            bag: my_bag.clone(),
-                            ..Ctx::default()
+                        let my_bag = snap_ctx.bag.clone();
+                        let bag_age = snap_ctx.bag_updated_at.elapsed();
+                        let eff_factor = if snap_ctx.factor > 0.5 {
+                            snap_ctx.factor
+                        } else {
+                            last_factor
                         };
+                        let ctx = snap_ctx.to_mom_ctx();
 
-                        if let Ok(analysis) = eng.analyze_shot(&shot, &ctx, 1.0) {
+                        if let Ok(analysis) = eng.analyze_shot(&shot, &ctx, eff_factor) {
                             last_shop_open = analysis.shop.open;
+                            if analysis.shop.factor > 0.5 {
+                                last_factor = analysis.shop.factor;
+                            }
+                            if let Ok(mut g) = shared_ctx.lock() {
+                                if let Some(gold) = analysis.shop.gold {
+                                    g.gold = gold;
+                                }
+                                if analysis.shop.factor > 0.5 {
+                                    g.factor = analysis.shop.factor;
+                                }
+                                if let Some((r, _)) = analysis.round {
+                                    g.round = r.clamp(1, 15);
+                                }
+                                for s in &analysis.souvenirs {
+                                    if !g.souvs.contains(s) {
+                                        g.souvs.push(s.clone());
+                                    }
+                                }
+                                if !analysis.mates.is_empty() {
+                                    g.team = analysis.mates.clone();
+                                }
+                            }
 
                             // 2-frame confirmed teammate aura extraction when inspecting a teammate
                             if !analysis.shop.open

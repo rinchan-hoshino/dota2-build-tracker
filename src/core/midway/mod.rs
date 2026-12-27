@@ -20,7 +20,7 @@ use crate::core::midway::augment::AugmentCtx;
 use crate::core::midway::data::{Archetype, MidwayDb, MidwayHero};
 use crate::core::midway::mom_engine::{
     build_mom_overlay_scene, embedded_mom_data_zh, recommend_skill_up_gsi, CombatDebounce,
-    MomFrameAnalysis, RewardOverlayState, SkillUpHint,
+    MidwayCaptureCtx, MomFrameAnalysis, RewardOverlayState, SkillUpHint,
 };
 use crate::core::midway::recommend::{
     build_recommendation_board, recommend_hero_picks_with_ids, HeroPickRec, OtherCategory,
@@ -340,13 +340,23 @@ impl MidwaySession {
                 }
             }
         }
-        if let Some(g) = snap.gold {
-            self.gold = g;
+        // Strict live_match_active invariant: ONLY `GamePhase::InGame` (PRE_GAME / GAME_IN_PROGRESS)
+        // displays real gold & craft-cost diffs. Idle / HeroSelection / StrategyTime / PostGame
+        // MUST stay `live_match_active == false` so default starting 600g never leaks into hero pick!
+        if snap.phase == GamePhase::InGame {
             self.live_match_active = true;
-        }
-        if !snap.items.is_empty() || snap.phase == GamePhase::InGame {
+            if let Some(g) = snap.gold {
+                self.gold = g;
+            }
             self.bag = snap.items.clone();
-            self.live_match_active = true;
+        } else {
+            self.live_match_active = false;
+            if matches!(
+                snap.phase,
+                GamePhase::Idle | GamePhase::HeroSelection | GamePhase::PostGame
+            ) {
+                self.bag.clear();
+            }
         }
         self.has_shard = snap.has_shard;
         self.has_scepter = snap.has_scepter;
@@ -358,7 +368,10 @@ impl MidwaySession {
             }
         }
 
-        if snap.phase == GamePhase::HeroSelection {
+        // Only show Window 2 `推荐英雄` during HeroSelection BEFORE the local player locks a hero.
+        // The instant GSI reports `my_hero_npc.is_some()` (locked hero) or phase leaves HeroSelection,
+        // immediately clear `hero_pick_recs` so the full panel is dedicated to the locked hero's build.
+        if snap.phase == GamePhase::HeroSelection && snap.my_hero_npc.is_none() {
             if prev_phase != GamePhase::HeroSelection {
                 self.manual_hero_preview = false;
             }
@@ -384,6 +397,44 @@ impl MidwaySession {
             }
         }
         self.recompute(db, now_ms);
+    }
+
+    /// Populate a shared `MidwayCaptureCtx` snapshot from this live session so the WGC scanner
+    /// always passes real `gold`, `round`, `diff`, `bag`, `scepter`, `shard`, `souvs`, `team`,
+    /// `mate_items`, and `factor` into `MomVisionEngine::analyze_shot`.
+    pub fn sync_capture_ctx(&self, db: &MidwayDb, dst: &mut MidwayCaptureCtx) {
+        dst.hero = self.hero_npc.clone();
+        dst.diff = self.difficulty.max(1);
+        dst.round = self.round.clamp(1, 15);
+        dst.gold = if self.live_match_active {
+            self.gold.max(0)
+        } else {
+            0
+        };
+        if dst.bag != self.bag {
+            dst.bag = self.bag.clone();
+            dst.bag_updated_at = std::time::Instant::now();
+        }
+        dst.scepter = self.has_scepter;
+        dst.shard = self.has_shard;
+        dst.souvs = self.souvenirs.clone();
+        dst.team = self.teammates.clone();
+        dst.mate_items = self
+            .teammate_auras
+            .iter()
+            .filter_map(|key| {
+                db.raw
+                    .team_auras
+                    .iter()
+                    .find(|g| &g.key == key)
+                    .and_then(|g| g.ids.first().cloned())
+            })
+            .collect();
+        if let Some(ref a) = self.last_mom_analysis {
+            if a.shop.factor > 0.5 {
+                dst.factor = a.shop.factor;
+            }
+        }
     }
 
     /// Apply a full `MomFrameAnalysis` produced by `MomVisionEngine` (PP-OCRv6 + mom-core).
@@ -1549,5 +1600,143 @@ mod tests {
             evaluate_placement(&db, &ctx_after, "affix_headshot_crit"),
             AugmentPlacement::Unusable("背包暂无空镶孔")
         );
+    }
+
+    #[test]
+    fn all_31_midway_heroes_resolve_in_hero_db_and_portrait_atlas() {
+        use crate::core::atlas::PortraitAtlas;
+        use crate::core::model::HeroDb;
+
+        let midway_db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("midway_data.json valid");
+        let hero_db = HeroDb::from_json(include_bytes!("../../../assets/meta_matrix.json"))
+            .expect("meta_matrix.json valid");
+        let atlas = PortraitAtlas::parse(include_bytes!("../../../assets/hero_portraits.bin"))
+            .expect("hero_portraits.bin valid");
+
+        assert_eq!(midway_db.raw.heroes.len(), 31);
+        for h in &midway_db.raw.heroes {
+            let hid = hero_db
+                .hero_id_by_npc(&h.npc)
+                .unwrap_or_else(|| panic!("missing hero_id for {}", h.npc));
+            let jpeg = atlas
+                .get(hid)
+                .unwrap_or_else(|| panic!("missing portrait in atlas for {} (id={})", h.npc, hid));
+            assert!(
+                jpeg.len() > 256 && jpeg.starts_with(&[0xFF, 0xD8]),
+                "invalid JPEG bytes for {} (id={})",
+                h.npc,
+                hid
+            );
+        }
+    }
+
+    #[test]
+    fn live_match_active_and_hero_pick_recs_phase_transitions() {
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("midway_data.json valid");
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
+
+        let mk_snap = |phase: GamePhase, raw_state: &str, hero: Option<&str>, gold: Option<i32>| {
+            GsiSnapshot {
+                phase,
+                my_side: None,
+                my_hero_id: hero.map(|_| 23),
+                my_hero_npc: hero.map(String::from),
+                custom_game_name: Some("dark_carnival".to_string()),
+                match_id: Some("12345".to_string()),
+                gold,
+                items: vec![],
+                has_shard: false,
+                has_scepter: false,
+                is_spectator: false,
+                draft: None,
+                spectator_radiant_heroes: [None; 5],
+                spectator_dire_heroes: [None; 5],
+                mom_game: crate::core::midway::mom::game::Game::default(),
+                raw_state: raw_state.to_string(),
+            }
+        };
+
+        // 1. Idle -> live_match_active == false, no hero_pick_recs
+        sess.apply_gsi(&db, &mk_snap(GamePhase::Idle, "DOTA_GAMERULES_STATE_INIT", None, Some(600)), 1000);
+        assert!(!sess.live_match_active);
+        assert!(sess.hero_pick_recs.is_empty());
+
+        // 2. HeroSelection unlocked (gold=600) -> STILL live_match_active == false, shows hero_pick_recs
+        sess.apply_gsi(
+            &db,
+            &mk_snap(GamePhase::HeroSelection, "DOTA_GAMERULES_STATE_HERO_SELECTION", None, Some(600)),
+            2000,
+        );
+        assert!(!sess.live_match_active, "HeroSelection default 600g must NOT activate live_match_active");
+        assert!(!sess.hero_pick_recs.is_empty(), "unlocked HeroSelection must show hero_pick_recs");
+
+        // 3. HeroSelection locked (my_hero_npc = Some("npc_dota_hero_kunkka"), gold=600) ->
+        //    IMMEDIATELY collapses hero_pick_recs AND keeps live_match_active == false!
+        sess.apply_gsi(
+            &db,
+            &mk_snap(
+                GamePhase::HeroSelection,
+                "DOTA_GAMERULES_STATE_HERO_SELECTION",
+                Some("npc_dota_hero_kunkka"),
+                Some(600),
+            ),
+            3000,
+        );
+        assert_eq!(sess.hero_npc, "npc_dota_hero_kunkka");
+        assert!(sess.hero_pick_recs.is_empty(), "locking hero must immediately collapse hero_pick_recs");
+        assert!(!sess.live_match_active);
+
+        // 4. StrategyTime (gold=600) -> STILL live_match_active == false, hero_pick_recs empty
+        sess.apply_gsi(
+            &db,
+            &mk_snap(
+                GamePhase::StrategyTime,
+                "DOTA_GAMERULES_STATE_STRATEGY_TIME",
+                Some("npc_dota_hero_kunkka"),
+                Some(600),
+            ),
+            4000,
+        );
+        assert!(!sess.live_match_active);
+        assert!(sess.hero_pick_recs.is_empty());
+
+        // 5. InGame (gold=600) -> live_match_active == true, gold == 600, hero_pick_recs empty
+        sess.apply_gsi(
+            &db,
+            &mk_snap(
+                GamePhase::InGame,
+                "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS",
+                Some("npc_dota_hero_kunkka"),
+                Some(600),
+            ),
+            5000,
+        );
+        assert!(sess.live_match_active);
+        assert_eq!(sess.gold, 600);
+        assert!(sess.hero_pick_recs.is_empty());
+
+        // 6. PostGame -> live_match_active resets to false
+        sess.apply_gsi(
+            &db,
+            &mk_snap(
+                GamePhase::PostGame,
+                "DOTA_GAMERULES_STATE_POST_GAME",
+                Some("npc_dota_hero_kunkka"),
+                Some(900),
+            ),
+            6000,
+        );
+        assert!(!sess.live_match_active);
+
+        // 7. Next match HeroSelection (gold=600, unlocked) -> live_match_active == false, recs reappear
+        sess.apply_gsi(
+            &db,
+            &mk_snap(GamePhase::HeroSelection, "DOTA_GAMERULES_STATE_HERO_SELECTION", None, Some(600)),
+            7000,
+        );
+        assert!(!sess.live_match_active);
+        assert!(!sess.hero_pick_recs.is_empty());
     }
 }

@@ -44,6 +44,7 @@ use crate::core::gsi::{apply_gsi_snapshot, parse_gsi_payload, GamePhase, GsiSnap
 use crate::core::hotkey::HotkeySpec;
 use crate::core::midway::data::MidwayDb;
 use crate::core::midway::models_sync::ModelSyncStatus;
+use crate::core::midway::mom_engine::MidwayCaptureCtx;
 use crate::core::midway::ocr_nn::resolve_models_dir;
 use crate::core::midway::{search_midway_heroes, MidwaySession};
 use crate::core::model::{
@@ -153,8 +154,7 @@ struct AppState {
     midway_hero_query: String,
     midway_overlay: Option<MidwayOverlayWindow>,
     midway_active_flag: Arc<AtomicBool>,
-    midway_shared_bag: Arc<Mutex<(Vec<String>, Instant)>>,
-    midway_shared_hero: Arc<Mutex<String>>,
+    midway_shared_ctx: Arc<Mutex<MidwayCaptureCtx>>,
     midway_vision_rx: Receiver<MidwayVisionUpdate>,
     dota_client_rect: Option<(i32, i32, u32, u32)>,
     dota_foreground: bool,
@@ -724,11 +724,15 @@ impl AppState {
         self.render();
     }
 
+    fn sync_midway_capture_ctx(&self) {
+        if let Ok(mut g) = self.midway_shared_ctx.lock() {
+            self.midway_session.sync_capture_ctx(&self.midway_db, &mut g);
+        }
+    }
+
     fn select_midway_hero(&mut self, npc: &str) {
         self.midway_session.select_hero(&self.midway_db, npc);
-        if let Ok(mut g) = self.midway_shared_hero.lock() {
-            *g = self.midway_session.hero_npc.clone();
-        }
+        self.sync_midway_capture_ctx();
         self.close_popover();
         self.midway_scroll_y = 0.0;
         self.sync_midway_overlay();
@@ -837,18 +841,9 @@ impl AppState {
             apply_gsi_snapshot(&mut self.draft, &snap);
 
             if snap.is_dark_carnival() || self.app_mode == AppMode::Midway {
-                let prev_bag = self.midway_session.bag.clone();
-                let prev_gold = self.midway_session.gold;
                 let now = self.now_ms();
                 self.midway_session.apply_gsi(&self.midway_db, &snap, now);
-                if self.midway_session.bag != prev_bag || self.midway_session.gold != prev_gold {
-                    if let Ok(mut g) = self.midway_shared_bag.lock() {
-                        *g = (self.midway_session.bag.clone(), Instant::now());
-                    }
-                }
-                if let Ok(mut g) = self.midway_shared_hero.lock() {
-                    *g = self.midway_session.hero_npc.clone();
-                }
+                self.sync_midway_capture_ctx();
                 self.sync_midway_overlay();
             }
 
@@ -901,6 +896,9 @@ impl AppState {
                 self.midway_session
                     .apply_detected_teammate_auras(&self.midway_db, &auras, now);
                 dirty = true;
+            }
+            if dirty {
+                self.sync_midway_capture_ctx();
             }
             self.sync_midway_overlay();
         }
@@ -1053,7 +1051,14 @@ impl AppState {
     fn handle_meta_refreshed(&mut self) {
         while let Ok(res) = self.meta_rx.try_recv() {
             match res {
-                Ok(new_matrix) => {
+                Ok(mut new_matrix) => {
+                    if let Ok(embedded) =
+                        serde_json::from_slice::<crate::core::model::MetaMatrix>(
+                            crate::platform::EMBEDDED_META_JSON,
+                        )
+                    {
+                        new_matrix.merge_missing_heroes_from(&embedded);
+                    }
                     let _ = save_local_matrix(&new_matrix);
                     self.db = Arc::new(HeroDb::from_matrix(new_matrix));
                     self.status_toast = Some("已更新".into());
@@ -2301,15 +2306,15 @@ pub fn run_app() -> Result<(), String> {
         prefs.midway_stars.clone(),
         prefs.midway_early_fill,
     );
-    let midway_shared_bag = Arc::new(Mutex::new((Vec::new(), Instant::now())));
-    let midway_shared_hero = Arc::new(Mutex::new(midway_session.hero_npc.clone()));
+    let mut initial_capture_ctx = MidwayCaptureCtx::default();
+    midway_session.sync_capture_ctx(&midway_db, &mut initial_capture_ctx);
+    let midway_shared_ctx = Arc::new(Mutex::new(initial_capture_ctx));
     let (mw_vis_tx, midway_vision_rx) = mpsc::channel();
     spawn_midway_vision_scanner(
         hwnd.0 as isize,
         midway_db.clone(),
         midway_active_flag.clone(),
-        midway_shared_bag.clone(),
-        midway_shared_hero.clone(),
+        midway_shared_ctx.clone(),
         mw_vis_tx,
     );
     let midway_overlay = MidwayOverlayWindow::create(&gfx).ok();
@@ -2390,8 +2395,7 @@ pub fn run_app() -> Result<(), String> {
         midway_hero_query: String::new(),
         midway_overlay,
         midway_active_flag,
-        midway_shared_bag,
-        midway_shared_hero,
+        midway_shared_ctx,
         midway_vision_rx,
         dota_client_rect: None,
         dota_foreground: false,

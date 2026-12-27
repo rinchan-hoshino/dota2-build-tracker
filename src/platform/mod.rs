@@ -124,15 +124,9 @@ pub fn save_prefs(prefs: &UserPrefs) {
 }
 
 pub fn load_hero_db() -> HeroDb {
-    // Prefer refreshed local cache if valid and newer/matching schema
-    if let Ok(bytes) = std::fs::read(local_matrix_path()) {
-        if let Ok(db) = HeroDb::from_json(&bytes) {
-            if db.matrix.heroes.len() >= 100 {
-                return db;
-            }
-        }
-    }
-    HeroDb::from_json(EMBEDDED_META_JSON).expect("embedded meta_matrix.json must be valid")
+    let local_bytes = std::fs::read(local_matrix_path()).ok();
+    HeroDb::load_with_embedded_baseline(local_bytes.as_deref(), EMBEDDED_META_JSON)
+        .expect("embedded meta_matrix.json must be valid")
 }
 
 pub fn load_midway_db() -> MidwayDb {
@@ -140,6 +134,10 @@ pub fn load_midway_db() -> MidwayDb {
 }
 
 pub fn save_local_matrix(matrix: &MetaMatrix) -> Result<(), String> {
-    let bytes = serde_json::to_vec(matrix).map_err(|e| e.to_string())?;
+    let mut merged = matrix.clone();
+    if let Ok(embedded) = serde_json::from_slice::<MetaMatrix>(EMBEDDED_META_JSON) {
+        merged.merge_missing_heroes_from(&embedded);
+    }
+    let bytes = serde_json::to_vec(&merged).map_err(|e| e.to_string())?;
     std::fs::write(local_matrix_path(), bytes).map_err(|e| e.to_string())
 }
