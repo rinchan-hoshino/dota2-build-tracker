@@ -264,7 +264,7 @@ fn render_reward_overlay(
         let skip_lbl = reward
             .skip_reason_zh
             .as_deref()
-            .unwrap_or("本轮均为负收益 · 建议直接跳过");
+            .unwrap_or("本轮负收益 建议跳过");
         let cw = (skip_lbl.chars().count() as f32 * 11.5 + 36.0).clamp(220.0, 360.0);
         let ch = 34.0f32;
         let top_y = (min_y - 96.0 - ch).max(12.0);
@@ -627,7 +627,7 @@ pub fn render_midway_overlay(
         draw_text_simple(dc, gfx, "部分栏目未识别，移开遮挡", &f_sub, tip, TEXT_MUTED);
     }
 
-    // 5b. Final-shop minimal pill (`末关 · 清仓`) at top-center of shop
+    // 5b. Final-shop minimal pill (`末关清仓`) at top-center of shop
     if scene.is_final_shop {
         let anchor = shop_norm_to_dip_rect(
             &place,
@@ -640,7 +640,7 @@ pub fn render_midway_overlay(
             w_dip,
             h_dip,
         );
-        let pill_w = 96.0f32;
+        let pill_w = 80.0f32;
         let cx = (anchor.left + anchor.right) * 0.5;
         let tip = D2D_RECT_F {
             left: (cx - pill_w * 0.5).max(8.0),
@@ -650,7 +650,7 @@ pub fn render_midway_overlay(
         };
         fill_chamfer_rect(dc, gfx, tip, 3.0, PILL_BG);
         stroke_rect(dc, tip, GOLD_FRAME, 1.1);
-        draw_text_simple(dc, gfx, "末关 · 清仓", &f_bold, tip, GOLD_FRAME);
+        draw_text_simple(dc, gfx, "末关清仓", &f_bold, tip, GOLD_FRAME);
     }
 
     // 6. Keep pure-GSI Skill-Up Pill visible beside bottom-center hero portrait even while shop is open!

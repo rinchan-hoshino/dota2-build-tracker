@@ -342,12 +342,12 @@ fn render_midway_expanded(
             BRONZE_GOLD,
         );
         if st.session.overlay.is_final_shop || st.session.round >= 14 {
-            let badge_r = rect(368.0, 46.0, 76.0, 22.0);
+            let badge_r = rect(374.0, 46.0, 70.0, 22.0);
             ui_chrome::draw_chip(
                 dc,
                 gfx,
                 badge_r,
-                "末关 · 清仓",
+                "末关清仓",
                 true,
                 BRONZE_GOLD,
                 BRONZE_WELL,
@@ -373,7 +373,7 @@ fn render_midway_expanded(
         );
     }
 
-    // 3. Archetype Strip (`y = 78..100`, `h = 22.0`) — `<流派短名> <XX.X%>` capsules (zero unowned neutral pills)
+    // 3. Archetype Strip (`y = 78`, wraps cleanly to 2 rows when 4..=5 capsules are visible)
     draw_text_simple(dc, gfx, "流派", &f_sm, rect(PAD, 78.0, 26.0, 22.0), TEXT_ASH);
     let caps = &st.session.visible_archetypes;
     let arch_labels: Vec<String> = caps
@@ -386,30 +386,52 @@ fn render_midway_expanded(
             }
         })
         .collect();
-    let arch_label_refs: Vec<&str> = arch_labels.iter().map(|s| s.as_str()).collect();
     let active_arch_idx = caps
         .iter()
         .position(|c| c.id == st.session.selected_archetype_id)
         .unwrap_or(0);
-    let seg_w = ((caps.len().max(1) as f32) * 102.0).clamp(102.0, 404.0);
-    let arch_rects = ui_chrome::draw_segmented_bar(
-        dc,
-        gfx,
-        rect(40.0, 78.0, seg_w, 22.0),
-        &arch_label_refs,
-        active_arch_idx,
-        alpha,
-        st.hover_pos,
-        9.2,
-    );
-    for (r, c) in arch_rects.into_iter().zip(caps.iter()) {
-        hits.archetype_btns.push((r, c.id.clone()));
+    let max_per_row = 3usize;
+    let row_h = 22.0f32;
+    let row_gap = 4.0f32;
+    let mut strip_bottom = 78.0 + row_h;
+    for (row_idx, chunk_start) in (0..caps.len()).step_by(max_per_row).take(2).enumerate() {
+        let chunk_end = if row_idx == 1 {
+            caps.len()
+        } else {
+            (chunk_start + max_per_row).min(caps.len())
+        };
+        let row_labels: Vec<&str> = arch_labels[chunk_start..chunk_end]
+            .iter()
+            .map(|s| s.as_str())
+            .collect();
+        let row_y = 78.0 + (row_idx as f32) * (row_h + row_gap);
+        strip_bottom = row_y + row_h;
+        let row_w = ((row_labels.len().max(1) as f32) * 134.0).clamp(112.0, 404.0);
+        let row_active = if active_arch_idx >= chunk_start && active_arch_idx < chunk_end {
+            active_arch_idx - chunk_start
+        } else {
+            usize::MAX
+        };
+        let arch_rects = ui_chrome::draw_segmented_bar(
+            dc,
+            gfx,
+            rect(40.0, row_y, row_w, row_h),
+            &row_labels,
+            row_active,
+            alpha,
+            st.hover_pos,
+            9.2,
+        );
+        for (r, c) in arch_rects.into_iter().zip(caps[chunk_start..chunk_end].iter()) {
+            hits.archetype_btns.push((r, c.id.clone()));
+        }
     }
 
     // 3b. Compact mid-run switch hint bar (`可转 <流派短名> <XX.X%>` + `×`) right below archetype strip
-    let mut viewport_top = 106.0f32;
+    let mut viewport_top = strip_bottom + 6.0;
     if let Some(ref hint) = st.session.switch_hint {
-        let bar_r = rect(PAD, 104.0, CONTENT_W, 20.0);
+        let bar_y = strip_bottom + 4.0;
+        let bar_r = rect(PAD, bar_y, CONTENT_W, 20.0);
         let dismiss_r = rect(bar_r.right - 22.0, bar_r.top, 22.0, 20.0);
         let accept_r = rect(bar_r.left, bar_r.top, CONTENT_W - 22.0, 20.0);
         let acc_hov = !st.hero_picker_open && !st.settings_open && hovered(accept_r, st.hover_pos);
@@ -440,7 +462,7 @@ fn render_midway_expanded(
         );
         hits.switch_hint_accept_rect = Some(accept_r);
         hits.switch_hint_dismiss_rect = Some(dismiss_r);
-        viewport_top = 128.0;
+        viewport_top = bar_y + 24.0;
     }
 
     // 4. Scrollable Viewport
@@ -463,7 +485,7 @@ fn render_midway_expanded(
         draw_text_simple(
             dc,
             gfx,
-            "推荐英雄 · 点击预览出装",
+            "推荐英雄",
             &f_sm_bold,
             rect(LEFT_COL_X, cy, CONTENT_W, 18.0),
             BRONZE_GOLD,

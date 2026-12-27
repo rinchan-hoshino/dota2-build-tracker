@@ -1288,7 +1288,7 @@ fn render_midway_overlay_exact(
                     let skip_lbl = reward
                         .skip_reason_zh
                         .as_deref()
-                        .unwrap_or("本轮均为负收益 · 建议直接跳过");
+                        .unwrap_or("本轮负收益 建议跳过");
                     let cw = (skip_lbl.chars().count() as f32 * 11.5 + 36.0).clamp(220.0, 360.0);
                     let ch = 34.0f32;
                     let top_y = (min_y - 96.0 - ch).max(12.0);
@@ -1508,6 +1508,19 @@ fn render_midway_overlay_exact(
         c.fill_rect(lx, ty, tip_w, 22, pill_bg);
         c.stroke_rect(lx, ty, tip_w, 22, 1, pin_dash_frame);
         c.draw_text_centered("部分栏目未识别，移开遮挡", lx, ty, tip_w, 22, 10.0, text_muted);
+    }
+
+    // 4b. Final-shop minimal pill (`末关清仓`) at top-center of shop
+    if scene.is_final_shop {
+        let (x0, y0) = place.shop_norm_to_screen(0.455, 0.088);
+        let (x1, _) = place.shop_norm_to_screen(0.545, 0.088);
+        let pill_w = 80;
+        let cx = ((x0 + x1) * 0.5 * w_dip).round() as i32;
+        let lx = (cx - pill_w / 2).max(8);
+        let ty = (y0 * h_dip).max(8.0).round() as i32;
+        c.fill_rect(lx, ty, pill_w, 22, pill_bg);
+        c.stroke_rect(lx, ty, pill_w, 22, 1, gold_frame);
+        c.draw_text_centered("末关清仓", lx, ty, pill_w, 22, 11.0, gold_frame);
     }
 
     // 5. Skill-up pill stays visible even while shop is open
@@ -1803,6 +1816,338 @@ pub fn cmd_render_v026_3x4k(repo_root: &Path, args: &[String]) -> Result<(), Str
         out_path.display(),
         sheet_w,
         sheet_h
+    );
+    Ok(())
+}
+
+/// Render the 5-panel v0.2.7 verification grid (`/Users/rin/.rin/work/fulcrum/v027-verify/verify-v027-grid.png`):
+/// - Panel 1: Idle state (0 neutral capsules, 0 fake gold, natural single-list)
+/// - Panel 2: R0 Keen Beacon -> one-time auto-switch (unbiased R0 WR)
+/// - Panel 3: R3 multi-capsule wrap (4 capsules across 2 clean rows, zero overflow) + positive-WR `可转` hint bar
+/// - Panel 4: Real 4K shop overlay (exact runtime `build_mom_overlay_scene_full`: core/part/augment, bottom `craft_at` at `x=0.475, y=0.855` never covering hero portrait, right-bottom `+1` heart `必买命` at `y=0.752`)
+/// - Panel 5: R14 final shop (`末关清仓`, 0 SuggestPin, Shard + Life-buy + aggressive reroll)
+pub fn cmd_render_v027_grid(repo_root: &Path, args: &[String]) -> Result<(), String> {
+    use fulcrum::core::midway::mom::build::Ctx;
+    use fulcrum::core::midway::mom::read::Offer;
+    use fulcrum::core::midway::mom_engine::{build_mom_overlay_scene_full, MomVisionEngine};
+    use fulcrum::core::midway::mom_place::Shot;
+    use fulcrum::core::midway::MidwaySession;
+    use std::collections::BTreeMap;
+
+    let out_path = args
+        .first()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/Users/rin/.rin/work/fulcrum/v027-verify/verify-v027-grid.png"));
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+
+    let db_bytes = std::fs::read(repo_root.join("assets").join("midway_data.json"))
+        .map_err(|e| format!("read midway_data.json: {e}"))?;
+    let db = MidwayDb::from_json(&db_bytes)?;
+
+    let models_dir = std::env::var("FULCRUM_MODELS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            PathBuf::from("/Users/rin/.rin/Projects/midway-of-madness-cn/src/app/res/linux")
+        });
+    let engine = MomVisionEngine::load_from_dir(&models_dir)?;
+
+    const SHOP_PNG: &str = "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586663733692727296/input/0-image.png";
+    let shop_rgba = image::open(SHOP_PNG)
+        .map_err(|e| format!("open shop 4k: {e}"))?
+        .to_rgba8();
+    let shop_shot =
+        Shot::from_rgba_scaled(shop_rgba.width(), shop_rgba.height(), shop_rgba.as_raw(), 0);
+    let shop_bag = vec![
+        "item_phase_boots".to_string(),
+        "item_void_stone".to_string(),
+        "item_ring_of_health".to_string(),
+        "item_bracer".to_string(),
+        "item_magic_wand".to_string(),
+    ];
+    let shop_ctx = Ctx {
+        hero: "npc_dota_hero_kunkka".to_string(),
+        diff: 6,
+        round: 4,
+        bag: shop_bag.clone(),
+        gold: 1197,
+        factor: 1.0,
+        cap: 9,
+        ..Ctx::default()
+    };
+    let base_analysis = engine.analyze_shot(&shop_shot, &shop_ctx, 1.0)?;
+
+    // Helper: draw compact Window 2 panel mirroring `midway_ui.rs` (including 2-row capsule wrap!)
+    let render_panel_card = |c: &mut Canvas,
+                             px: i32,
+                             py: i32,
+                             pw: i32,
+                             ph: i32,
+                             title: &str,
+                             sess: &MidwaySession| {
+        c.fill_rect(px, py, pw, ph, C_BG_OBSIDIAN);
+        c.stroke_rect(px, py, pw, ph, 1, C_BRONZE_DIM);
+        c.fill_rect(px + 1, py + 1, pw - 2, 28, C_SLATE_1);
+        c.draw_text_clipped(title, px + 10, py + 7, pw - 20, 12.5, C_BRONZE);
+
+        // Hero strip
+        let hy = py + 36;
+        c.fill_rect(px + 12, hy, 200, 28, C_SLATE_1);
+        c.stroke_rect(px + 12, hy, 200, 28, 1, C_BRONZE_DARK);
+        let hzh = db
+            .hero(&sess.hero_npc)
+            .map(|h| h.zh.as_str())
+            .unwrap_or(&sess.hero_npc);
+        c.draw_text_clipped(&format!("{hzh}  ▾"), px + 20, hy + 6, 184, 13.0, C_IVORY);
+        if sess.live_match_active {
+            c.draw_text_clipped(
+                &format!("{} 金", sess.gold),
+                px + 228,
+                hy + 6,
+                120,
+                13.0,
+                C_BRONZE,
+            );
+        }
+
+        // Archetype capsules with 2-row wrap (max 3 per row, zero overflow!)
+        let ay0 = hy + 36;
+        c.draw_text_clipped("流派", px + 12, ay0 + 4, 30, 11.0, C_ASH);
+        let caps = &sess.visible_archetypes;
+        let max_per_row = 3usize;
+        let row_h = 22i32;
+        let row_gap = 4i32;
+        let mut strip_bottom = ay0 + row_h;
+        for (row_idx, chunk_start) in (0..caps.len()).step_by(max_per_row).take(2).enumerate() {
+            let chunk_end = if row_idx == 1 {
+                caps.len()
+            } else {
+                (chunk_start + max_per_row).min(caps.len())
+            };
+            let row_slice = &caps[chunk_start..chunk_end];
+            let ry = ay0 + (row_idx as i32) * (row_h + row_gap);
+            strip_bottom = ry + row_h;
+            let row_w = ((row_slice.len().max(1) as i32) * 144).clamp(124, pw - 58);
+            let seg_w = row_w / row_slice.len().max(1) as i32;
+            for (i, cap) in row_slice.iter().enumerate() {
+                let sx = px + 44 + (i as i32) * seg_w;
+                let active = cap.id == sess.selected_archetype_id;
+                c.fill_rect(sx, ry, seg_w - 2, row_h, if active { C_BRONZE_WELL } else { C_SLATE_2 });
+                c.stroke_rect(sx, ry, seg_w - 2, row_h, 1, if active { C_BRONZE } else { C_BRONZE_DARK });
+                let lbl = format!("{} {:.1}%", cap.name_zh, cap.win_rate);
+                c.draw_text_centered(
+                    &lbl,
+                    sx,
+                    ry,
+                    seg_w - 2,
+                    row_h,
+                    10.5,
+                    if active { C_BRONZE } else { C_IVORY },
+                );
+            }
+        }
+
+        let mut cy = strip_bottom + 8;
+        if let Some(ref hint) = sess.switch_hint {
+            c.fill_rect(px + 12, cy, pw - 24, 22, C_BRONZE_WELL);
+            c.stroke_rect(px + 12, cy, pw - 24, 22, 1, C_BRONZE);
+            c.draw_text_clipped(
+                &format!("可转 {} {:.1}%", hint.name_zh, hint.win_rate),
+                px + 20,
+                cy + 4,
+                pw - 64,
+                11.0,
+                C_BRONZE,
+            );
+            c.draw_text_centered("×", px + pw - 34, cy, 22, 22, 11.5, C_ASH);
+            cy += 28;
+        }
+
+        // Top 6 natural items in 2 columns
+        let col_w = (pw - 32) / 2;
+        for (idx, item) in sess.board.core.iter().take(6).enumerate() {
+            let col = (idx % 2) as i32;
+            let row = (idx / 2) as i32;
+            let ix = px + 12 + col * (col_w + 8);
+            let iy = cy + row * 48;
+            if iy + 42 > py + ph - 8 {
+                break;
+            }
+            let is_ant = item.category == fulcrum::core::midway::data::ItemCategory::Antique;
+            c.fill_rect(ix, iy, col_w, 42, if is_ant { C_ANTIQUE_WELL } else { C_SLATE_1 });
+            c.stroke_rect(ix, iy, col_w, 42, 1, if is_ant { C_ANTIQUE } else { C_BRONZE_DARK });
+            c.draw_text_clipped(&item.zh, ix + 8, iy + 5, col_w - 64, 11.5, C_IVORY);
+            c.draw_text_clipped(
+                &format!("+{:.1}%", item.win_points),
+                ix + col_w - 52,
+                iy + 5,
+                46,
+                11.0,
+                C_WIN_POS,
+            );
+            c.draw_text_clipped(
+                &format!("{}g", item.cost),
+                ix + 8,
+                iy + 24,
+                80,
+                10.0,
+                C_ASH,
+            );
+        }
+    };
+
+    // Build 3 session states (real MidwaySession state machine)
+    let mut s1 = MidwaySession::new(&db, BTreeMap::new(), false);
+    s1.select_hero(&db, "npc_dota_hero_kunkka");
+
+    let mut s2 = MidwaySession::new(&db, BTreeMap::new(), false);
+    s2.select_hero(&db, "npc_dota_hero_kunkka");
+    s2.live_match_active = true;
+    s2.gold = 650;
+    s2.round = 1;
+    s2.toggle_souvenir(&db, "deploy_turrets");
+
+    // Panel 3: R3 with 4 capsules (2 hero + 2 neutral) wrapping cleanly across 2 rows
+    //          + strictly positive-WR switch_hint (`法系鬼船 58.4%` -> `可转 基恩炮台 61.4%`)
+    let mut s3 = MidwaySession::new(&db, BTreeMap::new(), false);
+    s3.select_hero(&db, "npc_dota_hero_kunkka");
+    s3.live_match_active = true;
+    s3.gold = 2480;
+    s3.round = 3;
+    s3.toggle_souvenir(&db, "deploy_turrets");
+    s3.toggle_souvenir(&db, "death_ward");
+
+    // Panel 4: Real 4K shop overlay (with real bottom craft_at aligned to "可从物品栏合成" at x=0.475, y=0.855,
+    // right-column standalone augment, and 0-life right-bottom `+1` heart buy-life box at y=0.752)
+    let mut a4 = base_analysis.clone();
+    a4.lives = Some(0);
+    a4.shop.life = Some(1000);
+    a4.shop.life_max = false;
+    // Inject a craftable target recipe price matching Kunkka's board (aligned to "可从物品栏合成" card at shop-norm x=0.455, y=0.785)
+    if let Some(first_target) = s1.board.core.first().and_then(|r| db.item(&r.item_id)) {
+        if first_target.recipe_cost > 0 {
+            a4.shop.craft = vec![first_target.recipe_cost];
+            a4.shop.craft_at = vec![(0.455, 0.785)];
+        }
+    }
+    let scene4 = build_mom_overlay_scene_full(
+        &a4,
+        &db,
+        &s1.board,
+        &shop_bag,
+        5500,
+        true,
+        0,
+        None,
+        6,
+        6,
+        &[],
+        Some(0),
+    );
+
+    // Panel 5: R14 final shop (`末关清仓`, 0 SuggestPin, right-column Shard + buy-life + aggressive reroll)
+    let mut a5 = base_analysis.clone();
+    a5.round = Some((14, false));
+    a5.lives = Some(1);
+    a5.shop.life = Some(800);
+    a5.shop.life_max = false;
+    a5.shop.reroll = Some((100, 0));
+    a5.shop.offers.push(Offer {
+        id: "item_aghanims_shard".into(),
+        price: 1400,
+        was: 0,
+        x: 0.742,
+        y: 0.365,
+        sure: true,
+        ..Default::default()
+    });
+    let scene5 = build_mom_overlay_scene_full(
+        &a5,
+        &db,
+        &s1.board,
+        &shop_bag,
+        2200,
+        true,
+        0,
+        None,
+        14,
+        6,
+        &[],
+        Some(1),
+    );
+
+    let render_shop_panel = |scene: &fulcrum::core::midway::shop::OverlayScene| -> Result<RgbaImage, String> {
+        let dip_w = 1920u32;
+        let dip_h = 1080u32;
+        let scale = shop_rgba.width() as f32 / dip_w as f32;
+        let mut c = Canvas::new(dip_w, dip_h, C_BG_OUTER)?;
+        c.img = DynamicImage::ImageRgba8(shop_rgba.clone())
+            .resize_exact(dip_w, dip_h, FilterType::Lanczos3)
+            .to_rgba8();
+        render_midway_overlay_exact(&mut c, scene, shop_rgba.width(), shop_rgba.height(), scale);
+        Ok(c.img)
+    };
+    let img4 = render_shop_panel(&scene4)?;
+    let img5 = render_shop_panel(&scene5)?;
+
+    // Assemble 1680 x 960 crisp 2-row verification grid (<= 1800px wide)
+    let gw = 1680u32;
+    let gh = 960u32;
+    let mut grid = Canvas::new(gw, gh, C_BG_OUTER)?;
+    grid.draw_text_clipped(
+        "Fulcrum v0.2.7 返修终验拼图 · 31英雄流派清洗 / 双闸状态机 / 多胶囊折行 / 4K真实坐标对齐",
+        20,
+        12,
+        1640,
+        15.0,
+        C_BRONZE,
+    );
+
+    // Top row: 3 Window-2 cards (each 536 x 370)
+    render_panel_card(&mut grid, 20, 44, 536, 370, "1. 待机态 · 0中立胶囊 · 0假金币 · 自然单榜", &s1);
+    render_panel_card(&mut grid, 572, 44, 536, 370, "2. R0 拿到基恩炮台 · 开局单次自动切 (R0无偏胜率)", &s2);
+    render_panel_card(&mut grid, 1124, 44, 536, 370, "3. R3 多胶囊折行 (4胶囊零溢出) · 正向胜率可转提示", &s3);
+
+    // Bottom row: 2 16:9 4K shop overlay panels (each 812 x 457)
+    let sw = 812u32;
+    let sh = 457u32;
+    let bot_y = 432i32;
+    for (idx, (title, img)) in [
+        ("4. 商店叠加层 · 核心/配件/强化/底栏可合成(对准可从物品栏合成)/+1红心必买命", &img4),
+        ("5. 末关 (R14 盛大终场) · 末关清仓 · 0锁定 · 右列魔晶 · 买命 · 清仓刷新", &img5),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let bx = 20 + (idx as i32) * (sw as i32 + 16);
+        grid.fill_rect(bx, bot_y, sw as i32, 26, C_SLATE_1);
+        grid.stroke_rect(bx, bot_y, sw as i32, 26, 1, C_BRONZE_DIM);
+        grid.draw_text_clipped(title, bx + 10, bot_y + 6, sw as i32 - 20, 11.5, C_WIN_POS);
+        let scaled = DynamicImage::ImageRgba8(img.clone())
+            .resize_exact(sw, sh, FilterType::Lanczos3)
+            .to_rgba8();
+        for py_i in 0..sh {
+            for px_i in 0..sw {
+                grid.img.put_pixel(
+                    bx as u32 + px_i,
+                    (bot_y + 26) as u32 + py_i,
+                    *scaled.get_pixel(px_i, py_i),
+                );
+            }
+        }
+        grid.stroke_rect(bx, bot_y + 26, sw as i32, sh as i32, 1, C_BRONZE_DIM);
+    }
+
+    grid.img
+        .save(&out_path)
+        .map_err(|e| format!("save {}: {e}", out_path.display()))?;
+    println!(
+        "Rendered v0.2.7 verification grid: {} ({}x{})",
+        out_path.display(),
+        gw,
+        gh
     );
     Ok(())
 }

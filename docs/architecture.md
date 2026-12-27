@@ -44,8 +44,8 @@ src/
     ├── d2d.rs                 # D3D11/DXGI/DComp/D2D/DWrite/WIC engine + 128 hero / 199 item caches + 1/2-button `ClickThroughBtnRenderer`
     ├── ui_chrome.rs           # Shared theme tokens, window shell, pixel-identical top bar (with `[⚙]`), `184×32` collapsed strip, `[⚙]` Settings Popover, interactive scrollbar, footer
     ├── ui.rs                  # Mode 1 Forged-Iron HUD renderer (relocated `[AP | CM]` + `[重置]` in subheader)
-    ├── midway_ui.rs           # Mode 2 `460×600` panel (`<流派短名> <XX.X%>` capsules, mid-run `可转` + `×` bar, `末关 · 清仓` pill, `36×26` 11:8 item icons, `22×16` craft icons, 31-hero picker with official Bex portrait, Window 2 `推荐英雄`, collapsible `其他`)
-    ├── midway_overlay.rs      # Mode 2 Window 1 overlay (`Place::shop_norm_to_screen` zero-compression mapping, `末关 · 清仓` pill, 0 `SuggestPin` in R14/R15, `craft_at` / life-buy / 4-way right offers, in-box bottom-right `sub_label_zh`, independent top-center `reward.skip` banner, dual-state pure-GSI `SkillUpHint`)
+    ├── midway_ui.rs           # Mode 2 `460×600` panel (`<流派短名> <XX.X%>` 2-row wrapping capsules, mid-run positive-WR `可转` + `×` bar, `末关清仓` pill, `36×26` 11:8 item icons, `22×16` craft icons, 31-hero picker with official Bex portrait, Window 2 `推荐英雄`, collapsible `其他`)
+    ├── midway_overlay.rs      # Mode 2 Window 1 overlay (`Place::shop_norm_to_screen` zero-compression mapping, `末关清仓` pill, 0 `SuggestPin` in R14/R15, `craft_at` / `+1` heart life-buy at `y=0.730` / 4-way right offers, in-box bottom-right `sub_label_zh`, independent top-center `reward.skip` banner, dual-state pure-GSI `SkillUpHint`)
     ├── capture.rs             # Single-path WGC scanner: Mode 1 draft header + Mode 2 `MomVisionEngine` (`rten` + `PP-OCRv6`) + background `models_sync` auto-downloader
     ├── app.rs                 # Unified Win32 message loop (0 tray icons, `×` -> `PostQuitMessage(0)`, `CombatCollapseController`, `184×32` 2-button click-through, `[⚙]` popover, draggable scrollbar, `WM_APP_ACTIVATE` clamp)
     ├── gsi_server.rs          # Local 127.0.0.1:43895 HTTP GSI receiver
@@ -95,7 +95,8 @@ src/
 ## 5. Pure-Rust Offline Asset, 4K Gate & Release Pipeline (`xtask`)
 
 - `assets/meta_matrix.json` & `assets/hero_portraits.bin` (`FPA1`, **128 Valve heroes** including `id=150` `贝克斯` / Bex & Bogg official portrait).
-- `assets/midway_data.json` & `assets/midway_items.bin` (`FPA1`, 199 item icons, 31 heroes with data-mined `build_archetypes` + double-gated `opening_souvenirs`, 6 cross-hero `neutral_archetypes`, natural single-list scores `EB(κ=80) × min(rate/15%, 1.0)`).
+- `assets/midway_data.json` & `assets/midway_items.bin` (`FPA1`, 199 item icons, 31 heroes with data-mined `build_archetypes` + R0 double-gated `opening_souvenirs`/`opening_souvenir_wr`, 5 cross-hero `neutral_archetypes` (`side_gunner`, `deploy_turrets`, `tag_team`, `death_ward`, `arcane_bolt`) with unbiased R0 `r0_win_rate` & per-hero R0 `hero_win_rates`, natural single-list scores `EB(κ=80) × min(rate/15%, 1.0)` with zero silent fallback).
+- Runtime archetype transition gates (`src/core/midway/mod.rs`): R0 one-time auto-switch explicitly enforces dual gates (`cand_wr >= def_wr + 2.0`, neutral `hero_adj_lift >= 3.0`, hero-specific `b_base_wr >= def_wr - 3.0`); mid-run `R1+` `switch_hint` explicitly enforces positive unbiased WR gain (`cand_wr > cur_wr`).
 - `xtask build-models-pack`: builds deterministic `dist/midway-models-v1.zip` (4 files) and prints exact SHA-256.
 - `xtask verify-real-4k`: runs `MomVisionEngine` + `PP-OCRv6` end-to-end against 5 real 4K Chinese Dota 2 screenshots (v0.2.5 Shop & Crumpy + v0.2.6 Shop w/ purchased greyed-out LTO & `1,197g`, Rubick Visitor `893g`, Crumpy w/ bottom-right souvenir `1,827g`), asserting 100% recognition (`unread == 0`, souvenirs-before-reward, no false `金钱不足`/`skip`, LTO sold-out filtering) and `in_combat == false`.
 - `xtask render-v026-3x4k`: renders `/Users/rin/.rin/work/fulcrum/v026-verify/verify-3x4k.png` (`<= 1800px` wide) plus 3 standalone `1920×1080` DIP-exact real 4K overlay verification images mirroring `midway_overlay.rs`.

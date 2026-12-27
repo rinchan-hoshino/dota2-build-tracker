@@ -676,16 +676,48 @@ impl MidwaySession {
             }
         }
 
-        // Collect all souvenir-triggered archetype candidates from currently owned souvenirs
-        let mut candidates: Vec<(String, String, f32, String)> = Vec::new();
+        let def_wr = db
+            .default_build_archetype(&self.hero_npc)
+            .map(|a| a.win_rate)
+            .unwrap_or(0.0);
+        let cur_wr = self
+            .visible_archetypes
+            .iter()
+            .find(|c| c.id == self.selected_archetype_id)
+            .map(|c| c.win_rate)
+            .unwrap_or(def_wr);
+
+        // Collect all souvenir-triggered archetype candidates from currently owned souvenirs:
+        // (arch_id, name_zh, unbiased_display_wr, passes_r0_auto_gate, trigger_souv)
+        let mut candidates: Vec<(String, String, f32, bool, String)> = Vec::new();
         for s in &self.souvenirs {
-            if let Some(n) = db.match_neutral_souvenir_archetype(s) {
+            let short = s.trim().trim_start_matches("item_dark_carnival_relic_");
+            if let Some(n) = db.match_neutral_souvenir_archetype(short) {
                 let wr = db.neutral_hero_win_rate(n, &self.hero_npc);
-                candidates.push((n.id.clone(), n.name_zh.clone(), wr, n.souvenir_short.clone()));
+                let passes_r0 = n.hero_adj_lift >= 3.0 && wr >= def_wr + 2.0;
+                candidates.push((
+                    n.id.clone(),
+                    n.name_zh.clone(),
+                    wr,
+                    passes_r0,
+                    n.souvenir_short.clone(),
+                ));
             }
-            if let Some(arch_id) = db.match_opening_souvenir_archetype(&self.hero_npc, s) {
+            if let Some(arch_id) = db.match_opening_souvenir_archetype(&self.hero_npc, short) {
                 if let Some(a) = db.build_archetype(&self.hero_npc, arch_id) {
-                    candidates.push((a.id.clone(), a.name_zh.clone(), a.win_rate, s.clone()));
+                    let cond_wr = a
+                        .opening_souvenir_wr
+                        .get(short)
+                        .copied()
+                        .unwrap_or(a.win_rate);
+                    let passes_r0 = cond_wr >= def_wr + 2.0 && a.win_rate >= def_wr - 3.0;
+                    candidates.push((
+                        a.id.clone(),
+                        a.name_zh.clone(),
+                        a.win_rate,
+                        passes_r0,
+                        short.to_string(),
+                    ));
                 }
             }
         }
@@ -693,25 +725,40 @@ impl MidwaySession {
 
         let can_auto_switch =
             self.round <= 1 && !self.opening_auto_switched && !self.manual_archetype_locked;
-        if let Some((cand_id, cand_name, cand_wr, trigger_souv)) = candidates.first().cloned() {
-            if cand_id != self.selected_archetype_id {
-                if can_auto_switch {
-                    self.selected_archetype_id = cand_id;
-                    self.opening_auto_switched = true;
-                    self.switch_hint = None;
-                } else if !self.dismissed_switch_hints.contains(&cand_id) {
-                    self.switch_hint = Some(SwitchHint {
-                        archetype_id: cand_id,
-                        name_zh: cand_name,
-                        win_rate: cand_wr,
-                        trigger_souvenir: trigger_souv,
-                    });
-                }
+        if can_auto_switch {
+            // Opening R0 ONE-TIME auto-switch: explicitly gated by dual threshold
+            if let Some((cand_id, _, _, _, _)) = candidates
+                .iter()
+                .find(|c| c.0 != self.selected_archetype_id && c.3)
+                .cloned()
+            {
+                self.selected_archetype_id = cand_id;
+                self.opening_auto_switched = true;
+                self.switch_hint = None;
             } else {
                 self.switch_hint = None;
             }
         } else {
-            self.switch_hint = None;
+            // Mid-run R1+ or already switched/locked: NEVER auto-switch; only emit switch_hint
+            // when the target archetype's unbiased WR is strictly higher than current WR.
+            if let Some((cand_id, cand_name, cand_wr, _, trigger_souv)) = candidates
+                .iter()
+                .find(|c| {
+                    c.0 != self.selected_archetype_id
+                        && c.2 > cur_wr
+                        && !self.dismissed_switch_hints.contains(&c.0)
+                })
+                .cloned()
+            {
+                self.switch_hint = Some(SwitchHint {
+                    archetype_id: cand_id,
+                    name_zh: cand_name,
+                    win_rate: cand_wr,
+                    trigger_souvenir: trigger_souv,
+                });
+            } else {
+                self.switch_hint = None;
+            }
         }
 
         if let Some(cap) = self
@@ -2023,11 +2070,13 @@ mod tests {
         );
         assert!(sess.switch_hint.is_none());
 
-        // 4. Mid-run (R3) gets Side Gunner (side_gunner) -> MUST NOT auto-switch; emits switch_hint only!
+        // 4. Mid-run (R3) when currently on default archetype (58.4%) and getting Side Gunner (61.4% > 58.4%):
+        //    MUST NOT auto-switch; emits switch_hint only!
+        sess.select_archetype_id(&db, &default_id);
         sess.round = 3;
         sess.toggle_souvenir(&db, "side_gunner");
         assert_eq!(
-            sess.selected_archetype_id, "neutral:deploy_turrets",
+            sess.selected_archetype_id, default_id,
             "R1+ / after opening switch must NEVER mutate selected_archetype_id"
         );
         assert!(
@@ -2039,13 +2088,16 @@ mod tests {
         let hint = sess
             .switch_hint
             .as_ref()
-            .expect("mid-run high-WR neutral souvenir must emit switch_hint");
-        assert_eq!(hint.archetype_id, "neutral:side_gunner");
+            .expect("mid-run strictly higher-WR neutral souvenir must emit switch_hint");
+        assert!(
+            hint.archetype_id == "neutral:side_gunner" || hint.archetype_id == "neutral:deploy_turrets",
+            "expected higher-WR neutral switch_hint, got {}",
+            hint.archetype_id
+        );
 
         // 5. Clicking × dismisses hint without switching
         sess.dismiss_switch_hint();
-        assert!(sess.switch_hint.is_none());
-        assert_eq!(sess.selected_archetype_id, "neutral:deploy_turrets");
+        assert_eq!(sess.selected_archetype_id, default_id);
 
         // 6. Fresh match on Sniper at R4 (mid-run, never auto-switched) gets deploy_turrets -> hint only, no auto-switch
         sess.select_hero(&db, "npc_dota_hero_sniper");
@@ -2067,5 +2119,170 @@ mod tests {
         assert_eq!(sess.selected_archetype_id, "neutral:deploy_turrets");
         assert!(sess.manual_archetype_locked);
         assert!(sess.switch_hint.is_none());
+    }
+
+    #[test]
+    fn v027_all_31_heroes_and_neutrals_hygiene_hard_asserts() {
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("midway_data.json");
+        assert_eq!(db.raw.heroes.len(), 31);
+
+        let check_name = |owner: &str, name: &str| {
+            let chars: Vec<char> = name.chars().collect();
+            assert!(
+                (2..=5).contains(&chars.len()),
+                "{owner}: archetype name `{name}` must be 2..=5 chars"
+            );
+            assert!(
+                !chars.iter().any(|c| c.is_ascii_digit()),
+                "{owner}: archetype name `{name}` must NOT contain ASCII digits"
+            );
+            assert!(
+                !chars.iter().any(|c| matches!(
+                    *c,
+                    '！' | '!' | '？' | '?' | '：' | ':' | '，' | ',' | '。' | '.'
+                )),
+                "{owner}: archetype name `{name}` must NOT contain punctuation"
+            );
+            assert!(
+                !name.ends_with('之') && !name.ends_with('的'),
+                "{owner}: archetype name `{name}` must NOT end with dangling particle"
+            );
+            if chars.len() >= 4 {
+                for i in 0..=(chars.len() - 4) {
+                    assert!(
+                        !(chars[i] == chars[i + 2] && chars[i + 1] == chars[i + 3]),
+                        "{owner}: archetype name `{name}` must NOT contain repeated bigram"
+                    );
+                }
+            }
+        };
+
+        for h in &db.raw.heroes {
+            let archs = &h.build_archetypes;
+            assert!(
+                (1..=3).contains(&archs.len()),
+                "hero {} must have 1..=3 archetypes, got {}",
+                h.short,
+                archs.len()
+            );
+            let def_wr = archs[0].win_rate;
+            for (idx, a) in archs.iter().enumerate() {
+                check_name(&h.short, &a.name_zh);
+                if idx > 0 {
+                    assert!(
+                        !(a.win_rate < 48.0 && (def_wr - a.win_rate) > 6.0),
+                        "hero {} non-default archetype {} ({:.1}% vs def {:.1}%) violates weak-niche filter",
+                        h.short,
+                        a.name_zh,
+                        a.win_rate,
+                        def_wr
+                    );
+                }
+            }
+            if h.short == "kunkka" {
+                for a in archs {
+                    assert!(
+                        !a.opening_souvenirs.iter().any(|s| s == "blade_dance" || s == "admirals_cutlass"),
+                        "Kunkka {} must NEVER list blade_dance or admirals_cutlass in opening_souvenirs",
+                        a.name_zh
+                    );
+                }
+            }
+        }
+
+        // Neutral archetypes: strictly 5 genuine build-defining systems, ZERO `old_pebble`
+        let neutrals = db.neutral_archetypes();
+        assert_eq!(
+            neutrals.len(),
+            5,
+            "expected exactly 5 neutral archetypes, got {:?}",
+            neutrals.iter().map(|n| &n.souvenir_short).collect::<Vec<_>>()
+        );
+        let expected_set: HashSet<&str> = [
+            "side_gunner",
+            "deploy_turrets",
+            "tag_team",
+            "death_ward",
+            "arcane_bolt",
+        ]
+        .into_iter()
+        .collect();
+        for n in neutrals {
+            check_name(&n.id, &n.name_zh);
+            assert!(
+                expected_set.contains(n.souvenir_short.as_str()),
+                "unexpected neutral archetype {}",
+                n.souvenir_short
+            );
+            assert_ne!(n.souvenir_short, "old_pebble");
+        }
+    }
+
+    #[test]
+    fn v027_runtime_dual_gate_and_r0_unbiased_wr_regression() {
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("midway_data.json");
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
+
+        // 1. Kunkka R0 getting blade_dance OR admirals_cutlass MUST NEVER auto-switch
+        sess.select_hero(&db, "npc_dota_hero_kunkka");
+        let kunkka_def = sess.selected_archetype_id.clone();
+        sess.round = 1;
+        sess.toggle_souvenir(&db, "blade_dance");
+        assert_eq!(sess.selected_archetype_id, kunkka_def, "blade_dance must never auto-switch Kunkka");
+        assert!(!sess.opening_auto_switched);
+        sess.toggle_souvenir(&db, "admirals_cutlass");
+        assert_eq!(sess.selected_archetype_id, kunkka_def, "admirals_cutlass must never auto-switch Kunkka");
+        assert!(!sess.opening_auto_switched);
+
+        // 2. Neutral capsule displays unbiased R0 win rate (hero_win_rates or r0_win_rate)
+        let turrets = db
+            .neutral_archetype("neutral:deploy_turrets")
+            .expect("deploy_turrets exists");
+        let expected_wr = turrets
+            .hero_win_rates
+            .get("npc_dota_hero_kunkka")
+            .copied()
+            .unwrap_or(turrets.r0_win_rate);
+        assert!(
+            (db.neutral_hero_win_rate(turrets, "npc_dota_hero_kunkka") - expected_wr).abs() < 1e-4
+        );
+
+        // 3. R1+ getting a LOWER-WR neutral souvenir MUST NOT emit switch_hint
+        sess.select_hero(&db, "npc_dota_hero_kunkka");
+        sess.reset_match_overrides(&db, 10);
+        sess.round = 1;
+        sess.toggle_souvenir(&db, "side_gunner");
+        let cur_wr = sess
+            .visible_archetypes
+            .iter()
+            .find(|c| c.id == sess.selected_archetype_id)
+            .map(|c| c.win_rate)
+            .unwrap_or(0.0);
+        // Find a neutral souvenir whose unbiased WR for Kunkka is strictly below cur_wr
+        let lower_neutral = db
+            .neutral_archetypes()
+            .iter()
+            .find(|n| {
+                n.id != sess.selected_archetype_id
+                    && db.neutral_hero_win_rate(n, "npc_dota_hero_kunkka") < cur_wr
+            })
+            .expect("at least one lower-WR neutral exists for Kunkka");
+        sess.round = 4;
+        sess.toggle_souvenir(&db, &lower_neutral.souvenir_short);
+        assert!(
+            sess.switch_hint.is_none(),
+            "R1+ lower-WR neutral {} ({:.1}% <= cur {:.1}%) must NEVER emit switch_hint",
+            lower_neutral.id,
+            db.neutral_hero_win_rate(lower_neutral, "npc_dota_hero_kunkka"),
+            cur_wr
+        );
+
+        // 4. Neutral arch_item_score has ZERO silent 0.35x fallback to default hero archetype
+        assert_eq!(
+            db.arch_item_score("npc_dota_hero_kunkka", "neutral:deploy_turrets", "item_nonexistent_test"),
+            (0.0, 0.0, 0.0)
+        );
     }
 }

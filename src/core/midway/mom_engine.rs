@@ -384,7 +384,7 @@ pub fn reward_to_overlay(r: &Reward, place: &Place) -> RewardOverlayState {
         pick_idx,
         skip,
         skip_reason_zh: if skip {
-            Some("本轮均为负收益 · 建议直接跳过".to_string())
+            Some("本轮负收益 建议跳过".to_string())
         } else {
             None
         },
@@ -1118,10 +1118,10 @@ pub fn build_mom_overlay_scene_full(
                     any_hit = true;
                     boxes.push(OverlayBox {
                         rect: NormRect {
-                            x: 0.725,
-                            y: 0.715,
-                            w: 0.125,
-                            h: 0.075,
+                            x: 0.718,
+                            y: 0.730,
+                            w: 0.132,
+                            h: 0.068,
                         },
                         kind: HighlightKind::TargetFinished,
                         is_antique: false,

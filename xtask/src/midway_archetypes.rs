@@ -326,13 +326,154 @@ fn infer_role_archetype(
 }
 
 fn ability_prefix_zh(affix_zh: &str) -> String {
-    let base = affix_zh.split('·').next().unwrap_or(affix_zh).trim();
-    let chars: Vec<char> = base.chars().collect();
-    if chars.len() <= 4 {
-        base.to_string()
-    } else {
-        chars.into_iter().take(4).collect()
+    let raw = affix_zh.split('·').next().unwrap_or(affix_zh).trim();
+    let base: String = raw
+        .chars()
+        .filter(|c| {
+            !c.is_whitespace()
+                && !c.is_ascii_digit()
+                && !matches!(
+                    *c,
+                    '！' | '!' | '？' | '?' | '：' | ':' | '，' | ',' | '。' | '.' | '（' | '）' | '(' | ')'
+                )
+        })
+        .collect();
+    // Natural semantic 2-4 char short names for abilities > 4 chars (NEVER blind char truncation)
+    let mapped = match base.as_str() {
+        "狂战士之吼" => "狂战怒吼",
+        "舒格斯尖啸" => "法系尖啸",
+        "压倒性优势" => "压倒优势",
+        "格斗士集结" => "格斗集结",
+        "热血竞技场" => "热血擂台",
+        "天光现世" => "天光前排",
+        "神灭斩" => "法系神灭",
+        "炽魂" => "物理炽魂",
+        "暗影冲刺" => "暗影冲刺",
+        "集中火力" => "集中火力",
+        "感应地雷" => "感应地雷",
+        "热血战魂" => "热血战魂",
+        "风暴双雄" => "风暴双雄",
+        "闪光幽魂" => "闪光幽魂",
+        "反击螺旋" => "反击螺旋",
+        "寰宇魔物" => "寰宇魔物",
+        "极寒领域" => "极寒领域",
+        "离子外壳" => "离子外壳",
+        "战神迅矛" => "战神迅矛",
+        "神之谴戒" => "神之谴戒",
+        "神枪在手" => "神枪在手",
+        "天命之雨" => "天命之雨",
+        "涤罪之焰" => "涤罪之焰",
+        "虚妄之诺" => "虚妄之诺",
+        "死亡旋风" => "死亡旋风",
+        "锯齿飞轮" => "锯齿飞轮",
+        "怒意狂击" => "怒意狂击",
+        "震撼大地" => "震撼大地",
+        "恶性瘟疫" => "恶性瘟疫",
+        "瘟疫守卫" => "瘟疫守卫",
+        "内在优势" => "内在优势",
+        "太虚之径" => "太虚之径",
+        "巨腹闪电" => "巨腹闪电",
+        "大屿灵药" => "大屿灵药",
+        other => other,
+    };
+    let mut cleaned = mapped.to_string();
+    if cleaned.chars().count() > 4 {
+        // Remove structural particles (`之`/`的`/`性`) before shortening instead of leaving dangling words
+        let compact: String = cleaned
+            .chars()
+            .filter(|c| *c != '之' && *c != '的' && *c != '性')
+            .collect();
+        if (2..=4).contains(&compact.chars().count()) {
+            cleaned = compact;
+        } else {
+            // Take the last 4 chars (usually the noun phrase) rather than cutting mid-word at front
+            let chars: Vec<char> = compact.chars().collect();
+            let start = chars.len().saturating_sub(4);
+            cleaned = chars[start..].iter().collect();
+        }
     }
+    while cleaned.ends_with('之') || cleaned.ends_with('的') {
+        cleaned.pop();
+    }
+    cleaned
+}
+
+fn has_repeated_bigram(s: &str) -> bool {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() < 4 {
+        return false;
+    }
+    for i in 0..=(chars.len() - 4) {
+        if chars[i] == chars[i + 2] && chars[i + 1] == chars[i + 3] {
+            return true;
+        }
+    }
+    false
+}
+
+fn disambiguate_archetype_name(
+    base_name: &str,
+    role: Archetype,
+    top_items: &[String],
+    used_names: &mut HashSet<String>,
+) -> String {
+    if used_names.insert(base_name.to_string()) {
+        return base_name.to_string();
+    }
+    let role_prefix = role.zh();
+    let chars: Vec<char> = base_name.chars().collect();
+    let tail2: String = if chars.len() >= 2 {
+        chars[chars.len() - 2..].iter().collect()
+    } else {
+        base_name.to_string()
+    };
+    let head2: String = chars.iter().take(2).collect();
+
+    let mut candidates: Vec<String> = Vec::new();
+    if !base_name.starts_with(role_prefix) {
+        candidates.push(format!("{role_prefix}{tail2}"));
+        candidates.push(format!("{role_prefix}{head2}"));
+    }
+    // Distinguish by dominant item trait when role prefix collides
+    let trait_prefix = if top_items.iter().take(3).any(|i| i == "item_octarine_core" || i == "item_refresher") {
+        "冷却"
+    } else if top_items.iter().take(3).any(|i| i == "item_greater_crit" || i == "item_revenants_brooch") {
+        "暴击"
+    } else if top_items.iter().take(3).any(|i| i == "item_heart" || i == "item_shivas_guard" || i == "item_blade_mail") {
+        "肉盾"
+    } else if top_items.iter().take(3).any(|i| i == "item_mjollnir" || i == "item_moon_shard" || i == "item_butterfly") {
+        "攻速"
+    } else {
+        match role {
+            Archetype::Physical => "狂战",
+            Archetype::Magic => "法伤",
+            Archetype::Frontline => "承伤",
+            Archetype::Support => "团队",
+        }
+    };
+    candidates.push(format!("{trait_prefix}{tail2}"));
+    for alt_prefix in ["速攻", "爆发", "持续", "承伤", "灵动", "团队"] {
+        candidates.push(format!("{alt_prefix}{tail2}"));
+    }
+
+    for cand in candidates {
+        let len = cand.chars().count();
+        if (2..=4).contains(&len)
+            && !has_repeated_bigram(&cand)
+            && !cand.ends_with('之')
+            && !cand.ends_with('的')
+            && used_names.insert(cand.clone())
+        {
+            return cand;
+        }
+    }
+    // Guaranteed clean fallback without digits or repeated bigrams
+    for fallback in ["物理核心", "法系核心", "前排核心", "辅助核心"] {
+        if used_names.insert(fallback.to_string()) {
+            return fallback.to_string();
+        }
+    }
+    base_name.to_string()
 }
 
 fn clean_archetype_name(
@@ -391,6 +532,8 @@ fn clean_archetype_name(
         "dazzle" => {
             if role == Archetype::Physical || top_aug_id.contains("weave") {
                 Some(("phys_weave", "物理编织"))
+            } else if role == Archetype::Magic {
+                Some(("magic_poison", "法系暗影"))
             } else {
                 Some(("supp_grave", "辅助薄葬"))
             }
@@ -402,7 +545,16 @@ fn clean_archetype_name(
                 Some(("phys_hydra", "怪蛇铁手"))
             }
         }
-        "kez" => Some(("phys_katana", "物理影武")),
+        "kez" => {
+            if top_aug_id.contains("sai")
+                || top_aug_id.contains("falcon")
+                || top_items.iter().take(3).any(|i| i == "item_mjollnir" || i == "item_skadi")
+            {
+                Some(("phys_sai", "影武双钗"))
+            } else {
+                Some(("phys_katana", "影武长刀"))
+            }
+        }
         "marci" => Some(("phys_unleash", "物理怒拳")),
         "invoker" => Some(("magic_alacrity", "法系灵动")),
         _ => None,
@@ -911,16 +1063,10 @@ fn mine_single_hero(
             .unwrap_or_default();
 
         let role = infer_role_archetype(hero, &top_item_ids, items_map);
-        let (mut slug, mut name_zh) =
+        let (mut slug, raw_name_zh) =
             clean_archetype_name(&hero.short, role, &top_hero_aug.0, &top_hero_aug.1, &top_item_ids);
-        if !used_names.insert(name_zh.clone()) {
-            // Disambiguate rare collision with role prefix
-            let alt = format!("{}{}", role.zh(), name_zh.chars().take(2).collect::<String>());
-            if used_names.insert(alt.clone()) {
-                name_zh = alt;
-            } else {
-                name_zh = format!("{}{}", name_zh, c + 1);
-            }
+        let name_zh = disambiguate_archetype_name(&raw_name_zh, role, &top_item_ids, &mut used_names);
+        if name_zh != raw_name_zh {
             slug = format!("{}_{}", slug, c + 1);
         }
 
@@ -933,6 +1079,7 @@ fn mine_single_hero(
                 win_rate: (c_wr * 1000.0).round() / 10.0,
                 sample_n: cn as u32,
                 opening_souvenirs: Vec::new(),
+                opening_souvenir_wr: BTreeMap::new(),
                 item_stats,
                 aug_stats,
                 souv_stats,
@@ -948,45 +1095,56 @@ fn mine_single_hero(
             .then_with(|| b.1.sample_n.cmp(&a.1.sample_n))
     });
 
-    // Dual hard threshold (#686) for hero-specific souvenir auto-switch:
+    // Drop weak niche non-default archetypes (`win_rate < 48.0 && default_wr - win_rate > 6.0`)
+    if out_with_cluster.len() >= 2 {
+        let default_wr = out_with_cluster[0].1.win_rate;
+        let mut idx = 0usize;
+        out_with_cluster.retain(|(_, a)| {
+            let keep = idx == 0 || !(a.win_rate < 48.0 && (default_wr - a.win_rate) > 6.0);
+            idx += 1;
+            keep
+        });
+    }
+
+    // Dual hard threshold (strictly R0 DoorPrize `r.dp` only, zero late-run survivor bias):
     // Only allow `opening_souvenirs` for a non-default archetype B when:
     // 1. S is NOT a cross-hero neutral souvenir (handled separately by `neutral_archetypes`);
-    // 2. B strongly depends on S (share >= 45%, lift >= 1.25, n(B|S) >= 20, total >= 30);
-    // 3. WR(B | S) >= WR(default_A | S) + 2.0pp (with n(default_A | S) >= 10, else vs default_A base WR).
-    // Hard counterexample: Kunkka `claddish_cutlass` (phys 55.3% < magic 61.2%) is strictly rejected!
+    // 2. B strongly depends on S at R0 (share >= 45%, lift >= 1.25, n(B|S) >= 20, total >= 30);
+    // 3. WR(B | R0=S) >= WR(default_A | R0=S) + 2.0pp
+    //    AND WR(B | R0=S) >= default_A.win_rate + 2.0pp
+    //    AND B.win_rate >= default_A.win_rate - 3.0pp.
+    // Hard counterexamples: Kunkka `blade_dance` & `admirals_cutlass` are strictly rejected!
     if out_with_cluster.len() >= 2 {
-        let mut old_to_sorted = vec![0usize; m];
+        let mut old_to_sorted: Vec<Option<usize>> = vec![None; m];
         for (sorted_idx, (old_c, _)) in out_with_cluster.iter().enumerate() {
-            old_to_sorted[*old_c] = sorted_idx;
+            old_to_sorted[*old_c] = Some(sorted_idx);
         }
         let m_out = out_with_cluster.len();
         let mut arch_totals = vec![0usize; m_out];
-        // souv_stats_by_arch[sid][sorted_idx] = (n, wins)
+        let mut r0_total = 0usize;
+        // souv_by_arch[sid][sorted_idx] = (n, wins) strictly from R0 DoorPrize `r.dp`
         let mut souv_by_arch: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
         for (r, &lb) in kept_recs.iter().zip(labels.iter()) {
-            let si = old_to_sorted[lb];
+            let Some(si) = old_to_sorted[lb] else {
+                continue;
+            };
             arch_totals[si] += 1;
-            let mut seen = HashSet::new();
-            if let Some(dp) = &r.dp {
-                seen.insert(dp.as_str());
+            r0_total += 1;
+            let Some(dp) = r.dp.as_deref() else {
+                continue;
+            };
+            if neutral_souv_set.contains(dp) {
+                continue;
             }
-            for s in &r.souvs {
-                seen.insert(s.as_str());
-            }
-            for sid in seen {
-                if neutral_souv_set.contains(sid) {
-                    continue;
-                }
-                let e = souv_by_arch
-                    .entry(sid.to_string())
-                    .or_insert_with(|| vec![(0, 0); m_out]);
-                e[si].0 += 1;
-                if r.win {
-                    e[si].1 += 1;
-                }
+            let e = souv_by_arch
+                .entry(dp.to_string())
+                .or_insert_with(|| vec![(0, 0); m_out]);
+            e[si].0 += 1;
+            if r.win {
+                e[si].1 += 1;
             }
         }
-        let total_f = kept_recs.len().max(1) as f32;
+        let total_f = r0_total.max(1) as f32;
         let def_base_wr = out_with_cluster[0].1.win_rate;
 
         for (sid, counts) in souv_by_arch {
@@ -1010,14 +1168,25 @@ fn mine_single_hero(
                 let base = (arch_totals[b] as f32 / total_f).max(0.01);
                 let lift = sh / base;
                 let b_wr = (bw as f32 / bn as f32) * 100.0;
-                if sh >= 0.45 && lift >= 1.25 && b_wr >= def_wr_given_s + 2.0 {
+                let b_base_wr = out_with_cluster[b].1.win_rate;
+                if sh >= 0.45
+                    && lift >= 1.25
+                    && b_wr >= def_wr_given_s + 2.0
+                    && b_wr >= def_base_wr + 2.0
+                    && b_base_wr >= def_base_wr - 3.0
+                {
                     if best_b.is_none_or(|(_, bw_best)| b_wr > bw_best) {
                         best_b = Some((b, b_wr));
                     }
                 }
             }
-            if let Some((b, _)) = best_b {
-                out_with_cluster[b].1.opening_souvenirs.push(sid);
+            if let Some((b, b_wr)) = best_b {
+                let rounded_wr = (b_wr * 10.0).round() / 10.0;
+                out_with_cluster[b].1.opening_souvenirs.push(sid.clone());
+                out_with_cluster[b]
+                    .1
+                    .opening_souvenir_wr
+                    .insert(sid, rounded_wr);
             }
         }
     }
@@ -1192,24 +1361,30 @@ fn mine_neutral_archetypes(
             continue;
         }
 
-        // Gate 3: Build independence — >= 20% of runs stack >= 2 instances of dedicated augments
-        // (naturally separates true build-defining neutral souvenirs like deploy_turrets/side_gunner/
-        // death_ward/arcane_bolt/tag_team from generic stat-stick souvenirs).
+        // Gate 3: Build independence — `stack2_rate >= 0.20 && (stack3_rate >= 0.09 || adj_lift >= 4.0)`
+        // Objectively keeps the 5 genuine build-defining neutral systems
+        // (`side_gunner`, `deploy_turrets`, `tag_team`, `death_ward`, `arcane_bolt`)
+        // and excludes generic stat sticks such as `old_pebble`.
         let ded = dedicated_augs.get(sid.as_str());
-        let stack2_cnt = valid_held
-            .iter()
-            .filter(|r| {
-                let tot_aug: u32 = r
-                    .augs
-                    .iter()
-                    .filter(|(aid, _)| is_dedicated(aid.as_str(), sid.as_str(), ded))
-                    .map(|(_, &c)| c)
-                    .sum();
-                tot_aug >= 2
-            })
-            .count();
+        let mut stack2_cnt = 0usize;
+        let mut stack3_cnt = 0usize;
+        for r in &valid_held {
+            let tot_aug: u32 = r
+                .augs
+                .iter()
+                .filter(|(aid, _)| is_dedicated(aid.as_str(), sid.as_str(), ded))
+                .map(|(_, &c)| c)
+                .sum();
+            if tot_aug >= 2 {
+                stack2_cnt += 1;
+            }
+            if tot_aug >= 3 {
+                stack3_cnt += 1;
+            }
+        }
         let stack2_rate = stack2_cnt as f32 / valid_held.len() as f32;
-        if stack2_rate < 0.20 {
+        let stack3_rate = stack3_cnt as f32 / valid_held.len() as f32;
+        if !(stack2_rate >= 0.20 && (stack3_rate >= 0.09 || adj_lift >= 4.0)) {
             continue;
         }
 
@@ -1218,9 +1393,9 @@ fn mine_neutral_archetypes(
         let c_wins = valid_held.iter().filter(|r| r.win).count();
         let c_wr = c_wins as f32 / cn as f32;
 
-        // Per-hero conditional WR (when n >= 20)
+        // Per-hero unbiased R0 conditional WR (strictly from R0 DoorPrize `r0`, N >= 15, zero survivor bias!)
         let mut by_h_wr: HashMap<&str, (usize, usize)> = HashMap::new();
-        for r in held {
+        for r in r0 {
             let e = by_h_wr.entry(r.hero.as_str()).or_insert((0, 0));
             e.0 += 1;
             if r.win {
@@ -1229,7 +1404,7 @@ fn mine_neutral_archetypes(
         }
         let mut hero_win_rates = BTreeMap::new();
         for (h_npc, (hn, hw)) in by_h_wr {
-            if hn >= 20 {
+            if hn >= 15 {
                 let wr_pct = ((hw as f32 / hn as f32) * 1000.0).round() / 10.0;
                 hero_win_rates.insert(h_npc.to_string(), wr_pct);
             }
@@ -1388,7 +1563,6 @@ fn mine_neutral_archetypes(
             souvenir_short: sid.clone(),
             name_zh: neutral_archetype_name_zh(sid, souvs_map),
             role_archetype,
-            win_rate: (c_wr * 1000.0).round() / 10.0,
             r0_win_rate: (r0_wr * 10.0).round() / 10.0,
             hero_adj_lift: (adj_lift * 10.0).round() / 10.0,
             sample_n: cn as u32,
@@ -1489,8 +1663,8 @@ fn merge_same_nature_clusters(
                 // Merge if same ability family & high item overlap (e.g. Hoodwink C1+C3, Troll/Ursa shoe variants),
                 // OR if identical item skeleton (Jaccard >= 0.75) and >3 clusters,
                 // OR if still >3 clusters (force cap at 3 distinct archetypes).
-                let should_merge = (same_ab && jacc >= 0.45)
-                    || jacc >= 0.75
+                let should_merge = (same_ab && jacc >= 0.30)
+                    || jacc >= 0.50
                     || active.len() > 3;
                 if should_merge && merge_pair.is_none_or(|(_, _, bs)| sim > bs) {
                     merge_pair = Some((ca, cb, sim));

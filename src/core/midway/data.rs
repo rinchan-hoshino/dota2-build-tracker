@@ -81,6 +81,9 @@ pub struct HeroBuildArchetype {
     /// Core opening DoorPrize souvenirs (short IDs) that trigger a ONE-TIME auto-switch.
     #[serde(default)]
     pub opening_souvenirs: Vec<String>,
+    /// Conditional R0 win rate (%) for each souvenir in `opening_souvenirs`.
+    #[serde(default)]
+    pub opening_souvenir_wr: BTreeMap<String, f32>,
     /// Archetype-conditioned natural single-list item stats (`item_id -> ArchItemStat`).
     #[serde(default)]
     pub item_stats: BTreeMap<String, ArchItemStat>,
@@ -105,14 +108,12 @@ pub struct NeutralBuildArchetype {
     pub name_zh: String,
     /// Broad role category (`Physical | Magic | Frontline | Support`).
     pub role_archetype: Archetype,
-    /// Overall high-difficulty (Diff >= 5) clear win rate in percent across all heroes.
-    pub win_rate: f32,
-    /// R0 DoorPrize win rate in percent.
+    /// Unbiased R0 DoorPrize clear win rate in percent across all heroes.
     pub r0_win_rate: f32,
     /// Same-hero-adjusted high-difficulty win-rate lift in percentage points.
     pub hero_adj_lift: f32,
     pub sample_n: u32,
-    /// Per-hero conditional win rate (`hero_npc -> win_rate_pct`) when sample is sufficient.
+    /// Per-hero unbiased R0 conditional win rate (`hero_npc -> win_rate_pct`, N >= 15).
     #[serde(default)]
     pub hero_win_rates: BTreeMap<String, f32>,
     /// Conditioned natural single-list item stats (`item_id -> ArchItemStat`).
@@ -485,7 +486,7 @@ impl MidwayDb {
             .hero_win_rates
             .get(hero_npc)
             .copied()
-            .unwrap_or(neutral.win_rate)
+            .unwrap_or(neutral.r0_win_rate)
     }
 
     pub fn archetype_role(&self, hero_npc: &str, arch_id: &str) -> Archetype {
@@ -520,12 +521,6 @@ impl MidwayDb {
             if let Some(n) = self.neutral_archetype(arch_id) {
                 if let Some(st) = n.item_stats.get(item_id) {
                     return (st.score, st.eq_delta, st.sample_n as f32);
-                }
-                // Blend fallback to hero default archetype at 0.35x if item not in neutral stats
-                if let Some(def) = self.default_build_archetype(hero_npc) {
-                    if let Some(st) = def.item_stats.get(item_id) {
-                        return (st.score * 0.35, st.eq_delta * 0.35, st.sample_n as f32);
-                    }
                 }
                 return (0.0, 0.0, 0.0);
             }
