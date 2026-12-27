@@ -69,7 +69,6 @@ impl NavRect {
 pub enum TopBarAction {
     SwitchAppMode,
     TriggerUpdate,
-    ToggleDraftMode,
     ToggleClickThrough,
     TogglePin,
     ClearSession,
@@ -87,7 +86,6 @@ pub struct TopBarLayout {
     pub sync_rect: Option<NavRect>,
     pub btn_app_mode: Option<NavRect>,
     pub btn_update: Option<NavRect>,
-    pub btn_draft_mode: Option<NavRect>,
     pub btn_click_through: Option<NavRect>,
     pub btn_pin: Option<NavRect>,
     pub btn_clear: Option<NavRect>,
@@ -99,48 +97,32 @@ pub struct TopBarLayout {
 
 impl TopBarLayout {
     /// Compute the expanded top-bar layout for the given `AppMode`.
-    /// `btn_click_through` and all right-side controls occupy identical coordinates in both modes.
-    pub fn expanded(app_mode: AppMode, has_update_badge: bool) -> Self {
+    /// 100% pixel-identical coordinates across Mode 1 (`DraftBp`) and Mode 2 (`Midway`).
+    pub fn expanded(_app_mode: AppMode, has_update_badge: bool) -> Self {
         let btn_y = 7.5f32;
         let btn_h = 21.0f32;
 
-        // Right controls: [穿透] [置顶] [重置] [▴] [×] — identical in Mode 1 and Mode 2
+        // Right controls: [BP | 迷乱] [穿透] [置顶] [重置] [▴] [×] — identical in Mode 1 and Mode 2
         let btn_close = NavRect::new(426.0, btn_y, 24.0, btn_h);
         let btn_collapse = NavRect::new(398.0, btn_y, 24.0, btn_h);
         let btn_clear = NavRect::new(362.0, btn_y, 32.0, btn_h);
         let btn_pin = NavRect::new(326.0, btn_y, 32.0, btn_h);
         let btn_click_through = NavRect::new(290.0, btn_y, 32.0, btn_h);
+        let btn_app_mode = NavRect::new(218.0, btn_y, 68.0, btn_h);
 
-        let (btn_app_mode, btn_draft_mode) = match app_mode {
-            AppMode::DraftBp => (
-                NavRect::new(186.0, btn_y, 68.0, btn_h),
-                Some(NavRect::new(258.0, btn_y, 28.0, btn_h)),
-            ),
-            AppMode::Midway => (
-                NavRect::new(218.0, btn_y, 68.0, btn_h),
-                None,
-            ),
-        };
-
-        // Left area: 18x18 brand icon (x=12..30) + FULCRUM wordmark (x=36..102),
-        // then optional sync status pill or update badge before `btn_app_mode`.
+        // Status / Update slot strictly clamped inside x = 108.0..214.0
         let gap_left = 108.0f32;
-        let gap_right = btn_app_mode.left - 4.0;
+        let gap_right = 214.0f32;
         let (sync_rect, btn_update) = if has_update_badge {
-            let upd_w = (gap_right - gap_left).clamp(44.0, 62.0);
+            let upd_w = (gap_right - gap_left).clamp(44.0, 68.0);
             let upd_left = (gap_right - upd_w).max(gap_left);
             (None, Some(NavRect::new(upd_left, btn_y, upd_w, btn_h)))
         } else {
-            let sync_w = (gap_right - gap_left).max(0.0);
-            let sr = if sync_w >= 48.0 {
-                Some(NavRect::new(gap_left, 8.0, sync_w.min(96.0), 20.0))
-            } else {
-                None
-            };
-            (sr, None)
+            let sync_w = (gap_right - gap_left).min(104.0);
+            (Some(NavRect::new(gap_left, 8.0, sync_w, 20.0)), None)
         };
 
-        // Draggable segments cover the brand area and open middle span without overlapping any button.
+        // Draggable segments cover x = 0..218 without overlapping the update pill when active.
         let mut drag_segments = Vec::new();
         if let Some(upd) = btn_update {
             drag_segments.push(NavRect::new(0.0, 0.0, upd.left - 2.0, TOP_BAR_H));
@@ -160,7 +142,6 @@ impl TopBarLayout {
             sync_rect,
             btn_app_mode: Some(btn_app_mode),
             btn_update,
-            btn_draft_mode,
             btn_click_through: Some(btn_click_through),
             btn_pin: Some(btn_pin),
             btn_clear: Some(btn_clear),
@@ -182,7 +163,6 @@ impl TopBarLayout {
             sync_rect: None,
             btn_app_mode: None,
             btn_update: None,
-            btn_draft_mode: None,
             btn_click_through: None,
             btn_pin: None,
             btn_clear: None,
@@ -194,15 +174,12 @@ impl TopBarLayout {
 
     /// Return all interactive button rectangles (used by layout invariant tests).
     pub fn interactive_buttons(&self) -> Vec<(TopBarAction, NavRect)> {
-        let mut out = Vec::with_capacity(9);
+        let mut out = Vec::with_capacity(8);
         if let Some(r) = self.btn_update {
             out.push((TopBarAction::TriggerUpdate, r));
         }
         if let Some(r) = self.btn_app_mode {
             out.push((TopBarAction::SwitchAppMode, r));
-        }
-        if let Some(r) = self.btn_draft_mode {
-            out.push((TopBarAction::ToggleDraftMode, r));
         }
         if let Some(r) = self.btn_click_through {
             out.push((TopBarAction::ToggleClickThrough, r));
@@ -426,6 +403,58 @@ impl WindowShellState {
     }
 }
 
+/// Pure press-release state machine for the dual-HWND `穿透` button.
+/// Guarantees that clicking `穿透` on `main_hwnd` toggles ONLY on `WM_LBUTTONUP` (after LMB is released),
+/// and that `ct_btn_hwnd` ignores any stray `WM_LBUTTONUP` without a prior `WM_LBUTTONDOWN` on itself.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ClickThroughPressMachine {
+    pub main_ct_btn_pressed: bool,
+    pub ct_btn_pressed: bool,
+}
+
+impl ClickThroughPressMachine {
+    /// Call on `main_hwnd` `WM_LBUTTONDOWN` when hit-testing `TopBarAction::ToggleClickThrough`.
+    /// Returns `true` to indicate the caller should call `SetCapture(main_hwnd)`.
+    pub fn on_main_lbutton_down(&mut self) -> bool {
+        self.main_ct_btn_pressed = true;
+        true
+    }
+
+    /// Call on `main_hwnd` `WM_LBUTTONUP`.
+    /// Returns `true` iff `main_ct_btn_pressed` was armed AND the release point is inside `btn_click_through`.
+    pub fn on_main_lbutton_up(&mut self, inside_ct_btn: bool) -> bool {
+        let was_pressed = self.main_ct_btn_pressed;
+        self.main_ct_btn_pressed = false;
+        was_pressed && inside_ct_btn
+    }
+
+    /// Call on `main_hwnd` `WM_CAPTURECHANGED` / `WM_CANCELMODE`.
+    pub fn on_main_cancel(&mut self) {
+        self.main_ct_btn_pressed = false;
+    }
+
+    /// Call on `ct_btn_hwnd` `WM_LBUTTONDOWN` inside its client rect.
+    /// Returns `true` to indicate the caller should call `SetCapture(ct_btn_hwnd)`.
+    pub fn on_ct_btn_lbutton_down(&mut self) -> bool {
+        self.ct_btn_pressed = true;
+        true
+    }
+
+    /// Call on `ct_btn_hwnd` `WM_LBUTTONUP`.
+    /// Returns `true` iff `ct_btn_pressed` was armed by a prior `WM_LBUTTONDOWN` on `ct_btn_hwnd`
+    /// AND the release point is inside `ct_btn_hwnd`'s client rect.
+    pub fn on_ct_btn_lbutton_up(&mut self, inside_client: bool) -> bool {
+        let was_pressed = self.ct_btn_pressed;
+        self.ct_btn_pressed = false;
+        was_pressed && inside_client
+    }
+
+    /// Call on `ct_btn_hwnd` `WM_CAPTURECHANGED` / `WM_CANCELMODE` or when hiding `ct_btn_hwnd`.
+    pub fn on_ct_btn_cancel(&mut self) {
+        self.ct_btn_pressed = false;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,27 +522,73 @@ mod tests {
             assert_layout_invariants(&bp);
             assert_layout_invariants(&midway);
 
-            // Mode 1 has AP/CM button; Mode 2 has NO draft/round button.
-            assert!(bp.btn_draft_mode.is_some());
-            assert!(midway.btn_draft_mode.is_none());
+            // Mode 1 and Mode 2 top bars MUST be 100% pixel-identical!
+            assert_eq!(bp, midway, "Mode 1 and Mode 2 TopBarLayout must be pixel-identical");
 
-            // `btn_click_through` MUST occupy identical coordinates in both modes.
-            assert_eq!(bp.btn_click_through, midway.btn_click_through);
+            assert_eq!(
+                bp.btn_app_mode,
+                Some(NavRect::new(218.0, 7.5, 68.0, 21.0))
+            );
             assert_eq!(
                 bp.btn_click_through,
                 Some(NavRect::new(290.0, 7.5, 32.0, 21.0))
             );
 
             if has_update {
-                for layout in [&bp, &midway] {
-                    let (ux, uy) = layout.btn_update.expect("update btn").center();
-                    assert_eq!(layout.hit_test(ux, uy), Some(TopBarAction::TriggerUpdate));
-                }
+                let ur = bp.btn_update.expect("update btn");
+                assert!(ur.left >= 108.0 && ur.right <= 214.0);
+                let (ux, uy) = ur.center();
+                assert_eq!(bp.hit_test(ux, uy), Some(TopBarAction::TriggerUpdate));
+            } else {
+                let sr = bp.sync_rect.expect("sync rect");
+                assert!(sr.left >= 108.0 && sr.right <= 214.0);
             }
         }
         let collapsed = TopBarLayout::collapsed();
         assert_layout_invariants(&collapsed);
         assert!(collapsed.btn_close.is_some());
+    }
+
+    #[test]
+    fn click_through_press_release_prevents_bounce_back() {
+        let mut pm = ClickThroughPressMachine::default();
+        let mut shell = WindowShellState::default();
+
+        // 1. User presses LMB on main_hwnd's `穿透` button -> arms press, does NOT toggle yet.
+        assert!(pm.on_main_lbutton_down());
+        assert!(pm.main_ct_btn_pressed);
+        assert!(!shell.click_through);
+
+        // 2. If user drags off button before releasing -> no toggle.
+        assert!(!pm.on_main_lbutton_up(false));
+        assert!(!pm.main_ct_btn_pressed);
+        assert!(!shell.click_through);
+
+        // 3. User presses & releases inside main_hwnd `穿透` -> toggles ON.
+        assert!(pm.on_main_lbutton_down());
+        assert!(pm.on_main_lbutton_up(true));
+        shell.toggle_click_through();
+        assert!(shell.click_through);
+
+        // 4. Stray WM_LBUTTONUP arriving on ct_btn_hwnd WITHOUT a prior WM_LBUTTONDOWN -> MUST be ignored!
+        assert!(!pm.on_ct_btn_lbutton_up(true));
+        assert!(shell.click_through, "stray WM_LBUTTONUP must never bounce click-through off");
+
+        // 5. Real press on ct_btn_hwnd + release outside -> ignored.
+        assert!(pm.on_ct_btn_lbutton_down());
+        assert!(!pm.on_ct_btn_lbutton_up(false));
+        assert!(!pm.ct_btn_pressed);
+
+        // 6. Real press on ct_btn_hwnd + cancel/hide -> cleared, subsequent up ignored.
+        assert!(pm.on_ct_btn_lbutton_down());
+        pm.on_ct_btn_cancel();
+        assert!(!pm.on_ct_btn_lbutton_up(true));
+
+        // 7. Real press on ct_btn_hwnd + release inside -> toggles OFF.
+        assert!(pm.on_ct_btn_lbutton_down());
+        assert!(pm.on_ct_btn_lbutton_up(true));
+        shell.toggle_click_through();
+        assert!(!shell.click_through);
     }
 
     #[test]

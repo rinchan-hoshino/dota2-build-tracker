@@ -1,28 +1,26 @@
-//! Window 2: Unified Mode 2 (Midway of Madness) side panel rendered inside Fulcrum's
+//! Window 2: Mode 2 (Midway of Madness) side panel rendered inside Fulcrum's
 //! 460×600 Forged-Iron main window (plus 324×40 collapsed capsule).
-//!
-//! Strictly adheres to SPEC:
-//! - Reuses `TopBarLayout` with `[BP | 迷乱]` mode switch pill (zero overlap)
-//! - Opening recommended archetype + 1-line reason + one-click switching across valid archetypes
-//! - Core (incl. promoted antiques) & Utility dual buckets + collapsible Cross-Pool ("跨池整活") section
-//! - Inline collapsible recursive craft tree (checks off owned bag parts, badges shop-available parts,
-//!   supports multi-recipe variant cycling, shows `配件已齐，留钱等商店刷出` for ready antiques)
-//! - Zero removed features (no achievements, no 1-2-3 order, no reroll %, no stackable CDR, no R11+ reorder)
+//! Shares 100% of theme tokens, top bar, collapsed capsule, segmented bars, chips,
+//! scrollbar, and footer with Mode 1 via `crate::platform::ui_chrome`.
 
 use crate::core::midway::data::{Archetype, ItemCategory, MidwayDb};
-use crate::core::midway::recipe::CraftNode;
-use crate::core::midway::recommend::RecommendedItem;
+use crate::core::midway::recipe::{resolve_craft_tree, CraftNode};
+use crate::core::midway::recommend::{
+    item_matches_other_category, ItemBucket, OtherCategory, RecommendedItem,
+    RECOMMEND_WIN_POINTS_THRESHOLD,
+};
 use crate::core::midway::shop::StabilityState;
-use crate::core::midway::MidwaySession;
-use crate::core::model::{HeroDb, OpacityPreset};
-use crate::core::ui_nav::{NavRect, TopBarLayout};
+use crate::core::midway::{search_midway_heroes, MidwaySession};
+use crate::core::model::{AppMode, HeroDb, OpacityPreset};
+use crate::core::ui_nav::TopBarLayout;
 use crate::core::updater::UpdateState;
 use crate::platform::d2d::{
-    draw_hero_portrait, draw_item_icon, draw_line, draw_text_simple, fill_chamfer_rect,
-    fill_diamond, fill_linear_gradient_v, fill_rect, rgba, stroke_chamfer_rect, stroke_rect,
-    GraphicsEngine,
+    draw_hero_portrait, draw_item_icon, draw_text_simple, fill_chamfer_rect, fill_rect, rgba,
+    stroke_chamfer_rect, stroke_rect, GraphicsEngine,
 };
-use crate::platform::ui::{COLLAPSED_H, COLLAPSED_W, EXPANDED_H, EXPANDED_W};
+use crate::platform::ui_chrome::{
+    self, hovered, rect, theme::*, truncate_chars, with_alpha, TopBarProps, EXPANDED_W, FOOTER_Y,
+};
 use std::collections::HashSet;
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{ID2D1DeviceContext, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE};
@@ -32,35 +30,15 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_ALIGNMENT_TRAILING,
 };
 
-// Shared Forged-Iron + Bronze + Arcane palette
-const BG_OBSIDIAN: D2D1_COLOR_F = rgba(11, 13, 16, 0.98);
-const BG_SLATE_1: D2D1_COLOR_F = rgba(19, 22, 28, 1.0);
-const BG_SLATE_2: D2D1_COLOR_F = rgba(26, 30, 38, 1.0);
-const BG_SLATE_HOVER: D2D1_COLOR_F = rgba(36, 42, 54, 1.0);
-const BG_TREE_WELL: D2D1_COLOR_F = rgba(14, 17, 22, 1.0);
-
-const BRONZE_GOLD: D2D1_COLOR_F = rgba(196, 160, 92, 1.0);
-const BRONZE_DIM: D2D1_COLOR_F = rgba(118, 96, 56, 1.0);
-const BRONZE_DARK: D2D1_COLOR_F = rgba(59, 49, 32, 1.0);
-const BRONZE_WELL: D2D1_COLOR_F = rgba(36, 30, 20, 0.96);
-
-const ANTIQUE_PURP: D2D1_COLOR_F = rgba(188, 126, 242, 1.0);
-const ANTIQUE_WELL: D2D1_COLOR_F = rgba(38, 22, 54, 0.96);
-
-const TEAL_ACCENT: D2D1_COLOR_F = rgba(58, 198, 176, 1.0);
-const TEAL_WELL: D2D1_COLOR_F = rgba(16, 38, 36, 0.96);
-
-const COPPER_OFFPOOL: D2D1_COLOR_F = rgba(186, 126, 86, 1.0);
-const COPPER_WELL: D2D1_COLOR_F = rgba(40, 27, 20, 0.96);
-
-const RADIANT: D2D1_COLOR_F = rgba(62, 142, 99, 1.0);
-const RADIANT_WELL: D2D1_COLOR_F = rgba(18, 35, 27, 0.96);
-const WIN_POS: D2D1_COLOR_F = rgba(86, 186, 126, 1.0);
-const WARN_AMBER: D2D1_COLOR_F = rgba(224, 166, 82, 1.0);
-
-const TEXT_IVORY: D2D1_COLOR_F = rgba(232, 226, 212, 1.0);
-const TEXT_ASH: D2D1_COLOR_F = rgba(160, 154, 142, 1.0);
-const TEXT_IRON: D2D1_COLOR_F = rgba(102, 99, 92, 1.0);
+const PAD: f32 = 12.0;
+const INNER_W: f32 = EXPANDED_W - PAD * 2.0; // 436.0
+const CONTENT_W: f32 = 432.0; // x = 12..444 (leaves room for 3px scrollbar at x=452)
+const COL_W: f32 = 212.0;
+const COL_GUTTER: f32 = 8.0;
+const LEFT_COL_X: f32 = PAD;
+const RIGHT_COL_X: f32 = PAD + COL_W + COL_GUTTER; // 232.0
+const CARD_H: f32 = 46.0;
+const CARD_GAP: f32 = 4.0;
 
 #[derive(Debug, Clone)]
 pub struct MidwayItemHit {
@@ -73,14 +51,14 @@ pub struct MidwayItemHit {
 #[derive(Debug, Default, Clone)]
 pub struct MidwayUiHitMap {
     pub top_bar: TopBarLayout,
-    pub hero_cycle_rect: D2D_RECT_F,
-    pub btn_toggle_aura_bar: D2D_RECT_F,
-    pub btn_toggle_souv_bar: D2D_RECT_F,
+    pub hero_selector_rect: D2D_RECT_F,
+    pub hero_picker_rect: D2D_RECT_F,
+    pub hero_picker_cells: Vec<(D2D_RECT_F, String)>,
+    pub caret_pos: (f32, f32),
     pub btn_early_fill: D2D_RECT_F,
-    pub btn_toggle_off_pool: D2D_RECT_F,
+    pub btn_toggle_other: D2D_RECT_F,
     pub archetype_btns: Vec<(D2D_RECT_F, Archetype)>,
-    pub aura_chips: Vec<(D2D_RECT_F, String)>,
-    pub souv_chips: Vec<(D2D_RECT_F, String)>,
+    pub other_cat_btns: Vec<(D2D_RECT_F, OtherCategory)>,
     pub item_hits: Vec<MidwayItemHit>,
     pub scroll_viewport: D2D_RECT_F,
     pub max_scroll: f32,
@@ -95,44 +73,12 @@ pub struct MidwayRenderState<'a> {
     pub click_through: bool,
     pub opacity_preset: OpacityPreset,
     pub gsi_connected: bool,
-    pub show_aura_bar: bool,
-    pub show_souv_bar: bool,
+    pub hero_picker_open: bool,
+    pub hero_picker_query: &'a str,
+    pub ime_comp: &'a str,
     pub scroll_y: f32,
     pub update_state: &'a UpdateState,
     pub hover_pos: Option<(f32, f32)>,
-}
-
-#[inline]
-fn nav_to_d2d(r: NavRect) -> D2D_RECT_F {
-    D2D_RECT_F {
-        left: r.left,
-        top: r.top,
-        right: r.right,
-        bottom: r.bottom,
-    }
-}
-
-#[inline]
-fn with_alpha(mut c: D2D1_COLOR_F, a: f32) -> D2D1_COLOR_F {
-    c.a = a.clamp(0.0, 1.0);
-    c
-}
-
-#[inline]
-fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
-    D2D_RECT_F {
-        left: x,
-        top: y,
-        right: x + w,
-        bottom: y + h,
-    }
-}
-
-fn hovered(r: D2D_RECT_F, pt: Option<(f32, f32)>) -> bool {
-    match pt {
-        Some((x, y)) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom,
-        None => false,
-    }
 }
 
 pub fn render_midway_ui(
@@ -153,36 +99,6 @@ fn render_midway_collapsed(
 ) -> MidwayUiHitMap {
     let mut hits = MidwayUiHitMap::default();
     let alpha = st.opacity_preset.surface_alphas(st.click_through);
-    let top_bar = TopBarLayout::collapsed();
-    hits.top_bar = top_bar.clone();
-
-    let bounds = rect(0.5, 0.5, COLLAPSED_W - 1.0, COLLAPSED_H - 1.0);
-    fill_chamfer_rect(dc, gfx, bounds, 5.0, with_alpha(BG_OBSIDIAN, alpha.bg_alpha));
-    stroke_chamfer_rect(dc, gfx, bounds, 5.0, BRONZE_GOLD, 1.0);
-    fill_rect(dc, rect(1.5, 6.0, 3.0, COLLAPSED_H - 12.0), ANTIQUE_PURP);
-
-    let Ok(f_bold) = gfx.create_text_format(
-        11.0,
-        DWRITE_FONT_WEIGHT_BOLD,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-    ) else {
-        return hits;
-    };
-    let Ok(f_center) = gfx.create_text_format(
-        10.0,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        DWRITE_TEXT_ALIGNMENT_CENTER,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-    ) else {
-        return hits;
-    };
-
-    // Left official brand icon (16x16 DIP)
-    gfx.draw_brand_icon(dc, 10.0, 12.0, 16.0, 16.0);
-
     let starred_n = st.session.current_stars().len();
     let label = if let Some(h) = st.db.hero(&st.session.hero_npc) {
         if starred_n > 0 {
@@ -191,31 +107,40 @@ fn render_midway_collapsed(
             format!("{} · {}", h.zh, st.session.selected_archetype.zh())
         }
     } else {
-        "迷乱奇境 · 等待对局".to_string()
+        "迷乱待机".to_string()
     };
-    draw_text_simple(
-        dc,
-        gfx,
-        &label,
-        &f_bold,
-        rect(34.0, 0.0, 226.0, COLLAPSED_H),
-        TEXT_IVORY,
-    );
-
-    let btn_exp = nav_to_d2d(top_bar.btn_collapse);
-    if hovered(btn_exp, st.hover_pos) {
-        fill_chamfer_rect(dc, gfx, btn_exp, 2.0, with_alpha(BG_SLATE_HOVER, alpha.card_alpha));
-    }
-    draw_text_simple(dc, gfx, "▾", &f_center, btn_exp, BRONZE_GOLD);
-
-    if let Some(clr) = top_bar.btn_close {
-        let btn_cls = nav_to_d2d(clr);
-        if hovered(btn_cls, st.hover_pos) {
-            fill_chamfer_rect(dc, gfx, btn_cls, 2.0, with_alpha(BG_SLATE_HOVER, alpha.card_alpha));
+    let dot = match st.session.stabilizer.state {
+        StabilityState::Locked => TEAL_ACCENT,
+        StabilityState::Scanning | StabilityState::Unstable => BRONZE_GOLD,
+        StabilityState::Idle => {
+            if st.gsi_connected {
+                WIN_POS
+            } else {
+                TEXT_IRON
+            }
         }
-        draw_text_simple(dc, gfx, "×", &f_center, btn_cls, TEXT_ASH);
-    }
+    };
+    hits.top_bar = ui_chrome::render_collapsed_capsule(dc, gfx, dot, &label, alpha, st.hover_pos);
     hits
+}
+
+fn draw_hero_portrait_or_monogram(
+    dc: &ID2D1DeviceContext,
+    gfx: &GraphicsEngine,
+    hero_db: &HeroDb,
+    npc: &str,
+    zh: &str,
+    short: &str,
+    r: D2D_RECT_F,
+) {
+    let drawn = hero_db
+        .hero_id_by_npc(npc)
+        .is_some_and(|hid| draw_hero_portrait(dc, gfx, hid, r, false));
+    if !drawn {
+        ui_chrome::draw_hero_monogram(dc, gfx, r, zh, short);
+    } else {
+        stroke_rect(dc, r, BRONZE_DIM, 0.9);
+    }
 }
 
 fn render_midway_expanded(
@@ -224,35 +149,51 @@ fn render_midway_expanded(
     st: &MidwayRenderState<'_>,
 ) -> MidwayUiHitMap {
     let mut hits = MidwayUiHitMap::default();
-    let pad = 12.0f32;
-    let inner_w = EXPANDED_W - pad * 2.0;
     let alpha = st.opacity_preset.surface_alphas(st.click_through);
-    let bg_obsidian = with_alpha(BG_OBSIDIAN, alpha.bg_alpha);
     let bg_slate_1 = with_alpha(BG_SLATE_1, alpha.card_alpha);
     let bg_slate_2 = with_alpha(BG_SLATE_2, alpha.card_alpha);
     let bg_slate_hover = with_alpha(BG_SLATE_HOVER, alpha.card_alpha);
     let bronze_well = with_alpha(BRONZE_WELL, alpha.well_alpha);
-    let radiant_well = with_alpha(RADIANT_WELL, alpha.well_alpha);
     let antique_well = with_alpha(ANTIQUE_WELL, alpha.well_alpha);
     let teal_well = with_alpha(TEAL_WELL, alpha.well_alpha);
-    let copper_well = with_alpha(COPPER_WELL, alpha.well_alpha);
 
-    // Outer forged-iron chamfered chassis
-    let frame = rect(0.5, 0.5, EXPANDED_W - 1.0, EXPANDED_H - 1.0);
-    fill_chamfer_rect(dc, gfx, frame, 8.0, bg_obsidian);
-    fill_chamfer_rect(dc, gfx, rect(1.0, 1.0, EXPANDED_W - 2.0, 34.0), 8.0, bg_slate_1);
-    fill_rect(dc, rect(1.0, 10.0, EXPANDED_W - 2.0, 24.5), bg_slate_1);
-    fill_linear_gradient_v(
+    // 0. Unified Forged-Iron window shell
+    ui_chrome::draw_window_shell(dc, gfx, alpha);
+
+    // 1. Unified Pixel-Identical Top Bar (`ui_chrome::render_top_bar`)
+    let (sync_lbl, sync_dot, sync_fg, sync_bg, sync_bdr) = match st.session.stabilizer.state {
+        StabilityState::Locked => ("商店锁定", TEAL_ACCENT, TEAL_ACCENT, TEAL_WELL, TEAL_ACCENT),
+        StabilityState::Scanning | StabilityState::Unstable => {
+            ("商店识别", BRONZE_GOLD, BRONZE_GOLD, BRONZE_WELL, BRONZE_DIM)
+        }
+        StabilityState::Idle => {
+            if st.gsi_connected {
+                ("迷乱同步", WIN_POS, WIN_POS, RADIANT_WELL, RADIANT)
+            } else {
+                ("迷乱待机", TEXT_IRON, TEXT_ASH, BG_SLATE_2, BRONZE_DARK)
+            }
+        }
+    };
+    hits.top_bar = ui_chrome::render_top_bar(
         dc,
-        rect(8.0, 1.0, EXPANDED_W - 16.0, 24.0),
-        rgba(148, 92, 212, 0.16),
-        rgba(148, 92, 212, 0.0),
+        gfx,
+        &TopBarProps {
+            app_mode: AppMode::Midway,
+            status_label: sync_lbl,
+            status_dot: sync_dot,
+            status_fg: sync_fg,
+            status_bg: sync_bg,
+            status_bdr: sync_bdr,
+            update_state: st.update_state,
+            click_through: st.click_through,
+            pinned_topmost: st.pinned_topmost,
+            alpha,
+            hover_pos: st.hover_pos,
+        },
     );
-    fill_rect(dc, rect(9.0, 1.0, EXPANDED_W - 18.0, 1.8), BRONZE_GOLD);
-    draw_line(dc, 1.0, 34.5, EXPANDED_W - 1.0, 34.5, BRONZE_DARK, 1.0);
 
-    let Ok(f_brand) = gfx.create_text_format(
-        12.5,
+    let Ok(f_hero) = gfx.create_text_format(
+        13.0,
         DWRITE_FONT_WEIGHT_BOLD,
         DWRITE_TEXT_ALIGNMENT_LEADING,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -260,8 +201,8 @@ fn render_midway_expanded(
     ) else {
         return hits;
     };
-    let Ok(f_title) = gfx.create_text_format(
-        12.0,
+    let Ok(f_card_title) = gfx.create_text_format(
+        11.2,
         DWRITE_FONT_WEIGHT_BOLD,
         DWRITE_TEXT_ALIGNMENT_LEADING,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -270,7 +211,7 @@ fn render_midway_expanded(
         return hits;
     };
     let Ok(f_body) = gfx.create_text_format(
-        10.5,
+        10.2,
         DWRITE_FONT_WEIGHT_NORMAL,
         DWRITE_TEXT_ALIGNMENT_LEADING,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -279,7 +220,7 @@ fn render_midway_expanded(
         return hits;
     };
     let Ok(f_sm) = gfx.create_text_format(
-        9.8,
+        9.6,
         DWRITE_FONT_WEIGHT_NORMAL,
         DWRITE_TEXT_ALIGNMENT_LEADING,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -287,17 +228,17 @@ fn render_midway_expanded(
     ) else {
         return hits;
     };
-    let Ok(f_center) = gfx.create_text_format(
-        10.0,
+    let Ok(f_sm_bold) = gfx.create_text_format(
+        9.8,
         DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        DWRITE_TEXT_ALIGNMENT_CENTER,
+        DWRITE_TEXT_ALIGNMENT_LEADING,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
         false,
     ) else {
         return hits;
     };
     let Ok(f_micro) = gfx.create_text_format(
-        9.2,
+        9.0,
         DWRITE_FONT_WEIGHT_SEMI_BOLD,
         DWRITE_TEXT_ALIGNMENT_CENTER,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -306,7 +247,7 @@ fn render_midway_expanded(
         return hits;
     };
     let Ok(f_right) = gfx.create_text_format(
-        10.2,
+        9.8,
         DWRITE_FONT_WEIGHT_SEMI_BOLD,
         DWRITE_TEXT_ALIGNMENT_TRAILING,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -314,290 +255,155 @@ fn render_midway_expanded(
     ) else {
         return hits;
     };
-
-    // 1. Top Header Bar (strictly driven by `TopBarLayout`)
-    let update_badge = st.update_state.short_badge_label();
-    let top_bar = TopBarLayout::expanded(crate::core::model::AppMode::Midway, update_badge.is_some());
-    hits.top_bar = top_bar.clone();
-
-    // Official brand icon (`assets/icon.png`) at (12, 9, 18, 18)
-    gfx.draw_brand_icon(dc, 12.0, 9.0, 18.0, 18.0);
-    draw_text_simple(
-        dc,
-        gfx,
-        "FULCRUM",
-        &f_brand,
-        rect(36.0, 2.0, 68.0, 34.0),
-        TEXT_IVORY,
-    );
-
-    let (sync_lbl, sync_dot, sync_fg, sync_bg, sync_bdr) = match st.session.stabilizer.state {
-        StabilityState::Locked => ("商店锁定", TEAL_ACCENT, TEAL_ACCENT, teal_well, TEAL_ACCENT),
-        StabilityState::Scanning | StabilityState::Unstable => {
-            ("商店识别中", BRONZE_GOLD, BRONZE_GOLD, bronze_well, BRONZE_DIM)
-        }
-        StabilityState::Idle => {
-            if st.gsi_connected {
-                ("迷乱同步", WIN_POS, WIN_POS, radiant_well, RADIANT)
-            } else {
-                ("迷乱待机", TEXT_IRON, TEXT_ASH, bg_slate_2, BRONZE_DARK)
-            }
-        }
+    let Ok(f_gold) = gfx.create_text_format(
+        11.5,
+        DWRITE_FONT_WEIGHT_BOLD,
+        DWRITE_TEXT_ALIGNMENT_TRAILING,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    ) else {
+        return hits;
     };
-    if let Some(sr) = top_bar.sync_rect {
-        let sync_r = nav_to_d2d(sr);
-        fill_chamfer_rect(dc, gfx, sync_r, 3.0, sync_bg);
-        stroke_chamfer_rect(dc, gfx, sync_r, 3.0, sync_bdr, 0.8);
-        fill_diamond(dc, gfx, sync_r.left + 9.0, sync_r.top + 9.5, 2.8, sync_dot);
-        draw_text_simple(
-            dc,
-            gfx,
-            sync_lbl,
-            &f_sm,
-            rect(sync_r.left + 15.0, sync_r.top, sr.width() - 17.0, 19.0),
-            sync_fg,
-        );
-    }
-
-    if let (Some(ref lbl), Some(ur)) = (&update_badge, top_bar.btn_update) {
-        let upd_r = nav_to_d2d(ur);
-        fill_chamfer_rect(
-            dc,
-            gfx,
-            upd_r,
-            3.0,
-            if hovered(upd_r, st.hover_pos) {
-                bg_slate_hover
-            } else {
-                bronze_well
-            },
-        );
-        stroke_chamfer_rect(dc, gfx, upd_r, 3.0, BRONZE_GOLD, 1.0);
-        draw_text_simple(dc, gfx, lbl, &f_center, upd_r, BRONZE_GOLD);
-    }
-
-    // [BP | 迷乱] segmented capsule (active on 迷乱: BP 218..250, 迷乱 250..286)
-    if let Some(amr) = top_bar.btn_app_mode {
-        let r = nav_to_d2d(amr);
-        let bp_w = 32.0f32;
-        let midway_w = (amr.width() - bp_w).max(1.0);
-        fill_chamfer_rect(
-            dc,
-            gfx,
-            r,
-            3.0,
-            if hovered(r, st.hover_pos) {
-                bg_slate_hover
-            } else {
-                bg_slate_2
-            },
-        );
-        fill_rect(dc, rect(r.left + bp_w, r.top + 1.0, midway_w - 1.0, amr.height() - 2.0), antique_well);
-        stroke_chamfer_rect(dc, gfx, r, 3.0, ANTIQUE_PURP, 0.95);
-        draw_text_simple(dc, gfx, "BP", &f_micro, rect(r.left, r.top, bp_w, amr.height()), TEXT_IRON);
-        draw_text_simple(
-            dc,
-            gfx,
-            "迷乱",
-            &f_micro,
-            rect(r.left + bp_w, r.top, midway_w, amr.height()),
-            ANTIQUE_PURP,
-        );
-    }
-
-    let draw_hdr_btn = |r: D2D_RECT_F,
-                        label: &str,
-                        active: bool,
-                        accent: D2D1_COLOR_F,
-                        accent_bg: D2D1_COLOR_F| {
-        let bg = if hovered(r, st.hover_pos) {
-            bg_slate_hover
-        } else if active {
-            accent_bg
-        } else {
-            bg_slate_2
-        };
-        let bdr = if active { accent } else { BRONZE_DARK };
-        let fg = if active { accent } else { TEXT_ASH };
-        fill_chamfer_rect(dc, gfx, r, 2.5, bg);
-        stroke_chamfer_rect(dc, gfx, r, 2.5, bdr, 0.85);
-        draw_text_simple(dc, gfx, label, &f_micro, r, fg);
+    let Ok(f_star) = gfx.create_text_format(
+        12.0,
+        DWRITE_FONT_WEIGHT_BOLD,
+        DWRITE_TEXT_ALIGNMENT_CENTER,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    ) else {
+        return hits;
     };
 
-    if let Some(ctr) = top_bar.btn_click_through {
-        let r = nav_to_d2d(ctr);
-        draw_hdr_btn(r, "穿透", st.click_through, BRONZE_GOLD, bronze_well);
-    }
-    if let Some(pr) = top_bar.btn_pin {
-        draw_hdr_btn(nav_to_d2d(pr), "置顶", st.pinned_topmost, BRONZE_GOLD, bronze_well);
-    }
-    if let Some(cr) = top_bar.btn_clear {
-        draw_hdr_btn(nav_to_d2d(cr), "重置", false, TEXT_ASH, bg_slate_2);
-    }
-    draw_hdr_btn(nav_to_d2d(top_bar.btn_collapse), "▴", false, BRONZE_GOLD, bronze_well);
-    if let Some(clr) = top_bar.btn_close {
-        draw_hdr_btn(nav_to_d2d(clr), "×", false, WARN_AMBER, bg_slate_2);
-    }
-
-    // 2. Hero Status Strip (y = 40..80)
-    let mut y = 40.0f32;
-    let hero_strip = rect(pad, y, inner_w, 40.0);
-    fill_chamfer_rect(dc, gfx, hero_strip, 4.0, bg_slate_1);
-    stroke_chamfer_rect(dc, gfx, hero_strip, 4.0, BRONZE_DARK, 0.9);
-
-    let hero_port_r = rect(pad + 6.0, y + 6.0, 50.0, 28.0);
-    hits.hero_cycle_rect = rect(pad + 4.0, y + 4.0, 170.0, 32.0);
-    if let Some(hid) = st.hero_db.hero_id_by_npc(&st.session.hero_npc) {
-        if !draw_hero_portrait(dc, gfx, hid, hero_port_r, false) {
-            fill_rect(dc, hero_port_r, bg_slate_2);
-        }
+    // 2. Compact Hero Strip (`y = 40..74`, `h = 34.0`) — ZERO manual souvenir / aura debug toggles!
+    let hero_sel_r = rect(PAD, 42.0, 224.0, 30.0);
+    hits.hero_selector_rect = hero_sel_r;
+    let sel_hov = hovered(hero_sel_r, st.hover_pos);
+    let sel_bg = if st.hero_picker_open {
+        bronze_well
+    } else if sel_hov {
+        bg_slate_hover
     } else {
-        fill_rect(dc, hero_port_r, bg_slate_2);
-    }
-    stroke_rect(dc, hero_port_r, BRONZE_DIM, 1.0);
+        bg_slate_1
+    };
+    let sel_bdr = if st.hero_picker_open || sel_hov {
+        BRONZE_GOLD
+    } else {
+        BRONZE_DARK
+    };
+    fill_chamfer_rect(dc, gfx, hero_sel_r, 3.5, sel_bg);
+    stroke_chamfer_rect(dc, gfx, hero_sel_r, 3.5, sel_bdr, 0.9);
 
-    let hero_zh = st
-        .db
-        .hero(&st.session.hero_npc)
+    let hero_info = st.db.hero(&st.session.hero_npc);
+    let hero_zh = hero_info
         .map(|h| h.zh.as_str())
         .unwrap_or(&st.session.hero_npc);
+    let hero_short = hero_info.map(|h| h.short.as_str()).unwrap_or("hero");
+
+    let hero_port_r = rect(hero_sel_r.left + 4.0, hero_sel_r.top + 1.5, 48.0, 27.0);
+    draw_hero_portrait_or_monogram(
+        dc,
+        gfx,
+        st.hero_db,
+        &st.session.hero_npc,
+        hero_zh,
+        hero_short,
+        hero_port_r,
+    );
     draw_text_simple(
         dc,
         gfx,
         hero_zh,
-        &f_title,
-        rect(pad + 62.0, y + 4.0, 110.0, 17.0),
+        &f_hero,
+        rect(hero_sel_r.left + 58.0, hero_sel_r.top, 138.0, 30.0),
         TEXT_IVORY,
     );
-    if st.session.gold > 0 {
+    draw_text_simple(
+        dc,
+        gfx,
+        if st.hero_picker_open { "▴" } else { "▾" },
+        &f_star,
+        rect(hero_sel_r.right - 22.0, hero_sel_r.top, 18.0, 30.0),
+        if st.hero_picker_open || sel_hov {
+            BRONZE_GOLD
+        } else {
+            TEXT_ASH
+        },
+    );
+
+    // Honest Idle Pricing: show live gold ONLY when `session.live_match_active` (ZERO fake `600 金`!)
+    if st.session.live_match_active {
         draw_text_simple(
             dc,
             gfx,
             &format!("{} 金", st.session.gold),
-            &f_sm,
-            rect(pad + 62.0, y + 21.0, 118.0, 15.0),
+            &f_gold,
+            rect(244.0, 42.0, 200.0, 30.0),
             BRONZE_GOLD,
         );
     }
 
-    // Clickable Souvenir & Teammate Aura quick chips on right side of hero strip
-    let aura_btn = rect(EXPANDED_W - pad - 82.0, y + 8.0, 76.0, 24.0);
-    let souv_btn = rect(aura_btn.left - 78.0, y + 8.0, 72.0, 24.0);
-    hits.btn_toggle_aura_bar = aura_btn;
-    hits.btn_toggle_souv_bar = souv_btn;
-
-    let aura_cnt = st.session.teammate_auras.len();
-    let aura_lbl = if aura_cnt > 0 {
-        format!("光环({aura_cnt})")
-    } else {
-        "队友光环".to_string()
-    };
-    draw_hdr_btn(
-        aura_btn,
-        &aura_lbl,
-        st.show_aura_bar || aura_cnt > 0,
-        TEAL_ACCENT,
-        teal_well,
-    );
-
-    let souv_cnt = st.session.souvenirs.len();
-    let souv_lbl = if souv_cnt > 0 {
-        format!("纪念品({souv_cnt})")
-    } else {
-        "纪念品".to_string()
-    };
-    draw_hdr_btn(
-        souv_btn,
-        &souv_lbl,
-        st.show_souv_bar || souv_cnt > 0,
-        BRONZE_GOLD,
-        bronze_well,
-    );
-
-    y += 45.0;
-
-    // Optional inline 6-team-aura manual calibration strip
-    if st.show_aura_bar {
-        let bar_r = rect(pad, y, inner_w, 26.0);
-        fill_chamfer_rect(dc, gfx, bar_r, 3.0, BG_TREE_WELL);
-        stroke_rect(dc, bar_r, BRONZE_DARK, 0.8);
-        let groups = &st.db.raw.team_auras;
-        if !groups.is_empty() {
-            let chip_w = ((inner_w - 8.0) / groups.len() as f32).min(72.0);
-            for (i, g) in groups.iter().enumerate() {
-                let cr = rect(pad + 4.0 + i as f32 * chip_w, y + 3.0, chip_w - 3.0, 20.0);
-                let active = st.session.teammate_auras.contains(&g.key);
-                draw_hdr_btn(cr, &g.zh, active, TEAL_ACCENT, teal_well);
-                hits.aura_chips.push((cr, g.key.clone()));
+    // 3. Archetype Strip (`y = 78..102`, `h = 24.0`) + `[过渡]` toggle chip
+    draw_text_simple(dc, gfx, "流派", &f_sm, rect(PAD, 78.0, 26.0, 22.0), TEXT_ASH);
+    let avail = &st.session.archetype_rec.available;
+    let arch_labels: Vec<String> = avail
+        .iter()
+        .map(|&a| {
+            if a == st.session.archetype_rec.recommended {
+                format!("★{}", a.zh())
+            } else {
+                a.zh().to_string()
             }
-        }
-        y += 30.0;
-    }
-
-    // Optional inline top souvenirs manual toggle strip
-    if st.show_souv_bar {
-        let bar_r = rect(pad, y, inner_w, 26.0);
-        fill_chamfer_rect(dc, gfx, bar_r, 3.0, BG_TREE_WELL);
-        stroke_rect(dc, bar_r, BRONZE_DARK, 0.8);
-        let mut top_souvs: Vec<_> = st
-            .db
-            .raw
-            .souvenirs
-            .iter()
-            .map(|s| (s, st.db.souv_win_points(&st.session.hero_npc, &s.short)))
-            .collect();
-        top_souvs.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let show_n = 5usize.min(top_souvs.len());
-        if show_n > 0 {
-            let chip_w = (inner_w - 8.0) / show_n as f32;
-            for (i, (s, _)) in top_souvs.into_iter().take(show_n).enumerate() {
-                let cr = rect(pad + 4.0 + i as f32 * chip_w, y + 3.0, chip_w - 3.0, 20.0);
-                let active = st.session.souvenirs.iter().any(|x| x == &s.short);
-                let short_lbl: String = s.zh.chars().take(5).collect();
-                draw_hdr_btn(cr, &short_lbl, active, BRONZE_GOLD, bronze_well);
-                hits.souv_chips.push((cr, s.short.clone()));
-            }
-        }
-        y += 30.0;
-    }
-
-    // 3. Archetype Bar (Opening recommendation + 1-line reason + instant switching)
-    let arch_box = rect(pad, y, inner_w, 48.0);
-    fill_chamfer_rect(dc, gfx, arch_box, 4.0, bg_slate_1);
-    stroke_chamfer_rect(dc, gfx, arch_box, 4.0, BRONZE_DARK, 0.85);
-
-    let mut ax = pad + 6.0;
-    draw_text_simple(dc, gfx, "流派", &f_sm, rect(ax, y + 4.0, 28.0, 20.0), TEXT_ASH);
-    ax += 30.0;
-    for &arch in &st.session.archetype_rec.available {
-        let is_sel = arch == st.session.selected_archetype;
-        let is_rec = arch == st.session.archetype_rec.recommended;
-        let lbl = if is_rec {
-            format!("★{}", arch.zh())
-        } else {
-            arch.zh().to_string()
-        };
-        let bw = if is_rec { 58.0 } else { 46.0 };
-        let ar = rect(ax, y + 4.0, bw, 20.0);
-        draw_hdr_btn(ar, &lbl, is_sel, BRONZE_GOLD, bronze_well);
-        hits.archetype_btns.push((ar, arch));
-        ax += bw + 5.0;
-    }
-
-    draw_text_simple(
+        })
+        .collect();
+    let arch_label_refs: Vec<&str> = arch_labels.iter().map(|s| s.as_str()).collect();
+    let active_arch_idx = avail
+        .iter()
+        .position(|&a| a == st.session.selected_archetype)
+        .unwrap_or(0);
+    let seg_w = ((avail.len() as f32) * 58.0).clamp(58.0, 352.0);
+    let arch_rects = ui_chrome::draw_segmented_bar(
         dc,
         gfx,
-        &st.session.archetype_rec.reason_zh,
-        &f_sm,
-        rect(pad + 8.0, y + 26.0, inner_w - 16.0, 18.0),
-        TEXT_ASH,
+        rect(40.0, 78.0, seg_w, 22.0),
+        &arch_label_refs,
+        active_arch_idx,
+        alpha,
+        st.hover_pos,
+        9.6,
+    );
+    for (r, &a) in arch_rects.into_iter().zip(avail.iter()) {
+        hits.archetype_btns.push((r, a));
+    }
+
+    let early_btn = rect(402.0, 78.0, 42.0, 22.0);
+    hits.btn_early_fill = early_btn;
+    ui_chrome::draw_chip(
+        dc,
+        gfx,
+        early_btn,
+        "过渡",
+        st.session.early_fill_enabled,
+        WARN_AMBER,
+        BRONZE_WELL,
+        alpha,
+        st.hover_pos,
+        9.4,
     );
 
-    y += 53.0;
+    // Optional 1-line concise archetype tag (`y = 103..117`)
+    if !st.session.archetype_rec.reason_zh.is_empty() {
+        draw_text_simple(
+            dc,
+            gfx,
+            &st.session.archetype_rec.reason_zh,
+            &f_sm,
+            rect(PAD, 103.0, CONTENT_W, 14.0),
+            TEXT_ASH,
+        );
+    }
 
-    // 4. Scrollable Item Board (Core + Utility + Collapsible Off-Pool)
-    let footer_h = 22.0f32;
-    let viewport = rect(pad, y, inner_w, (EXPANDED_H - footer_h - 6.0 - y).max(80.0));
+    // 4. Scrollable Viewport (`y = 120..574`)
+    let viewport = rect(PAD, 120.0, CONTENT_W, FOOTER_Y - 122.0);
     hits.scroll_viewport = viewport;
 
     let shop_ids = st.session.stabilizer.visible_shop_item_ids();
@@ -610,148 +416,282 @@ fn render_midway_expanded(
 
     let mut cy = viewport.top - st.scroll_y;
 
-    // --- Core Section Header + [过渡] Toggle ---
-    let core_hdr = rect(pad, cy, inner_w - 52.0, 20.0);
+    // Dual Column Headers (`核心装` left | `功能装` right)
     let core_title = if starred_core_cnt > 0 {
-        format!("核心装 · 已锁 {starred_core_cnt}")
+        format!("核心装 · 锁{starred_core_cnt}")
     } else {
         "核心装".to_string()
     };
-    draw_text_simple(dc, gfx, &core_title, &f_sm, core_hdr, BRONZE_GOLD);
-
-    let early_btn = rect(pad + inner_w - 46.0, cy, 46.0, 19.0);
-    if early_btn.bottom >= viewport.top && early_btn.top <= viewport.bottom {
-        hits.btn_early_fill = early_btn;
-    }
-    draw_hdr_btn(
-        early_btn,
-        "过渡",
-        st.session.early_fill_enabled,
-        WARN_AMBER,
-        bronze_well,
-    );
-    cy += 23.0;
-
-    for rec in &st.session.board.core {
-        cy = draw_item_card(
-            dc,
-            gfx,
-            st,
-            rec,
-            pad,
-            cy,
-            inner_w,
-            viewport,
-            &shop_ids,
-            bg_slate_1,
-            bg_slate_2,
-            bg_slate_hover,
-            bronze_well,
-            antique_well,
-            teal_well,
-            copper_well,
-            &f_title,
-            &f_body,
-            &f_sm,
-            &f_micro,
-            &f_right,
-            &mut hits,
-        );
-    }
-
-    // --- Utility Section Header ---
-    cy += 4.0;
     let util_title = if starred_util_cnt > 0 {
-        format!("功能装 · 已锁 {starred_util_cnt}")
+        format!("功能装 · 锁{starred_util_cnt}")
     } else {
         "功能装".to_string()
     };
-    draw_text_simple(dc, gfx, &util_title, &f_sm, rect(pad, cy, inner_w, 20.0), TEAL_ACCENT);
-    cy += 22.0;
-
-    for rec in &st.session.board.utility {
-        cy = draw_item_card(
-            dc,
-            gfx,
-            st,
-            rec,
-            pad,
-            cy,
-            inner_w,
-            viewport,
-            &shop_ids,
-            bg_slate_1,
-            bg_slate_2,
-            bg_slate_hover,
-            bronze_well,
-            antique_well,
-            teal_well,
-            copper_well,
-            &f_title,
-            &f_body,
-            &f_sm,
-            &f_micro,
-            &f_right,
-            &mut hits,
-        );
-    }
-
-    // --- Collapsible Cross-Pool ("跨池整活装") Section ---
-    cy += 6.0;
-    let off_hdr = rect(pad, cy, inner_w, 22.0);
-    fill_chamfer_rect(
-        dc,
-        gfx,
-        off_hdr,
-        3.0,
-        if hovered(off_hdr, st.hover_pos) {
-            bg_slate_hover
-        } else {
-            copper_well
-        },
-    );
-    stroke_chamfer_rect(dc, gfx, off_hdr, 3.0, COPPER_OFFPOOL, 0.8);
-    let arrow = if st.session.show_off_pool { "▾" } else { "▸" };
     draw_text_simple(
         dc,
         gfx,
-        &format!("{arrow} 跨池 ({})", st.session.board.off_pool.len()),
-        &f_sm,
-        rect(off_hdr.left + 8.0, off_hdr.top, inner_w - 16.0, 22.0),
-        COPPER_OFFPOOL,
+        &core_title,
+        &f_sm_bold,
+        rect(LEFT_COL_X, cy, COL_W, 18.0),
+        BRONZE_GOLD,
     );
-    if off_hdr.bottom >= viewport.top && off_hdr.top <= viewport.bottom {
-        hits.btn_toggle_off_pool = off_hdr;
-    }
-    cy += 26.0;
+    draw_text_simple(
+        dc,
+        gfx,
+        &util_title,
+        &f_sm_bold,
+        rect(RIGHT_COL_X, cy, COL_W, 18.0),
+        TEAL_ACCENT,
+    );
+    cy += 20.0;
 
-    if st.session.show_off_pool {
-        for rec in &st.session.board.off_pool {
-            cy = draw_item_card(
+    // Row-paired Dual Columns (`核心装` | `功能装`) with full-width `432px` inline craft-tree drawer
+    let pair_rows = st.session.board.core.len().max(st.session.board.utility.len());
+    for i in 0..pair_rows {
+        let left_item = st.session.board.core.get(i);
+        let right_item = st.session.board.utility.get(i);
+
+        let left_idx = left_item.and_then(|rec| {
+            draw_compact_item_card(
                 dc,
                 gfx,
                 st,
                 rec,
-                pad,
+                LEFT_COL_X,
                 cy,
-                inner_w,
                 viewport,
-                &shop_ids,
                 bg_slate_1,
                 bg_slate_2,
                 bg_slate_hover,
                 bronze_well,
                 antique_well,
-                teal_well,
-                copper_well,
-                &f_title,
-                &f_body,
-                &f_sm,
+                &f_card_title,
+                &f_sm_bold,
                 &f_micro,
                 &f_right,
+                &f_star,
                 &mut hits,
-            );
+            )
+        });
+        let right_idx = right_item.and_then(|rec| {
+            draw_compact_item_card(
+                dc,
+                gfx,
+                st,
+                rec,
+                RIGHT_COL_X,
+                cy,
+                viewport,
+                bg_slate_1,
+                bg_slate_2,
+                bg_slate_hover,
+                bronze_well,
+                antique_well,
+                &f_card_title,
+                &f_sm_bold,
+                &f_micro,
+                &f_right,
+                &f_star,
+                &mut hits,
+            )
+        });
+
+        cy += CARD_H + CARD_GAP;
+
+        // If EITHER card in this row is expanded, draw full-width 432px drawer immediately below row
+        for (opt_rec, opt_hit_idx) in [(left_item, left_idx), (right_item, right_idx)] {
+            if let Some(rec) = opt_rec {
+                if st.session.expanded_items.contains(&rec.item_id) {
+                    let vr = draw_full_width_drawer(
+                        dc,
+                        gfx,
+                        st,
+                        rec,
+                        LEFT_COL_X,
+                        &mut cy,
+                        CONTENT_W,
+                        viewport,
+                        &shop_ids,
+                        bg_slate_hover,
+                        bronze_well,
+                        teal_well,
+                        &f_card_title,
+                        &f_body,
+                        &f_sm,
+                        &f_micro,
+                        &f_right,
+                    );
+                    if let (Some(idx), Some(vrect)) = (opt_hit_idx, vr) {
+                        if let Some(hit) = hits.item_hits.get_mut(idx) {
+                            hit.variant_rect = Some(vrect);
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    // Early Transition Fillers (ONLY when `[过渡]` is ON)
+    if st.session.early_fill_enabled && !st.session.board.early_fillers.is_empty() {
+        cy += 6.0;
+        draw_text_simple(
+            dc,
+            gfx,
+            "过渡装",
+            &f_sm_bold,
+            rect(LEFT_COL_X, cy, CONTENT_W, 18.0),
+            WARN_AMBER,
+        );
+        cy += 20.0;
+
+        let filler_recs: Vec<RecommendedItem> = st
+            .session
+            .board
+            .early_fillers
+            .iter()
+            .filter_map(|id| {
+                let it = st.db.item(id)?;
+                let (pts, runs) = st.db.item_win_points(&st.session.hero_npc, id);
+                let craft = resolve_craft_tree(st.db, id, &st.session.bag, None)?;
+                Some(RecommendedItem {
+                    item_id: it.id.clone(),
+                    icon_id: it.icon_id,
+                    zh: it.zh.clone(),
+                    blurb_zh: it.blurb_zh.clone(),
+                    category: it.category,
+                    bucket: ItemBucket::Other,
+                    cost: it.cost,
+                    win_points: pts,
+                    sample_runs: runs,
+                    in_native_pool: true,
+                    starred: st.session.current_stars().contains(id),
+                    has_owned_parts: false,
+                    teammate_aura_note: None,
+                    craft,
+                })
+            })
+            .collect();
+
+        cy = draw_two_col_grid(
+            dc,
+            gfx,
+            st,
+            &filler_recs,
+            cy,
+            viewport,
+            &shop_ids,
+            bg_slate_1,
+            bg_slate_2,
+            bg_slate_hover,
+            bronze_well,
+            antique_well,
+            teal_well,
+            &f_card_title,
+            &f_body,
+            &f_sm,
+            &f_sm_bold,
+            &f_micro,
+            &f_right,
+            &f_star,
+            &mut hits,
+        );
+    }
+
+    // Bottom Collapsible Section `其他`
+    cy += 8.0;
+    let other_hdr = rect(LEFT_COL_X, cy, CONTENT_W, 26.0);
+    fill_chamfer_rect(
+        dc,
+        gfx,
+        other_hdr,
+        3.0,
+        if hovered(other_hdr, st.hover_pos) {
+            bg_slate_hover
+        } else {
+            bg_slate_1
+        },
+    );
+    stroke_chamfer_rect(dc, gfx, other_hdr, 3.0, BRONZE_DIM, 0.85);
+    let arrow = if st.session.show_other { "▾" } else { "▸" };
+    draw_text_simple(
+        dc,
+        gfx,
+        &format!("{arrow} 其他 ({})", st.session.board.other.len()),
+        &f_sm_bold,
+        rect(other_hdr.left + 8.0, other_hdr.top, CONTENT_W - 16.0, 26.0),
+        BRONZE_GOLD,
+    );
+    if other_hdr.bottom >= viewport.top && other_hdr.top <= viewport.bottom {
+        hits.btn_toggle_other = other_hdr;
+    }
+    cy += 30.0;
+
+    if st.session.show_other {
+        // 5-category segmented tab bar: 物理 | 法系 | 前排 | 辅助 | 功能
+        let cat_labels: [&str; 5] = [
+            OtherCategory::Physical.zh(),
+            OtherCategory::Magic.zh(),
+            OtherCategory::Frontline.zh(),
+            OtherCategory::Support.zh(),
+            OtherCategory::Utility.zh(),
+        ];
+        let active_cat_idx = OtherCategory::ALL
+            .iter()
+            .position(|&c| c == st.session.other_category)
+            .unwrap_or(0);
+        let cat_bar_r = rect(LEFT_COL_X, cy, CONTENT_W, 24.0);
+        let segs = ui_chrome::draw_segmented_bar(
+            dc,
+            gfx,
+            cat_bar_r,
+            &cat_labels,
+            active_cat_idx,
+            alpha,
+            st.hover_pos,
+            9.6,
+        );
+        if cat_bar_r.bottom >= viewport.top && cat_bar_r.top <= viewport.bottom {
+            for (r, &cat) in segs.into_iter().zip(OtherCategory::ALL.iter()) {
+                hits.other_cat_btns.push((r, cat));
+            }
+        }
+        cy += 28.0;
+
+        let filtered_other: Vec<&RecommendedItem> = st
+            .session
+            .board
+            .other
+            .iter()
+            .filter(|rec| {
+                st.db.item(&rec.item_id).is_some_and(|it| {
+                    item_matches_other_category(st.db, it, st.session.other_category)
+                })
+            })
+            .collect();
+
+        cy = draw_two_col_ref_grid(
+            dc,
+            gfx,
+            st,
+            &filtered_other,
+            cy,
+            viewport,
+            &shop_ids,
+            bg_slate_1,
+            bg_slate_2,
+            bg_slate_hover,
+            bronze_well,
+            antique_well,
+            teal_well,
+            &f_card_title,
+            &f_body,
+            &f_sm,
+            &f_sm_bold,
+            &f_micro,
+            &f_right,
+            &f_star,
+            &mut hits,
+        );
     }
 
     unsafe {
@@ -762,60 +702,140 @@ fn render_midway_expanded(
     let vp_h = viewport.bottom - viewport.top;
     hits.max_scroll = (content_h - vp_h).max(0.0);
 
-    // Subtle right scrollbar thumb when scrollable
-    if hits.max_scroll > 1.0 {
-        let track_x = EXPANDED_W - 6.0;
-        let thumb_h = ((vp_h / content_h.max(1.0)) * vp_h).clamp(24.0, vp_h);
-        let frac = (st.scroll_y / hits.max_scroll).clamp(0.0, 1.0);
-        let thumb_y = viewport.top + frac * (vp_h - thumb_h);
-        fill_rect(dc, rect(track_x, thumb_y, 3.0, thumb_h), BRONZE_DIM);
-    }
+    // Slim scrollbar at `x = 452`
+    ui_chrome::draw_scrollbar(dc, viewport, st.scroll_y, hits.max_scroll, content_h);
 
-    // 5. Footer Status Bar
-    let fy = EXPANDED_H - footer_h;
-    draw_line(dc, 8.0, fy, EXPANDED_W - 8.0, fy, BRONZE_DARK, 0.8);
+    // 5. Unified Footer Status Bar (`y = 576..600`)
     let shop_status = match st.session.stabilizer.state {
         StabilityState::Locked => "商店已识别",
         _ => "等待商店",
     };
-    draw_text_simple(
-        dc,
-        gfx,
-        shop_status,
-        &f_sm,
-        rect(pad, fy + 1.0, inner_w - 68.0, footer_h - 2.0),
-        if st.session.stabilizer.state == StabilityState::Locked {
-            TEAL_ACCENT
-        } else {
-            TEXT_IRON
-        },
-    );
-    if !st.session.bag.is_empty() {
-        let bag_note = format!("背包 {}", st.session.bag.len());
-        draw_text_simple(
-            dc,
-            gfx,
-            &bag_note,
-            &f_right,
-            rect(EXPANDED_W - pad - 64.0, fy + 1.0, 64.0, footer_h - 2.0),
-            TEXT_ASH,
-        );
+    let shop_col = if st.session.stabilizer.state == StabilityState::Locked {
+        TEAL_ACCENT
+    } else {
+        TEXT_IRON
+    };
+    let bag_note = if !st.session.bag.is_empty() {
+        Some(format!("背包 {}", st.session.bag.len()))
+    } else {
+        None
+    };
+    ui_chrome::draw_footer_bar(dc, gfx, shop_status, shop_col, bag_note.as_deref(), TEXT_ASH);
+
+    // 6. Floating 31-Hero Visual Picker Popover (drawn on top of scrolled list!)
+    if st.hero_picker_open {
+        draw_hero_picker_popover(dc, gfx, st, bg_slate_1, bg_slate_hover, bronze_well, &f_body, &f_micro, &mut hits);
     }
 
     // Crisp outer chassis border
-    stroke_chamfer_rect(dc, gfx, frame, 8.0, BRONZE_DIM, 1.0);
+    ui_chrome::draw_window_shell_border(dc, gfx);
     hits
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_item_card(
+fn draw_hero_picker_popover(
     dc: &ID2D1DeviceContext,
     gfx: &GraphicsEngine,
     st: &MidwayRenderState<'_>,
-    rec: &RecommendedItem,
-    x: f32,
-    y: f32,
-    w: f32,
+    bg_slate_1: D2D1_COLOR_F,
+    bg_slate_hover: D2D1_COLOR_F,
+    bronze_well: D2D1_COLOR_F,
+    f_body: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    f_micro: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    hits: &mut MidwayUiHitMap,
+) {
+    // Dim backdrop scrim over content area
+    fill_rect(dc, rect(1.0, 74.0, EXPANDED_W - 2.0, FOOTER_Y - 74.0), rgba(6, 8, 11, 0.76));
+
+    let filtered = search_midway_heroes(st.db, st.hero_picker_query);
+    let cols = 6usize;
+    let rows = filtered.len().div_ceil(cols).clamp(1, 6);
+    let cell_w = 68.0f32;
+    let cell_h = 46.0f32;
+    let gap = 4.0f32;
+    let pop_x = PAD;
+    let pop_y = 76.0f32;
+    let pop_w = INNER_W; // 436.0 (6*68 + 5*4 = 428, 4px padding each side)
+    let pop_h = 8.0 + 26.0 + 8.0 + (rows as f32) * (cell_h + gap) - gap + 8.0;
+    let pop_r = rect(pop_x, pop_y, pop_w, pop_h);
+    hits.hero_picker_rect = pop_r;
+
+    fill_chamfer_rect(dc, gfx, pop_r, 5.0, BG_OBSIDIAN);
+    stroke_chamfer_rect(dc, gfx, pop_r, 5.0, BRONZE_GOLD, 1.2);
+
+    // Search input row (`h = 26.0`, placeholder `搜英雄`)
+    let input_r = rect(pop_x + 8.0, pop_y + 8.0, pop_w - 16.0, 26.0);
+    fill_chamfer_rect(dc, gfx, input_r, 3.0, bg_slate_1);
+    stroke_chamfer_rect(dc, gfx, input_r, 3.0, BRONZE_DIM, 0.9);
+    let (q_txt, q_col) = if st.hero_picker_query.is_empty() && st.ime_comp.is_empty() {
+        ("搜英雄".to_string(), TEXT_IRON)
+    } else if st.ime_comp.is_empty() {
+        (format!("{}|", st.hero_picker_query), TEXT_IVORY)
+    } else {
+        (format!("{}[{}]", st.hero_picker_query, st.ime_comp), TEXT_IVORY)
+    };
+    draw_text_simple(
+        dc,
+        gfx,
+        &q_txt,
+        f_body,
+        rect(input_r.left + 8.0, input_r.top, input_r.right - input_r.left - 16.0, 26.0),
+        q_col,
+    );
+    hits.caret_pos = (input_r.left + 8.0, input_r.bottom);
+
+    // 6-column portrait grid (fits all 31 Midway heroes at once with zero scrolling!)
+    let grid_x0 = pop_x + 4.0;
+    let grid_y0 = pop_y + 42.0;
+    for (idx, h) in filtered.iter().enumerate() {
+        let col = idx % cols;
+        let row = idx / cols;
+        let cx = grid_x0 + (col as f32) * (cell_w + gap);
+        let cy = grid_y0 + (row as f32) * (cell_h + gap);
+        let cr = rect(cx, cy, cell_w, cell_h);
+
+        let is_cur = h.npc == st.session.hero_npc;
+        let is_hov = hovered(cr, st.hover_pos);
+        let bg = if is_cur {
+            bronze_well
+        } else if is_hov {
+            bg_slate_hover
+        } else {
+            bg_slate_1
+        };
+        let bdr = if is_cur {
+            BRONZE_GOLD
+        } else if is_hov {
+            BRONZE_DIM
+        } else {
+            BRONZE_DARK
+        };
+        fill_chamfer_rect(dc, gfx, cr, 3.0, bg);
+        stroke_chamfer_rect(dc, gfx, cr, 3.0, bdr, if is_cur { 1.1 } else { 0.75 });
+
+        let pr = rect(cx + 10.0, cy + 3.0, 48.0, 27.0);
+        draw_hero_portrait_or_monogram(dc, gfx, st.hero_db, &h.npc, &h.zh, &h.short, pr);
+
+        let short_name = truncate_chars(&h.zh, 5);
+        draw_text_simple(
+            dc,
+            gfx,
+            &short_name,
+            f_micro,
+            rect(cx + 2.0, cy + 31.0, cell_w - 4.0, 14.0),
+            if is_cur { BRONZE_GOLD } else { TEXT_IVORY },
+        );
+        hits.hero_picker_cells.push((cr, h.npc.clone()));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_two_col_grid(
+    dc: &ID2D1DeviceContext,
+    gfx: &GraphicsEngine,
+    st: &MidwayRenderState<'_>,
+    items: &[RecommendedItem],
+    cy: f32,
     viewport: D2D_RECT_F,
     shop_ids: &HashSet<String>,
     bg_slate_1: D2D1_COLOR_F,
@@ -824,62 +844,209 @@ fn draw_item_card(
     bronze_well: D2D1_COLOR_F,
     antique_well: D2D1_COLOR_F,
     teal_well: D2D1_COLOR_F,
-    copper_well: D2D1_COLOR_F,
-    f_title: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    f_card_title: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
     f_body: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
     f_sm: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    f_sm_bold: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
     f_micro: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
     f_right: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    f_star: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
     hits: &mut MidwayUiHitMap,
 ) -> f32 {
-    let expanded = st.session.expanded_items.contains(&rec.item_id);
-    let base_h = 46.0f32;
-    let tree_rows = if expanded {
-        let mut count = count_craft_rows(&rec.craft.root.children);
-        if rec.craft.variant_count > 1 || rec.craft.antique_wait_shop_roll {
-            count += 1;
-        }
-        count
-    } else {
-        0
-    };
-    let tree_h = if expanded {
-        10.0 + (tree_rows as f32) * 20.0
-    } else {
-        0.0
-    };
-    let total_h = base_h + tree_h;
-    let card_r = rect(x, y, w, base_h);
+    let refs: Vec<&RecommendedItem> = items.iter().collect();
+    draw_two_col_ref_grid(
+        dc,
+        gfx,
+        st,
+        &refs,
+        cy,
+        viewport,
+        shop_ids,
+        bg_slate_1,
+        bg_slate_2,
+        bg_slate_hover,
+        bronze_well,
+        antique_well,
+        teal_well,
+        f_card_title,
+        f_body,
+        f_sm,
+        f_sm_bold,
+        f_micro,
+        f_right,
+        f_star,
+        hits,
+    )
+}
 
-    // Cull cards completely outside scroll viewport (still return height advance)
-    if y + total_h < viewport.top - 4.0 || y > viewport.bottom + 4.0 {
-        return y + total_h + 5.0;
+#[allow(clippy::too_many_arguments)]
+fn draw_two_col_ref_grid(
+    dc: &ID2D1DeviceContext,
+    gfx: &GraphicsEngine,
+    st: &MidwayRenderState<'_>,
+    items: &[&RecommendedItem],
+    mut cy: f32,
+    viewport: D2D_RECT_F,
+    shop_ids: &HashSet<String>,
+    bg_slate_1: D2D1_COLOR_F,
+    bg_slate_2: D2D1_COLOR_F,
+    bg_slate_hover: D2D1_COLOR_F,
+    bronze_well: D2D1_COLOR_F,
+    antique_well: D2D1_COLOR_F,
+    teal_well: D2D1_COLOR_F,
+    f_card_title: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    f_body: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    f_sm: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    f_sm_bold: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    f_micro: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    f_right: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    f_star: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    hits: &mut MidwayUiHitMap,
+) -> f32 {
+    for pair in items.chunks(2) {
+        let left_item = pair.first().copied();
+        let right_item = pair.get(1).copied();
+
+        let left_idx = left_item.and_then(|rec| {
+            draw_compact_item_card(
+                dc,
+                gfx,
+                st,
+                rec,
+                LEFT_COL_X,
+                cy,
+                viewport,
+                bg_slate_1,
+                bg_slate_2,
+                bg_slate_hover,
+                bronze_well,
+                antique_well,
+                f_card_title,
+                f_sm_bold,
+                f_micro,
+                f_right,
+                f_star,
+                hits,
+            )
+        });
+        let right_idx = right_item.and_then(|rec| {
+            draw_compact_item_card(
+                dc,
+                gfx,
+                st,
+                rec,
+                RIGHT_COL_X,
+                cy,
+                viewport,
+                bg_slate_1,
+                bg_slate_2,
+                bg_slate_hover,
+                bronze_well,
+                antique_well,
+                f_card_title,
+                f_sm_bold,
+                f_micro,
+                f_right,
+                f_star,
+                hits,
+            )
+        });
+
+        cy += CARD_H + CARD_GAP;
+
+        for (opt_rec, opt_hit_idx) in [(left_item, left_idx), (right_item, right_idx)] {
+            if let Some(rec) = opt_rec {
+                if st.session.expanded_items.contains(&rec.item_id) {
+                    let vr = draw_full_width_drawer(
+                        dc,
+                        gfx,
+                        st,
+                        rec,
+                        LEFT_COL_X,
+                        &mut cy,
+                        CONTENT_W,
+                        viewport,
+                        shop_ids,
+                        bg_slate_hover,
+                        bronze_well,
+                        teal_well,
+                        f_card_title,
+                        f_body,
+                        f_sm,
+                        f_micro,
+                        f_right,
+                    );
+                    if let (Some(idx), Some(vrect)) = (opt_hit_idx, vr) {
+                        if let Some(hit) = hits.item_hits.get_mut(idx) {
+                            hit.variant_rect = Some(vrect);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    cy
+}
+
+/// Shared compact 2-line item card (`212 × 46` DIP) reused identically across
+/// Core, Utility, Early Fillers, and `其他`.
+#[allow(clippy::too_many_arguments)]
+fn draw_compact_item_card(
+    dc: &ID2D1DeviceContext,
+    gfx: &GraphicsEngine,
+    st: &MidwayRenderState<'_>,
+    rec: &RecommendedItem,
+    x: f32,
+    y: f32,
+    viewport: D2D_RECT_F,
+    bg_slate_1: D2D1_COLOR_F,
+    bg_slate_2: D2D1_COLOR_F,
+    bg_slate_hover: D2D1_COLOR_F,
+    bronze_well: D2D1_COLOR_F,
+    antique_well: D2D1_COLOR_F,
+    f_card_title: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    f_sm_bold: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    f_micro: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    f_right: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    f_star: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    hits: &mut MidwayUiHitMap,
+) -> Option<usize> {
+    let card_r = rect(x, y, COL_W, CARD_H);
+    if y + CARD_H < viewport.top - 4.0 || y > viewport.bottom + 4.0 {
+        return None;
     }
 
     let is_antique = rec.category == ItemCategory::Antique;
-    let bg = if hovered(card_r, st.hover_pos) {
+    let is_expanded = st.session.expanded_items.contains(&rec.item_id);
+    let bg = if !st.hero_picker_open && hovered(card_r, st.hover_pos) {
         bg_slate_hover
     } else if rec.starred {
-        if is_antique { antique_well } else { bronze_well }
+        bronze_well
+    } else if is_antique {
+        antique_well
     } else {
         bg_slate_1
     };
-    let bdr = if rec.starred {
-        if is_antique { ANTIQUE_PURP } else { BRONZE_GOLD }
+    let bdr = if rec.starred || is_expanded {
+        BRONZE_GOLD
     } else if is_antique {
-        rgba(140, 86, 190, 0.72)
-    } else if !rec.in_native_pool {
-        rgba(156, 102, 68, 0.65)
+        rgba(156, 102, 212, 0.72)
     } else {
         BRONZE_DARK
     };
 
-    let full_r = rect(x, y, w, total_h);
-    fill_chamfer_rect(dc, gfx, full_r, 4.0, bg);
-    stroke_chamfer_rect(dc, gfx, full_r, 4.0, bdr, if rec.starred { 1.15 } else { 0.85 });
+    fill_chamfer_rect(dc, gfx, card_r, 3.5, bg);
+    stroke_chamfer_rect(
+        dc,
+        gfx,
+        card_r,
+        3.5,
+        bdr,
+        if rec.starred || is_expanded { 1.1 } else { 0.8 },
+    );
 
-    // Real item icon (38×28px)
-    let icon_r = rect(x + 7.0, y + 9.0, 38.0, 28.0);
+    // Left icon (`28 × 28` DIP at `x + 6, y + 9`)
+    let icon_r = rect(x + 6.0, y + 9.0, 28.0, 28.0);
     if !draw_item_icon(dc, gfx, rec.icon_id, icon_r) {
         fill_rect(dc, icon_r, bg_slate_2);
     }
@@ -887,158 +1054,95 @@ fn draw_item_card(
         dc,
         icon_r,
         if is_antique { ANTIQUE_PURP } else { BRONZE_DIM },
-        0.9,
+        0.8,
     );
 
-    // Star button
-    let star_r = rect(x + w - 26.0, y + 6.0, 20.0, 20.0);
-    if hovered(star_r, st.hover_pos) {
+    // Line 1: Item Chinese name + compact `古` badge (if antique) + rightmost star button
+    let max_name_chars = if is_antique { 6 } else { 8 };
+    let display_name = truncate_chars(&rec.zh, max_name_chars);
+    let name_w = if is_antique { 124.0 } else { 146.0 };
+    draw_text_simple(
+        dc,
+        gfx,
+        &display_name,
+        f_card_title,
+        rect(x + 40.0, y + 5.0, name_w, 17.0),
+        if st.session.live_match_active && rec.craft.completed {
+            WIN_POS
+        } else {
+            TEXT_IVORY
+        },
+    );
+
+    if is_antique {
+        let badge_r = rect(x + COL_W - 40.0, y + 7.0, 16.0, 14.0);
+        fill_chamfer_rect(dc, gfx, badge_r, 2.0, antique_well);
+        stroke_rect(dc, badge_r, ANTIQUE_PURP, 0.75);
+        draw_text_simple(dc, gfx, "古", f_micro, badge_r, ANTIQUE_PURP);
+    }
+
+    let star_r = rect(x + COL_W - 22.0, y + 4.0, 20.0, 22.0);
+    if !st.hero_picker_open && hovered(star_r, st.hover_pos) {
         fill_chamfer_rect(dc, gfx, star_r, 2.0, bg_slate_hover);
     }
     draw_text_simple(
         dc,
         gfx,
         if rec.starred { "★" } else { "☆" },
-        f_title,
-        rect(star_r.left + 3.0, star_r.top, 18.0, 20.0),
+        f_star,
+        star_r,
         if rec.starred { BRONZE_GOLD } else { TEXT_IRON },
     );
 
-    // Item name + inline badges (古董 / 跨池 / 队友已有)
-    let mut nx = x + 51.0;
-    let name_w = (rec.zh.chars().count() as f32 * 12.2 + 4.0).clamp(42.0, 146.0);
+    // Line 2 Left: Real equal-wealth win-rate delta (`+X.X%` / `-X.X%` / `0.0%`)
+    let wp = rec.win_points;
+    let wp_lbl = if wp > 0.05 {
+        format!("+{wp:.1}%")
+    } else if wp < -0.05 {
+        format!("-{:.1}%", wp.abs())
+    } else {
+        "0.0%".to_string()
+    };
+    let wp_col = if wp >= RECOMMEND_WIN_POINTS_THRESHOLD {
+        WIN_POS
+    } else if wp >= 0.0 {
+        TEXT_ASH
+    } else {
+        WIN_NEG
+    };
     draw_text_simple(
         dc,
         gfx,
-        &rec.zh,
-        f_title,
-        rect(nx, y + 5.0, name_w, 18.0),
-        if rec.craft.completed { WIN_POS } else { TEXT_IVORY },
+        &wp_lbl,
+        f_sm_bold,
+        rect(x + 40.0, y + 24.0, 62.0, 17.0),
+        wp_col,
     );
-    nx += name_w + 4.0;
 
-    if is_antique {
-        let br = rect(nx, y + 7.0, 30.0, 14.0);
-        fill_chamfer_rect(dc, gfx, br, 2.0, antique_well);
-        stroke_rect(dc, br, ANTIQUE_PURP, 0.75);
-        draw_text_simple(dc, gfx, "古董", f_micro, br, ANTIQUE_PURP);
-        nx += 34.0;
-    }
-    if !rec.in_native_pool {
-        let br = rect(nx, y + 7.0, 30.0, 14.0);
-        fill_chamfer_rect(dc, gfx, br, 2.0, copper_well);
-        stroke_rect(dc, br, COPPER_OFFPOOL, 0.75);
-        draw_text_simple(dc, gfx, "跨池", f_micro, br, COPPER_OFFPOOL);
-        nx += 34.0;
-    }
-    if let Some(ref note) = rec.teammate_aura_note {
-        let nw = (note.chars().count() as f32 * 9.0 + 10.0).min(86.0);
-        let br = rect(nx, y + 7.0, nw, 14.0);
-        fill_chamfer_rect(dc, gfx, br, 2.0, teal_well);
-        stroke_rect(dc, br, TEAL_ACCENT, 0.75);
-        draw_text_simple(dc, gfx, note, f_micro, br, TEAL_ACCENT);
-    }
-
-    // Right gold gap / completion status
-    let (gold_lbl, gold_col) = if rec.craft.completed {
-        ("已合成".to_string(), WIN_POS)
+    // Line 2 Right: Honest Price / Live Craft Status
+    let (price_lbl, price_col) = if !st.session.live_match_active {
+        (format!("{}g", rec.cost), TEXT_ASH)
+    } else if rec.craft.completed {
+        ("已有".to_string(), BRONZE_GOLD)
     } else if rec.craft.antique_wait_shop_roll {
-        ("配件齐·等刷".to_string(), ANTIQUE_PURP)
+        ("等刷".to_string(), ANTIQUE_PURP)
     } else if rec.craft.remaining_gold_needed <= st.session.gold {
-        (format!("可合 {}g", rec.craft.remaining_gold_needed), WIN_POS)
+        ("可合".to_string(), WIN_POS)
     } else {
         (
             format!("差 {}g", rec.craft.remaining_gold_needed - st.session.gold),
-            BRONZE_GOLD,
+            TEXT_ASH,
         )
     };
     draw_text_simple(
         dc,
         gfx,
-        &gold_lbl,
+        &price_lbl,
         f_right,
-        rect(x + w - 108.0, y + 6.0, 80.0, 17.0),
-        gold_col,
+        rect(x + 104.0, y + 24.0, COL_W - 110.0, 17.0),
+        price_col,
     );
 
-    // Plain-language one-liner blurb
-    let chev = if expanded { "▾ " } else { "▸ " };
-    draw_text_simple(
-        dc,
-        gfx,
-        &format!("{chev}{}", rec.blurb_zh),
-        f_body,
-        rect(x + 51.0, y + 24.0, w - 62.0, 18.0),
-        TEXT_ASH,
-    );
-
-    // Inline Collapsible Recursive Craft Tree
-    let mut variant_rect = None;
-    if expanded {
-        let tree_box = rect(x + 6.0, y + base_h, w - 12.0, tree_h - 5.0);
-        fill_chamfer_rect(dc, gfx, tree_box, 3.0, BG_TREE_WELL);
-        stroke_rect(dc, tree_box, BRONZE_DARK, 0.75);
-
-        let mut ty = tree_box.top + 4.0;
-        if rec.craft.antique_wait_shop_roll || rec.craft.variant_count > 1 {
-            if rec.craft.antique_wait_shop_roll {
-                draw_text_simple(
-                    dc,
-                    gfx,
-                    "配件齐 · 等商店刷出",
-                    f_sm,
-                    rect(tree_box.left + 8.0, ty, tree_box.right - tree_box.left - 96.0, 18.0),
-                    ANTIQUE_PURP,
-                );
-            }
-            if rec.craft.variant_count > 1 {
-                let vr = rect(tree_box.right - 88.0, ty, 82.0, 18.0);
-                fill_chamfer_rect(
-                    dc,
-                    gfx,
-                    vr,
-                    2.0,
-                    if hovered(vr, st.hover_pos) {
-                        bg_slate_hover
-                    } else {
-                        bronze_well
-                    },
-                );
-                stroke_rect(dc, vr, BRONZE_GOLD, 0.8);
-                draw_text_simple(
-                    dc,
-                    gfx,
-                    &format!(
-                        "切换配方 {}/{}",
-                        rec.craft.variant_index + 1,
-                        rec.craft.variant_count
-                    ),
-                    f_micro,
-                    vr,
-                    BRONZE_GOLD,
-                );
-                variant_rect = Some(vr);
-            }
-            ty += 20.0;
-        }
-
-        draw_craft_nodes(
-            dc,
-            gfx,
-            &rec.craft.root.children,
-            tree_box.left + 8.0,
-            tree_box.right - 8.0,
-            &mut ty,
-            0,
-            shop_ids,
-            teal_well,
-            f_sm,
-            f_micro,
-            f_right,
-        );
-    }
-
-    // Register clickable hit areas clipped to scroll viewport
     let clipped_card = D2D_RECT_F {
         left: card_r.left,
         top: card_r.top.max(viewport.top),
@@ -1046,15 +1150,131 @@ fn draw_item_card(
         bottom: card_r.bottom.min(viewport.bottom),
     };
     if clipped_card.bottom > clipped_card.top {
+        let idx = hits.item_hits.len();
         hits.item_hits.push(MidwayItemHit {
             card_rect: clipped_card,
             star_rect: star_r,
-            variant_rect,
+            variant_rect: None,
             item_id: rec.item_id.clone(),
         });
+        Some(idx)
+    } else {
+        None
+    }
+}
+
+/// Full-width `432px` inline craft-tree & 1-line blurb drawer directly beneath an expanded row.
+#[allow(clippy::too_many_arguments)]
+fn draw_full_width_drawer(
+    dc: &ID2D1DeviceContext,
+    gfx: &GraphicsEngine,
+    st: &MidwayRenderState<'_>,
+    rec: &RecommendedItem,
+    x: f32,
+    cy: &mut f32,
+    w: f32,
+    viewport: D2D_RECT_F,
+    shop_ids: &HashSet<String>,
+    bg_slate_hover: D2D1_COLOR_F,
+    bronze_well: D2D1_COLOR_F,
+    teal_well: D2D1_COLOR_F,
+    f_card_title: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    f_body: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    f_sm: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    f_micro: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    f_right: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+) -> Option<D2D_RECT_F> {
+    let tree_rows = count_craft_rows(&rec.craft.root.children);
+    let extra_status = if rec.craft.antique_wait_shop_roll { 1 } else { 0 };
+    let header_h = 38.0f32;
+    let total_h = header_h + ((tree_rows + extra_status) as f32) * 20.0 + 8.0;
+    let y = *cy;
+    *cy += total_h + CARD_GAP;
+
+    if y + total_h < viewport.top - 4.0 || y > viewport.bottom + 4.0 {
+        return None;
     }
 
-    y + total_h + 5.0
+    let box_r = rect(x, y, w, total_h);
+    fill_chamfer_rect(dc, gfx, box_r, 3.5, BG_WELL);
+    stroke_chamfer_rect(dc, gfx, box_r, 3.5, BRONZE_DIM, 0.9);
+
+    // Header: Item name + optional `[换配方]` button + 1-line plain Chinese blurb
+    draw_text_simple(
+        dc,
+        gfx,
+        &rec.zh,
+        f_card_title,
+        rect(x + 8.0, y + 4.0, w - 104.0, 16.0),
+        BRONZE_GOLD,
+    );
+
+    let mut variant_rect = None;
+    if rec.craft.variant_count > 1 {
+        let vr = rect(x + w - 76.0, y + 4.0, 68.0, 17.0);
+        fill_chamfer_rect(
+            dc,
+            gfx,
+            vr,
+            2.0,
+            if !st.hero_picker_open && hovered(vr, st.hover_pos) {
+                bg_slate_hover
+            } else {
+                bronze_well
+            },
+        );
+        stroke_rect(dc, vr, BRONZE_GOLD, 0.8);
+        draw_text_simple(
+            dc,
+            gfx,
+            &format!("换配方 {}/{}", rec.craft.variant_index + 1, rec.craft.variant_count),
+            f_micro,
+            vr,
+            BRONZE_GOLD,
+        );
+        if vr.bottom >= viewport.top && vr.top <= viewport.bottom {
+            variant_rect = Some(vr);
+        }
+    }
+
+    draw_text_simple(
+        dc,
+        gfx,
+        &rec.blurb_zh,
+        f_body,
+        rect(x + 8.0, y + 20.0, w - 16.0, 16.0),
+        TEXT_ASH,
+    );
+
+    let mut ty = y + header_h;
+    if rec.craft.antique_wait_shop_roll {
+        draw_text_simple(
+            dc,
+            gfx,
+            "配件齐 · 等商店刷出",
+            f_sm,
+            rect(x + 8.0, ty, w - 16.0, 18.0),
+            ANTIQUE_PURP,
+        );
+        ty += 20.0;
+    }
+
+    draw_craft_nodes(
+        dc,
+        gfx,
+        &rec.craft.root.children,
+        x + 8.0,
+        x + w - 8.0,
+        &mut ty,
+        0,
+        shop_ids,
+        teal_well,
+        f_sm,
+        f_micro,
+        f_right,
+    );
+
+    variant_rect
 }
 
 fn count_craft_rows(nodes: &[CraftNode]) -> usize {

@@ -859,20 +859,17 @@ impl ClickThroughBtnRenderer {
             right: (dip_w - 0.5).max(1.0),
             bottom: (dip_h - 0.5).max(1.0),
         };
+        use crate::platform::ui_chrome::theme;
         let bg = if hovered {
-            rgba(96, 68, 28, 0.98)
+            theme::BG_SLATE_HOVER
         } else {
-            rgba(68, 48, 20, 0.96)
+            theme::BRONZE_WELL
         };
-        let border = if hovered {
-            rgba(246, 206, 120, 1.0)
-        } else {
-            rgba(218, 174, 88, 0.98)
-        };
+        let border = theme::BRONZE_GOLD;
         let fg = if hovered {
-            rgba(255, 240, 202, 1.0)
+            theme::TEXT_IVORY
         } else {
-            rgba(240, 204, 128, 1.0)
+            theme::BRONZE_GOLD
         };
         self.target.begin_frame();
         fill_chamfer_rect(&self.target.dc, gfx, r, 2.5, bg);

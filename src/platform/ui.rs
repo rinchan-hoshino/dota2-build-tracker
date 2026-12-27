@@ -1,59 +1,27 @@
 use crate::core::engine::DraftReport;
 use crate::core::gsi::GamePhase;
 use crate::core::model::{
-    DraftAction, DraftMode, DraftState, HeroDb, OpacityPreset, Side, SlotTarget, SyncSource,
-    ROLE_NAMES,
+    AppMode, DraftAction, DraftMode, DraftState, HeroDb, OpacityPreset, Side, SlotTarget,
+    SyncSource, ROLE_NAMES,
 };
 use crate::core::search::SearchHit;
-use crate::core::ui_nav::{
-    should_show_gsi_launch_banner, NavRect, TopBarLayout, GSI_LAUNCH_OPTION,
-};
+use crate::core::ui_nav::{should_show_gsi_launch_banner, TopBarLayout, GSI_LAUNCH_OPTION};
 use crate::core::updater::UpdateState;
 use crate::platform::d2d::{
     draw_hero_portrait, draw_line, draw_text_simple, fill_chamfer_rect, fill_diamond,
     fill_linear_gradient_v, fill_rect, rgba, stroke_chamfer_rect, stroke_rect, GraphicsEngine,
 };
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
+use crate::platform::ui_chrome::{
+    self, hovered, nav_to_d2d, rect, theme::*, truncate_chars, with_alpha, TopBarProps,
+};
+pub use crate::platform::ui_chrome::{COLLAPSED_H, COLLAPSED_W, EXPANDED_H, EXPANDED_W};
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
     DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
     DWRITE_TEXT_ALIGNMENT_TRAILING,
 };
-
-pub const EXPANDED_W: f32 = 460.0;
-pub const EXPANDED_H: f32 = 600.0;
-pub const COLLAPSED_W: f32 = 324.0;
-pub const COLLAPSED_H: f32 = 40.0;
-
-// Dota 2 Forged Obsidian Iron, Brushed Slate & Weathered Bronze Palette
-const BG_OBSIDIAN: D2D1_COLOR_F = rgba(11, 13, 16, 0.98);
-const BG_SLATE_1: D2D1_COLOR_F = rgba(19, 22, 28, 1.0);
-const BG_SLATE_2: D2D1_COLOR_F = rgba(27, 31, 39, 1.0);
-const BG_SLATE_HOVER: D2D1_COLOR_F = rgba(35, 41, 52, 1.0);
-const BG_BAN_WELL: D2D1_COLOR_F = rgba(15, 17, 21, 1.0);
-const BG_EMPTY_SLOT: D2D1_COLOR_F = rgba(15, 18, 24, 1.0);
-
-const BRONZE_GOLD: D2D1_COLOR_F = rgba(184, 151, 88, 1.0);
-const BRONZE_DIM: D2D1_COLOR_F = rgba(111, 90, 53, 1.0);
-const BRONZE_DARK: D2D1_COLOR_F = rgba(59, 49, 32, 1.0);
-const BRONZE_WELL: D2D1_COLOR_F = rgba(34, 29, 20, 0.96);
-
-const RADIANT: D2D1_COLOR_F = rgba(62, 142, 99, 1.0);
-const RADIANT_GLOW: D2D1_COLOR_F = rgba(62, 142, 99, 0.18);
-const RADIANT_WELL: D2D1_COLOR_F = rgba(18, 35, 27, 0.96);
-
-const DIRE: D2D1_COLOR_F = rgba(158, 50, 45, 1.0);
-const DIRE_GLOW: D2D1_COLOR_F = rgba(158, 50, 45, 0.20);
-const DIRE_WELL: D2D1_COLOR_F = rgba(36, 18, 19, 0.96);
-const DIRE_BORDER: D2D1_COLOR_F = rgba(110, 38, 35, 0.90);
-
-const TEXT_IVORY: D2D1_COLOR_F = rgba(230, 223, 209, 1.0);
-const TEXT_ASH: D2D1_COLOR_F = rgba(156, 150, 137, 1.0);
-const TEXT_IRON: D2D1_COLOR_F = rgba(100, 97, 91, 1.0);
-
-const WIN_POS: D2D1_COLOR_F = rgba(78, 168, 116, 1.0);
-const WIN_NEG: D2D1_COLOR_F = rgba(196, 85, 78, 1.0);
 
 const ROMAN_SLOTS: [&str; 5] = ["I", "II", "III", "IV", "V"];
 
@@ -62,7 +30,7 @@ pub struct UiHitMap {
     pub top_bar: TopBarLayout,
     pub drag_bar: D2D_RECT_F,
     pub btn_update: D2D_RECT_F,
-    pub btn_mode: D2D_RECT_F,
+    pub btn_draft_mode: D2D_RECT_F,
     pub btn_click_through: D2D_RECT_F,
     pub btn_pin: D2D_RECT_F,
     pub btn_collapse: D2D_RECT_F,
@@ -106,42 +74,6 @@ pub struct UiRenderState<'a> {
     pub status_toast: Option<&'a str>,
     pub update_state: &'a UpdateState,
     pub hover_pos: Option<(f32, f32)>,
-}
-
-#[inline]
-fn nav_to_d2d(r: NavRect) -> D2D_RECT_F {
-    D2D_RECT_F {
-        left: r.left,
-        top: r.top,
-        right: r.right,
-        bottom: r.bottom,
-    }
-}
-
-#[inline]
-fn with_alpha(mut c: D2D1_COLOR_F, a: f32) -> D2D1_COLOR_F {
-    c.a = a.clamp(0.0, 1.0);
-    c
-}
-
-fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
-    D2D_RECT_F {
-        left: x,
-        top: y,
-        right: x + w,
-        bottom: y + h,
-    }
-}
-
-fn hovered(r: D2D_RECT_F, pt: Option<(f32, f32)>) -> bool {
-    match pt {
-        Some((x, y)) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom,
-        None => false,
-    }
-}
-
-fn truncate_chars(s: &str, max_chars: usize) -> String {
-    s.chars().take(max_chars).collect()
 }
 
 /// Distill engine explanation strings into at most 2 ultra-short tactical tags
@@ -230,65 +162,6 @@ fn render_collapsed(
 ) -> UiHitMap {
     let mut hits = UiHitMap::default();
     let alpha = st.opacity_preset.surface_alphas(st.click_through);
-    let top_bar = TopBarLayout::collapsed();
-    hits.top_bar = top_bar.clone();
-    let bounds = rect(0.5, 0.5, COLLAPSED_W - 1.0, COLLAPSED_H - 1.0);
-    fill_chamfer_rect(dc, gfx, bounds, 5.0, with_alpha(BG_OBSIDIAN, alpha.bg_alpha));
-    // Subtle top ambient Radiant/Dire tint
-    fill_linear_gradient_v(
-        dc,
-        rect(6.0, 1.0, (COLLAPSED_W - 12.0) * 0.5, 10.0),
-        RADIANT_GLOW,
-        rgba(62, 142, 99, 0.0),
-    );
-    fill_linear_gradient_v(
-        dc,
-        rect(6.0 + (COLLAPSED_W - 12.0) * 0.5, 1.0, (COLLAPSED_W - 12.0) * 0.5, 10.0),
-        DIRE_GLOW,
-        rgba(158, 50, 45, 0.0),
-    );
-    stroke_chamfer_rect(dc, gfx, bounds, 5.0, BRONZE_GOLD, 1.0);
-
-    // Dual-faction forged bevel stripe on left edge
-    fill_rect(dc, rect(1.5, 6.0, 3.0, (COLLAPSED_H - 12.0) * 0.5), RADIANT);
-    fill_rect(
-        dc,
-        rect(1.5, 6.0 + (COLLAPSED_H - 12.0) * 0.5, 3.0, (COLLAPSED_H - 12.0) * 0.5),
-        DIRE,
-    );
-
-    let Ok(f_bold) = gfx.create_text_format(
-        11.0,
-        DWRITE_FONT_WEIGHT_BOLD,
-        DWRITE_TEXT_ALIGNMENT_CENTER,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-    ) else {
-        return hits;
-    };
-    let Ok(f_micro) = gfx.create_text_format(
-        9.5,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        DWRITE_TEXT_ALIGNMENT_CENTER,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-    ) else {
-        return hits;
-    };
-    let Ok(f_lead) = gfx.create_text_format(
-        10.5,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-    ) else {
-        return hits;
-    };
-
-    // Left official brand icon (16x16 DIP)
-    gfx.draw_brand_icon(dc, 10.0, 12.0, 16.0, 16.0);
-
-    // Middle concise summary (`x = 34..260`)
     let picked_count = st.draft.radiant_picks.len() + st.draft.dire_picks.len();
     let turn_label = if st.report.action_mode == DraftAction::Ban {
         "禁选"
@@ -300,33 +173,20 @@ fn render_collapsed(
     } else {
         "等待选人".to_string()
     };
-    draw_text_simple(
-        dc,
-        gfx,
-        &summary,
-        &f_lead,
-        rect(34.0, 0.0, 226.0, COLLAPSED_H),
-        TEXT_IVORY,
-    );
-
-    // Expand chevron & hide buttons
+    let dot = match st.draft.sync_source {
+        SyncSource::GsiSpectator | SyncSource::GsiPlayer => WIN_POS,
+        SyncSource::VisionAuto => BRONZE_GOLD,
+        SyncSource::Waiting => TEXT_IRON,
+    };
+    let top_bar = ui_chrome::render_collapsed_capsule(dc, gfx, dot, &summary, alpha, st.hover_pos);
     hits.btn_collapse = nav_to_d2d(top_bar.btn_collapse);
-    if hovered(hits.btn_collapse, st.hover_pos) {
-        fill_chamfer_rect(dc, gfx, hits.btn_collapse, 2.0, with_alpha(BG_SLATE_HOVER, alpha.card_alpha));
-    }
-    draw_text_simple(dc, gfx, "▾", &f_bold, hits.btn_collapse, BRONZE_GOLD);
-
     if let Some(clr) = top_bar.btn_close {
         hits.btn_close = nav_to_d2d(clr);
-        if hovered(hits.btn_close, st.hover_pos) {
-            fill_chamfer_rect(dc, gfx, hits.btn_close, 2.0, with_alpha(BG_SLATE_HOVER, alpha.card_alpha));
-        }
-        draw_text_simple(dc, gfx, "×", &f_micro, hits.btn_close, TEXT_ASH);
     }
-
     if let Some(&seg) = top_bar.drag_segments.first() {
         hits.drag_bar = nav_to_d2d(seg);
     }
+    hits.top_bar = top_bar;
     hits
 }
 
@@ -345,35 +205,9 @@ fn render_expanded(
     let bg_slate_hover = with_alpha(BG_SLATE_HOVER, alpha.card_alpha);
     let bronze_well = with_alpha(BRONZE_WELL, alpha.well_alpha);
     let radiant_well = with_alpha(RADIANT_WELL, alpha.well_alpha);
-    let dire_well = with_alpha(DIRE_WELL, alpha.well_alpha);
 
-    // Outer forged-iron chamfered chassis
-    let frame = rect(0.5, 0.5, EXPANDED_W - 1.0, EXPANDED_H - 1.0);
-    fill_chamfer_rect(dc, gfx, frame, 8.0, bg_obsidian);
-
-    // Subtle top Radiant emerald / Dire crimson ambient wash clipped cleanly inside 8px chamfer
-    fill_chamfer_rect(dc, gfx, rect(1.0, 1.0, EXPANDED_W - 2.0, 36.0), 8.0, bg_slate_1);
-    fill_rect(dc, rect(1.0, 10.0, EXPANDED_W - 2.0, 26.5), bg_slate_1);
-    fill_linear_gradient_v(
-        dc,
-        rect(8.0, 1.0, (EXPANDED_W - 16.0) * 0.5, 24.0),
-        RADIANT_GLOW,
-        rgba(62, 142, 99, 0.0),
-    );
-    fill_linear_gradient_v(
-        dc,
-        rect(8.0 + (EXPANDED_W - 16.0) * 0.5, 1.0, (EXPANDED_W - 16.0) * 0.5, 24.0),
-        DIRE_GLOW,
-        rgba(158, 50, 45, 0.0),
-    );
-    // Crisp 2px dual-faction crown hairline at very top
-    fill_rect(dc, rect(9.0, 1.0, (EXPANDED_W - 18.0) * 0.5, 1.8), RADIANT);
-    fill_rect(
-        dc,
-        rect(9.0 + (EXPANDED_W - 18.0) * 0.5, 1.0, (EXPANDED_W - 18.0) * 0.5, 1.8),
-        DIRE,
-    );
-    draw_line(dc, 1.0, 36.5, EXPANDED_W - 1.0, 36.5, BRONZE_DARK, 1.0);
+    // Unified Forged-Iron window shell
+    ui_chrome::draw_window_shell(dc, gfx, alpha);
 
     let Ok(f_brand) = gfx.create_text_format(
         12.5,
@@ -448,168 +282,72 @@ fn render_expanded(
         return hits;
     };
 
-    // 1. Top Header Bar (y: 0..36) driven by unified `TopBarLayout`
-    let update_badge = st.update_state.short_badge_label();
-    let top_bar = TopBarLayout::expanded(crate::core::model::AppMode::DraftBp, update_badge.is_some());
-    hits.top_bar = top_bar.clone();
-
-    // Official brand icon (`assets/icon.png`) at (12, 9, 18, 18)
-    gfx.draw_brand_icon(dc, 12.0, 9.0, 18.0, 18.0);
-
-    draw_text_simple(
+    // 1. Unified Pixel-Identical Top Bar (`ui_chrome::render_top_bar`)
+    let (sync_label, sync_dot, sync_fg, sync_bg, sync_bdr) = match st.draft.sync_source {
+        SyncSource::GsiSpectator => ("观战同步", WIN_POS, WIN_POS, RADIANT_WELL, RADIANT),
+        SyncSource::VisionAuto => ("自动识别", BRONZE_GOLD, BRONZE_GOLD, BRONZE_WELL, BRONZE_DIM),
+        SyncSource::GsiPlayer => ("选人同步", WIN_POS, WIN_POS, RADIANT_WELL, RADIANT),
+        SyncSource::Waiting => ("等待选人", TEXT_IRON, TEXT_ASH, BG_SLATE_2, BRONZE_DARK),
+    };
+    let top_bar = ui_chrome::render_top_bar(
         dc,
         gfx,
-        "FULCRUM",
-        &f_brand,
-        rect(36.0, 2.0, 68.0, 34.0),
-        TEXT_IVORY,
+        &TopBarProps {
+            app_mode: AppMode::DraftBp,
+            status_label: sync_label,
+            status_dot: sync_dot,
+            status_fg: sync_fg,
+            status_bg: sync_bg,
+            status_bdr: sync_bdr,
+            update_state: st.update_state,
+            click_through: st.click_through,
+            pinned_topmost: st.pinned_topmost,
+            alpha,
+            hover_pos: st.hover_pos,
+        },
     );
-
-    // Compact live sync chamfered indicator
-    let (sync_label, sync_dot, sync_fg, sync_bg, sync_bdr) = match st.draft.sync_source {
-        SyncSource::GsiSpectator => ("观战同步", WIN_POS, WIN_POS, radiant_well, RADIANT),
-        SyncSource::VisionAuto => ("自动识别同步", BRONZE_GOLD, BRONZE_GOLD, bronze_well, BRONZE_DIM),
-        SyncSource::GsiPlayer => ("选人同步", WIN_POS, WIN_POS, radiant_well, RADIANT),
-        SyncSource::Waiting => ("等待选人", TEXT_IRON, TEXT_ASH, bg_slate_2, BRONZE_DARK),
-    };
-    if let Some(sr) = top_bar.sync_rect {
-        let sync_r = nav_to_d2d(sr);
-        fill_chamfer_rect(dc, gfx, sync_r, 3.0, sync_bg);
-        stroke_chamfer_rect(dc, gfx, sync_r, 3.0, sync_bdr, 0.8);
-        fill_diamond(dc, gfx, sync_r.left + 9.0, sync_r.top + 9.5, 2.8, sync_dot);
-        draw_text_simple(
-            dc,
-            gfx,
-            sync_label,
-            &f_sm,
-            rect(sync_r.left + 15.0, sync_r.top, sr.width() - 17.0, 19.0),
-            sync_fg,
-        );
+    if let Some(ur) = top_bar.btn_update {
+        hits.btn_update = nav_to_d2d(ur);
     }
-
-    // Restrained bronze update micro-badge (zero-footprint when no update is available)
-    if let (Some(ref lbl), Some(ur)) = (&update_badge, top_bar.btn_update) {
-        let upd_r = nav_to_d2d(ur);
-        hits.btn_update = upd_r;
-        let bg = if hovered(upd_r, st.hover_pos) {
-            bg_slate_hover
-        } else {
-            bronze_well
-        };
-        fill_chamfer_rect(dc, gfx, upd_r, 3.0, bg);
-        stroke_chamfer_rect(dc, gfx, upd_r, 3.0, BRONZE_GOLD, 1.0);
-        draw_text_simple(dc, gfx, lbl, &f_center, upd_r, BRONZE_GOLD);
-    }
-
-    // Right window controls (strictly aligned to `TopBarLayout`)
     hits.btn_close = nav_to_d2d(top_bar.btn_close.unwrap());
     hits.btn_collapse = nav_to_d2d(top_bar.btn_collapse);
     hits.btn_clear = nav_to_d2d(top_bar.btn_clear.unwrap());
     hits.btn_pin = nav_to_d2d(top_bar.btn_pin.unwrap());
     hits.btn_click_through = nav_to_d2d(top_bar.btn_click_through.unwrap());
-    hits.btn_mode = nav_to_d2d(top_bar.btn_draft_mode.unwrap());
     if let Some(&seg) = top_bar.drag_segments.first() {
         hits.drag_bar = nav_to_d2d(seg);
     }
+    hits.top_bar = top_bar;
 
-    let draw_hdr_btn = |r: D2D_RECT_F,
-                        label: &str,
-                        active: bool,
-                        accent: D2D1_COLOR_F,
-                        accent_bg: D2D1_COLOR_F| {
-        let bg = if hovered(r, st.hover_pos) {
-            bg_slate_hover
-        } else if active {
-            accent_bg
-        } else {
-            bg_obsidian
-        };
-        fill_chamfer_rect(dc, gfx, r, 2.5, bg);
-        stroke_chamfer_rect(
-            dc,
-            gfx,
-            r,
-            2.5,
-            if active { accent } else { BRONZE_DARK },
-            0.8,
-        );
-        draw_text_simple(
-            dc,
-            gfx,
-            label,
-            &f_center,
-            r,
-            if active { accent } else { TEXT_ASH },
-        );
-    };
-    // [BP | 迷乱] segmented mode switch pill (active on BP: 186..218, 迷乱: 218..254)
-    if let Some(amr) = top_bar.btn_app_mode {
-        let r = nav_to_d2d(amr);
-        let bp_w = 32.0f32;
-        let midway_w = (amr.width() - bp_w).max(1.0);
-        fill_chamfer_rect(
-            dc,
-            gfx,
-            r,
-            3.0,
-            if hovered(r, st.hover_pos) {
-                bg_slate_hover
-            } else {
-                bg_obsidian
-            },
-        );
-        fill_rect(
-            dc,
-            rect(r.left + 1.0, r.top + 1.0, bp_w - 1.0, amr.height() - 2.0),
-            bronze_well,
-        );
-        stroke_chamfer_rect(dc, gfx, r, 3.0, BRONZE_GOLD, 0.9);
-        draw_text_simple(
-            dc,
-            gfx,
-            "BP",
-            &f_micro,
-            rect(r.left, r.top, bp_w, amr.height()),
-            BRONZE_GOLD,
-        );
-        draw_text_simple(
-            dc,
-            gfx,
-            "迷乱",
-            &f_micro,
-            rect(r.left + bp_w, r.top, midway_w, amr.height()),
-            TEXT_IRON,
-        );
-    }
-
+    // 2. Subheader: Mode label + Relocated `[AP | CM]` segmented switcher + Turn/Side status (y: 40..58)
     let is_cm = st.draft.mode == DraftMode::CaptainsMode;
-    draw_hdr_btn(
-        hits.btn_mode,
-        if is_cm { "CM" } else { "AP" },
-        is_cm,
-        BRONZE_GOLD,
-        bronze_well,
-    );
-    draw_hdr_btn(
-        hits.btn_click_through,
-        "穿透",
-        st.click_through,
-        BRONZE_GOLD,
-        bronze_well,
-    );
-    draw_hdr_btn(
-        hits.btn_pin,
-        "置顶",
-        st.pinned_topmost,
-        RADIANT,
-        radiant_well,
-    );
-    draw_hdr_btn(hits.btn_clear, "重置", false, BRONZE_GOLD, bronze_well);
-    draw_hdr_btn(hits.btn_collapse, "▴", false, BRONZE_GOLD, bronze_well);
-    draw_hdr_btn(hits.btn_close, "×", false, DIRE, dire_well);
-
-    // 2. Turn Status & Balance Bar (y: 40..84)
     let meta_y = 40.0;
+    let mode_lbl_r = rect(pad, meta_y, 60.0, 18.0);
+    fill_chamfer_rect(dc, gfx, mode_lbl_r, 3.0, BG_SLATE_1);
+    stroke_chamfer_rect(dc, gfx, mode_lbl_r, 3.0, BRONZE_DARK, 0.8);
+    draw_text_simple(
+        dc,
+        gfx,
+        if is_cm { "队长模式" } else { "排位全选" },
+        &f_center,
+        mode_lbl_r,
+        TEXT_ASH,
+    );
+
+    // Relocated `[AP | CM]` segmented bar directly next to `排位全选` / `队长模式` (`x=76, y=40, w=64, h=18`)
+    let draft_mode_r = rect(76.0, meta_y, 64.0, 18.0);
+    let _ = ui_chrome::draw_segmented_bar(
+        dc,
+        gfx,
+        draft_mode_r,
+        &["AP", "CM"],
+        if is_cm { 1 } else { 0 },
+        alpha,
+        st.hover_pos,
+        9.2,
+    );
+    hits.btn_draft_mode = draft_mode_r;
+
     if is_cm {
         let turn = st.draft.current_turn();
         let (step_text, badge_col, badge_bg, badge_bdr) = match turn {
@@ -630,16 +368,16 @@ fn render_expanded(
                     DraftAction::Ban => (WIN_NEG, DIRE_WELL, DIRE),
                     DraftAction::Pick => (WIN_POS, RADIANT_WELL, RADIANT),
                 };
-                (format!("CM {step_s} · {}{act_zh}{clk}", t.side.zh()), fg, bg, bdr)
+                (format!("{step_s} · {}{act_zh}{clk}", t.side.zh()), fg, bg, bdr)
             }
             None => (
-                "CM 队长模式 · 已完赛".to_string(),
+                "已完赛".to_string(),
                 TEXT_ASH,
                 BG_SLATE_2,
                 BRONZE_DARK,
             ),
         };
-        let step_r = rect(pad, meta_y, 204.0, 18.0);
+        let step_r = rect(146.0, meta_y, 152.0, 18.0);
         fill_chamfer_rect(dc, gfx, step_r, 3.0, badge_bg);
         stroke_chamfer_rect(dc, gfx, step_r, 3.0, badge_bdr, 0.8);
         draw_text_simple(dc, gfx, &step_text, &f_center, step_r, badge_col);
@@ -647,9 +385,9 @@ fn render_expanded(
         // 24-step forged iron/bronze progress timeline
         let done_steps = st.draft.total_picks_and_bans().min(24);
         let cur_step = turn.and_then(|t| t.step_num).unwrap_or(done_steps as u8);
-        let tl_x = pad + 212.0;
-        let tl_w = inner_w - 212.0;
-        let seg_gap = 2.0f32;
+        let tl_x = 304.0;
+        let tl_w = EXPANDED_W - pad - tl_x;
+        let seg_gap = 1.5f32;
         let seg_w = (tl_w - seg_gap * 23.0) / 24.0;
         for i in 0..24 {
             let sx = tl_x + (seg_w + seg_gap) * (i as f32);
@@ -668,18 +406,6 @@ fn render_expanded(
             fill_rect(dc, rect(sx, meta_y + 6.0, seg_w.max(2.0), 6.0), col);
         }
     } else {
-        let ap_r = rect(pad, meta_y, 76.0, 18.0);
-        fill_chamfer_rect(dc, gfx, ap_r, 3.0, BG_SLATE_1);
-        stroke_chamfer_rect(dc, gfx, ap_r, 3.0, BRONZE_DARK, 0.8);
-        draw_text_simple(
-            dc,
-            gfx,
-            "排位全选",
-            &f_sm,
-            rect(pad + 8.0, meta_y, 64.0, 18.0),
-            TEXT_ASH,
-        );
-
         let (side_txt, side_col, side_bg, side_bdr) = match st.draft.my_side {
             Some(Side::Radiant) => ("己方 · 天辉", WIN_POS, RADIANT_WELL, RADIANT),
             Some(Side::Dire) => ("己方 · 夜魇", WIN_NEG, DIRE_WELL, DIRE),
@@ -1406,7 +1132,7 @@ fn render_expanded(
                 SlotTarget::DireBan(i) => format!("夜魇{}禁: ", i + 1),
             };
             let q_txt = if st.search_query.is_empty() && st.ime_comp.is_empty() {
-                format!("{slot_tag}拼音/简称 (Esc 关闭)")
+                format!("{slot_tag}搜英雄")
             } else if st.ime_comp.is_empty() {
                 format!("{slot_tag}{}|", st.search_query)
             } else {
@@ -1478,6 +1204,6 @@ fn render_expanded(
     }
 
     // Outer bronze chamfered frame stroke drawn last so edges are razor-clean
-    stroke_chamfer_rect(dc, gfx, frame, 8.0, BRONZE_DIM, 1.1);
+    ui_chrome::draw_window_shell_border(dc, gfx);
     hits
 }

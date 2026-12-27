@@ -24,21 +24,22 @@ src/
 │   ├── engine.rs              # Mode 1 3D log-odds Empirical Bayes BP engine
 │   ├── search.rs              # Mode 1 hero search (ZH/EN/pinyin/slang)
 │   ├── vision.rs              # Mode 1 top-bar 10-pick + 10-ban NCC matcher
-│   ├── ui_nav.rs              # TopBarLayout zero-overlap geometry, WindowShellState, TrayCommand
+│   ├── ui_nav.rs              # Pixel-identical Mode 1/2 TopBarLayout, ClickThroughPressMachine, WindowShellState, TrayCommand
 │   ├── updater.rs             # RFC 8032 Ed25519 signed self-update verifier
 │   └── midway/                # Mode 2 pure engine
 │       ├── mod.rs             # MidwaySession runtime coordinator
 │       ├── data.rs            # Embedded midway_data.json indexed database
 │       ├── archetype.rs       # Opening build archetype recommendation & isolated Star buckets
-│       ├── recommend.rs       # Stable Core/Utility/Off-Pool board, aura dedup, R1-R10 fillers
+│       ├── recommend.rs       # Single-metric (>= +2.0% win_points) Core/Utility dual-column engine & 5-category `其他` pool
 │       ├── recipe.rs          # Multi-recipe optimal craft tree & antique ready-to-roll state
 │       ├── augment.rs         # Attached-part & standalone augment legality, socket & ROI scoring
 │       ├── shop.rs            # 2-frame anti-jitter ShopStabilizer & OverlayScene builder
 │       └── vision.rs          # ShopGeometry, 6×4 icon matcher, SHOP sign detector, OCR matchers
 └── platform/                  # Windows-native Win32 + Direct2D/DirectComposition/WinRT layer
     ├── d2d.rs                 # D3D11/DXGI/DComp/D2D/DWrite/WIC engine + portrait & item bitmap caches
-    ├── ui.rs                  # Mode 1 Forged-Iron HUD renderer
-    ├── midway_ui.rs           # Mode 2 Window 2 side panel renderer (collapsible inline craft trees)
+    ├── ui_chrome.rs           # Shared theme tokens, window shell, pixel-identical top bar, collapsed capsule, segmented bar, chips, footer, scrollbar
+    ├── ui.rs                  # Mode 1 Forged-Iron HUD renderer (relocated [AP | CM] in subheader)
+    ├── midway_ui.rs           # Mode 2 460×600 dual-column panel, 31-hero picker popover, honest idle pricing, 5-category `其他` grid
     ├── midway_overlay.rs      # Mode 2 Window 1 full-screen transparent click-through overlay
     ├── capture.rs             # Mode 1 header scanner + Mode 2 local-ROI scanner & WinRT OCR
     ├── app.rs                 # Unified Win32 message loop, hotkeys, DPI/drag/scroll, prefs persistence

@@ -1,14 +1,74 @@
-use crate::core::midway::data::{Archetype, ItemCategory, MidwayDb};
+use crate::core::midway::data::{Archetype, ItemCategory, MidwayDb, MidwayItem};
 use crate::core::midway::recipe::{has_any_owned_component, resolve_craft_tree, CraftTree};
 use std::collections::HashSet;
+
+/// Single authoritative real-data win-rate delta threshold (percentage points, equal-wealth final-boss winrate)
+/// for entering the primary recommended `核心装` / `功能装` dual columns.
+pub const RECOMMEND_WIN_POINTS_THRESHOLD: f32 = 2.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemBucket {
     Core,
     Utility,
-    /// Pure offensive/non-utility item whose archetype does not match the active build
-    /// (routed to the collapsible off-pool / 整活 section unless starred or already started).
-    OffArchetype,
+    /// Item routed to the collapsible `其他` section (out-of-archetype, out-of-native-pool,
+    /// or below `RECOMMEND_WIN_POINTS_THRESHOLD`).
+    Other,
+}
+
+/// Five explicit categories for the bottom collapsible `其他` section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OtherCategory {
+    Physical,  // 物理
+    Magic,     // 法系
+    Frontline, // 前排
+    Support,   // 辅助
+    Utility,   // 功能
+}
+
+impl OtherCategory {
+    pub const ALL: [OtherCategory; 5] = [
+        OtherCategory::Physical,
+        OtherCategory::Magic,
+        OtherCategory::Frontline,
+        OtherCategory::Support,
+        OtherCategory::Utility,
+    ];
+
+    pub const fn zh(self) -> &'static str {
+        match self {
+            OtherCategory::Physical => "物理",
+            OtherCategory::Magic => "法系",
+            OtherCategory::Frontline => "前排",
+            OtherCategory::Support => "辅助",
+            OtherCategory::Utility => "功能",
+        }
+    }
+
+    pub const fn from_archetype(arch: Archetype) -> Self {
+        match arch {
+            Archetype::Physical => OtherCategory::Physical,
+            Archetype::Magic => OtherCategory::Magic,
+            Archetype::Frontline => OtherCategory::Frontline,
+            Archetype::Support => OtherCategory::Support,
+        }
+    }
+}
+
+/// Membership predicate for the 5 `其他` category tabs.
+/// Guarantees every item matches at least one tab (zero orphaned items).
+pub fn item_matches_other_category(db: &MidwayDb, item: &MidwayItem, cat: OtherCategory) -> bool {
+    match cat {
+        OtherCategory::Utility => {
+            item.is_utility_base
+                || db.aura_group_of(&item.id).is_some()
+                || item.is_boots
+                || item.archetypes.is_empty()
+        }
+        OtherCategory::Physical => item.archetypes.contains(&Archetype::Physical),
+        OtherCategory::Magic => item.archetypes.contains(&Archetype::Magic),
+        OtherCategory::Frontline => item.archetypes.contains(&Archetype::Frontline),
+        OtherCategory::Support => item.archetypes.contains(&Archetype::Support),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -35,13 +95,14 @@ pub struct RecommendedItem {
 pub struct RecommendationBoard {
     pub hero_npc: String,
     pub archetype: Archetype,
-    /// Core items (including promoted high-winrate antiques), strictly stable order (NO R11+ boss reorder).
+    /// Primary Core items (`win_points >= 2.0`, or starred / owned parts), strictly sorted descending by `win_points`.
     pub core: Vec<RecommendedItem>,
-    /// Utility / situational / aura items, strictly stable order.
+    /// Primary Utility items (`win_points >= 2.0`, or starred / owned parts), strictly sorted descending by `win_points`.
     pub utility: Vec<RecommendedItem>,
-    /// Cross-pool "整活" items (outside hero's native shop pool), shown in collapsible bottom section.
-    pub off_pool: Vec<RecommendedItem>,
-    /// R1..=R10 low-cost transition filler items (400..=1999 gold, positive win delta).
+    /// ALL remaining candidate items (both out-of-archetype AND below `+2.0%` threshold, untruncated),
+    /// strictly sorted descending by `win_points`.
+    pub other: Vec<RecommendedItem>,
+    /// Low-cost transition filler items (`400..=1999` gold, `win_points >= 0.5`), strictly sorted descending by `win_points`.
     pub early_fillers: Vec<String>,
 }
 
@@ -53,69 +114,9 @@ pub struct HeroPickRec {
     pub reason_zh: String,
 }
 
-/// Classify a finished item / antique into Core vs Utility vs OffArchetype for `(hero_npc, arch)`.
-/// Purely data-driven and deterministic (zero round-dependent dynamic reordering!).
-/// Guarantee: `ItemBucket::Utility` ONLY accepts genuine situational/defensive/mobility/control/aura/
-/// compatible-boots items — NEVER mismatched pure-DPS items or antiques.
-pub fn classify_bucket(
-    db: &MidwayDb,
-    _hero_npc: &str,
-    arch: Archetype,
-    item_id: &str,
-    win_points: f32,
-    runs: f32,
-    is_top_antique: bool,
-) -> ItemBucket {
-    let Some(it) = db.item(item_id) else {
-        return ItemBucket::Utility;
-    };
-
-    let arch_match = it.archetypes.is_empty() || it.archetypes.contains(&arch);
-
-    // Unique team aura items belong in Utility unless playing Support/Frontline core aura
-    if db.aura_group_of(item_id).is_some() {
-        if matches!(arch, Archetype::Support | Archetype::Frontline)
-            && (arch == Archetype::Support || arch_match)
-        {
-            return ItemBucket::Core;
-        }
-        return ItemBucket::Utility;
-    }
-
-    // Genuine utility / survival / mobility / control / support tools always live in Utility
-    if it.is_utility_base {
-        return ItemBucket::Utility;
-    }
-
-    // Non-utility, non-aura items that do NOT match the active archetype (e.g. physical Ballista
-    // under Magic, or pure spell-amp antiques under Physical) must NEVER pollute Utility.
-    if !arch_match {
-        return ItemBucket::OffArchetype;
-    }
-
-    // Compatible non-utility antiques belong in Core (sorted stably by win_points)
-    if it.category == ItemCategory::Antique {
-        let _ = (is_top_antique, win_points);
-        return ItemBucket::Core;
-    }
-
-    // Compatible boots upgrades: primary offensive/tank boots enter Core, secondary compatible boots stay Utility
-    if it.is_boots {
-        if win_points >= 0.3 {
-            return ItemBucket::Core;
-        }
-        return ItemBucket::Utility;
-    }
-
-    if win_points >= 0.2 || runs >= 150.0 {
-        ItemBucket::Core
-    } else {
-        ItemBucket::OffArchetype
-    }
-}
-
-/// Build the full dual-bucket recommendation board for `(hero_npc, arch)`.
-/// Note: ordering NEVER shifts by round (R11+ boss dynamic reorder is strictly forbidden per SPEC).
+/// Build the real-data dual-column recommendation board for `(hero_npc, arch)`.
+/// Single authoritative metric (`win_points >= RECOMMEND_WIN_POINTS_THRESHOLD`),
+/// zero hidden boosts/penalties, zero fixed item-count caps, zero negative-winrate promotion.
 pub fn build_recommendation_board(
     db: &MidwayDb,
     hero_npc: &str,
@@ -125,48 +126,31 @@ pub fn build_recommendation_board(
     teammate_auras: &HashSet<String>,
     forced_variants: &std::collections::HashMap<String, usize>,
 ) -> RecommendationBoard {
-    // Identify top-8 antiques for this hero so high-winrate antiques are guaranteed promotion to Core.
-    let mut antique_scores: Vec<(&str, f32)> = db
-        .raw
-        .items
-        .iter()
-        .filter(|it| it.category == ItemCategory::Antique && db.is_native_to_hero(&it.id, hero_npc))
-        .map(|it| {
-            let (pts, _) = db.item_win_points(hero_npc, &it.id);
-            (it.id.as_str(), pts)
-        })
-        .collect();
-    antique_scores.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-    let top_antiques: HashSet<&str> = antique_scores
-        .iter()
-        .take(8)
-        .filter(|(_, p)| *p >= 0.5)
-        .map(|(id, _)| *id)
-        .collect();
-
     let mut core = Vec::new();
     let mut utility = Vec::new();
-    let mut off_pool = Vec::new();
+    let mut other = Vec::new();
 
     for it in &db.raw.items {
         if it.category == ItemCategory::Special {
             continue;
         }
-        // Only finished items (cost >= 2000, boots upgrades, or antiques) appear on main build boards.
-        let is_target_tier =
-            it.category == ItemCategory::Antique || it.cost >= 2000 || (it.is_boots && it.cost >= 900);
+        let starred = starred_ids.contains(&it.id);
+        let has_owned_parts = has_any_owned_component(db, &it.id, bag);
+        let is_target_tier = it.category == ItemCategory::Antique
+            || it.cost >= 2000
+            || (it.is_boots && it.cost >= 900)
+            || starred
+            || has_owned_parts;
         if !is_target_tier {
             continue;
         }
-        // Exclude raw single base components with no recipe (e.g. Sacred Relic, Reaver, Eaglesong, Mystic Staff, Demon Edge, Hyperstone, Ultimate Orb)
+        // Exclude raw single base components with no recipe (unless Antique).
         if it.recipes.is_empty() && it.category != ItemCategory::Antique {
             continue;
         }
 
         let (pts, runs) = db.item_win_points(hero_npc, &it.id);
         let in_native_pool = db.is_native_to_hero(&it.id, hero_npc);
-        let starred = starred_ids.contains(&it.id);
-        let has_owned_parts = has_any_owned_component(db, &it.id, bag);
         let aura_note = db.aura_group_of(&it.id).and_then(|g| {
             if teammate_auras.contains(&g.key) {
                 Some(format!("队友已有·{}", g.zh))
@@ -175,15 +159,12 @@ pub fn build_recommendation_board(
             }
         });
 
-        let bucket = classify_bucket(
-            db,
-            hero_npc,
-            arch,
-            &it.id,
-            pts,
-            runs,
-            top_antiques.contains(it.id.as_str()),
-        );
+        let arch_match = it.archetypes.is_empty() || it.archetypes.contains(&arch);
+        let is_utility = (db.aura_group_of(&it.id).is_some()
+            && !matches!(arch, Archetype::Support | Archetype::Frontline))
+            || it.is_utility_base
+            || (it.is_boots && !arch_match);
+        let is_core_match = !is_utility && arch_match;
 
         let Some(craft) = resolve_craft_tree(
             db,
@@ -192,6 +173,23 @@ pub fn build_recommendation_board(
             forced_variants.get(&it.id).copied(),
         ) else {
             continue;
+        };
+
+        let passes_threshold = in_native_pool && pts >= RECOMMEND_WIN_POINTS_THRESHOLD;
+        let force_surface = starred || has_owned_parts;
+
+        let bucket = if force_surface {
+            if is_utility {
+                ItemBucket::Utility
+            } else {
+                ItemBucket::Core
+            }
+        } else if passes_threshold && is_core_match {
+            ItemBucket::Core
+        } else if passes_threshold && is_utility {
+            ItemBucket::Utility
+        } else {
+            ItemBucket::Other
         };
 
         let rec = RecommendedItem {
@@ -211,70 +209,27 @@ pub fn build_recommendation_board(
             craft,
         };
 
-        if starred || has_owned_parts {
-            // Starred or already-started items surface directly into Core/Utility (never lost).
-            match bucket {
-                ItemBucket::Utility => utility.push(rec),
-                ItemBucket::Core | ItemBucket::OffArchetype => core.push(rec),
-            }
-        } else if in_native_pool {
-            match bucket {
-                ItemBucket::Core => core.push(rec),
-                ItemBucket::Utility => utility.push(rec),
-                ItemBucket::OffArchetype => off_pool.push(rec),
-            }
-        } else {
-            off_pool.push(rec);
+        match bucket {
+            ItemBucket::Core => core.push(rec),
+            ItemBucket::Utility => utility.push(rec),
+            ItemBucket::Other => other.push(rec),
         }
     }
 
-    // Strictly stable sort:
-    // 1. Native pool before off-pool (except starred stays visible at top of bucket)
-    // 2. Archetype match bonus + shrunk win_points (NEVER depends on round!)
-    // 3. Deterministic item_id tie-break
-    let rank_key = |r: &RecommendedItem| -> (bool, i32) {
-        let aura_penalty = if r.teammate_aura_note.is_some() { -3.0 } else { 0.0 };
-        let antique_boost = if r.category == ItemCategory::Antique && r.win_points > 0.5 {
-            0.4
-        } else {
-            0.0
-        };
-        let score = r.win_points + aura_penalty + antique_boost;
-        (r.starred, (score * 100.0).round() as i32)
-    };
-
+    // Strict transparent sort: (starred DESC, win_points DESC, item_id ASC)
+    // ZERO hidden boosts or penalties — displayed `+X.X%` is 100% consistent with visual order.
     let cmp_rec = |a: &RecommendedItem, b: &RecommendedItem| {
-        let ka = rank_key(a);
-        let kb = rank_key(b);
-        kb.0.cmp(&ka.0)
-            .then_with(|| kb.1.cmp(&ka.1))
+        b.starred
+            .cmp(&a.starred)
+            .then_with(|| b.win_points.total_cmp(&a.win_points))
             .then_with(|| a.item_id.cmp(&b.item_id))
     };
 
     core.sort_by(cmp_rec);
     utility.sort_by(cmp_rec);
-    off_pool.sort_by(cmp_rec);
+    other.sort_by(cmp_rec);
 
-    // Keep clean top-10 core & top-10 utility (always keeping any starred/started items beyond 10).
-    let trim_bucket = |v: &mut Vec<RecommendedItem>, max_unstarred: usize| {
-        let mut kept_unstarred = 0usize;
-        v.retain(|r| {
-            if r.starred || r.has_owned_parts {
-                return true;
-            }
-            if kept_unstarred < max_unstarred {
-                kept_unstarred += 1;
-                true
-            } else {
-                false
-            }
-        });
-    };
-    trim_bucket(&mut core, 10);
-    trim_bucket(&mut utility, 10);
-    off_pool.truncate(40);
-
-    // Early transition fillers (R1..=R10, 400..=1999 gold, n >= 100, positive win delta, not boots/special).
+    // Early transition fillers (400..=1999 gold, n >= 100, win_points >= 0.5, not boots/special).
     let mut fillers: Vec<(&str, f32)> = db
         .raw
         .items
@@ -288,7 +243,7 @@ pub fn build_recommendation_board(
         })
         .filter_map(|it| {
             let (pts, runs) = db.item_win_points(hero_npc, &it.id);
-            if runs >= 100.0 && pts > 0.0 {
+            if runs >= 100.0 && pts >= 0.5 {
                 Some((it.id.as_str(), pts))
             } else {
                 None
@@ -307,7 +262,7 @@ pub fn build_recommendation_board(
         archetype: arch,
         core,
         utility,
-        off_pool,
+        other,
         early_fillers,
     }
 }
@@ -383,4 +338,135 @@ pub fn recommend_hero_picks(
     out.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.hero_npc.cmp(&b.hero_npc)));
     out.truncate(3);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{HashMap, HashSet};
+
+    fn real_db() -> MidwayDb {
+        const DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
+        MidwayDb::from_json(DATA_BYTES).expect("baked midway_data.json must parse")
+    }
+
+    #[test]
+    fn strict_threshold_and_monotonic_order_across_all_31_heroes() {
+        let db = real_db();
+        assert_eq!(db.raw.heroes.len(), 31);
+
+        let empty_stars = HashSet::new();
+        let empty_auras = HashSet::new();
+        let empty_variants = HashMap::new();
+
+        for hero in &db.raw.heroes {
+            let default_arch = hero.archetypes.first().copied().unwrap_or(Archetype::Physical);
+            let board = build_recommendation_board(
+                &db,
+                &hero.npc,
+                default_arch,
+                &[],
+                &empty_stars,
+                &empty_auras,
+                &empty_variants,
+            );
+
+            assert!(
+                !board.core.is_empty(),
+                "hero {} ({:?}) must have non-empty core recommendations",
+                hero.npc,
+                default_arch
+            );
+            assert!(
+                !board.utility.is_empty(),
+                "hero {} ({:?}) must have non-empty utility recommendations",
+                hero.npc,
+                default_arch
+            );
+
+            // Every unstarred item in core & utility MUST satisfy win_points >= 2.0 (zero negative-winrate antiques!)
+            for item in board.core.iter().chain(board.utility.iter()) {
+                assert!(
+                    item.win_points >= RECOMMEND_WIN_POINTS_THRESHOLD,
+                    "hero {} item {} in {:?} has win_points {} < {}",
+                    hero.npc,
+                    item.item_id,
+                    item.bucket,
+                    item.win_points,
+                    RECOMMEND_WIN_POINTS_THRESHOLD
+                );
+            }
+
+            // Strictly descending by win_points
+            for bucket in [&board.core, &board.utility, &board.other] {
+                for w in bucket.windows(2) {
+                    assert!(
+                        w[0].win_points >= w[1].win_points,
+                        "hero {} board not monotonically sorted: {} ({}) before {} ({})",
+                        hero.npc,
+                        w[0].item_id,
+                        w[0].win_points,
+                        w[1].item_id,
+                        w[1].win_points
+                    );
+                }
+            }
+
+            // Every item in `other` MUST match at least one of the 5 OtherCategory tabs (zero orphans!)
+            for rec in &board.other {
+                let it = db.item(&rec.item_id).expect("item exists");
+                let matched_any = OtherCategory::ALL
+                    .iter()
+                    .any(|&cat| item_matches_other_category(&db, it, cat));
+                assert!(
+                    matched_any,
+                    "item {} in `other` matched ZERO OtherCategory tabs",
+                    rec.item_id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn other_pool_untruncated_and_contains_below_threshold_and_off_archetype() {
+        let db = real_db();
+        let board = build_recommendation_board(
+            &db,
+            "npc_dota_hero_sniper",
+            Archetype::Physical,
+            &[],
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashMap::new(),
+        );
+
+        // No 40-item truncation: real DB has >40 remaining finished items in `other`
+        assert!(
+            board.other.len() > 40,
+            "expected untruncated `other` pool (>40 items), got {}",
+            board.other.len()
+        );
+
+        // Contains below-threshold items (< 2.0%)
+        assert!(
+            board.other.iter().any(|r| r.win_points < RECOMMEND_WIN_POINTS_THRESHOLD),
+            "`other` must contain below-threshold items"
+        );
+
+        // All 5 OtherCategory tabs produce non-empty strictly descending lists
+        for cat in OtherCategory::ALL {
+            let filtered: Vec<&RecommendedItem> = board
+                .other
+                .iter()
+                .filter(|r| {
+                    db.item(&r.item_id)
+                        .is_some_and(|it| item_matches_other_category(&db, it, cat))
+                })
+                .collect();
+            assert!(!filtered.is_empty(), "OtherCategory::{cat:?} must be non-empty");
+            for w in filtered.windows(2) {
+                assert!(w[0].win_points >= w[1].win_points);
+            }
+        }
+    }
 }

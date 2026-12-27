@@ -8,6 +8,7 @@ pub mod single_instance;
 pub mod steam;
 pub mod tray;
 pub mod ui;
+pub mod ui_chrome;
 pub mod updater;
 pub mod winhttp;
 

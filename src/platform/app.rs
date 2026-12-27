@@ -32,11 +32,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW,
     IDI_APPLICATION, MA_NOACTIVATE, MSG, SM_CXSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
-    SW_SHOWNOACTIVATE, WM_APP, WM_CHAR, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_HOTKEY,
-    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCHITTEST, WM_PAINT,
-    WM_RBUTTONUP, WM_SETICON, WM_TIMER, WM_WINDOWPOSCHANGED, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    SW_SHOWNOACTIVATE, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_COMMAND, WM_DESTROY,
+    WM_DPICHANGED, WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE,
+    WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETICON, WM_TIMER, WM_WINDOWPOSCHANGED, WNDCLASSW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 
@@ -46,14 +46,15 @@ use crate::core::gsi::{apply_gsi_snapshot, parse_gsi_payload, GamePhase, GsiSnap
 use crate::core::hotkey::HotkeySpec;
 use crate::core::midway::data::MidwayDb;
 use crate::core::midway::vision::build_item_templates_from_atlas;
-use crate::core::midway::MidwaySession;
+use crate::core::midway::{search_midway_heroes, MidwaySession};
 use crate::core::model::{
     AppMode, DraftAction, DraftMode, DraftState, HeroDb, MetaMatrix, OpacityPreset, Side,
     SlotTarget, SyncSource, UserPrefs,
 };
 use crate::core::search::{search_heroes, SearchHit};
 use crate::core::ui_nav::{
-    TopBarAction, TopBarLayout, TrayCommand, TrayMenuSnapshot, WindowShellState, GSI_LAUNCH_OPTION,
+    ClickThroughPressMachine, TopBarAction, TopBarLayout, TrayCommand, TrayMenuSnapshot,
+    WindowShellState, GSI_LAUNCH_OPTION,
 };
 use crate::core::updater::UpdateState;
 use crate::core::vision::build_hero_templates_from_atlas;
@@ -105,6 +106,7 @@ struct AppState {
     ct_btn_dpi: f32,
     ct_btn_hovered: bool,
     ct_btn_tracking_leave: bool,
+    ct_press: ClickThroughPressMachine,
     _tray: Option<TrayIcon>,
     db: Arc<HeroDb>,
     prefs: UserPrefs,
@@ -145,8 +147,8 @@ struct AppState {
     midway_session: MidwaySession,
     midway_hits: MidwayUiHitMap,
     midway_scroll_y: f32,
-    midway_show_aura_bar: bool,
-    midway_show_souv_bar: bool,
+    midway_hero_picker_open: bool,
+    midway_hero_query: String,
     midway_overlay: Option<MidwayOverlayWindow>,
     midway_active_flag: Arc<AtomicBool>,
     midway_shared_bag: Arc<Mutex<(Vec<String>, Instant)>>,
@@ -291,8 +293,9 @@ impl AppState {
                     click_through: self.shell.click_through,
                     opacity_preset: self.shell.opacity_preset,
                     gsi_connected: self.gsi_connected,
-                    show_aura_bar: self.midway_show_aura_bar,
-                    show_souv_bar: self.midway_show_souv_bar,
+                    hero_picker_open: self.midway_hero_picker_open,
+                    hero_picker_query: &self.midway_hero_query,
+                    ime_comp: &self.ime_comp,
                     scroll_y: self.midway_scroll_y,
                     update_state: &self.update_state,
                     hover_pos: self.hover_pos,
@@ -373,6 +376,7 @@ impl AppState {
             } else {
                 self.ct_btn_hovered = false;
                 self.ct_btn_tracking_leave = false;
+                self.ct_press.on_ct_btn_cancel();
                 let _ = ShowWindow(self.ct_btn_hwnd, SW_HIDE);
             }
         }
@@ -425,6 +429,17 @@ impl AppState {
         }
     }
 
+    fn toggle_draft_mode(&mut self) {
+        if self.app_mode == AppMode::DraftBp {
+            self.draft.mode = match self.draft.mode {
+                DraftMode::AllPick => DraftMode::CaptainsMode,
+                DraftMode::CaptainsMode => DraftMode::AllPick,
+            };
+            self.recompute();
+            self.render();
+        }
+    }
+
     fn handle_top_bar_action(&mut self, action: TopBarAction) {
         match action {
             TopBarAction::SwitchAppMode => {
@@ -437,18 +452,14 @@ impl AppState {
             TopBarAction::TriggerUpdate => {
                 self.trigger_update_action();
             }
-            TopBarAction::ToggleDraftMode => {
-                if self.app_mode == AppMode::DraftBp {
-                    self.draft.mode = match self.draft.mode {
-                        DraftMode::AllPick => DraftMode::CaptainsMode,
-                        DraftMode::CaptainsMode => DraftMode::AllPick,
-                    };
-                    self.recompute();
-                    self.render();
-                }
-            }
             TopBarAction::ToggleClickThrough => {
-                self.toggle_click_through();
+                // Arm on WM_LBUTTONDOWN + SetCapture; toggle ONLY on WM_LBUTTONUP inside rect
+                // so `ct_btn_hwnd` never appears under an already-pressed LMB and bounces back.
+                if self.ct_press.on_main_lbutton_down() {
+                    unsafe {
+                        let _ = SetCapture(self.hwnd);
+                    }
+                }
             }
             TopBarAction::TogglePin => {
                 self.shell.pinned_topmost = !self.shell.pinned_topmost;
@@ -464,12 +475,10 @@ impl AppState {
                     self.close_popover();
                     self.recompute();
                 } else {
-                    // Only reset current-match manual overrides (souvenirs, teammates, auras, round, expanded trees);
-                    // NEVER wipe the player's persisted per-(hero, archetype) Star lists!
+                    // Only reset current-match manual overrides; NEVER wipe persisted Star lists!
                     let now = self.now_ms();
                     self.midway_session.reset_match_overrides(&self.midway_db, now);
-                    self.midway_show_aura_bar = false;
-                    self.midway_show_souv_bar = false;
+                    self.close_popover();
                     self.midway_scroll_y = 0.0;
                     self.sync_midway_overlay();
                 }
@@ -571,10 +580,42 @@ impl AppState {
         self.render();
     }
 
+    fn open_midway_hero_picker(&mut self) {
+        if self.shell.collapsed {
+            self.shell.collapsed = false;
+            self.sync_prefs_from_shell();
+            self.apply_window_size();
+        }
+        self.midway_hero_picker_open = true;
+        self.midway_hero_query.clear();
+        self.ime_comp.clear();
+        self.shell.search_active = true;
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(self.hwnd);
+            let _ = SetFocus(self.hwnd);
+        }
+        self.shell.visible = true;
+        self.render();
+    }
+
+    fn select_midway_hero(&mut self, npc: &str) {
+        self.midway_session.select_hero(&self.midway_db, npc);
+        if let Ok(mut g) = self.midway_shared_hero.lock() {
+            *g = self.midway_session.hero_npc.clone();
+        }
+        self.close_popover();
+        self.midway_scroll_y = 0.0;
+        self.sync_midway_overlay();
+        self.render();
+    }
+
     fn close_popover(&mut self) {
         self.shell.search_active = false;
         self.active_slot = None;
         self.search_query.clear();
+        self.midway_hero_picker_open = false;
+        self.midway_hero_query.clear();
         self.ime_comp.clear();
         self.search_hits.clear();
     }
@@ -748,58 +789,33 @@ impl AppState {
             return;
         }
 
-        let now = self.now_ms();
-        if point_in_rect(dx, dy, h.hero_cycle_rect) {
-            let heroes = &self.midway_db.raw.heroes;
-            if !heroes.is_empty() {
-                let idx = heroes
-                    .iter()
-                    .position(|x| x.npc == self.midway_session.hero_npc)
-                    .unwrap_or(0);
-                let next_npc = heroes[(idx + 1) % heroes.len()].npc.clone();
-                self.midway_session.select_hero(&self.midway_db, &next_npc);
-                if let Ok(mut g) = self.midway_shared_hero.lock() {
-                    *g = self.midway_session.hero_npc.clone();
-                }
-                self.midway_scroll_y = 0.0;
-                self.sync_midway_overlay();
+        // Floating 31-Hero Visual Picker Popover takes priority when open
+        if self.midway_hero_picker_open {
+            if point_in_rect(dx, dy, h.hero_selector_rect) {
+                self.close_popover();
                 self.render();
+                return;
             }
+            for (cr, npc) in &h.hero_picker_cells {
+                if point_in_rect(dx, dy, *cr) {
+                    self.select_midway_hero(npc);
+                    return;
+                }
+            }
+            if point_in_rect(dx, dy, h.hero_picker_rect) {
+                return;
+            }
+            self.close_popover();
+            self.render();
             return;
         }
 
-        if point_in_rect(dx, dy, h.btn_toggle_aura_bar) {
-            self.midway_show_aura_bar = !self.midway_show_aura_bar;
-            if self.midway_show_aura_bar {
-                self.midway_show_souv_bar = false;
-            }
-            self.render();
+        let now = self.now_ms();
+        if point_in_rect(dx, dy, h.hero_selector_rect) {
+            self.open_midway_hero_picker();
             return;
         }
-        if point_in_rect(dx, dy, h.btn_toggle_souv_bar) {
-            self.midway_show_souv_bar = !self.midway_show_souv_bar;
-            if self.midway_show_souv_bar {
-                self.midway_show_aura_bar = false;
-            }
-            self.render();
-            return;
-        }
-        for (r, key) in &h.aura_chips {
-            if point_in_rect(dx, dy, *r) {
-                self.midway_session.toggle_teammate_aura(&self.midway_db, key);
-                self.sync_midway_overlay();
-                self.render();
-                return;
-            }
-        }
-        for (r, short) in &h.souv_chips {
-            if point_in_rect(dx, dy, *r) {
-                self.midway_session.toggle_souvenir(&self.midway_db, short);
-                self.sync_midway_overlay();
-                self.render();
-                return;
-            }
-        }
+
         for &(r, arch) in &h.archetype_btns {
             if point_in_rect(dx, dy, r) {
                 self.midway_session.select_archetype(&self.midway_db, arch);
@@ -818,10 +834,17 @@ impl AppState {
             self.render();
             return;
         }
-        if point_in_rect(dx, dy, h.btn_toggle_off_pool) {
-            self.midway_session.show_off_pool = !self.midway_session.show_off_pool;
+        if point_in_rect(dx, dy, h.btn_toggle_other) {
+            self.midway_session.show_other = !self.midway_session.show_other;
             self.render();
             return;
+        }
+        for &(r, cat) in &h.other_cat_btns {
+            if point_in_rect(dx, dy, r) {
+                self.midway_session.select_other_category(cat);
+                self.render();
+                return;
+            }
         }
 
         for item in &h.item_hits {
@@ -986,8 +1009,13 @@ impl AppState {
 
     fn update_ime_pos(&self) {
         let scale = self.dpi() / 96.0;
-        let px = (self.hits.caret_pos.0 * scale).round() as i32;
-        let py = (self.hits.caret_pos.1 * scale).round() as i32;
+        let caret = if self.app_mode == AppMode::Midway {
+            self.midway_hits.caret_pos
+        } else {
+            self.hits.caret_pos
+        };
+        let px = (caret.0 * scale).round() as i32;
+        let py = (caret.1 * scale).round() as i32;
         unsafe {
             let himc = ImmGetContext(self.hwnd);
             if !himc.0.is_null() {
@@ -1359,6 +1387,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         return;
                     }
 
+                    if point_in_rect(dx, dy, h.btn_draft_mode) {
+                        app.toggle_draft_mode();
+                        return;
+                    }
                     if point_in_rect(dx, dy, h.btn_copy_gsi_opt) {
                         app.copy_gsi_launch_option();
                         return;
@@ -1439,12 +1471,38 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             return LRESULT(0);
         }
         WM_LBUTTONUP => {
+            let (dx, dy) = to_dip(hwnd, lparam);
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
+                    if app.ct_press.main_ct_btn_pressed {
+                        let _ = ReleaseCapture();
+                        let top_bar = match app.app_mode {
+                            AppMode::DraftBp => &app.hits.top_bar,
+                            AppMode::Midway => &app.midway_hits.top_bar,
+                        };
+                        let inside = top_bar
+                            .btn_click_through
+                            .is_some_and(|r| r.contains(dx, dy));
+                        if app.ct_press.on_main_lbutton_up(inside) {
+                            app.toggle_click_through();
+                        }
+                        return;
+                    }
                     if app.shell.dragging {
                         app.shell.dragging = false;
                         let _ = ReleaseCapture();
                         save_prefs(&app.prefs);
+                    }
+                }
+            });
+            return LRESULT(0);
+        }
+        WM_CAPTURECHANGED | WM_CANCELMODE => {
+            APP.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(app) = guard.as_mut() {
+                        app.ct_press.on_main_cancel();
+                        app.shell.dragging = false;
                     }
                 }
             });
@@ -1494,6 +1552,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     if !app.shell.search_active {
                         return;
                     }
+                    if app.app_mode == AppMode::Midway && app.midway_hero_picker_open {
+                        if vk == VK_ESCAPE.0 {
+                            app.close_popover();
+                            app.render();
+                        } else if vk == VK_RETURN.0 {
+                            if let Some(h) = search_midway_heroes(&app.midway_db, &app.midway_hero_query)
+                                .first()
+                                .copied()
+                            {
+                                let npc = h.npc.clone();
+                                app.select_midway_hero(&npc);
+                            }
+                        } else if vk == VK_BACK.0 {
+                            app.midway_hero_query.pop();
+                            app.render();
+                        }
+                        return;
+                    }
                     if vk == VK_ESCAPE.0 {
                         app.close_popover();
                         app.render();
@@ -1528,9 +1604,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     if app.shell.search_active {
                         if let Some(c) = ch {
                             if !c.is_control() {
-                                app.search_query.push(c);
-                                app.recompute();
-                                app.render();
+                                if app.app_mode == AppMode::Midway && app.midway_hero_picker_open {
+                                    app.midway_hero_query.push(c);
+                                    app.render();
+                                } else {
+                                    app.search_query.push(c);
+                                    app.recompute();
+                                    app.render();
+                                }
                             }
                         }
                     }
@@ -1548,8 +1629,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     if let Some(res) = read_ime_str(hwnd, lparam, true) {
                         app.ime_comp.clear();
                         if !res.is_empty() {
-                            app.search_query.push_str(&res);
-                            app.recompute();
+                            if app.app_mode == AppMode::Midway && app.midway_hero_picker_open {
+                                app.midway_hero_query.push_str(&res);
+                            } else {
+                                app.search_query.push_str(&res);
+                                app.recompute();
+                            }
                         }
                         app.render();
                     } else if let Some(comp) = read_ime_str(hwnd, lparam, false) {
@@ -1622,7 +1707,7 @@ unsafe extern "system" fn ct_btn_wndproc(
             });
             return LRESULT(0);
         }
-        WM_LBUTTONUP => {
+        WM_LBUTTONDOWN => {
             let px = (lparam.0 & 0xFFFF) as i16 as i32;
             let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             let mut rc = RECT::default();
@@ -1635,13 +1720,48 @@ unsafe extern "system" fn ct_btn_wndproc(
                 APP.with(|cell| {
                     if let Ok(mut guard) = cell.try_borrow_mut() {
                         if let Some(app) = guard.as_mut() {
+                            if app.ct_press.on_ct_btn_lbutton_down() {
+                                let _ = SetCapture(hwnd);
+                            }
+                        }
+                    }
+                });
+            }
+            return LRESULT(0);
+        }
+        WM_LBUTTONUP => {
+            let px = (lparam.0 & 0xFFFF) as i16 as i32;
+            let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut rc = RECT::default();
+            let inside = GetClientRect(hwnd, &mut rc).is_ok()
+                && px >= rc.left
+                && px < rc.right
+                && py >= rc.top
+                && py < rc.bottom;
+            APP.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(app) = guard.as_mut() {
+                        if app.ct_press.ct_btn_pressed {
+                            let _ = ReleaseCapture();
+                        }
+                        if app.ct_press.on_ct_btn_lbutton_up(inside) {
                             app.ct_btn_hovered = false;
                             app.ct_btn_tracking_leave = false;
                             app.toggle_click_through();
                         }
                     }
-                });
-            }
+                }
+            });
+            return LRESULT(0);
+        }
+        WM_CAPTURECHANGED | WM_CANCELMODE => {
+            APP.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(app) = guard.as_mut() {
+                        app.ct_press.on_ct_btn_cancel();
+                    }
+                }
+            });
             return LRESULT(0);
         }
         WM_PAINT => {
@@ -1991,6 +2111,7 @@ pub fn run_app() -> Result<(), String> {
         ct_btn_dpi: actual_dpi,
         ct_btn_hovered: false,
         ct_btn_tracking_leave: false,
+        ct_press: ClickThroughPressMachine::default(),
         _tray: tray,
         db,
         prefs,
@@ -2030,8 +2151,8 @@ pub fn run_app() -> Result<(), String> {
         midway_session,
         midway_hits: MidwayUiHitMap::default(),
         midway_scroll_y: 0.0,
-        midway_show_aura_bar: false,
-        midway_show_souv_bar: false,
+        midway_hero_picker_open: false,
+        midway_hero_query: String::new(),
         midway_overlay,
         midway_active_flag,
         midway_shared_bag,

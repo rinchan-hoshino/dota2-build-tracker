@@ -11,9 +11,10 @@ use crate::core::midway::archetype::{
     recommend_archetype, star_bucket_key, ArchetypeRecommendation,
 };
 use crate::core::midway::augment::AugmentCtx;
-use crate::core::midway::data::{Archetype, MidwayDb};
+use crate::core::midway::data::{Archetype, MidwayDb, MidwayHero};
 use crate::core::midway::recommend::{
-    build_recommendation_board, recommend_hero_picks, HeroPickRec, RecommendationBoard,
+    build_recommendation_board, recommend_hero_picks, HeroPickRec, OtherCategory,
+    RecommendationBoard,
 };
 use crate::core::midway::shop::{OverlayScene, RawShopFrame, ShopStabilizer};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -26,6 +27,9 @@ pub struct MidwaySession {
     pub round: i32,
     pub round_manually_pinned: bool,
     pub difficulty: i32,
+    /// True only once a live Valve GSI match snapshot (gold/inventory/InGame) has been received.
+    /// When false (idle), UI hides fabricated gold and shows true item cost `{cost}g`.
+    pub live_match_active: bool,
     pub gold: i32,
     pub bag: Vec<String>,
     pub has_shard: bool,
@@ -48,9 +52,11 @@ pub struct MidwaySession {
     pub forced_variants: HashMap<String, usize>,
     /// Expanded craft-tree item IDs in the side panel.
     pub expanded_items: HashSet<String>,
-    /// Show collapsible cross-pool ("整活") section.
-    pub show_off_pool: bool,
-    /// R1..=R10 early transition filler toggle (Decision 3A: default true).
+    /// Show collapsible `其他` section.
+    pub show_other: bool,
+    /// Active 5-category filter tab inside `其他`.
+    pub other_category: OtherCategory,
+    /// Low-cost early transition filler toggle.
     pub early_fill_enabled: bool,
     pub phase: GamePhase,
     pub hero_pick_recs: Vec<HeroPickRec>,
@@ -79,6 +85,7 @@ impl MidwaySession {
             round: 1,
             round_manually_pinned: false,
             difficulty: 6,
+            live_match_active: false,
             gold: 600,
             bag: Vec::new(),
             has_shard: false,
@@ -94,7 +101,8 @@ impl MidwaySession {
             archetype_rec: rec,
             forced_variants: HashMap::new(),
             expanded_items: HashSet::new(),
-            show_off_pool: false,
+            show_other: false,
+            other_category: OtherCategory::from_archetype(arch),
             early_fill_enabled,
             phase: GamePhase::Idle,
             hero_pick_recs: Vec::new(),
@@ -104,7 +112,7 @@ impl MidwaySession {
                 archetype: arch,
                 core: Vec::new(),
                 utility: Vec::new(),
-                off_pool: Vec::new(),
+                other: Vec::new(),
                 early_fillers: Vec::new(),
             },
             overlay: OverlayScene::default(),
@@ -140,6 +148,10 @@ impl MidwaySession {
         }
     }
 
+    pub fn select_other_category(&mut self, cat: OtherCategory) {
+        self.other_category = cat;
+    }
+
     pub fn select_hero(&mut self, db: &MidwayDb, hero_npc: &str) {
         if let Some(h) = db.hero(hero_npc) {
             if self.hero_npc != h.npc {
@@ -147,6 +159,7 @@ impl MidwaySession {
                 self.archetype_manually_pinned = false;
                 self.expanded_items.clear();
                 self.recompute(db, 0);
+                self.other_category = OtherCategory::from_archetype(self.selected_archetype);
             }
         }
     }
@@ -232,6 +245,7 @@ impl MidwaySession {
     pub fn reset_match_overrides(&mut self, db: &MidwayDb, now_ms: u64) {
         self.round = 1;
         self.round_manually_pinned = false;
+        self.live_match_active = false;
         self.teammates.clear();
         self.teammate_auras.clear();
         self.manually_excluded_auras.clear();
@@ -277,9 +291,11 @@ impl MidwaySession {
         }
         if let Some(g) = snap.gold {
             self.gold = g;
+            self.live_match_active = true;
         }
         if !snap.items.is_empty() || snap.phase == GamePhase::InGame {
             self.bag = snap.items.clone();
+            self.live_match_active = true;
         }
         self.has_shard = snap.has_shard;
         self.has_scepter = snap.has_scepter;
@@ -341,6 +357,24 @@ impl MidwaySession {
     }
 }
 
+/// Filter the 31 Midway heroes by Chinese name, English name, short slug, or NPC name.
+pub fn search_midway_heroes<'a>(db: &'a MidwayDb, query: &str) -> Vec<&'a MidwayHero> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return db.raw.heroes.iter().collect();
+    }
+    db.raw
+        .heroes
+        .iter()
+        .filter(|h| {
+            h.zh.to_ascii_lowercase().contains(&q)
+                || h.en.to_ascii_lowercase().contains(&q)
+                || h.short.to_ascii_lowercase().contains(&q)
+                || h.npc.to_ascii_lowercase().contains(&q)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,7 +387,7 @@ mod tests {
         sniper_items.insert("item_dc_ballista".into(), (3.2, 5000.0));
         sniper_items.insert("item_wind_waker".into(), (2.5, 4000.0));
         sniper_items.insert("item_octarine_core".into(), (2.2, 1200.0));
-        sniper_items.insert("item_vladmir".into(), (1.8, 800.0));
+        sniper_items.insert("item_vladmir".into(), (2.4, 1200.0));
         sniper_items.insert("item_falcon_blade".into(), (1.5, 600.0));
 
         let mut sniper_augs = BTreeMap::new();
@@ -921,9 +955,9 @@ mod tests {
     fn off_pool_item_can_be_starred_and_teammate_aura_annotates_board() {
         let db = sample_db();
         let mut sess = MidwaySession::new(&db, BTreeMap::new(), true);
-        assert!(sess.board.off_pool.iter().any(|r| r.item_id == "item_radiance"));
+        assert!(sess.board.other.iter().any(|r| r.item_id == "item_radiance"));
 
-        // Star off-pool Radiance -> moves into bucket with in_native_pool == false!
+        // Star non-native Radiance -> moves into bucket with in_native_pool == false!
         sess.toggle_star(&db, "item_radiance");
         let rad = sess
             .board
@@ -931,7 +965,7 @@ mod tests {
             .iter()
             .chain(sess.board.utility.iter())
             .find(|r| r.item_id == "item_radiance")
-            .expect("starred off-pool item must surface into active board");
+            .expect("starred item must surface into active board");
         assert!(!rad.in_native_pool);
         assert!(rad.starred);
 
@@ -941,6 +975,7 @@ mod tests {
             .board
             .utility
             .iter()
+            .chain(sess.board.other.iter())
             .find(|r| r.item_id == "item_vladmir")
             .unwrap();
         assert!(vlad.teammate_aura_note.as_deref().unwrap_or("").contains("队友已有"));
@@ -1077,11 +1112,24 @@ mod tests {
         );
         assert!(
             sess.board
-                .off_pool
+                .other
                 .iter()
                 .any(|r| r.item_id == "item_dc_ballista"),
-            "off-archetype antique should route to collapsible off-pool section"
+            "off-archetype antique should route to collapsible other section"
         );
+
+        // Idle session must have live_match_active == false until GSI gold/bag arrives
+        assert!(!sess.live_match_active);
+        const META_BYTES: &[u8] = include_bytes!("../../../assets/meta_matrix.json");
+        let hero_db = crate::core::model::HeroDb::from_json(META_BYTES).expect("meta");
+        let snap = crate::core::gsi::parse_gsi_payload(
+            br#"{"map":{"game_state":"DOTA_GAMERULES_STATE_GAME_IN_PROGRESS","customgamename":"dark_carnival"},"player":{"gold":1850}}"#,
+            &hero_db,
+        )
+        .expect("valid gsi json");
+        sess.apply_gsi(&db, &snap, 100);
+        assert!(sess.live_match_active);
+        assert_eq!(sess.gold, 1850);
 
         // Sniper Physical: pure magic Octarine Core must NOT enter utility
         sess.select_archetype(&db, Archetype::Physical);

@@ -1,6 +1,6 @@
-//! Pure-Rust offscreen 3-panel verification sheet renderer for Mode 2 (Midway of Madness).
+//! Pure-Rust offscreen visual verification sheet renderer for Fulcrum v0.2.4.
 //! Uses the real baked `assets/midway_data.json`, `assets/midway_items.bin`, `assets/hero_portraits.bin`,
-//! and system CJK TrueType font (`/System/Library/Fonts/Supplemental/Arial Unicode.ttf`) via `fontdue`.
+//! `assets/meta_matrix.json`, `assets/icon.png`, and system CJK TrueType font via `fontdue`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -8,14 +8,12 @@ use std::path::{Path, PathBuf};
 use fontdue::{Font, FontSettings};
 use fulcrum::core::atlas::PortraitAtlas;
 use fulcrum::core::engine::recommend;
-use fulcrum::core::midway::data::{Archetype, ItemCategory, MidwayDb};
+use fulcrum::core::midway::data::{ItemCategory, MidwayDb};
 use fulcrum::core::midway::recipe::CraftNode;
-use fulcrum::core::midway::recommend::RecommendedItem;
-use fulcrum::core::midway::shop::{
-    HighlightKind, NormRect, ObservedAugment, ObservedColumn, ObservedPart, OverlayScene,
-    RawShopFrame,
+use fulcrum::core::midway::recommend::{
+    item_matches_other_category, OtherCategory, RecommendedItem, RECOMMEND_WIN_POINTS_THRESHOLD,
 };
-use fulcrum::core::midway::MidwaySession;
+use fulcrum::core::midway::{search_midway_heroes, MidwaySession};
 use fulcrum::core::model::{AppMode, DraftMode, DraftState, HeroDb, Side, SlotTarget, SyncSource};
 use fulcrum::core::ui_nav::TopBarLayout;
 use image::imageops::FilterType;
@@ -90,36 +88,6 @@ impl Canvas {
         self.fill_rect(x, y + h - t, w, t, col);
         self.fill_rect(x, y, t, h, col);
         self.fill_rect(x + w - t, y, t, h, col);
-    }
-
-    fn stroke_dashed_rect(&mut self, x: i32, y: i32, w: i32, h: i32, t: i32, col: Rgba<u8>) {
-        let dash = 8;
-        let gap = 5;
-        let mut cx = x;
-        while cx < x + w {
-            let seg = dash.min(x + w - cx);
-            self.fill_rect(cx, y, seg, t, col);
-            self.fill_rect(cx, y + h - t, seg, t, col);
-            cx += dash + gap;
-        }
-        let mut cy = y;
-        while cy < y + h {
-            let seg = dash.min(y + h - cy);
-            self.fill_rect(x, cy, t, seg, col);
-            self.fill_rect(x + w - t, cy, t, seg, col);
-            cy += dash + gap;
-        }
-    }
-
-    fn fill_circle(&mut self, cx: i32, cy: i32, r: i32, col: Rgba<u8>) {
-        let r2 = r * r;
-        for dy in -r..=r {
-            for dx in -r..=r {
-                if dx * dx + dy * dy <= r2 {
-                    self.blend_px(cx + dx, cy + dy, col);
-                }
-            }
-        }
     }
 
     fn blit_rgba(&mut self, src: &RgbaImage, dst_x: i32, dst_y: i32, dst_w: u32, dst_h: u32) {
@@ -200,38 +168,56 @@ fn decode_atlas_image(atlas: &PortraitAtlas<'_>, id: u16) -> Option<RgbaImage> {
     image::load_from_memory(bytes).ok().map(|im| im.to_rgba8())
 }
 
-// Forged-Iron Palette
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    if count <= max_chars {
+        s.to_string()
+    } else if max_chars > 1 {
+        let mut out: String = s.chars().take(max_chars - 1).collect();
+        out.push('…');
+        out
+    } else {
+        s.chars().take(max_chars).collect()
+    }
+}
+
+// Unified Forged-Iron & Weathered-Bronze Theme (mirrors `src/platform/ui_chrome.rs`)
 const C_BG_OUTER: Rgba<u8> = Rgba([8, 10, 13, 255]);
-const C_BG_OBSIDIAN: Rgba<u8> = Rgba([13, 15, 19, 255]);
-const C_SLATE_1: Rgba<u8> = Rgba([21, 25, 32, 255]);
-const C_SLATE_2: Rgba<u8> = Rgba([29, 34, 44, 255]);
-const C_TREE_WELL: Rgba<u8> = Rgba([15, 18, 24, 255]);
+const C_BG_OBSIDIAN: Rgba<u8> = Rgba([11, 13, 16, 255]);
+const C_SLATE_1: Rgba<u8> = Rgba([19, 22, 28, 255]);
+const C_SLATE_2: Rgba<u8> = Rgba([27, 31, 39, 255]);
+const C_WELL: Rgba<u8> = Rgba([14, 17, 22, 255]);
 
-const C_BRONZE: Rgba<u8> = Rgba([206, 168, 96, 255]);
-const C_BRONZE_DIM: Rgba<u8> = Rgba([124, 100, 58, 255]);
-const C_BRONZE_DARK: Rgba<u8> = Rgba([62, 52, 34, 255]);
-const C_BRONZE_WELL: Rgba<u8> = Rgba([38, 32, 21, 255]);
+const C_BRONZE: Rgba<u8> = Rgba([190, 156, 90, 255]);
+const C_BRONZE_DIM: Rgba<u8> = Rgba([114, 93, 55, 255]);
+const C_BRONZE_DARK: Rgba<u8> = Rgba([59, 49, 32, 255]);
+const C_BRONZE_WELL: Rgba<u8> = Rgba([36, 30, 20, 255]);
 
-const C_ANTIQUE: Rgba<u8> = Rgba([192, 132, 246, 255]);
-const C_ANTIQUE_WELL: Rgba<u8> = Rgba([42, 24, 60, 255]);
+const C_ANTIQUE: Rgba<u8> = Rgba([188, 126, 242, 255]);
+const C_ANTIQUE_WELL: Rgba<u8> = Rgba([38, 22, 54, 255]);
 
-const C_TEAL: Rgba<u8> = Rgba([58, 206, 182, 255]);
-const C_TEAL_WELL: Rgba<u8> = Rgba([16, 40, 38, 255]);
+const C_TEAL: Rgba<u8> = Rgba([58, 198, 176, 255]);
 
-const C_COPPER: Rgba<u8> = Rgba([196, 134, 92, 255]);
-const C_COPPER_WELL: Rgba<u8> = Rgba([44, 29, 21, 255]);
+const C_RADIANT: Rgba<u8> = Rgba([62, 142, 99, 255]);
+const C_RADIANT_WELL: Rgba<u8> = Rgba([18, 35, 27, 255]);
+const C_DIRE: Rgba<u8> = Rgba([158, 50, 45, 255]);
 
-const C_GREEN: Rgba<u8> = Rgba([88, 190, 128, 255]);
-const C_AMBER: Rgba<u8> = Rgba([230, 174, 86, 255]);
-const C_IVORY: Rgba<u8> = Rgba([236, 230, 216, 255]);
-const C_ASH: Rgba<u8> = Rgba([164, 158, 146, 255]);
-const C_IRON: Rgba<u8> = Rgba([112, 108, 100, 255]);
+const C_WIN_POS: Rgba<u8> = Rgba([82, 178, 120, 255]);
+const C_WIN_NEG: Rgba<u8> = Rgba([196, 85, 78, 255]);
+const C_AMBER: Rgba<u8> = Rgba([224, 166, 82, 255]);
+const C_IVORY: Rgba<u8> = Rgba([232, 226, 212, 255]);
+const C_ASH: Rgba<u8> = Rgba([158, 152, 140, 255]);
+const C_IRON: Rgba<u8> = Rgba([102, 99, 92, 255]);
+
+pub fn cmd_render_fix_verify(repo_root: &Path, args: &[String]) -> Result<(), String> {
+    cmd_render_midway_verify(repo_root, args)
+}
 
 pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(), String> {
     let out_path = args
         .first()
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/Users/rin/.rin/work/fulcrum-midway/verify-mode2.png"));
+        .unwrap_or_else(|| PathBuf::from("/Users/rin/.rin/work/fulcrum-v024-verify.png"));
 
     let assets = repo_root.join("assets");
     let midway_bytes = std::fs::read(assets.join("midway_data.json"))
@@ -242,7 +228,6 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
         .map_err(|e| format!("read hero_portraits.bin: {e}"))?;
     let meta_bytes = std::fs::read(assets.join("meta_matrix.json"))
         .map_err(|e| format!("read meta_matrix.json: {e}"))?;
-
     let brand_icon = image::open(assets.join("icon.png"))
         .map_err(|e| format!("open assets/icon.png: {e}"))?
         .to_rgba8();
@@ -252,282 +237,145 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
     let item_atlas = PortraitAtlas::parse(&items_bin)?;
     let hero_atlas = PortraitAtlas::parse(&heroes_bin)?;
 
-    // Build realistic Sniper Physical session for Panel 1 & Panel 2
-    let mut stars = BTreeMap::new();
-    let mut sess1 = MidwaySession::new(&db, stars.clone(), true);
-    sess1.select_hero(&db, "npc_dota_hero_sniper");
-    sess1.round = 6;
-    sess1.gold = 2650;
-    sess1.teammates = vec![
-        "npc_dota_hero_axe".into(),
-        "npc_dota_hero_dazzle".into(),
-        "npc_dota_hero_crystal_maiden".into(),
-    ];
-    sess1.teammate_auras.insert("lifesteal".into());
-    sess1.bag = vec!["item_lesser_crit".into(), "item_demon_edge".into()];
-    sess1.recompute(&db, 1000);
-
-    // Find a multi-recipe item and an antique in Sniper's core board for Panel 2
-    let antique_id = sess1
-        .board
-        .core
-        .iter()
-        .find(|r| r.category == ItemCategory::Antique)
-        .map(|r| r.item_id.clone())
-        .or_else(|| {
-            db.raw
-                .items
-                .iter()
-                .find(|i| i.category == ItemCategory::Antique && !i.recipes.is_empty())
-                .map(|i| i.id.clone())
-        })
-        .unwrap_or_else(|| "item_greater_crit".into());
-
-    let multi_recipe_id = sess1
-        .board
-        .core
-        .iter()
-        .find(|r| r.item_id != antique_id && r.craft.variant_count > 1)
-        .or_else(|| sess1.board.core.iter().find(|r| r.item_id != antique_id))
-        .map(|r| r.item_id.clone())
-        .unwrap_or_else(|| "item_greater_crit".into());
-
-    // Build Panel 2 session: Physical archetype with 2 starred Core items (antique + multi-recipe),
-    // antique components ready in bag + multi-recipe expanded + off-pool expanded.
-    let mut bag2 = Vec::new();
-    if let Some(ant) = db.item(&antique_id) {
-        if let Some(r0) = ant.recipes.first() {
-            for part in r0 {
-                bag2.push(part.clone());
-            }
+    // Panel (a): Mode 1 DraftBp with unified top bar + relocated [AP | CM]
+    let mut draft = DraftState::default();
+    draft.mode = DraftMode::AllPick;
+    draft.my_side = Some(Side::Radiant);
+    draft.sync_source = SyncSource::VisionAuto;
+    for (slot, npc) in [
+        (SlotTarget::RadiantPick(0), "npc_dota_hero_axe"),
+        (SlotTarget::RadiantPick(1), "npc_dota_hero_crystal_maiden"),
+        (SlotTarget::DirePick(0), "npc_dota_hero_sniper"),
+        (SlotTarget::DirePick(1), "npc_dota_hero_lion"),
+        (SlotTarget::RadiantBan(0), "npc_dota_hero_pudge"),
+        (SlotTarget::DireBan(0), "npc_dota_hero_invoker"),
+    ] {
+        if let Some(hid) = hero_db.hero_id_by_npc(npc) {
+            draft.set_slot(slot, Some(hid));
         }
     }
-    if let Some(mr) = db.item(&multi_recipe_id) {
-        if let Some(first_part) = mr.recipes.first().and_then(|r| r.first()) {
-            bag2.push(first_part.clone());
-        }
+    let bp_report = recommend(&hero_db, &draft, &HashSet::new(), 5);
+
+    // Panel (b): Mode 2 idle (`!live_match_active`), dual-column Core + Utility + expanded drawer
+    let mut sess_b = MidwaySession::new(&db, BTreeMap::new(), false);
+    sess_b.select_hero(&db, "npc_dota_hero_sniper");
+    if let Some(first_core) = sess_b.board.core.first().map(|r| r.item_id.clone()) {
+        sess_b.expanded_items.insert(first_core);
     }
-    let key = fulcrum::core::midway::archetype::star_bucket_key(
-        "npc_dota_hero_sniper",
-        Archetype::Physical,
-    );
-    stars.insert(key, vec![antique_id.clone(), multi_recipe_id.clone()]);
-    let mut sess2 = MidwaySession::new(&db, stars, true);
-    sess2.select_hero(&db, "npc_dota_hero_sniper");
-    sess2.teammates = sess1.teammates.clone();
-    sess2.select_archetype(&db, Archetype::Physical);
-    sess2.round = 8;
-    sess2.gold = 3400;
-    sess2.bag = bag2;
-    sess2.teammate_auras.insert("lifesteal".into());
-    sess2.expanded_items.insert(antique_id.clone());
-    sess2.expanded_items.insert(multi_recipe_id.clone());
-    sess2.show_off_pool = true;
-    sess2.recompute(&db, 2000);
 
-    // Build Panel 3 simulated locked shop frame (Gold Antique + Teal Part + Violet HighValueAugment + Dashed SuggestPin)
-    let core_item_id = sess1
-        .board
-        .core
-        .iter()
-        .find(|r| r.item_id != antique_id && !r.craft.missing_any_ids.is_empty())
-        .map(|r| r.item_id.clone())
-        .unwrap_or_else(|| "item_greater_crit".into());
-    let missing_part_id = sess1
-        .board
-        .core
-        .iter()
-        .find(|r| r.item_id == core_item_id)
-        .and_then(|r| r.craft.missing_any_ids.iter().next().cloned())
-        .unwrap_or_else(|| "item_broadsword".into());
-    let missing_part_cost = db
-        .item(&missing_part_id)
-        .map(|i| i.cost.max(400))
-        .unwrap_or(1000);
-    let core_item_cost = db
-        .item(&core_item_id)
-        .map(|i| i.cost.max(4800))
-        .unwrap_or(5200);
+    // Panel (c): Mode 2 with 31-Hero Visual Picker Popover open (including non-blank 贝克斯)
+    let mut sess_c = MidwaySession::new(&db, BTreeMap::new(), false);
+    sess_c.select_hero(&db, "npc_dota_hero_bex");
 
-    // Pick a player-intuitive Sniper hero affix with crisp Chinese name (暗杀·额外等级)
-    let high_affix_id = db
-        .affix("item_dark_carnival_affix_sniper_assassinate_level")
-        .map(|a| a.id.clone())
-        .unwrap_or_else(|| {
-            db.raw
-                .affixes
-                .iter()
-                .filter(|a| {
-                    matches!(a.pool.as_str(), "Ability" | "Item" | "EventNPC")
-                        && (a.hero.is_empty() || a.hero == "npc_dota_hero_sniper")
-                        && !a.zh.contains('_')
-                })
-                .max_by(|a, b| a.global_delta.total_cmp(&b.global_delta))
-                .map(|a| a.id.clone())
-                .unwrap_or_else(|| "item_dark_carnival_affix_sniper_assassinate_level".into())
-        });
+    // Panel (d): Mode 2 with expanded `▾ 其他` + 5-category bar & 2-col grid
+    let mut sess_d = MidwaySession::new(&db, BTreeMap::new(), false);
+    sess_d.select_hero(&db, "npc_dota_hero_sniper");
+    sess_d.show_other = true;
+    sess_d.select_other_category(OtherCategory::Magic);
 
-    let active_targets = fulcrum::core::midway::shop::derive_active_targets(&sess1.board, 5);
-    let aug_part_id = db
-        .raw
-        .items
-        .iter()
-        .find(|it| {
-            it.category == ItemCategory::Normal
-                && it.recipes.is_empty()
-                && (600..=1500).contains(&it.cost)
-                && !active_targets.missing_parts.contains_key(&it.id)
-                && !active_targets.finished.contains_key(&it.id)
-        })
-        .map(|it| it.id.clone())
-        .unwrap_or_else(|| "item_cloak".into());
-    let aug_part_base = db.item(&aug_part_id).map(|i| i.cost).unwrap_or(800);
-    let aug_part_price = aug_part_base + fulcrum::core::midway::augment::AUG_PREMIUM[4];
-
-    let mut sess3 = sess1.clone();
-    sess3.gold = 3400; // >= 2200g (Staff + Legendary Augment affordable), < 6500g (Ballista SuggestPin!)
-    sess3.round = 6;
-    let shop_frame = RawShopFrame {
-        shop_open: true,
-        expected_columns: 3,
-        columns: vec![
-            ObservedColumn {
-                slot_index: 0,
-                item_id: Some(antique_id.clone()),
-                total_price: 2000, // Affordable Antique -> Gold/Antique solid frame!
-                pinned: false,
-                header_rect: NormRect { x: 0.14, y: 0.14, w: 0.19, h: 0.17 },
-                parts: vec![ObservedPart {
-                    item_id: missing_part_id.clone(),
-                    price: missing_part_cost, // Affordable target part -> Teal solid frame!
-                    owned: false,
-                    rect: NormRect { x: 0.14, y: 0.39, w: 0.19, h: 0.15 },
-                    augment_strip_detected: false,
-                    augment: None,
-                }],
-            },
-            ObservedColumn {
-                slot_index: 1,
-                item_id: Some(core_item_id.clone()),
-                total_price: core_item_cost.max(sess3.gold + 1000), // Unaffordable Core -> Translucent dashed SuggestPin + Lock!
-                pinned: false,
-                header_rect: NormRect { x: 0.40, y: 0.14, w: 0.19, h: 0.17 },
-                parts: vec![ObservedPart {
-                    item_id: aug_part_id.into(), // Non-target part with High-Value Augment -> Violet solid frame!
-                    price: aug_part_price,
-                    owned: false,
-                    rect: NormRect { x: 0.40, y: 0.39, w: 0.19, h: 0.15 },
-                    augment_strip_detected: true,
-                    augment: Some(ObservedAugment {
-                        affix_id: high_affix_id.clone(),
-                        tier: 4,
-                        has_penalty: false,
-                        price: aug_part_price,
-                        rect: NormRect { x: 0.40, y: 0.56, w: 0.19, h: 0.08 },
-                    }),
-                }],
-            },
-            ObservedColumn {
-                slot_index: 2,
-                item_id: Some("item_wind_waker".into()),
-                total_price: 6800,
-                pinned: false,
-                header_rect: NormRect { x: 0.66, y: 0.14, w: 0.19, h: 0.17 },
-                parts: vec![],
-            },
-        ],
-        standalone_augments: vec![],
-        pending_standalone_ocr: false,
-        reroll_cost: Some(100),
-        reroll_free_left: 0,
-        reroll_rect: Some(NormRect { x: 0.41, y: 0.83, w: 0.18, h: 0.09 }),
-        timestamp_ms: 3000,
-    };
-    // Feed 2 identical frames so ShopStabilizer transitions Scanning -> Locked
-    sess3.apply_shop_frame(&db, shop_frame.clone());
-    let mut f2 = shop_frame.clone();
-    f2.timestamp_ms = 3080;
-    sess3.apply_shop_frame(&db, f2);
-
-    // Total sheet dimensions: 1740 x 700 (strictly <= 1800px!)
-    let sheet_w = 1740u32;
-    let sheet_h = 700u32;
+    // Sheet size: 996 × 1408 (strictly <= 1800px max side!)
+    let sheet_w = 996u32;
+    let sheet_h = 1408u32;
     let mut canvas = Canvas::new(sheet_w, sheet_h, C_BG_OUTER)?;
 
-    // Top sheet title bar
     canvas.draw_text_clipped(
-        "Fulcrum Mode 2（迷乱奇境）双窗验收拼图 · 199 真图标 · 0 缩写大白话 · 双帧稳态防抖",
+        "Fulcrum v0.2.4 Visual Verification · Unified Chrome · 460×600 Dual-Column · 31-Hero Picker",
         24,
         14,
-        1680,
-        20.0,
+        948,
+        17.0,
         C_BRONZE,
     );
 
-    // Panel 1: Side panel normal state (460x600 at x=24, y=68)
+    // Row 1: (a) Mode 1 + (b) Mode 2 Dual-Column + Drawer (Idle Honest Pricing)
     canvas.draw_text_clipped(
-        "① 迷乱侧边小窗 · 常规态（流派主推 + 核心/古董 + 功能装大白话）",
+        "(a) Mode 1 · Unified Top Bar + Relocated [AP | CM]",
         24,
-        46,
+        42,
         460,
-        13.5,
+        12.5,
         C_ASH,
     );
-    draw_side_panel(
+    draw_mode1_panel(&mut canvas, 24, 62, &brand_icon, &hero_db, &hero_atlas, &draft, &bp_report);
+
+    canvas.draw_text_clipped(
+        "(b) Mode 2 · Dual-Column + Expanded Drawer (Idle True Cost)",
+        512,
+        42,
+        460,
+        12.5,
+        C_ASH,
+    );
+    draw_mode2_panel(
         &mut canvas,
-        24,
-        68,
+        512,
+        62,
         &brand_icon,
         &db,
         &hero_db,
         &item_atlas,
         &hero_atlas,
-        &sess1,
-        &HashSet::from([missing_part_id.clone()]),
+        &sess_b,
+        false,
+        false,
     );
 
-    // Panel 2: Side panel expanded craft tree + antique ready + off-pool (460x600 at x=508, y=68)
+    // Row 2: (c) Mode 2 with 31-Hero Picker Popover + (d) Mode 2 Expanded `▾ 其他`
     canvas.draw_text_clipped(
-        "② 迷乱侧边小窗 · 展开古董/多配方合成树 + 跨池",
-        508,
-        46,
+        "(c) Mode 2 · 31-Hero Visual Picker Popover (Bex Monogram)",
+        24,
+        678,
         460,
-        13.5,
+        12.5,
         C_ASH,
     );
-    draw_side_panel(
+    draw_mode2_panel(
         &mut canvas,
-        508,
-        68,
+        24,
+        698,
         &brand_icon,
         &db,
         &hero_db,
         &item_atlas,
         &hero_atlas,
-        &sess2,
-        &HashSet::from([missing_part_id.clone()]),
+        &sess_c,
+        true,
+        false,
     );
 
-    // Panel 3: Fullscreen transparent overlay shop simulation (724x600 at x=992, y=68)
     canvas.draw_text_clipped(
-        "③ 全屏透明穿透叠加层 · 商店稳态高亮（金/青/紫优质强化/虚线锁）",
-        992,
-        46,
-        724,
-        13.5,
+        "(d) Mode 2 · Expanded `其他` + 5-Category Bar & 2-Col Grid",
+        512,
+        678,
+        460,
+        12.5,
         C_ASH,
     );
-    draw_overlay_panel(
+    draw_mode2_panel(
         &mut canvas,
-        992,
-        68,
-        724,
-        600,
+        512,
+        698,
+        &brand_icon,
         &db,
+        &hero_db,
         &item_atlas,
-        &shop_frame,
-        &sess3.overlay,
+        &hero_atlas,
+        &sess_d,
+        false,
+        true,
     );
+
+    // Row 3: (e) Unified Collapsed Capsules (Mode 1 & Mode 2)
+    canvas.draw_text_clipped(
+        "(e) Unified Collapsed Capsules (324×40 DIP · Identical Chrome)",
+        24,
+        1314,
+        948,
+        12.5,
+        C_ASH,
+    );
+    draw_collapsed_capsule(&mut canvas, 24, 1338, &brand_icon, C_BRONZE, "4/10 · 选人");
+    draw_collapsed_capsule(&mut canvas, 512, 1338, &brand_icon, C_IRON, "狙击手 · 物理");
 
     if let Some(parent) = out_path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -537,7 +385,7 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
         .save(&out_path)
         .map_err(|e| format!("save {}: {e}", out_path.display()))?;
     println!(
-        "Rendered Mode 2 verification sheet: {} ({}x{})",
+        "Rendered v0.2.4 verification sheet: {} ({}x{})",
         out_path.display(),
         sheet_w,
         sheet_h
@@ -545,56 +393,76 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_side_panel(
+fn draw_segmented_bar(
+    c: &mut Canvas,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    labels: &[&str],
+    active_idx: usize,
+    px: f32,
+) {
+    let n = labels.len().max(1) as i32;
+    let seg_w = w / n;
+    c.fill_rect(x, y, w, h, C_SLATE_2);
+    for (i, &lbl) in labels.iter().enumerate() {
+        let sx = x + (i as i32) * seg_w;
+        let sw = if i + 1 == labels.len() { x + w - sx } else { seg_w };
+        let is_act = i == active_idx;
+        if is_act {
+            c.fill_rect(sx + 1, y + 1, sw - 2, h - 2, C_BRONZE_WELL);
+        }
+        if i > 0 {
+            c.fill_rect(sx, y + 2, 1, h - 4, C_BRONZE_DARK);
+        }
+        c.draw_text_centered(lbl, sx, y, sw, h, px, if is_act { C_BRONZE } else { C_ASH });
+    }
+    c.stroke_rect(x, y, w, h, 1, C_BRONZE);
+}
+
+fn draw_unified_top_bar(
     c: &mut Canvas,
     ox: i32,
     oy: i32,
     brand_icon: &RgbaImage,
-    db: &MidwayDb,
-    hero_db: &HeroDb,
-    item_atlas: &PortraitAtlas<'_>,
-    hero_atlas: &PortraitAtlas<'_>,
-    sess: &MidwaySession,
-    shop_ids: &HashSet<String>,
+    mode: AppMode,
+    status_lbl: &str,
+    status_col: Rgba<u8>,
+    status_bg: Rgba<u8>,
+    status_bdr: Rgba<u8>,
 ) {
     let pw = 460;
-    let ph = 600;
-    let pad = 12;
-    let inner_w = pw - pad * 2;
+    c.fill_rect(ox + 1, oy + 1, pw - 2, 35, C_SLATE_1);
+    c.fill_rect(ox + 9, oy + 1, pw - 18, 2, C_BRONZE);
+    c.fill_rect(ox + 1, oy + 36, pw - 2, 1, C_BRONZE_DARK);
 
-    c.fill_rect(ox, oy, pw, ph, C_BG_OBSIDIAN);
-    c.fill_rect(ox + 1, oy + 1, pw - 2, 34, C_SLATE_1);
-    c.fill_rect(ox + 8, oy + 1, pw - 16, 2, C_BRONZE);
-    c.fill_rect(ox + 1, oy + 34, pw - 2, 1, C_BRONZE_DARK);
-
-    // Top bar: real assets/icon.png (18x18) + FULCRUM + sync + [BP | 迷乱] + controls (NO R1!)
     c.blit_rgba(brand_icon, ox + 12, oy + 9, 18, 18);
-    c.draw_text_clipped("FULCRUM", ox + 36, oy + 10, 66, 13.0, C_IVORY);
+    c.draw_text_clipped("FULCRUM", ox + 36, oy + 11, 68, 12.5, C_IVORY);
 
-    let tb = TopBarLayout::expanded(AppMode::Midway, false);
+    let tb = TopBarLayout::expanded(mode, false);
     if let Some(sr) = tb.sync_rect {
         let sx = ox + sr.left.round() as i32;
         let sy = oy + sr.top.round() as i32;
-        let sw = (sr.right - sr.left).round() as i32;
-        let sh = (sr.bottom - sr.top).round() as i32;
-        c.fill_rect(sx, sy, sw, sh, C_TEAL_WELL);
-        c.stroke_rect(sx, sy, sw, sh, 1, C_TEAL);
-        c.draw_text_centered("迷乱同步", sx, sy, sw, sh, 10.0, C_TEAL);
+        let sw = sr.width().round() as i32;
+        let sh = sr.height().round() as i32;
+        c.fill_rect(sx, sy, sw, sh, status_bg);
+        c.stroke_rect(sx, sy, sw, sh, 1, status_bdr);
+        c.fill_rect(sx + 6, sy + 7, 5, 5, status_col);
+        c.draw_text_clipped(status_lbl, sx + 15, sy + 4, sw - 17, 10.0, status_col);
     }
 
-    // [BP | 迷乱] at exact TopBarLayout coords (x=218..286)
-    if let Some(mp) = tb.btn_app_mode {
-        let mx = ox + mp.left.round() as i32;
-        let my = oy + mp.top.round() as i32;
-        let mw = (mp.right - mp.left).round() as i32;
-        let mh = (mp.bottom - mp.top).round() as i32;
-        let half = mw / 2;
-        c.fill_rect(mx, my, mw, mh, C_SLATE_2);
-        c.fill_rect(mx + half, my + 1, mw - half - 1, mh - 2, C_ANTIQUE_WELL);
-        c.stroke_rect(mx, my, mw, mh, 1, C_ANTIQUE);
-        c.draw_text_centered("BP", mx, my, half, mh, 9.5, C_IRON);
-        c.draw_text_centered("迷乱", mx + half, my, mw - half, mh, 9.5, C_ANTIQUE);
+    if let Some(amr) = tb.btn_app_mode {
+        draw_segmented_bar(
+            c,
+            ox + amr.left.round() as i32,
+            oy + amr.top.round() as i32,
+            amr.width().round() as i32,
+            amr.height().round() as i32,
+            &["BP", "迷乱"],
+            if mode == AppMode::DraftBp { 0 } else { 1 },
+            9.5,
+        );
     }
 
     for (rect_opt, lbl, act) in [
@@ -607,723 +475,41 @@ fn draw_side_panel(
         if let Some(r) = rect_opt {
             let bx = ox + r.left.round() as i32;
             let by = oy + r.top.round() as i32;
-            let bw = (r.right - r.left).round() as i32;
-            let bh = (r.bottom - r.top).round() as i32;
+            let bw = r.width().round() as i32;
+            let bh = r.height().round() as i32;
             c.fill_rect(bx, by, bw, bh, if act { C_BRONZE_WELL } else { C_SLATE_2 });
             c.stroke_rect(bx, by, bw, bh, 1, if act { C_BRONZE } else { C_BRONZE_DARK });
             c.draw_text_centered(lbl, bx, by, bw, bh, 9.5, if act { C_BRONZE } else { C_ASH });
         }
     }
-
-    // Hero status strip (ZERO R{round}!)
-    let mut y = oy + 40;
-    c.fill_rect(ox + pad, y, inner_w, 40, C_SLATE_1);
-    c.stroke_rect(ox + pad, y, inner_w, 40, 1, C_BRONZE_DARK);
-    if let Some(hid) = hero_db.hero_id_by_npc(&sess.hero_npc) {
-        if let Some(port) = decode_atlas_image(hero_atlas, hid) {
-            c.blit_rgba(&port, ox + pad + 6, y + 6, 50, 28);
-        }
-    }
-    c.stroke_rect(ox + pad + 6, y + 6, 50, 28, 1, C_BRONZE_DIM);
-    let hero_zh = db
-        .hero(&sess.hero_npc)
-        .map(|h| h.zh.as_str())
-        .unwrap_or("狙击手");
-    c.draw_text_clipped(hero_zh, ox + pad + 62, y + 5, 110, 13.0, C_IVORY);
-    if sess.gold > 0 {
-        c.draw_text_clipped(
-            &format!("{} 金", sess.gold),
-            ox + pad + 62,
-            y + 22,
-            120,
-            10.5,
-            C_BRONZE,
-        );
-    }
-
-    // Souvenir & Aura chips
-    c.fill_rect(ox + pw - pad - 160, y + 8, 72, 24, C_SLATE_2);
-    c.stroke_rect(ox + pw - pad - 160, y + 8, 72, 24, 1, C_BRONZE_DARK);
-    c.draw_text_centered("纪念品", ox + pw - pad - 160, y + 8, 72, 24, 10.0, C_ASH);
-
-    c.fill_rect(ox + pw - pad - 82, y + 8, 76, 24, C_TEAL_WELL);
-    c.stroke_rect(ox + pw - pad - 82, y + 8, 76, 24, 1, C_TEAL);
-    c.draw_text_centered(
-        &format!("光环({})", sess.teammate_auras.len()),
-        ox + pw - pad - 82,
-        y + 8,
-        76,
-        24,
-        10.0,
-        C_TEAL,
-    );
-
-    // Archetype bar
-    y += 45;
-    c.fill_rect(ox + pad, y, inner_w, 46, C_SLATE_1);
-    c.stroke_rect(ox + pad, y, inner_w, 46, 1, C_BRONZE_DARK);
-    c.draw_text_clipped("流派", ox + pad + 8, y + 7, 30, 10.5, C_ASH);
-    let mut ax = ox + pad + 38;
-    for &arch in &sess.archetype_rec.available {
-        let is_sel = arch == sess.selected_archetype;
-        let is_rec = arch == sess.archetype_rec.recommended;
-        let lbl = if is_rec {
-            format!("★{}", arch.zh())
-        } else {
-            arch.zh().to_string()
-        };
-        let bw = if is_rec { 58 } else { 46 };
-        c.fill_rect(ax, y + 4, bw, 20, if is_sel { C_BRONZE_WELL } else { C_SLATE_2 });
-        c.stroke_rect(ax, y + 4, bw, 20, 1, if is_sel { C_BRONZE } else { C_BRONZE_DARK });
-        c.draw_text_centered(&lbl, ax, y + 4, bw, 20, 10.0, if is_sel { C_BRONZE } else { C_ASH });
-        ax += bw + 6;
-    }
-    c.draw_text_clipped(&sess.archetype_rec.reason_zh, ox + pad + 8, y + 27, inner_w - 16, 10.0, C_ASH);
-
-    // Core Section Header + [过渡]
-    y += 52;
-    let starred_core = sess.board.core.iter().filter(|r| r.starred).count();
-    let core_hdr = if starred_core > 0 {
-        format!("核心装 · 已锁 {starred_core}")
-    } else {
-        "核心装".to_string()
-    };
-    c.draw_text_clipped(&core_hdr, ox + pad, y + 2, inner_w - 60, 10.5, C_BRONZE);
-    c.fill_rect(ox + pw - pad - 44, y, 44, 19, C_BRONZE_WELL);
-    c.stroke_rect(ox + pw - pad - 44, y, 44, 19, 1, C_AMBER);
-    c.draw_text_centered("过渡", ox + pw - pad - 44, y, 44, 19, 10.0, C_AMBER);
-    y += 23;
-
-    let max_y = oy + ph - 26;
-    let max_core = if sess.expanded_items.is_empty() { 4 } else { 3 };
-    for rec in sess.board.core.iter().take(max_core) {
-        if y + 48 > max_y {
-            break;
-        }
-        y = draw_panel_card(c, ox + pad, y, inner_w, max_y, rec, sess, item_atlas, shop_ids);
-    }
-
-    // Utility Section
-    if y + 66 < max_y {
-        y += 2;
-        let starred_util = sess.board.utility.iter().filter(|r| r.starred).count();
-        let util_hdr = if starred_util > 0 {
-            format!("功能装 · 已锁 {starred_util}")
-        } else {
-            "功能装".to_string()
-        };
-        c.draw_text_clipped(&util_hdr, ox + pad, y + 2, inner_w, 10.5, C_TEAL);
-        y += 21;
-        let max_util = if sess.show_off_pool { 1 } else { 2 };
-        for rec in sess.board.utility.iter().take(max_util) {
-            if y + 48 > max_y {
-                break;
-            }
-            y = draw_panel_card(c, ox + pad, y, inner_w, max_y, rec, sess, item_atlas, shop_ids);
-        }
-    }
-
-    // Collapsible Cross-Pool section
-    if y + 26 < max_y {
-        y += 3;
-        c.fill_rect(ox + pad, y, inner_w, 22, C_COPPER_WELL);
-        c.stroke_rect(ox + pad, y, inner_w, 22, 1, C_COPPER);
-        let arrow = if sess.show_off_pool { "▾" } else { "▸" };
-        c.draw_text_clipped(
-            &format!("{arrow} 跨池 ({})", sess.board.off_pool.len()),
-            ox + pad + 8,
-            y + 5,
-            inner_w - 16,
-            10.5,
-            C_COPPER,
-        );
-        y += 25;
-        if sess.show_off_pool {
-            for rec in sess.board.off_pool.iter().take(2) {
-                if y + 48 > max_y {
-                    break;
-                }
-                y = draw_panel_card(c, ox + pad, y, inner_w, max_y, rec, sess, item_atlas, shop_ids);
-            }
-        }
-    }
-
-    // Slim status-only Footer (ZERO instructions, ZERO hotkeys)
-    let fy = oy + ph - 22;
-    c.fill_rect(ox + 8, fy, pw - 16, 1, C_BRONZE_DARK);
-    let shop_status = if !shop_ids.is_empty() {
-        "商店已识别"
-    } else {
-        "等待商店"
-    };
-    c.draw_text_clipped(shop_status, ox + pad, fy + 5, inner_w - 60, 9.5, C_TEAL);
-    if !sess.bag.is_empty() {
-        c.draw_text_right(
-            &format!("背包 {}", sess.bag.len()),
-            ox + pw - pad,
-            fy + 5,
-            9.5,
-            C_ASH,
-        );
-    }
-    c.stroke_rect(ox, oy, pw, ph, 1, C_BRONZE_DIM);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_panel_card(
+fn draw_hero_portrait_or_monogram(
     c: &mut Canvas,
+    hero_db: &HeroDb,
+    hero_atlas: &PortraitAtlas<'_>,
+    npc: &str,
+    zh: &str,
     x: i32,
     y: i32,
-    w: i32,
-    max_y: i32,
-    rec: &RecommendedItem,
-    sess: &MidwaySession,
-    item_atlas: &PortraitAtlas<'_>,
-    shop_ids: &HashSet<String>,
-) -> i32 {
-    let expanded = sess.expanded_items.contains(&rec.item_id);
-    let base_h = 46;
-    let mut tree_rows = if expanded {
-        let mut cnt = count_nodes(&rec.craft.root.children);
-        if rec.craft.antique_wait_shop_roll || rec.craft.variant_count > 1 {
-            cnt += 1;
-        }
-        cnt.min(6)
-    } else {
-        0
-    };
-    let mut total_h = base_h + if expanded { 8 + tree_rows as i32 * 19 } else { 0 };
-    if y + total_h > max_y && expanded {
-        tree_rows = ((max_y - y - base_h - 8).max(0) / 19) as usize;
-        total_h = base_h + if tree_rows > 0 { 8 + tree_rows as i32 * 19 } else { 0 };
-    }
-
-    let is_antique = rec.category == ItemCategory::Antique;
-    let bg = if rec.starred {
-        if is_antique { C_ANTIQUE_WELL } else { C_BRONZE_WELL }
-    } else {
-        C_SLATE_1
-    };
-    let bdr = if rec.starred {
-        if is_antique { C_ANTIQUE } else { C_BRONZE }
-    } else if is_antique {
-        Rgba([146, 92, 198, 255])
-    } else if !rec.in_native_pool {
-        C_COPPER
-    } else {
-        C_BRONZE_DARK
-    };
-
-    c.fill_rect(x, y, w, total_h, bg);
-    c.stroke_rect(x, y, w, total_h, 1, bdr);
-
-    // Real item icon
-    if let Some(icon) = decode_atlas_image(item_atlas, rec.icon_id) {
-        c.blit_rgba(&icon, x + 7, y + 9, 38, 28);
-    } else {
-        c.fill_rect(x + 7, y + 9, 38, 28, C_SLATE_2);
-    }
-    c.stroke_rect(x + 7, y + 9, 38, 28, 1, if is_antique { C_ANTIQUE } else { C_BRONZE_DIM });
-
-    // Star icon
-    c.draw_text_centered(
-        if rec.starred { "★" } else { "☆" },
-        x + w - 26,
-        y + 5,
-        20,
-        20,
-        13.0,
-        if rec.starred { C_BRONZE } else { C_IRON },
-    );
-
-    // Name + badges
-    let mut nx = x + 51;
-    let nw = c.measure_text(&rec.zh, 12.5).ceil() as i32 + 4;
-    c.draw_text_clipped(&rec.zh, nx, y + 6, 150, 12.5, if rec.craft.completed { C_GREEN } else { C_IVORY });
-    nx += nw.min(150) + 4;
-
-    if is_antique {
-        c.fill_rect(nx, y + 7, 30, 14, C_ANTIQUE_WELL);
-        c.stroke_rect(nx, y + 7, 30, 14, 1, C_ANTIQUE);
-        c.draw_text_centered("古董", nx, y + 7, 30, 14, 9.5, C_ANTIQUE);
-        nx += 34;
-    }
-    if !rec.in_native_pool {
-        c.fill_rect(nx, y + 7, 30, 14, C_COPPER_WELL);
-        c.stroke_rect(nx, y + 7, 30, 14, 1, C_COPPER);
-        c.draw_text_centered("跨池", nx, y + 7, 30, 14, 9.5, C_COPPER);
-        nx += 34;
-    }
-    if let Some(ref note) = rec.teammate_aura_note {
-        let bw = (c.measure_text(note, 9.0).ceil() as i32 + 10).min(88);
-        c.fill_rect(nx, y + 7, bw, 14, C_TEAL_WELL);
-        c.stroke_rect(nx, y + 7, bw, 14, 1, C_TEAL);
-        c.draw_text_centered(note, nx, y + 7, bw, 14, 9.0, C_TEAL);
-    }
-
-    // Gold status right
-    let (gtxt, gcol) = if rec.craft.completed {
-        ("已合成".to_string(), C_GREEN)
-    } else if rec.craft.antique_wait_shop_roll {
-        ("配件齐·等刷".to_string(), C_ANTIQUE)
-    } else if rec.craft.remaining_gold_needed <= sess.gold {
-        (format!("可合 {}g", rec.craft.remaining_gold_needed), C_GREEN)
-    } else {
-        (format!("差 {}g", rec.craft.remaining_gold_needed - sess.gold), C_BRONZE)
-    };
-    c.draw_text_right(&gtxt, x + w - 28, y + 7, 10.5, gcol);
-
-    // Plain-language one-liner blurb
-    let chev = if expanded { "▾ " } else { "▸ " };
-    c.draw_text_clipped(&format!("{chev}{}", rec.blurb_zh), x + 51, y + 25, w - 60, 10.5, C_ASH);
-
-    // Inline collapsible craft tree
-    if expanded && tree_rows > 0 {
-        let tb_y = y + base_h;
-        let tb_h = total_h - base_h - 4;
-        c.fill_rect(x + 6, tb_y, w - 12, tb_h, C_TREE_WELL);
-        c.stroke_rect(x + 6, tb_y, w - 12, tb_h, 1, C_BRONZE_DARK);
-
-        let mut ty = tb_y + 4;
-        let mut drawn = 0usize;
-        if rec.craft.antique_wait_shop_roll || rec.craft.variant_count > 1 {
-            if rec.craft.antique_wait_shop_roll {
-                c.draw_text_clipped(
-                    "配件齐 · 等商店刷出",
-                    x + 14,
-                    ty + 2,
-                    w - 110,
-                    10.0,
-                    C_ANTIQUE,
-                );
-            }
-            if rec.craft.variant_count > 1 {
-                let vx = x + w - 96;
-                c.fill_rect(vx, ty, 84, 17, C_BRONZE_WELL);
-                c.stroke_rect(vx, ty, 84, 17, 1, C_BRONZE);
-                c.draw_text_centered(
-                    &format!("切换配方 {}/{}", rec.craft.variant_index + 1, rec.craft.variant_count),
-                    vx,
-                    ty,
-                    84,
-                    17,
-                    9.2,
-                    C_BRONZE,
-                );
-            }
-            ty += 19;
-            drawn += 1;
-        }
-        draw_tree_nodes(
-            c,
-            &rec.craft.root.children,
-            x + 14,
-            x + w - 14,
-            &mut ty,
-            &mut drawn,
-            tree_rows,
-            0,
-            item_atlas,
-            shop_ids,
-        );
-    }
-
-    y + total_h + 5
-}
-
-fn count_nodes(nodes: &[CraftNode]) -> usize {
-    let mut n = 0;
-    for node in nodes {
-        n += 1;
-        if !node.owned {
-            n += count_nodes(&node.children);
-        }
-    }
-    n
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_tree_nodes(
-    c: &mut Canvas,
-    nodes: &[CraftNode],
-    left: i32,
-    right: i32,
-    ty: &mut i32,
-    drawn: &mut usize,
-    max_rows: usize,
-    depth: usize,
-    item_atlas: &PortraitAtlas<'_>,
-    shop_ids: &HashSet<String>,
+    w: u32,
+    h: u32,
 ) {
-    let indent = left + (depth as i32) * 14;
-    for node in nodes {
-        if *drawn >= max_rows {
+    if let Some(hid) = hero_db.hero_id_by_npc(npc) {
+        if let Some(im) = decode_atlas_image(hero_atlas, hid) {
+            c.blit_rgba(&im, x, y, w, h);
+            c.stroke_rect(x, y, w as i32, h as i32, 1, C_BRONZE_DIM);
             return;
         }
-        let prefix = if node.owned {
-            "✓"
-        } else if node.is_recipe_scroll {
-            "卷"
-        } else {
-            "└"
-        };
-        c.draw_text_clipped(prefix, indent, *ty + 2, 14, 10.0, if node.owned { C_GREEN } else { C_IRON });
-        let mut tx = indent + 15;
-        if node.icon_id > 0 {
-            if let Some(icon) = decode_atlas_image(item_atlas, node.icon_id) {
-                c.blit_rgba(&icon, tx, *ty + 2, 20, 14);
-                tx += 24;
-            }
-        }
-        c.draw_text_clipped(
-            &node.zh,
-            tx,
-            *ty + 2,
-            (right - tx - 102).max(40),
-            10.0,
-            if node.owned { C_IRON } else { C_IVORY },
-        );
-        if !node.owned && !node.is_recipe_scroll && shop_ids.contains(&node.item_id) {
-            c.fill_rect(right - 102, *ty + 1, 48, 15, C_TEAL_WELL);
-            c.stroke_rect(right - 102, *ty + 1, 48, 15, 1, C_TEAL);
-            c.draw_text_centered("商店可买", right - 102, *ty + 1, 48, 15, 8.8, C_TEAL);
-        }
-        let cost_txt = if node.owned { "已有".into() } else { format!("{}g", node.cost) };
-        c.draw_text_right(&cost_txt, right, *ty + 2, 10.0, if node.owned { C_GREEN } else { C_BRONZE });
-        *ty += 19;
-        *drawn += 1;
-        if !node.owned && !node.children.is_empty() {
-            draw_tree_nodes(c, &node.children, left, right, ty, drawn, max_rows, depth + 1, item_atlas, shop_ids);
-        }
     }
+    c.fill_rect(x, y, w as i32, h as i32, C_BRONZE_WELL);
+    c.stroke_rect(x, y, w as i32, h as i32, 1, C_BRONZE);
+    let glyph: String = zh.chars().next().map(|ch| ch.to_string()).unwrap_or_else(|| "B".into());
+    c.draw_text_centered(&glyph, x, y, w as i32, h as i32, (h as f32) * 0.52, C_BRONZE);
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_overlay_panel(
-    c: &mut Canvas,
-    ox: i32,
-    oy: i32,
-    pw: i32,
-    ph: i32,
-    db: &MidwayDb,
-    item_atlas: &PortraitAtlas<'_>,
-    frame: &RawShopFrame,
-    scene: &OverlayScene,
-) {
-    // Simulated dark in-game 16:9 Midway shop backdrop
-    c.fill_rect(ox, oy, pw, ph, Rgba([16, 19, 24, 255]));
-    c.stroke_rect(ox, oy, pw, ph, 1, C_BRONZE_DIM);
-
-    // Simulated shop backdrop panel
-    let shop_x = ox + 36;
-    let shop_y = oy + 40;
-    let shop_w = pw - 72;
-    let shop_h = ph - 120;
-    c.fill_rect(shop_x, shop_y, shop_w, shop_h, Rgba([22, 26, 33, 255]));
-    c.stroke_rect(shop_x, shop_y, shop_w, shop_h, 1, Rgba([52, 58, 70, 255]));
-
-    // Vertical "商 店" sign on left edge
-    c.fill_rect(shop_x - 24, shop_y + 40, 22, 120, Rgba([30, 26, 20, 255]));
-    c.stroke_rect(shop_x - 24, shop_y + 40, 22, 120, 1, C_BRONZE_DIM);
-    c.draw_text_centered("商", shop_x - 24, shop_y + 62, 22, 24, 13.0, C_BRONZE);
-    c.draw_text_centered("店", shop_x - 24, shop_y + 102, 22, 24, 13.0, C_BRONZE);
-
-    let map_rect = |r: NormRect| -> (i32, i32, i32, i32) {
-        (
-            ox + (r.x * pw as f32).round() as i32,
-            oy + (r.y * (ph - 60) as f32).round() as i32,
-            (r.w * pw as f32).round() as i32,
-            (r.h * (ph - 60) as f32).round() as i32,
-        )
-    };
-
-    // Draw simulated Dota 2 shop cards with real item icons underneath the transparent overlay
-    for col in &frame.columns {
-        let (hx, hy, hw, hh) = map_rect(col.header_rect);
-        c.fill_rect(hx, hy, hw, hh, Rgba([30, 34, 42, 255]));
-        if let Some(id) = col.item_id.as_deref() {
-            if let Some(it) = db.item(id) {
-                if let Some(icon) = decode_atlas_image(item_atlas, it.icon_id) {
-                    c.blit_rgba(&icon, hx + 8, hy + 10, 52, 38);
-                }
-                c.draw_text_clipped(&it.zh, hx + 66, hy + 14, hw - 72, 11.5, C_IVORY);
-                c.draw_text_clipped(&format!("{} 金", col.total_price), hx + 66, hy + 34, hw - 72, 10.5, C_BRONZE);
-            }
-        }
-        for part in &col.parts {
-            let (px, py, p_w, p_h) = map_rect(part.rect);
-            c.fill_rect(px, py, p_w, p_h, Rgba([28, 32, 40, 255]));
-            if let Some(it) = db.item(&part.item_id) {
-                if let Some(icon) = decode_atlas_image(item_atlas, it.icon_id) {
-                    c.blit_rgba(&icon, px + 8, py + 10, 44, 32);
-                }
-                c.draw_text_clipped(&it.zh, px + 58, py + 12, p_w - 64, 11.0, C_IVORY);
-                c.draw_text_clipped(&format!("{} 金", part.price), px + 58, py + 30, p_w - 64, 10.0, C_ASH);
-            }
-            if let Some(ref aug) = part.augment {
-                let (ax, ay, aw, ah) = map_rect(aug.rect);
-                c.fill_rect(ax, ay, aw, ah, Rgba([44, 26, 62, 255]));
-                c.stroke_rect(ax, ay, aw, ah, 1, Rgba([150, 96, 212, 255]));
-                let azh = db.affix(&aug.affix_id).map(|a| a.zh.as_str()).unwrap_or("强力词条");
-                c.draw_text_centered(&format!("传说·{azh}"), ax, ay, aw, ah, 9.5, C_ANTIQUE);
-            }
-        }
-    }
-
-    // Simulated Reroll button
-    if let Some(rr) = frame.reroll_rect {
-        let (rx, ry, rw, rh) = map_rect(rr);
-        c.fill_rect(rx, ry, rw, rh, Rgba([34, 38, 46, 255]));
-        c.stroke_rect(rx, ry, rw, rh, 1, Rgba([78, 86, 98, 255]));
-        c.draw_text_centered("刷新商店 (100金)", rx, ry, rw, rh, 11.0, C_ASH);
-    }
-
-    // Draw the actual `OverlayScene` highlight boxes on top!
-    for b in &scene.boxes {
-        let (bx, by, bw, bh) = map_rect(b.rect);
-        let (col, fill, dashed) = match b.kind {
-            HighlightKind::TargetFinished => (
-                if b.is_antique { C_ANTIQUE } else { C_BRONZE },
-                Rgba([232, 190, 94, 28]),
-                false,
-            ),
-            HighlightKind::TargetPart => (C_TEAL, Rgba([58, 206, 182, 26]), false),
-            HighlightKind::HighValueAugment => (Rgba([186, 112, 252, 255]), Rgba([182, 108, 250, 32]), false),
-            HighlightKind::SuggestPin => (Rgba([214, 182, 110, 210]), Rgba([20, 18, 14, 48]), true),
-            HighlightKind::EarlyFiller => (C_AMBER, Rgba([224, 168, 86, 20]), true),
-        };
-        c.fill_rect(bx, by, bw, bh, fill);
-        if dashed {
-            c.stroke_dashed_rect(bx, by, bw, bh, 2, col);
-        } else {
-            c.stroke_rect(bx, by, bw, bh, 3, col);
-        }
-
-        // Top badge pill (ZERO 1-2-3 numbers!)
-        let pill_w = (c.measure_text(&b.label_zh, 11.0).ceil() as i32 + 18).clamp(58, bw + 34);
-        let pill_bg = if b.is_antique { C_ANTIQUE_WELL } else { Rgba([12, 14, 18, 240]) };
-        c.fill_rect(bx, by - 23, pill_w, 20, pill_bg);
-        c.stroke_rect(bx, by - 23, pill_w, 20, 1, col);
-        c.draw_text_centered(&b.label_zh, bx, by - 23, pill_w, 20, 10.5, col);
-
-        if let Some(ref sub) = b.sub_label_zh {
-            let sw = (c.measure_text(sub, 10.0).ceil() as i32 + 16).clamp(56, bw + 34);
-            let scol = if sub.contains("强化") { C_ANTIQUE } else { C_ASH };
-            c.fill_rect(bx, by + bh + 3, sw, 18, Rgba([12, 14, 18, 236]));
-            c.stroke_rect(bx, by + bh + 3, sw, 18, 1, scol);
-            c.draw_text_centered(sub, bx, by + bh + 3, sw, 18, 9.8, scol);
-        }
-    }
-
-    // Subtle 6px scanning indicator example in corner legend
-    c.fill_circle(ox + pw - 22, oy + 20, 4, C_GREEN);
-    c.draw_text_right("2帧稳态已锁定 · 100%鼠标穿透", ox + pw - 32, oy + 14, 10.5, C_GREEN);
-
-    // Bottom legend bar inside Panel 3
-    let ly = oy + ph - 52;
-    c.fill_rect(ox + 12, ly, pw - 24, 42, C_SLATE_1);
-    c.stroke_rect(ox + 12, ly, pw - 24, 42, 1, C_BRONZE_DARK);
-    c.draw_text_clipped(
-        "图例：■ 金/紫金实线=核心/古董成品   ■ 青绿实线=目标缺件   ■ 紫罗兰实线=带优质强化散件",
-        ox + 22,
-        ly + 6,
-        pw - 44,
-        10.5,
-        C_IVORY,
-    );
-    c.draw_text_clipped(
-        "      ┄ 虚线框+锁=金币不足先锁   ┄ 淡琥珀虚线=R1-R10过渡(0核心命中才亮)   · 高亮仅作参考，买什么全由你定",
-        ox + 22,
-        ly + 23,
-        pw - 44,
-        10.5,
-        C_ASH,
-    );
-}
-
-
-/// Unified 3-column verification sheet (`1520 × 700 <= 1800px`) for the 2026-12-27 Fulcrum fix:
-/// ① Mode 1 BP Expanded (`460×600`)
-/// ② Mode 2 Midway Expanded (`460×600`, no `R1` button, aligned `穿透`, clean copy/footer)
-/// ③ Dual-Mode Collapsed Capsules (`324×40`) + Click-Through Floating `穿透` Button HWND preview
-pub fn cmd_render_fix_verify(repo_root: &Path, args: &[String]) -> Result<(), String> {
-    let out_path = args
-        .first()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/Users/rin/.rin/work/fulcrum-fix-verify.png"));
-
-    let assets = repo_root.join("assets");
-    let brand_icon = image::open(assets.join("icon.png"))
-        .map_err(|e| format!("open assets/icon.png: {e}"))?
-        .to_rgba8();
-    let midway_bytes = std::fs::read(assets.join("midway_data.json"))
-        .map_err(|e| format!("read midway_data.json: {e}"))?;
-    let items_bin = std::fs::read(assets.join("midway_items.bin"))
-        .map_err(|e| format!("read midway_items.bin: {e}"))?;
-    let heroes_bin = std::fs::read(assets.join("hero_portraits.bin"))
-        .map_err(|e| format!("read hero_portraits.bin: {e}"))?;
-    let meta_bytes = std::fs::read(assets.join("meta_matrix.json"))
-        .map_err(|e| format!("read meta_matrix.json: {e}"))?;
-
-    let db = MidwayDb::from_json(&midway_bytes)?;
-    let hero_db = HeroDb::from_json(&meta_bytes)?;
-    let item_atlas = PortraitAtlas::parse(&items_bin)?;
-    let hero_atlas = PortraitAtlas::parse(&heroes_bin)?;
-
-    // Mode 1 realistic AP draft
-    let mut ap_draft = DraftState {
-        mode: DraftMode::AllPick,
-        sync_source: SyncSource::VisionAuto,
-        my_side: Some(Side::Radiant),
-        ..Default::default()
-    };
-    ap_draft.set_slot(SlotTarget::RadiantPick(0), Some(11)); // SF
-    ap_draft.set_slot(SlotTarget::RadiantPick(1), Some(35)); // Sniper
-    ap_draft.set_slot(SlotTarget::RadiantPick(2), Some(5)); // CM
-    ap_draft.set_slot(SlotTarget::DirePick(0), Some(1)); // AM
-    ap_draft.set_slot(SlotTarget::DirePick(1), Some(17)); // Storm
-    ap_draft.set_slot(SlotTarget::DirePick(2), Some(30)); // WD
-    for bid in [2u16, 14, 74, 44, 13] {
-        ap_draft.add_ap_ban(bid);
-    }
-    let mut comfort = HashSet::new();
-    comfort.insert(29);
-    comfort.insert(97);
-    let bp_report = recommend(&hero_db, &ap_draft, &comfort, 5);
-
-    // Mode 2 realistic Sniper Physical session
-    let mut sess = MidwaySession::new(&db, BTreeMap::new(), true);
-    sess.select_hero(&db, "npc_dota_hero_sniper");
-    sess.round = 6;
-    sess.gold = 2650;
-    sess.teammates = vec![
-        "npc_dota_hero_axe".into(),
-        "npc_dota_hero_dazzle".into(),
-        "npc_dota_hero_crystal_maiden".into(),
-    ];
-    sess.teammate_auras.insert("lifesteal".into());
-    sess.bag = vec!["item_lesser_crit".into(), "item_demon_edge".into()];
-    sess.recompute(&db, 1000);
-
-    let sheet_w = 1520u32;
-    let sheet_h = 700u32;
-    let mut canvas = Canvas::new(sheet_w, sheet_h, C_BG_OUTER)?;
-
-    canvas.draw_text_clipped(
-        "Fulcrum 修复验收拼图 · 真 assets/icon.png · 无 R1 暴露 · 穿透单按钮对齐 · 零教程废话",
-        24,
-        14,
-        1470,
-        19.0,
-        C_BRONZE,
-    );
-
-    // Panel 1: Mode 1 BP Expanded (460x600 at x=24, y=68)
-    canvas.draw_text_clipped(
-        "① Mode 1 排位 BP 展开态 (460×600)",
-        24,
-        46,
-        460,
-        13.5,
-        C_ASH,
-    );
-    draw_bp_panel(
-        &mut canvas,
-        24,
-        68,
-        &brand_icon,
-        &hero_db,
-        &hero_atlas,
-        &ap_draft,
-        &bp_report,
-    );
-
-    // Panel 2: Mode 2 Midway Expanded (460x600 at x=508, y=68)
-    canvas.draw_text_clipped(
-        "② Mode 2 迷乱奇境展开态 (460×600 · 无 R1 · 穿透 x=290 对齐)",
-        508,
-        46,
-        460,
-        13.5,
-        C_ASH,
-    );
-    draw_side_panel(
-        &mut canvas,
-        508,
-        68,
-        &brand_icon,
-        &db,
-        &hero_db,
-        &item_atlas,
-        &hero_atlas,
-        &sess,
-        &HashSet::from(["item_broadsword".to_string()]),
-    );
-
-    // Panel 3: Right column (x=992..1496) — Collapsed Capsules + Click-Through Floating Button Preview
-    let rx = 992;
-    canvas.draw_text_clipped(
-        "③ 双模式折叠胶囊 (324×40) & 穿透态悬浮按钮",
-        rx,
-        46,
-        500,
-        13.5,
-        C_ASH,
-    );
-
-    // 3a. Mode 1 Collapsed Capsule
-    canvas.draw_text_clipped("Mode 1 BP 折叠胶囊", rx, 76, 324, 12.0, C_BRONZE);
-    draw_collapsed_capsule(&mut canvas, rx, 98, &brand_icon, "6/10 · 选人", false);
-
-    // 3b. Mode 2 Collapsed Capsule (active hero + 2 stars, ZERO R{round}!)
-    canvas.draw_text_clipped("Mode 2 迷乱折叠胶囊（有锁星 · 无 R 回合）", rx, 162, 400, 12.0, C_ANTIQUE);
-    draw_collapsed_capsule(&mut canvas, rx, 184, &brand_icon, "狙击手 · 物理 · 锁2", true);
-
-    // 3c. Mode 2 Collapsed Capsule (idle)
-    canvas.draw_text_clipped("Mode 2 迷乱折叠胶囊（待机）", rx, 248, 400, 12.0, C_ASH);
-    draw_collapsed_capsule(&mut canvas, rx, 270, &brand_icon, "迷乱奇境 · 等待对局", true);
-
-    // 3d. Click-Through Floating Button HWND alignment preview (full 460px width)
-    canvas.draw_text_clipped(
-        "穿透开启态：主窗穿透 + 独立悬浮「穿透」按钮 HWND (x=290 永远可点)",
-        rx,
-        344,
-        500,
-        12.0,
-        C_AMBER,
-    );
-    draw_click_through_strip(&mut canvas, rx, 368, &brand_icon, AppMode::DraftBp);
-    draw_click_through_strip(&mut canvas, rx, 418, &brand_icon, AppMode::Midway);
-
-    // 3e. Brand icon 1:1 magnified preview (64x64) to verify real assets/icon.png
-    canvas.draw_text_clipped("左上角图标源：assets/icon.png（裂地对峙方印）", rx, 492, 460, 12.0, C_BRONZE);
-    canvas.fill_rect(rx, 516, 460, 152, C_SLATE_1);
-    canvas.stroke_rect(rx, 516, 460, 152, 1, C_BRONZE_DARK);
-    canvas.blit_rgba(&brand_icon, rx + 20, 540, 96, 96);
-    canvas.stroke_rect(rx + 20, 540, 96, 96, 1, C_BRONZE_DIM);
-    canvas.draw_text_clipped("· Mode 1 展开顶栏：18×18 DIP (x=12, y=9)", rx + 136, 546, 310, 11.5, C_IVORY);
-    canvas.draw_text_clipped("· Mode 2 展开顶栏：18×18 DIP (x=12, y=9)", rx + 136, 570, 310, 11.5, C_IVORY);
-    canvas.draw_text_clipped("· 双模式折叠胶囊：16×16 DIP (x=10, y=12)", rx + 136, 594, 310, 11.5, C_IVORY);
-    canvas.draw_text_clipped("· 无 WDA_EXCLUDEFROMCAPTURE 防截屏", rx + 136, 618, 310, 11.5, C_GREEN);
-
-    if let Some(parent) = out_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    canvas
-        .img
-        .save(&out_path)
-        .map_err(|e| format!("save {}: {e}", out_path.display()))?;
-    println!(
-        "Rendered fix verification sheet: {} ({}x{})",
-        out_path.display(),
-        sheet_w,
-        sheet_h
-    );
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_bp_panel(
+fn draw_mode1_panel(
     c: &mut Canvas,
     ox: i32,
     oy: i32,
@@ -1339,154 +525,473 @@ fn draw_bp_panel(
     let inner_w = pw - pad * 2;
 
     c.fill_rect(ox, oy, pw, ph, C_BG_OBSIDIAN);
-    c.fill_rect(ox + 1, oy + 1, pw - 2, 34, C_SLATE_1);
-    c.fill_rect(ox + 8, oy + 1, pw - 16, 2, C_BRONZE);
-    c.fill_rect(ox + 1, oy + 34, pw - 2, 1, C_BRONZE_DARK);
-
-    // Top bar: real assets/icon.png (18x18) + FULCRUM + [BP | 迷乱] + AP + 穿透 + 置顶 + 重置 + ▴ + ×
-    c.blit_rgba(brand_icon, ox + 12, oy + 9, 18, 18);
-    c.draw_text_clipped("FULCRUM", ox + 36, oy + 10, 66, 13.0, C_IVORY);
-
-    let tb = TopBarLayout::expanded(AppMode::DraftBp, false);
-    if let Some(sr) = tb.sync_rect {
-        let sx = ox + sr.left.round() as i32;
-        let sy = oy + sr.top.round() as i32;
-        let sw = (sr.right - sr.left).round() as i32;
-        let sh = (sr.bottom - sr.top).round() as i32;
-        c.fill_rect(sx, sy, sw, sh, C_TEAL_WELL);
-        c.stroke_rect(sx, sy, sw, sh, 1, C_TEAL);
-        c.draw_text_centered("自动识别", sx, sy, sw, sh, 10.0, C_TEAL);
-    }
-
-    if let Some(mp) = tb.btn_app_mode {
-        let mx = ox + mp.left.round() as i32;
-        let my = oy + mp.top.round() as i32;
-        let mw = (mp.right - mp.left).round() as i32;
-        let mh = (mp.bottom - mp.top).round() as i32;
-        let half = mw / 2;
-        c.fill_rect(mx, my, mw, mh, C_SLATE_2);
-        c.fill_rect(mx + 1, my + 1, half - 1, mh - 2, C_BRONZE_WELL);
-        c.stroke_rect(mx, my, mw, mh, 1, C_BRONZE);
-        c.draw_text_centered("BP", mx, my, half, mh, 9.5, C_BRONZE);
-        c.draw_text_centered("迷乱", mx + half, my, mw - half, mh, 9.5, C_IRON);
-    }
-
-    for (rect_opt, lbl, act) in [
-        (tb.btn_draft_mode, "AP", false),
-        (tb.btn_click_through, "穿透", false),
-        (tb.btn_pin, "置顶", true),
-        (tb.btn_clear, "重置", false),
-        (Some(tb.btn_collapse), "▴", false),
-        (tb.btn_close, "×", false),
-    ] {
-        if let Some(r) = rect_opt {
-            let bx = ox + r.left.round() as i32;
-            let by = oy + r.top.round() as i32;
-            let bw = (r.right - r.left).round() as i32;
-            let bh = (r.bottom - r.top).round() as i32;
-            c.fill_rect(bx, by, bw, bh, if act { C_BRONZE_WELL } else { C_SLATE_2 });
-            c.stroke_rect(bx, by, bw, bh, 1, if act { C_BRONZE } else { C_BRONZE_DARK });
-            c.draw_text_centered(lbl, bx, by, bw, bh, 9.5, if act { C_BRONZE } else { C_ASH });
-        }
-    }
-
-    // Subtitle bar: clean `排位全选` (zero tutorial copy!)
-    let mut y = oy + 42;
-    c.fill_rect(ox + pad, y, inner_w, 24, C_SLATE_1);
-    c.stroke_rect(ox + pad, y, inner_w, 24, 1, C_BRONZE_DARK);
-    c.draw_text_clipped("排位全选", ox + pad + 8, y + 6, 120, 11.0, C_BRONZE);
-    let rad_pct = (report.balance.radiant_win_prob * 100.0).round() as i32;
-    c.draw_text_right(
-        &format!("天辉 {rad_pct}% : {}% 夜魇", 100 - rad_pct),
-        ox + pw - pad - 8,
-        y + 6,
-        10.5,
-        C_IVORY,
+    draw_unified_top_bar(
+        c,
+        ox,
+        oy,
+        brand_icon,
+        AppMode::DraftBp,
+        "自动识别",
+        C_BRONZE,
+        C_BRONZE_WELL,
+        C_BRONZE_DIM,
     );
 
-    // Radiant & Dire Pick slots
-    y += 30;
-    c.draw_text_clipped("天辉已选", ox + pad, y, 80, 10.5, C_GREEN);
-    c.draw_text_clipped("夜魇已选", ox + pad + 224, y, 80, 10.5, C_COPPER);
-    y += 16;
-    for i in 0..5 {
-        let rx = ox + pad + i as i32 * 43;
-        c.fill_rect(rx, y, 39, 24, C_SLATE_2);
-        if let Some(hid) = draft.radiant_picks[i] {
-            if let Some(im) = decode_atlas_image(hero_atlas, hid) {
-                c.blit_rgba(&im, rx + 1, y + 1, 37, 22);
-            }
-        }
-        c.stroke_rect(rx, y, 39, 24, 1, C_GREEN);
+    // Subheader with relocated [AP | CM] directly next to `排位全选`
+    let meta_y = oy + 40;
+    c.fill_rect(ox + pad, meta_y, 60, 18, C_SLATE_1);
+    c.stroke_rect(ox + pad, meta_y, 60, 18, 1, C_BRONZE_DARK);
+    c.draw_text_centered("排位全选", ox + pad, meta_y, 60, 18, 9.5, C_ASH);
+    draw_segmented_bar(c, ox + 76, meta_y, 64, 18, &["AP", "CM"], 0, 9.2);
 
-        let dx = ox + pad + 224 + i as i32 * 43;
-        c.fill_rect(dx, y, 39, 24, C_SLATE_2);
-        if let Some(hid) = draft.dire_picks[i] {
-            if let Some(im) = decode_atlas_image(hero_atlas, hid) {
-                c.blit_rgba(&im, dx + 1, y + 1, 37, 22);
+    c.fill_rect(ox + pw - pad - 86, meta_y, 86, 18, C_RADIANT_WELL);
+    c.stroke_rect(ox + pw - pad - 86, meta_y, 86, 18, 1, C_RADIANT);
+    c.draw_text_centered("己方 · 天辉", ox + pw - pad - 86, meta_y, 86, 18, 9.5, C_WIN_POS);
+
+    // Win-rate balance bar
+    let bal_y = oy + 62;
+    c.fill_rect(ox + pad, bal_y, inner_w, 22, C_SLATE_1);
+    c.stroke_rect(ox + pad, bal_y, inner_w, 22, 1, C_BRONZE_DARK);
+    let rad_p = (report.balance.radiant_win_prob * 100.0).clamp(5.0, 95.0);
+    c.draw_text_clipped(&format!("天辉 {rad_p:.1}%"), ox + pad + 8, bal_y + 5, 80, 11.0, C_WIN_POS);
+    c.draw_text_right(
+        &format!("{:.1}% 夜魇", 100.0 - rad_p),
+        ox + pw - pad - 8,
+        bal_y + 5,
+        11.0,
+        C_WIN_NEG,
+    );
+    let bar_x = ox + pad + 92;
+    let bar_w = inner_w - 184;
+    let split = ((bar_w as f64) * (rad_p / 100.0)).round() as i32;
+    c.fill_rect(bar_x, bal_y + 9, split.max(4), 5, C_RADIANT);
+    c.fill_rect(bar_x + split, bal_y + 9, (bar_w - split).max(4), 5, C_DIRE);
+
+    // Picks
+    let mut y = oy + 92;
+    for (row_idx, picks, col) in [
+        (0, &draft.radiant_picks, C_RADIANT),
+        (1, &draft.dire_picks, C_DIRE),
+    ] {
+        let ry = y + row_idx * 42;
+        for i in 0..5 {
+            let sx = ox + pad + i as i32 * 88;
+            c.fill_rect(sx, ry, 83, 36, C_SLATE_1);
+            if let Some(hid) = picks[i] {
+                if let Some(im) = decode_atlas_image(hero_atlas, hid) {
+                    c.blit_rgba(&im, sx + 1, ry + 1, 81, 34);
+                }
             }
+            c.stroke_rect(sx, ry, 83, 36, 1, col);
         }
-        c.stroke_rect(dx, y, 39, 24, 1, C_COPPER);
     }
 
-    // AP Bans row
-    y += 32;
-    c.draw_text_clipped("禁用", ox + pad, y + 3, 34, 10.0, C_ASH);
-    let bans: Vec<u16> = draft
-        .radiant_bans
-        .iter()
-        .chain(draft.dire_bans.iter())
-        .flatten()
-        .copied()
-        .take(6)
-        .collect();
-    for (idx, bid) in bans.into_iter().enumerate() {
-        let bx = ox + pad + 36 + idx as i32 * 36;
-        if let Some(im) = decode_atlas_image(hero_atlas, bid) {
-            c.blit_rgba(&im, bx, y, 32, 18);
-        }
-        c.stroke_rect(bx, y, 32, 18, 1, C_IRON);
-    }
-
-    // Recommendations header + 5 real recommended rows
-    y += 28;
-    c.draw_text_clipped("推荐选人", ox + pad, y, 120, 11.5, C_BRONZE);
+    // Recommendations
+    y = oy + 186;
+    c.draw_text_clipped("推荐选人", ox + pad, y, 120, 11.0, C_BRONZE);
     y += 20;
     for (idx, rec) in report.recommendations.iter().take(5).enumerate() {
-        let rh = 62;
+        let rh = 64;
         c.fill_rect(ox + pad, y, inner_w, rh, if idx == 0 { C_BRONZE_WELL } else { C_SLATE_1 });
-        c.stroke_rect(
-            ox + pad,
-            y,
-            inner_w,
-            rh,
-            1,
-            if idx == 0 { C_BRONZE } else { C_BRONZE_DARK },
-        );
+        c.stroke_rect(ox + pad, y, inner_w, rh, 1, if idx == 0 { C_BRONZE } else { C_BRONZE_DARK });
         if let Some(im) = decode_atlas_image(hero_atlas, rec.hero_id) {
-            c.blit_rgba(&im, ox + pad + 8, y + 11, 64, 38);
+            c.blit_rgba(&im, ox + pad + 8, y + 12, 68, 38);
         }
-        c.stroke_rect(ox + pad + 8, y + 11, 64, 38, 1, C_BRONZE_DIM);
+        c.stroke_rect(ox + pad + 8, y + 12, 68, 38, 1, C_BRONZE_DIM);
         let hname = hero_db
             .by_id
             .get(&rec.hero_id)
-            .and_then(|&idx| hero_db.matrix.heroes.get(idx))
+            .and_then(|&i| hero_db.matrix.heroes.get(i))
             .map(|h| h.zh.as_str())
             .unwrap_or("英雄");
-        c.draw_text_clipped(hname, ox + pad + 80, y + 10, 160, 13.5, C_IVORY);
-        c.draw_text_right(
-            &format!("{:+.1}%", rec.delta_pct),
-            ox + pw - pad - 12,
-            y + 10,
-            13.0,
-            C_GREEN,
-        );
+        c.draw_text_clipped(hname, ox + pad + 84, y + 12, 170, 13.0, C_IVORY);
+        c.draw_text_right(&format!("{:+.1}%", rec.delta_pct), ox + pw - pad - 10, y + 12, 12.5, C_WIN_POS);
         let reason = rec.reasons.first().cloned().unwrap_or_default();
-        c.draw_text_clipped(&reason, ox + pad + 80, y + 32, inner_w - 94, 10.5, C_ASH);
-        y += rh + 8;
+        c.draw_text_clipped(&reason, ox + pad + 84, y + 34, inner_w - 96, 10.2, C_ASH);
+        y += rh + 6;
     }
 
-    c.stroke_rect(ox, oy, pw, ph, 1, C_BRONZE_DIM);
+    // Footer
+    c.fill_rect(ox + 8, oy + 576, pw - 16, 1, C_BRONZE_DARK);
+    c.draw_text_clipped("OpenDota 高分局统计", ox + pad, oy + 581, 200, 9.8, C_IRON);
+    c.stroke_rect(ox, oy, pw, ph, 1, C_BRONZE_DARK);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_mode2_panel(
+    c: &mut Canvas,
+    ox: i32,
+    oy: i32,
+    brand_icon: &RgbaImage,
+    db: &MidwayDb,
+    hero_db: &HeroDb,
+    item_atlas: &PortraitAtlas<'_>,
+    hero_atlas: &PortraitAtlas<'_>,
+    sess: &MidwaySession,
+    hero_picker_open: bool,
+    scroll_to_other: bool,
+) {
+    let pw = 460;
+    let ph = 600;
+    let pad = 12;
+
+    c.fill_rect(ox, oy, pw, ph, C_BG_OBSIDIAN);
+    draw_unified_top_bar(
+        c,
+        ox,
+        oy,
+        brand_icon,
+        AppMode::Midway,
+        "迷乱待机",
+        C_IRON,
+        C_SLATE_2,
+        C_BRONZE_DARK,
+    );
+
+    // Compact Hero Strip (`y = 42..72`) — ZERO manual souvenir/aura toggles, ZERO fake `600 金`!
+    let sel_x = ox + pad;
+    let sel_y = oy + 42;
+    c.fill_rect(sel_x, sel_y, 224, 30, if hero_picker_open { C_BRONZE_WELL } else { C_SLATE_1 });
+    c.stroke_rect(sel_x, sel_y, 224, 30, 1, if hero_picker_open { C_BRONZE } else { C_BRONZE_DARK });
+    let hzh = db.hero(&sess.hero_npc).map(|h| h.zh.as_str()).unwrap_or(&sess.hero_npc);
+    draw_hero_portrait_or_monogram(c, hero_db, hero_atlas, &sess.hero_npc, hzh, sel_x + 4, sel_y + 2, 48, 27);
+    c.draw_text_clipped(hzh, sel_x + 58, sel_y + 8, 136, 13.0, C_IVORY);
+    c.draw_text_centered(
+        if hero_picker_open { "▴" } else { "▾" },
+        sel_x + 202,
+        sel_y,
+        18,
+        30,
+        12.0,
+        if hero_picker_open { C_BRONZE } else { C_ASH },
+    );
+
+    if sess.live_match_active {
+        c.draw_text_right(&format!("{} 金", sess.gold), ox + 444, sel_y + 8, 11.5, C_BRONZE);
+    }
+
+    // Archetype strip (`y = 78..100`) + `[过渡]`
+    c.draw_text_clipped("流派", ox + pad, oy + 83, 26, 9.6, C_ASH);
+    let avail = &sess.archetype_rec.available;
+    let labels: Vec<String> = avail
+        .iter()
+        .map(|&a| {
+            if a == sess.archetype_rec.recommended {
+                format!("★{}", a.zh())
+            } else {
+                a.zh().to_string()
+            }
+        })
+        .collect();
+    let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+    let act_idx = avail.iter().position(|&a| a == sess.selected_archetype).unwrap_or(0);
+    let seg_w = ((avail.len() as i32) * 58).clamp(58, 352);
+    draw_segmented_bar(c, ox + 40, oy + 78, seg_w, 22, &label_refs, act_idx, 9.6);
+    c.fill_rect(ox + 402, oy + 78, 42, 22, if sess.early_fill_enabled { C_BRONZE_WELL } else { C_SLATE_2 });
+    c.stroke_rect(ox + 402, oy + 78, 42, 22, 1, if sess.early_fill_enabled { C_AMBER } else { C_BRONZE_DARK });
+    c.draw_text_centered("过渡", ox + 402, oy + 78, 42, 22, 9.4, if sess.early_fill_enabled { C_AMBER } else { C_ASH });
+
+    c.draw_text_clipped(&sess.archetype_rec.reason_zh, ox + pad, oy + 104, 432, 9.5, C_ASH);
+
+    // Viewport (`y = 120..574`)
+    let vp_top = oy + 120;
+    let vp_bot = oy + 574;
+    let mut cy = vp_top;
+
+    if !scroll_to_other {
+        c.draw_text_clipped("核心装", ox + 12, cy, 212, 10.0, C_BRONZE);
+        c.draw_text_clipped("功能装", ox + 232, cy, 212, 10.0, C_TEAL);
+        cy += 20;
+
+        let rows = sess.board.core.len().max(sess.board.utility.len());
+        for i in 0..rows {
+            if cy + 46 > vp_bot {
+                break;
+            }
+            let left = sess.board.core.get(i);
+            let right = sess.board.utility.get(i);
+            if let Some(rec) = left {
+                draw_compact_card(c, ox + 12, cy, rec, sess, item_atlas);
+            }
+            if let Some(rec) = right {
+                draw_compact_card(c, ox + 232, cy, rec, sess, item_atlas);
+            }
+            cy += 50;
+
+            for opt in [left, right] {
+                if let Some(rec) = opt {
+                    if sess.expanded_items.contains(&rec.item_id) && cy + 70 < vp_bot {
+                        cy = draw_drawer(c, ox + 12, cy, 432, rec, item_atlas);
+                    }
+                }
+            }
+        }
+
+        if cy + 28 <= vp_bot {
+            cy += 6;
+            c.fill_rect(ox + 12, cy, 432, 26, C_SLATE_1);
+            c.stroke_rect(ox + 12, cy, 432, 26, 1, C_BRONZE_DIM);
+            c.draw_text_clipped(
+                &format!("▸ 其他 ({})", sess.board.other.len()),
+                ox + 20,
+                cy + 7,
+                400,
+                10.0,
+                C_BRONZE,
+            );
+        }
+    } else {
+        // Scrolled view showing `▾ 其他 (N)` + 5-category bar + 2-column compact grid
+        c.fill_rect(ox + 12, cy, 432, 26, C_SLATE_1);
+        c.stroke_rect(ox + 12, cy, 432, 26, 1, C_BRONZE_DIM);
+        c.draw_text_clipped(
+            &format!("▾ 其他 ({})", sess.board.other.len()),
+            ox + 20,
+            cy + 7,
+            400,
+            10.0,
+            C_BRONZE,
+        );
+        cy += 30;
+
+        let cat_labels = ["物理", "法系", "前排", "辅助", "功能"];
+        let act_cat = OtherCategory::ALL
+            .iter()
+            .position(|&k| k == sess.other_category)
+            .unwrap_or(0);
+        draw_segmented_bar(c, ox + 12, cy, 432, 24, &cat_labels, act_cat, 9.6);
+        cy += 28;
+
+        let filtered: Vec<&RecommendedItem> = sess
+            .board
+            .other
+            .iter()
+            .filter(|rec| {
+                db.item(&rec.item_id)
+                    .is_some_and(|it| item_matches_other_category(db, it, sess.other_category))
+            })
+            .collect();
+
+        for pair in filtered.chunks(2) {
+            if cy + 46 > vp_bot {
+                break;
+            }
+            if let Some(rec) = pair.first() {
+                draw_compact_card(c, ox + 12, cy, rec, sess, item_atlas);
+            }
+            if let Some(rec) = pair.get(1) {
+                draw_compact_card(c, ox + 232, cy, rec, sess, item_atlas);
+            }
+            cy += 50;
+        }
+    }
+
+    // Slim scrollbar
+    c.fill_rect(ox + 452, vp_top + 12, 3, 96, C_BRONZE_DIM);
+
+    // Footer (`y = 576..600`)
+    c.fill_rect(ox + 8, oy + 576, pw - 16, 1, C_BRONZE_DARK);
+    c.draw_text_clipped("等待商店", ox + 12, oy + 581, 200, 9.8, C_IRON);
+
+    // 31-Hero Visual Picker Popover (Panel c)
+    if hero_picker_open {
+        c.fill_rect(ox + 1, oy + 74, pw - 2, 502, Rgba([6, 8, 11, 195]));
+        let pop_x = ox + 12;
+        let pop_y = oy + 76;
+        let pop_w = 436;
+        let heroes = search_midway_heroes(db, "");
+        let rows = heroes.len().div_ceil(6).clamp(1, 6) as i32;
+        let pop_h = 8 + 26 + 8 + rows * 50 - 4 + 8;
+        c.fill_rect(pop_x, pop_y, pop_w, pop_h, C_BG_OBSIDIAN);
+        c.stroke_rect(pop_x, pop_y, pop_w, pop_h, 1, C_BRONZE);
+
+        // Search input
+        c.fill_rect(pop_x + 8, pop_y + 8, pop_w - 16, 26, C_SLATE_1);
+        c.stroke_rect(pop_x + 8, pop_y + 8, pop_w - 16, 26, 1, C_BRONZE_DIM);
+        c.draw_text_clipped("搜英雄", pop_x + 16, pop_y + 15, 200, 10.5, C_IRON);
+
+        let gx0 = pop_x + 4;
+        let gy0 = pop_y + 42;
+        for (idx, h) in heroes.iter().enumerate() {
+            let col = (idx % 6) as i32;
+            let row = (idx / 6) as i32;
+            let cx = gx0 + col * 72;
+            let cy_cell = gy0 + row * 50;
+            let is_cur = h.npc == sess.hero_npc;
+            c.fill_rect(cx, cy_cell, 68, 46, if is_cur { C_BRONZE_WELL } else { C_SLATE_1 });
+            c.stroke_rect(cx, cy_cell, 68, 46, 1, if is_cur { C_BRONZE } else { C_BRONZE_DARK });
+            draw_hero_portrait_or_monogram(c, hero_db, hero_atlas, &h.npc, &h.zh, cx + 10, cy_cell + 3, 48, 27);
+            let nm = truncate_chars(&h.zh, 5);
+            c.draw_text_centered(&nm, cx + 2, cy_cell + 31, 64, 14, 9.0, if is_cur { C_BRONZE } else { C_IVORY });
+        }
+    }
+
+    c.stroke_rect(ox, oy, pw, ph, 1, C_BRONZE_DARK);
+}
+
+fn draw_compact_card(
+    c: &mut Canvas,
+    x: i32,
+    y: i32,
+    rec: &RecommendedItem,
+    sess: &MidwaySession,
+    item_atlas: &PortraitAtlas<'_>,
+) {
+    let w = 212;
+    let h = 46;
+    let is_ant = rec.category == ItemCategory::Antique;
+    let is_exp = sess.expanded_items.contains(&rec.item_id);
+    let bg = if rec.starred {
+        C_BRONZE_WELL
+    } else if is_ant {
+        C_ANTIQUE_WELL
+    } else {
+        C_SLATE_1
+    };
+    let bdr = if rec.starred || is_exp {
+        C_BRONZE
+    } else if is_ant {
+        C_ANTIQUE
+    } else {
+        C_BRONZE_DARK
+    };
+    c.fill_rect(x, y, w, h, bg);
+    c.stroke_rect(x, y, w, h, 1, bdr);
+
+    if let Some(im) = decode_atlas_image(item_atlas, rec.icon_id) {
+        c.blit_rgba(&im, x + 6, y + 9, 28, 28);
+    } else {
+        c.fill_rect(x + 6, y + 9, 28, 28, C_SLATE_2);
+    }
+    c.stroke_rect(x + 6, y + 9, 28, 28, 1, if is_ant { C_ANTIQUE } else { C_BRONZE_DIM });
+
+    let nm = truncate_chars(&rec.zh, if is_ant { 6 } else { 8 });
+    c.draw_text_clipped(&nm, x + 40, y + 7, if is_ant { 122 } else { 144 }, 11.2, C_IVORY);
+
+    if is_ant {
+        c.fill_rect(x + w - 40, y + 7, 16, 14, C_ANTIQUE_WELL);
+        c.stroke_rect(x + w - 40, y + 7, 16, 14, 1, C_ANTIQUE);
+        c.draw_text_centered("古", x + w - 40, y + 7, 16, 14, 9.0, C_ANTIQUE);
+    }
+
+    c.draw_text_centered(
+        if rec.starred { "★" } else { "☆" },
+        x + w - 22,
+        y + 4,
+        20,
+        22,
+        12.0,
+        if rec.starred { C_BRONZE } else { C_IRON },
+    );
+
+    let wp = rec.win_points;
+    let wp_lbl = if wp > 0.05 {
+        format!("+{wp:.1}%")
+    } else if wp < -0.05 {
+        format!("-{:.1}%", wp.abs())
+    } else {
+        "0.0%".to_string()
+    };
+    let wp_col = if wp >= RECOMMEND_WIN_POINTS_THRESHOLD {
+        C_WIN_POS
+    } else if wp >= 0.0 {
+        C_ASH
+    } else {
+        C_WIN_NEG
+    };
+    c.draw_text_clipped(&wp_lbl, x + 40, y + 26, 62, 10.0, wp_col);
+
+    let (price_lbl, price_col) = if !sess.live_match_active {
+        (format!("{}g", rec.cost), C_ASH)
+    } else if rec.craft.completed {
+        ("已有".to_string(), C_BRONZE)
+    } else if rec.craft.remaining_gold_needed <= sess.gold {
+        ("可合".to_string(), C_WIN_POS)
+    } else {
+        (format!("差 {}g", rec.craft.remaining_gold_needed - sess.gold), C_ASH)
+    };
+    c.draw_text_right(&price_lbl, x + w - 6, y + 26, 9.8, price_col);
+}
+
+fn count_rows(nodes: &[CraftNode]) -> usize {
+    let mut n = 0;
+    for node in nodes {
+        n += 1;
+        if !node.owned {
+            n += count_rows(&node.children);
+        }
+    }
+    n
+}
+
+fn draw_drawer(
+    c: &mut Canvas,
+    x: i32,
+    y: i32,
+    w: i32,
+    rec: &RecommendedItem,
+    item_atlas: &PortraitAtlas<'_>,
+) -> i32 {
+    let rows = count_rows(&rec.craft.root.children);
+    let h = 38 + (rows as i32) * 20 + 8;
+    c.fill_rect(x, y, w, h, C_WELL);
+    c.stroke_rect(x, y, w, h, 1, C_BRONZE_DIM);
+
+    c.draw_text_clipped(&rec.zh, x + 8, y + 6, w - 104, 11.2, C_BRONZE);
+    if rec.craft.variant_count > 1 {
+        c.fill_rect(x + w - 76, y + 4, 68, 17, C_BRONZE_WELL);
+        c.stroke_rect(x + w - 76, y + 4, 68, 17, 1, C_BRONZE);
+        c.draw_text_centered(
+            &format!("换配方 {}/{}", rec.craft.variant_index + 1, rec.craft.variant_count),
+            x + w - 76,
+            y + 4,
+            68,
+            17,
+            9.0,
+            C_BRONZE,
+        );
+    }
+    c.draw_text_clipped(&rec.blurb_zh, x + 8, y + 22, w - 16, 10.0, C_ASH);
+
+    let mut ty = y + 38;
+    draw_craft_nodes(c, &rec.craft.root.children, x + 8, x + w - 8, &mut ty, 0, item_atlas);
+    y + h + 4
+}
+
+fn draw_craft_nodes(
+    c: &mut Canvas,
+    nodes: &[CraftNode],
+    left: i32,
+    right: i32,
+    ty: &mut i32,
+    depth: usize,
+    item_atlas: &PortraitAtlas<'_>,
+) {
+    let indent = left + (depth as i32) * 14;
+    for node in nodes {
+        let row_y = *ty;
+        let prefix = if node.owned { "✓" } else if node.is_recipe_scroll { "卷" } else { "└" };
+        c.draw_text_clipped(prefix, indent, row_y + 3, 14, 9.6, if node.owned { C_WIN_POS } else { C_IRON });
+        let mut tx = indent + 15;
+        if node.icon_id > 0 {
+            if let Some(im) = decode_atlas_image(item_atlas, node.icon_id) {
+                c.blit_rgba(&im, tx, row_y + 2, 20, 14);
+            }
+            tx += 24;
+        }
+        c.draw_text_clipped(&node.zh, tx, row_y + 3, (right - tx - 60).max(40), 9.6, if node.owned { C_IRON } else { C_IVORY });
+        c.draw_text_right(
+            &if node.owned { "已有".to_string() } else { format!("{}g", node.cost) },
+            right - 2,
+            row_y + 3,
+            9.6,
+            if node.owned { C_WIN_POS } else { C_BRONZE },
+        );
+        *ty += 20;
+        if !node.owned && !node.children.is_empty() {
+            draw_craft_nodes(c, &node.children, left, right, ty, depth + 1, item_atlas);
+        }
+    }
 }
 
 fn draw_collapsed_capsule(
@@ -1494,102 +999,26 @@ fn draw_collapsed_capsule(
     ox: i32,
     oy: i32,
     brand_icon: &RgbaImage,
+    dot_col: Rgba<u8>,
     label: &str,
-    midway_accent: bool,
 ) {
     let w = 324;
     let h = 40;
-    let bdr = if midway_accent { C_ANTIQUE } else { C_BRONZE };
-    c.fill_rect(ox, oy, w, h, C_SLATE_1);
-    c.fill_rect(ox + 8, oy + 1, w - 16, 2, bdr);
-    c.stroke_rect(ox, oy, w, h, 1, bdr);
-
-    // Real assets/icon.png (16x16 at x=10, y=12)
+    c.fill_rect(ox, oy, w, h, C_BG_OBSIDIAN);
+    c.stroke_rect(ox, oy, w, h, 1, C_BRONZE);
     c.blit_rgba(brand_icon, ox + 10, oy + 12, 16, 16);
-    c.draw_text_clipped(label, ox + 34, oy + 13, 224, 12.5, C_IVORY);
+    c.fill_rect(ox + 32, oy + 17, 5, 5, dot_col);
+    c.draw_text_clipped(label, ox + 42, oy + 14, 218, 11.0, C_IVORY);
 
     let tb = TopBarLayout::collapsed();
-    for (r, lbl) in [
-        (tb.btn_collapse, "▾"),
-        (tb.btn_close.expect("collapsed btn_close"), "×"),
+    for (r, lbl, fg) in [
+        (tb.btn_collapse, "▾", C_BRONZE),
+        (tb.btn_close.expect("btn_close"), "×", C_ASH),
     ] {
         let bx = ox + r.left.round() as i32;
         let by = oy + r.top.round() as i32;
-        let bw = (r.right - r.left).round() as i32;
-        let bh = (r.bottom - r.top).round() as i32;
-        c.fill_rect(bx, by, bw, bh, C_SLATE_2);
-        c.stroke_rect(bx, by, bw, bh, 1, C_BRONZE_DARK);
-        c.draw_text_centered(lbl, bx, by, bw, bh, 10.0, C_ASH);
-    }
-}
-
-fn draw_click_through_strip(
-    c: &mut Canvas,
-    ox: i32,
-    oy: i32,
-    brand_icon: &RgbaImage,
-    mode: AppMode,
-) {
-    let pw = 460;
-    let ph = 36;
-    // Dimmed click-through main bar
-    c.fill_rect(ox, oy, pw, ph, Rgba([16, 19, 25, 255]));
-    c.stroke_rect(ox, oy, pw, ph, 1, C_BRONZE_DARK);
-    c.blit_rgba(brand_icon, ox + 12, oy + 9, 18, 18);
-    c.draw_text_clipped("FULCRUM", ox + 36, oy + 10, 66, 13.0, C_IRON);
-
-    let tb = TopBarLayout::expanded(mode, false);
-    if let Some(mp) = tb.btn_app_mode {
-        let mx = ox + mp.left.round() as i32;
-        let my = oy + mp.top.round() as i32;
-        let mw = (mp.right - mp.left).round() as i32;
-        let mh = (mp.bottom - mp.top).round() as i32;
-        c.fill_rect(mx, my, mw, mh, Rgba([22, 26, 33, 255]));
-        c.stroke_rect(mx, my, mw, mh, 1, C_BRONZE_DARK);
-        c.draw_text_centered(
-            if mode == AppMode::DraftBp { "BP | 迷乱" } else { "BP | 迷乱" },
-            mx,
-            my,
-            mw,
-            mh,
-            9.0,
-            C_IRON,
-        );
-    }
-    if let Some(dm) = tb.btn_draft_mode {
-        let bx = ox + dm.left.round() as i32;
-        let by = oy + dm.top.round() as i32;
-        let bw = (dm.right - dm.left).round() as i32;
-        let bh = (dm.bottom - dm.top).round() as i32;
-        c.fill_rect(bx, by, bw, bh, Rgba([22, 26, 33, 255]));
-        c.stroke_rect(bx, by, bw, bh, 1, C_BRONZE_DARK);
-        c.draw_text_centered("AP", bx, by, bw, bh, 9.0, C_IRON);
-    }
-    for (rect_opt, lbl) in [
-        (tb.btn_pin, "置顶"),
-        (tb.btn_clear, "重置"),
-        (Some(tb.btn_collapse), "▴"),
-        (tb.btn_close, "×"),
-    ] {
-        if let Some(r) = rect_opt {
-            let bx = ox + r.left.round() as i32;
-            let by = oy + r.top.round() as i32;
-            let bw = (r.right - r.left).round() as i32;
-            let bh = (r.bottom - r.top).round() as i32;
-            c.fill_rect(bx, by, bw, bh, Rgba([22, 26, 33, 255]));
-            c.stroke_rect(bx, by, bw, bh, 1, C_BRONZE_DARK);
-            c.draw_text_centered(lbl, bx, by, bw, bh, 9.0, C_IRON);
-        }
-    }
-
-    // Dedicated floating `穿透` button HWND (amber-lit, solid, always clickable!)
-    if let Some(ct) = tb.btn_click_through {
-        let bx = ox + ct.left.round() as i32;
-        let by = oy + ct.top.round() as i32;
-        let bw = (ct.right - ct.left).round() as i32;
-        let bh = (ct.bottom - ct.top).round() as i32;
-        c.fill_rect(bx, by, bw, bh, Rgba([68, 48, 20, 255]));
-        c.stroke_rect(bx, by, bw, bh, 1, Rgba([218, 174, 88, 255]));
-        c.draw_text_centered("穿透", bx, by, bw, bh, 9.5, Rgba([240, 204, 128, 255]));
+        let bw = r.width().round() as i32;
+        let bh = r.height().round() as i32;
+        c.draw_text_centered(lbl, bx, by, bw, bh, 10.5, fg);
     }
 }
