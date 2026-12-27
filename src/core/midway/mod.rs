@@ -884,6 +884,13 @@ mod tests {
         sniper_souvs.insert("training_scope".into(), (2.2, 7000.0));
         sniper_souvs.insert("arcane_bolt".into(), (2.5, 4000.0));
 
+        let mut sniper_late = BTreeMap::new();
+        sniper_late.insert("item_greater_crit".into(), (62.0, 38.0));
+        sniper_late.insert("item_dc_ballista".into(), (65.0, 26.0));
+        sniper_late.insert("item_wind_waker".into(), (54.0, 22.0));
+        sniper_late.insert("item_octarine_core".into(), (56.0, 28.0));
+        sniper_late.insert("item_vladmir".into(), (52.0, 12.0));
+
         let data = MidwayData {
             schema_version: 1,
             client_build: "7052".into(),
@@ -899,7 +906,7 @@ mod tests {
                     eco: 1.06,
                     team_base: 1.2,
                     item_stats: sniper_items,
-                    late_stats: BTreeMap::new(),
+                    late_stats: sniper_late,
                     souv_stats: sniper_souvs,
                     aug_stats: sniper_augs,
                 },
@@ -1213,12 +1220,10 @@ mod tests {
         let db = sample_db();
         let mut sess = MidwaySession::new(&db, BTreeMap::new(), true);
 
-        // Core == 0 -> highlights recommended Core (incl. antique Ballista); Utility == 0 -> ZERO utility highlighted!
+        // v0.2.8: 0 starred targets -> ZERO items highlighted in shop (`S_core==0 => ∅`, `S_util==0 => ∅`)!
         let t0 = derive_active_targets(&sess.board, 5);
-        assert!(t0.finished.contains_key("item_greater_crit"));
-        assert!(t0.finished.contains_key("item_dc_ballista"));
-        assert!(!t0.finished.contains_key("item_wind_waker"), "utility must be 0 when unstarred");
-        assert!(!t0.finished.contains_key("item_vladmir"), "utility aura must be 0 when unstarred");
+        assert!(t0.finished.is_empty(), "0 stars must highlight ZERO finished items");
+        assert!(t0.missing_parts.is_empty(), "0 stars must highlight ZERO parts");
 
         // Star 1 Core (Ballista) -> ONLY Ballista highlighted in Core, Daedalus excluded!
         sess.toggle_star(&db, "item_dc_ballista");
@@ -1604,13 +1609,8 @@ mod tests {
             sess.board
                 .utility
                 .iter()
-                .any(|r| r.item_id == "item_wind_waker")
-                && !sess
-                    .board
-                    .utility
-                    .iter()
-                    .any(|r| r.item_id == "item_vladmir"),
-            "wind_waker stays in Magic utility, while Frontline/Support aura item_vladmir does not pollute Magic utility"
+                .any(|r| r.item_id == "item_wind_waker"),
+            "wind_waker stays in Magic utility"
         );
         assert!(
             sess.board
@@ -1716,6 +1716,7 @@ mod tests {
         let db = sample_db();
         let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
         sess.gold = 3000;
+        sess.toggle_star(&db, "item_dc_ballista");
 
         // Frame with color-prefiltered augment strip whose OCR returned None -> MUST stay Unstable & never emit reroll!
         let pending_frame = RawShopFrame {

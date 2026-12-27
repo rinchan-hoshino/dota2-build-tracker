@@ -1,6 +1,7 @@
 use crate::core::midway::augment::{evaluate_augment, AugmentCtx, AugmentEval};
 use crate::core::midway::data::{ItemCategory, MidwayDb};
 use crate::core::midway::mom_engine::{RewardOverlayState, SkillUpHint};
+use crate::core::midway::recipe::CraftNode;
 use crate::core::midway::recommend::{HeroPickRec, RecommendationBoard};
 use std::collections::{HashMap, HashSet};
 
@@ -97,6 +98,9 @@ pub struct OverlayScene {
     pub shop_open: bool,
     /// True when `round >= 14 && shop_open` (final shop all-in liquidation: 0 Pin / 0 Save).
     pub is_final_shop: bool,
+    /// True when `shop_open` and the active archetype has 0 starred target items
+    /// (shows minimal top-of-shop empty-star guidance pill; vanishes immediately on >= 1 star).
+    pub no_starred_targets: bool,
     pub stability: Option<StabilityState>,
     /// True only when Scanning / Unstable -> show subtle 6px corner pulse dot.
     pub show_scanning_dot: bool,
@@ -115,42 +119,63 @@ pub struct OverlayScene {
     pub skill_hint: Option<SkillUpHint>,
 }
 
-/// Active highlight targets derived strictly from the owner's Star lock-in rules:
-/// - Core: `starred_core == 0` -> top auto-recommended Core items (incl. antiques); `starred_core >= 1` -> ONLY `starred_core`.
-/// - Utility: `starred_util == 0` -> ZERO utility items highlighted; `starred_util >= 1` -> ONLY `starred_util`.
+/// Active highlight targets derived strictly from the owner's v0.2.8 Star-only tracking rules:
+/// - Core: `starred_core == 0` -> ZERO core items highlighted (`∅`); `starred_core >= 1` -> ONLY `starred_core`.
+/// - Utility: `starred_util == 0` -> ZERO utility items highlighted (`∅`); `starred_util >= 1` -> ONLY `starred_util`.
 /// - Completed items in bag are automatically excluded so finished items turn off highlights.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ActiveTargets {
-    /// Target finished item IDs -> item_zh
+    /// Target finished item IDs -> (item_zh, is_antique)
     pub finished: HashMap<String, (String, bool)>, // id -> (zh, is_antique)
+    /// Unowned intermediate recipe items along active missing craft paths ->
+    /// list of top-level target Chinese names they build into (e.g. `item_vladmir` -> `["瑞斯图尔的奉献"]`).
+    pub intermediate_finished: HashMap<String, Vec<String>>,
     /// Missing component IDs -> list of parent item Chinese names needing it
     pub missing_parts: HashMap<String, Vec<String>>,
     /// Antiques whose components are all owned -> remind player to hold gold for shop roll
     pub antique_ready_to_roll: Vec<String>,
 }
 
-pub fn derive_active_targets(board: &RecommendationBoard, auto_core_top_k: usize) -> ActiveTargets {
+fn collect_intermediate_nodes(
+    node: &CraftNode,
+    parent_zh: &str,
+    out: &mut HashMap<String, Vec<String>>,
+) {
+    if node.owned || node.is_recipe_scroll || node.children.is_empty() {
+        return;
+    }
+    let entry = out.entry(node.item_id.clone()).or_default();
+    if !entry.iter().any(|p| p == parent_zh) {
+        entry.push(parent_zh.to_string());
+    }
+    for child in &node.children {
+        collect_intermediate_nodes(child, parent_zh, out);
+    }
+}
+
+/// True if the active recommendation board has zero starred items across all buckets.
+#[inline]
+pub fn board_has_no_stars(board: &RecommendationBoard) -> bool {
+    board
+        .core
+        .iter()
+        .chain(board.utility.iter())
+        .chain(board.other.iter())
+        .all(|r| !r.starred)
+}
+
+pub fn derive_active_targets(board: &RecommendationBoard, _auto_core_top_k: usize) -> ActiveTargets {
     let mut out = ActiveTargets::default();
 
-    let starred_core: Vec<_> = board.core.iter().filter(|r| r.starred).collect();
-    let starred_util: Vec<_> = board.utility.iter().filter(|r| r.starred).collect();
-
-    let active_core: Vec<_> = if starred_core.is_empty() {
-        board
-            .core
-            .iter()
-            .filter(|r| !r.craft.completed)
-            .take(auto_core_top_k)
-            .collect()
-    } else {
-        starred_core
-    };
-
-    // Utility rule: starred_util == 0 => ZERO utility highlights!
-    let active_util = starred_util;
+    let starred_items = board
+        .core
+        .iter()
+        .chain(board.utility.iter())
+        .chain(board.other.iter())
+        .filter(|r| r.starred);
 
     let mut seen = HashSet::new();
-    for item in active_core.into_iter().chain(active_util.into_iter()) {
+    for item in starred_items {
         if item.craft.completed || !seen.insert(item.item_id.clone()) {
             continue;
         }
@@ -159,6 +184,9 @@ pub fn derive_active_targets(board: &RecommendationBoard, auto_core_top_k: usize
             .insert(item.item_id.clone(), (item.zh.clone(), is_antique));
         if item.craft.antique_wait_shop_roll {
             out.antique_ready_to_roll.push(item.zh.clone());
+        }
+        for child in &item.craft.root.children {
+            collect_intermediate_nodes(child, &item.zh, &mut out.intermediate_finished);
         }
         for part_id in &item.craft.missing_any_ids {
             out.missing_parts
@@ -382,11 +410,13 @@ impl ShopStabilizer {
         }
 
         let is_final_shop = round >= 14;
+        let no_starred_targets = board_has_no_stars(board);
         // Not locked yet? Strictly suppress reroll hint and show subtle scanning dot!
         let Some(frame) = &self.locked_frame else {
             return OverlayScene {
                 shop_open: true,
                 is_final_shop,
+                no_starred_targets,
                 stability: Some(self.state),
                 show_scanning_dot: true,
                 show_reroll_hint: false,
@@ -405,34 +435,65 @@ impl ShopStabilizer {
                 continue;
             };
 
-            if let Some((zh, is_antique)) = targets.finished.get(col_id) {
-                let affordable = col.total_price <= 0 || gold >= col.total_price;
-                if affordable {
-                    any_primary_hit = true;
-                    boxes.push(OverlayBox {
-                        rect: col.header_rect,
-                        kind: HighlightKind::TargetFinished,
-                        is_antique: *is_antique,
-                        label_zh: if *is_antique {
-                            format!("古董·{zh}")
+            let mut skip_ordinary_parts = false;
+            let mut col_preferred_parents: Vec<&str> = Vec::new();
+            let col_owned = aug_ctx.bag.iter().any(|b| b == col_id);
+
+            if !col_owned {
+                if let Some((zh, is_antique)) = targets.finished.get(col_id) {
+                    col_preferred_parents.push(zh.as_str());
+                    let affordable = col.total_price <= 0 || gold >= col.total_price;
+                    if affordable {
+                        any_primary_hit = true;
+                        skip_ordinary_parts = true;
+                        boxes.push(OverlayBox {
+                            rect: col.header_rect,
+                            kind: HighlightKind::TargetFinished,
+                            is_antique: *is_antique,
+                            label_zh: if *is_antique {
+                                format!("古董·{zh}")
+                            } else {
+                                format!("核心·{zh}")
+                            },
+                            sub_label_zh: None,
+                        });
+                    } else if !is_final_shop {
+                        any_primary_hit = true;
+                        boxes.push(OverlayBox {
+                            rect: col.header_rect,
+                            kind: HighlightKind::SuggestPin,
+                            is_antique: *is_antique,
+                            label_zh: if col.pinned {
+                                format!("已锁·{zh}")
+                            } else {
+                                format!("建议锁定·{zh}")
+                            },
+                            sub_label_zh: Some(format!("差 {} 金", (col.total_price - gold).max(0))),
+                        });
+                    }
+                } else if let Some(parent_names) = targets.intermediate_finished.get(col_id) {
+                    for p in parent_names {
+                        col_preferred_parents.push(p.as_str());
+                    }
+                    let affordable = col.total_price <= 0 || gold >= col.total_price;
+                    if affordable {
+                        any_primary_hit = true;
+                        skip_ordinary_parts = true;
+                        let parent_zh = parent_names.first().map(|s| s.as_str()).unwrap_or("");
+                        let col_zh = db.item(col_id).map(|i| i.zh.as_str()).unwrap_or(col_id);
+                        let sub = if col.total_price > 0 {
+                            format!("{col_zh} · {}g", col.total_price)
                         } else {
-                            format!("核心·{zh}")
-                        },
-                        sub_label_zh: None,
-                    });
-                } else if !is_final_shop {
-                    any_primary_hit = true;
-                    boxes.push(OverlayBox {
-                        rect: col.header_rect,
-                        kind: HighlightKind::SuggestPin,
-                        is_antique: *is_antique,
-                        label_zh: if col.pinned {
-                            format!("已锁·{zh}")
-                        } else {
-                            format!("建议锁定·{zh}")
-                        },
-                        sub_label_zh: Some(format!("差 {} 金", (col.total_price - gold).max(0))),
-                    });
+                            col_zh.to_string()
+                        };
+                        boxes.push(OverlayBox {
+                            rect: col.header_rect,
+                            kind: HighlightKind::TargetFinished,
+                            is_antique: false,
+                            label_zh: format!("→ {parent_zh}"),
+                            sub_label_zh: Some(sub),
+                        });
+                    }
                 }
             }
 
@@ -457,42 +518,51 @@ impl ShopStabilizer {
                     )
                 });
 
-                if let Some(parent_names) = parents {
-                    let target_hint = parent_names
-                        .first()
-                        .map(|n| format!("→{n}"))
-                        .unwrap_or_default();
-                    let affordable = part.price <= 0 || gold >= part.price;
-                    let sub_label = aug_eval.as_ref().and_then(|ae| {
-                        if ae.is_high_value {
-                            Some(ae.badge_zh.clone())
-                        } else if ae.points <= 0.0 {
-                            Some("强化一般".to_string())
-                        } else {
-                            None
+                if !skip_ordinary_parts {
+                    if let Some(parent_names) = parents {
+                        let target_hint = parent_names
+                            .iter()
+                            .find(|p| col_preferred_parents.contains(&p.as_str()))
+                            .or_else(|| parent_names.first())
+                            .map(|n| format!("→{n}"))
+                            .unwrap_or_default();
+                        let affordable = part.price <= 0 || gold >= part.price;
+                        let sub_label = aug_eval.as_ref().and_then(|ae| {
+                            if ae.is_high_value {
+                                Some(ae.badge_zh.clone())
+                            } else if ae.points <= 0.0 {
+                                Some("强化一般".to_string())
+                            } else {
+                                None
+                            }
+                        });
+                        if affordable {
+                            any_primary_hit = true;
+                            boxes.push(OverlayBox {
+                                rect: part.rect,
+                                kind: HighlightKind::TargetPart,
+                                is_antique: false,
+                                label_zh: format!("配件{target_hint}"),
+                                sub_label_zh: sub_label,
+                            });
+                        } else if !is_final_shop && !col.pinned {
+                            // Ordinary unaffordable parts NEVER trigger SuggestPin; only pin if carrying a high-value augment.
+                            if let Some(ae) = aug_eval.filter(|ae| ae.is_high_value) {
+                                any_primary_hit = true;
+                                boxes.push(OverlayBox {
+                                    rect: part.rect,
+                                    kind: HighlightKind::SuggestPin,
+                                    is_antique: false,
+                                    label_zh: ae.badge_zh,
+                                    sub_label_zh: Some(ae.affix_zh),
+                                });
+                            }
                         }
-                    });
-                    if affordable {
-                        any_primary_hit = true;
-                        boxes.push(OverlayBox {
-                            rect: part.rect,
-                            kind: HighlightKind::TargetPart,
-                            is_antique: false,
-                            label_zh: format!("配件{target_hint}"),
-                            sub_label_zh: sub_label,
-                        });
-                    } else if !is_final_shop {
-                        any_primary_hit = true;
-                        boxes.push(OverlayBox {
-                            rect: part.rect,
-                            kind: HighlightKind::SuggestPin,
-                            is_antique: false,
-                            label_zh: format!("缺金{target_hint}"),
-                            sub_label_zh: sub_label,
-                        });
+                        continue;
                     }
-                } else if let Some(ae) = aug_eval.filter(|ae| ae.is_high_value) {
-                    // Non-target part carrying a HIGH-VALUE augment! (Owner's explicit must-have!)
+                }
+                if let Some(ae) = aug_eval.filter(|ae| ae.is_high_value) {
+                    // Non-target part (or skipped part under affordable header) carrying a HIGH-VALUE augment!
                     let affordable = part.price <= 0 || gold >= part.price;
                     if affordable {
                         any_primary_hit = true;
@@ -503,7 +573,7 @@ impl ShopStabilizer {
                             label_zh: ae.badge_zh,
                             sub_label_zh: Some(ae.affix_zh),
                         });
-                    } else if !is_final_shop {
+                    } else if !is_final_shop && !col.pinned {
                         any_primary_hit = true;
                         boxes.push(OverlayBox {
                             rect: part.rect,
@@ -592,6 +662,7 @@ impl ShopStabilizer {
         OverlayScene {
             shop_open: true,
             is_final_shop,
+            no_starred_targets,
             stability: Some(self.state),
             show_scanning_dot: !is_strictly_locked,
             show_reroll_hint,

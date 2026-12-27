@@ -372,7 +372,7 @@ fn ability_prefix_zh(affix_zh: &str) -> String {
         "瘟疫守卫" => "瘟疫守卫",
         "内在优势" => "内在优势",
         "太虚之径" => "太虚之径",
-        "巨腹闪电" => "巨腹闪电",
+        "巨腹闪电" | "巨腹闪电战" => "巨腹闪电",
         "大屿灵药" => "大屿灵药",
         other => other,
     };
@@ -495,7 +495,7 @@ fn clean_archetype_name(
         "hoodwink" => {
             if top_aug_id.contains("sharpshooter") {
                 Some(("magic_sharpshooter", "一箭穿心"))
-            } else if top_aug_id.contains("bushwhack") {
+            } else if top_aug_id.contains("bushwhack") || top_aug_id.contains("bushwack") {
                 Some(("ctrl_bushwhack", "野地奇袭"))
             } else {
                 Some(("phys_acorn", "物理爆栗"))
@@ -862,8 +862,17 @@ fn mine_single_hero(
 
     // Stage 3: Same-nature gameplay merger (eliminates duplicate shoe/single-augment subclusters,
     // e.g. Hoodwink C1+C3 physical acorn, Windranger 4x same-skeleton clusters, Troll 4x shoe variants)
+    // while strictly preserving genuine secondary archetypes with distinct skills, souvenirs, or damage roles.
     if best_k > 1 {
-        labels = merge_same_nature_clusters(hero, &kept_recs, labels, best_k, items_map, affixes_map);
+        labels = merge_same_nature_clusters(
+            hero,
+            &kept_recs,
+            labels,
+            best_k,
+            items_map,
+            affixes_map,
+            neutral_souv_set,
+        );
     }
 
     // Re-index cluster IDs densely 0..M
@@ -932,17 +941,15 @@ fn mine_single_hero(
             }
         });
 
-        // Per-item natural single-list stats: EB_eq_delta(kappa=80) * min(rate/0.15, 1.0)
+        // Per-item natural stats across ALL recommendable finished items (including BKB/Blink/utility items
+        // so the right-hand Utility column has exact high-difficulty pick_rate & sample_n).
         let mut it_recs: HashMap<&str, Vec<&PlayerRec>> = HashMap::new();
         for r in &c_recs {
             for iid in &r.fi {
-                if is_noise_item(iid) {
-                    continue;
-                }
                 let Some(it) = items_map.get(iid) else {
                     continue;
                 };
-                if !it.is_recommendable() || it.cost < 1400 {
+                if !it.is_recommendable() {
                     continue;
                 }
                 it_recs.entry(iid.as_str()).or_default().push(r);
@@ -953,7 +960,7 @@ fn mine_single_hero(
         let mut ranked_items: Vec<(String, f32)> = Vec::new();
         for (iid, rs) in it_recs {
             let n_it = rs.len();
-            if n_it < 8 {
+            if n_it < 5 {
                 continue;
             }
             let rate = n_it as f32 / cn as f32;
@@ -968,7 +975,9 @@ fn mine_single_hero(
             let r_score = (score * 100.0).round() / 100.0;
             let r_eq = (eq_delta * 10.0).round() / 10.0;
             let r_rate = (rate * 1000.0).round() / 1000.0;
-            ranked_items.push((iid.to_string(), r_score));
+            if !is_noise_item(iid) && items_map.get(iid).is_some_and(|x| x.cost >= 2400) {
+                ranked_items.push((iid.to_string(), r_score));
+            }
             item_stats.insert(
                 iid.to_string(),
                 ArchItemStat {
@@ -1447,13 +1456,10 @@ fn mine_neutral_archetypes(
         let mut it_recs: HashMap<&str, Vec<&PlayerRec>> = HashMap::new();
         for r in &valid_held {
             for iid in &r.fi {
-                if is_noise_item(iid) {
-                    continue;
-                }
                 let Some(it) = items_map.get(iid) else {
                     continue;
                 };
-                if !it.is_recommendable() || it.cost < 1400 {
+                if !it.is_recommendable() {
                     continue;
                 }
                 it_recs.entry(iid.as_str()).or_default().push(r);
@@ -1464,7 +1470,7 @@ fn mine_neutral_archetypes(
         let mut ranked_items: Vec<(String, f32)> = Vec::new();
         for (iid, rs) in it_recs {
             let n_it = rs.len();
-            if n_it < 10 {
+            if n_it < 5 {
                 continue;
             }
             let rate = n_it as f32 / cn as f32;
@@ -1479,7 +1485,9 @@ fn mine_neutral_archetypes(
             let r_score = (score * 100.0).round() / 100.0;
             let r_eq = (eq_delta * 10.0).round() / 10.0;
             let r_rate = (rate * 1000.0).round() / 1000.0;
-            ranked_items.push((iid.to_string(), r_score));
+            if !is_noise_item(iid) && items_map.get(iid).is_some_and(|x| x.cost >= 2400) {
+                ranked_items.push((iid.to_string(), r_score));
+            }
             item_stats.insert(
                 iid.to_string(),
                 ArchItemStat {
@@ -1581,8 +1589,28 @@ fn mine_neutral_archetypes(
     out
 }
 
-/// Merge same-nature subclusters (e.g. same top-4 core items & same skill family, or >3 clusters)
-/// so each hero exposes 1..=3 genuinely distinct gameplay archetypes.
+const MAGIC_CD_SIGNATURE_ITEMS: &[&str] = &[
+    "item_octarine_core",
+    "item_dc_spell_prism",
+    "item_refresher",
+    "item_dc_timeless_relic",
+    "item_dc_devils_will",
+    "item_ethereal_blade",
+    "item_bloodstone",
+    "item_kaya_and_sange",
+    "item_yasha_and_kaya",
+    "item_dagon",
+    "item_dagon_2",
+    "item_dagon_3",
+    "item_dagon_4",
+    "item_dagon_5",
+];
+
+/// Merge truly homogeneous pseudo-clone subclusters (same damage role, same dominant skill family,
+/// and overlapping item skeleton—e.g. Hoodwink C1+C3 physical acorn, Kez katana variants, Troll/Ursa
+/// boot variants) while strictly preserving genuine secondary archetypes whose damage direction
+/// (physical vs magic/CD), dominant hero skill-augment family, or signature hero souvenir diverges.
+#[allow(clippy::too_many_arguments)]
 fn merge_same_nature_clusters(
     hero: &MidwayHero,
     recs: &[&PlayerRec],
@@ -1590,6 +1618,7 @@ fn merge_same_nature_clusters(
     k: usize,
     items_map: &HashMap<String, &MidwayItem>,
     affixes_map: &HashMap<String, &MidwayAffix>,
+    neutral_souv_set: &HashSet<String>,
 ) -> Vec<usize> {
     let hero_prefix = format!("{}_", hero.short);
 
@@ -1601,15 +1630,21 @@ fn merge_same_nature_clusters(
             break;
         }
 
-        // Compute top-4 core item set & dominant ability prefix for each active cluster
         let mut top_items: HashMap<usize, HashSet<String>> = HashMap::new();
-        let mut dom_abil: HashMap<usize, String> = HashMap::new();
+        let mut dom_abil: HashMap<usize, (String, f32)> = HashMap::new();
+        let mut dom_souv: HashMap<usize, (String, f32)> = HashMap::new();
+        let mut cluster_role: HashMap<usize, Archetype> = HashMap::new();
+        let mut magic_cd_rate: HashMap<usize, f32> = HashMap::new();
         let mut cluster_wr: HashMap<usize, f32> = HashMap::new();
+
         for &c in &active {
             let mut ic: HashMap<&str, usize> = HashMap::new();
             let mut ac: HashMap<String, usize> = HashMap::new();
+            let mut sc: HashMap<String, usize> = HashMap::new();
             let mut cn = 0usize;
             let mut cw = 0usize;
+            let mut magic_cd_runs = 0usize;
+
             for (r, &lb) in recs.iter().zip(labels.iter()) {
                 if lb != c {
                     continue;
@@ -1618,36 +1653,81 @@ fn merge_same_nature_clusters(
                 if r.win {
                     cw += 1;
                 }
+                let mut has_magic_cd = false;
                 for iid in &r.fi {
+                    if MAGIC_CD_SIGNATURE_ITEMS.contains(&iid.as_str()) {
+                        has_magic_cd = true;
+                    }
                     if !is_noise_item(iid) && items_map.get(iid).is_some_and(|x| x.cost >= 2400) {
                         *ic.entry(iid.as_str()).or_insert(0) += 1;
                     }
                 }
+                if has_magic_cd {
+                    magic_cd_runs += 1;
+                }
+                let mut run_fams: HashSet<String> = HashSet::new();
                 for aid in r.augs.keys() {
                     let is_h = affixes_map.get(aid).is_some_and(|a| a.hero == hero.npc)
                         || aid.starts_with(&hero_prefix);
                     if is_h {
+                        // Normalize to the same human-facing skill family used for archetype naming
+                        // so sub-variants of the same skill (e.g. melee/ranged axes or same ability prefix)
+                        // are recognized as the same ability family.
                         let fam = affixes_map
                             .get(aid)
-                            .map(|a| a.target.clone())
-                            .unwrap_or_else(|| aid.split('_').take(3).collect::<Vec<_>>().join("_"));
-                        *ac.entry(fam).or_insert(0) += 1;
+                            .map(|a| ability_prefix_zh(&a.zh))
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| {
+                                aid.split('_').take(3).collect::<Vec<_>>().join("_")
+                            });
+                        run_fams.insert(fam);
                     }
                 }
+                for fam in run_fams {
+                    *ac.entry(fam).or_insert(0) += 1;
+                }
+                let mut run_souvs: HashSet<&str> = HashSet::new();
+                if let Some(dp) = r.dp.as_deref() {
+                    if !neutral_souv_set.contains(dp) {
+                        run_souvs.insert(dp);
+                    }
+                }
+                for s in &r.souvs {
+                    if !neutral_souv_set.contains(s.as_str()) {
+                        run_souvs.insert(s.as_str());
+                    }
+                }
+                for s in run_souvs {
+                    *sc.entry(s.to_string()).or_insert(0) += 1;
+                }
             }
+
+            let cn_f = cn.max(1) as f32;
             let mut iv: Vec<(&str, usize)> = ic.into_iter().collect();
             iv.sort_by(|a, b| b.1.cmp(&a.1));
-            top_items.insert(c, iv.into_iter().take(4).map(|(s, _)| s.to_string()).collect());
+            let top_list: Vec<String> = iv.iter().take(6).map(|(s, _)| (*s).to_string()).collect();
+            top_items.insert(c, top_list.iter().take(4).cloned().collect());
+            cluster_role.insert(c, infer_role_archetype(hero, &top_list, items_map));
+            magic_cd_rate.insert(c, magic_cd_runs as f32 / cn_f);
+
             let best_ab = ac
                 .into_iter()
                 .max_by_key(|(_, v)| *v)
-                .map(|(k, _)| k)
-                .unwrap_or_default();
+                .map(|(k, v)| (k, v as f32 / cn_f))
+                .unwrap_or_else(|| (String::new(), 0.0));
             dom_abil.insert(c, best_ab);
-            cluster_wr.insert(c, if cn > 0 { cw as f32 / cn as f32 } else { 0.0 });
+
+            let best_sv = sc
+                .into_iter()
+                .max_by_key(|(_, v)| *v)
+                .map(|(k, v)| (k, v as f32 / cn_f))
+                .unwrap_or_else(|| (String::new(), 0.0));
+            dom_souv.insert(c, best_sv);
+
+            cluster_wr.insert(c, if cn > 0 { cw as f32 / cn_f } else { 0.0 });
         }
 
-        // Find the most similar pair of clusters
+        // Find the most similar mergeable pair of clusters
         let mut merge_pair: Option<(usize, usize, f32)> = None;
         for i in 0..active.len() {
             for j in (i + 1)..active.len() {
@@ -1658,14 +1738,49 @@ fn merge_same_nature_clusters(
                 let inter = sa.intersection(sb).count() as f32;
                 let union = sa.union(sb).count().max(1) as f32;
                 let jacc = inter / union;
-                let same_ab = !dom_abil[&ca].is_empty() && dom_abil[&ca] == dom_abil[&cb];
-                let sim = jacc + if same_ab { 0.35 } else { 0.0 };
-                // Merge if same ability family & high item overlap (e.g. Hoodwink C1+C3, Troll/Ursa shoe variants),
-                // OR if identical item skeleton (Jaccard >= 0.75) and >3 clusters,
-                // OR if still >3 clusters (force cap at 3 distinct archetypes).
-                let should_merge = (same_ab && jacc >= 0.30)
-                    || jacc >= 0.50
-                    || active.len() > 3;
+
+                let same_role = cluster_role[&ca] == cluster_role[&cb];
+                let (ref ab_a, ab_rate_a) = dom_abil[&ca];
+                let (ref ab_b, ab_rate_b) = dom_abil[&cb];
+                let same_ab = !ab_a.is_empty() && ab_a == ab_b;
+                let distinct_strong_skills =
+                    !ab_a.is_empty() && !ab_b.is_empty() && ab_a != ab_b && ab_rate_a >= 0.35 && ab_rate_b >= 0.35;
+
+                let (ref sv_a, sv_rate_a) = dom_souv[&ca];
+                let (ref sv_b, sv_rate_b) = dom_souv[&cb];
+                let distinct_signature_souv =
+                    !sv_a.is_empty() && !sv_b.is_empty() && sv_a != sv_b && sv_rate_a >= 0.25 && sv_rate_b >= 0.25;
+
+                let magic_gap = (magic_cd_rate[&ca] - magic_cd_rate[&cb]).abs();
+                let distinct_magic_axis = magic_gap >= 0.18;
+
+                // Protect genuine secondary archetypes unless forced to cap at 3:
+                // - Different broad role (Physical vs Magic/Frontline/Support)
+                // - Significant magic/CD item axis divergence (>= 18pp)
+                // - Different dominant hero skill-augment family (both >= 35% coverage),
+                //   OR different hero-specific skill + signature souvenir fork.
+                // Conversely, two clusters with the SAME role, SAME dominant skill family, and
+                // NO magic-axis divergence are homogeneous pseudo-clones (e.g. Troll 3x Fervor,
+                // Ursa 2x Fury Swipes, Muerta 2x Gunslinger, Hoodwink C1+C3 Acorn) and MUST merge!
+                let genuinely_distinct = !same_role
+                    || distinct_magic_axis
+                    || distinct_strong_skills
+                    || (!same_ab && distinct_signature_souv);
+
+                let sim = jacc
+                    + if same_role { 0.30 } else { 0.0 }
+                    + if same_ab { 0.50 } else { 0.0 }
+                    - if distinct_magic_axis { 0.35 } else { 0.0 }
+                    - if distinct_strong_skills { 0.30 } else { 0.0 };
+
+                let should_merge = if active.len() > 3 {
+                    true
+                } else if genuinely_distinct {
+                    false
+                } else {
+                    (same_ab && jacc >= 0.25) || jacc >= 0.70
+                };
+
                 if should_merge && merge_pair.is_none_or(|(_, _, bs)| sim > bs) {
                     merge_pair = Some((ca, cb, sim));
                 }

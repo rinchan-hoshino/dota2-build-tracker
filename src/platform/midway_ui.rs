@@ -7,8 +7,8 @@ use crate::core::midway::data::{ItemCategory, MidwayDb};
 use crate::core::midway::models_sync::ModelSyncStatus;
 use crate::core::midway::recipe::CraftNode;
 use crate::core::midway::recommend::{
-    format_win_points, item_matches_other_category, rounded_win_points_tenths,
-    OtherCategory, RecommendedItem, RECOMMEND_WIN_POINTS_TENTHS_THRESHOLD,
+    format_win_points, item_matches_other_category, rounded_win_points_tenths, ItemBucket,
+    OtherCategory, RecommendedItem,
 };
 use crate::core::midway::shop::StabilityState;
 use crate::core::midway::{search_midway_heroes, MidwaySession};
@@ -589,6 +589,22 @@ fn render_midway_expanded(
             cy += 50.0;
         }
         cy += 6.0;
+    }
+
+    // 0-Star empty-state light guidance strip (ONLY when 0 stars in active archetype; vanishes immediately on >= 1 star)
+    if starred_core_cnt + starred_util_cnt == 0 {
+        let guide_r = rect(LEFT_COL_X, cy, CONTENT_W, 20.0);
+        fill_chamfer_rect(dc, gfx, guide_r, 3.0, bronze_well);
+        stroke_chamfer_rect(dc, gfx, guide_r, 3.0, BRONZE_DIM, 0.8);
+        draw_text_simple(
+            dc,
+            gfx,
+            "☆ 点星标收藏目标装，进店自动追踪",
+            &f_sm,
+            rect(guide_r.left + 8.0, guide_r.top, CONTENT_W - 16.0, 20.0),
+            BRONZE_GOLD,
+        );
+        cy += 24.0;
     }
 
     // Dual Column Headers (`核心装` left | `功能装` right)
@@ -1176,33 +1192,46 @@ fn draw_compact_item_card(
         if rec.starred { BRONZE_GOLD } else { TEXT_IRON },
     );
 
-    // Line 2 Left: Real equal-wealth win-rate delta (`+X.X%` / `-X.X%` / `0.0%`), single-rule rounded
-    let tenths = rounded_win_points_tenths(rec.win_points);
-    let wp_lbl = format_win_points(rec.win_points);
-    let wp_col = if !rec.in_native_pool {
-        TEXT_ASH
-    } else if tenths >= RECOMMEND_WIN_POINTS_TENTHS_THRESHOLD {
-        WIN_POS
-    } else if tenths >= 0 {
-        TEXT_ASH
+    // Line 2 Left:
+    // - Utility column (Plan 1): real high-difficulty pick rate (`出场 XX%`)
+    // - Core & Other columns: equal-wealth win-rate delta (`+X.X%` green, zero/negative soft neutral ash)
+    if rec.bucket == ItemBucket::Utility {
+        let pick_pct = (rec.pick_rate * 100.0).round().max(1.0) as i32;
+        let pick_lbl = format!("出场 {pick_pct}%");
+        draw_text_simple(
+            dc,
+            gfx,
+            &pick_lbl,
+            f_sm_bold,
+            rect(x + 46.0, y + 22.0, 66.0, 16.0),
+            rgba(130, 198, 190, 0.94),
+        );
     } else {
-        WIN_NEG
-    };
-    draw_text_simple(
-        dc,
-        gfx,
-        &wp_lbl,
-        f_sm_bold,
-        rect(x + 46.0, y + 22.0, 44.0, 16.0),
-        wp_col,
-    );
+        let tenths = rounded_win_points_tenths(rec.win_points);
+        let wp_lbl = format_win_points(rec.win_points);
+        let wp_col = if !rec.in_native_pool {
+            TEXT_ASH
+        } else if tenths > 0 {
+            WIN_POS
+        } else {
+            TEXT_ASH
+        };
+        draw_text_simple(
+            dc,
+            gfx,
+            &wp_lbl,
+            f_sm_bold,
+            rect(x + 46.0, y + 22.0, 44.0, 16.0),
+            wp_col,
+        );
 
-    // Subtle muted `他池` badge on line 2 for off-pool items inside `其他` (zero crowding on line 1)
-    if !rec.in_native_pool {
-        let tag_r = rect(x + 90.0, y + 23.5, 24.0, 13.0);
-        fill_chamfer_rect(dc, gfx, tag_r, 2.0, bg_slate_2);
-        stroke_rect(dc, tag_r, BRONZE_DARK, 0.7);
-        draw_text_simple(dc, gfx, "他池", f_micro, tag_r, TEXT_IRON);
+        // Subtle muted `他池` badge on line 2 for off-pool items inside `其他` (zero crowding on line 1)
+        if !rec.in_native_pool {
+            let tag_r = rect(x + 90.0, y + 23.5, 24.0, 13.0);
+            fill_chamfer_rect(dc, gfx, tag_r, 2.0, bg_slate_2);
+            stroke_rect(dc, tag_r, BRONZE_DARK, 0.7);
+            draw_text_simple(dc, gfx, "他池", f_micro, tag_r, TEXT_IRON);
+        }
     }
 
     // Line 2 Right: Honest Price / Live Craft Status

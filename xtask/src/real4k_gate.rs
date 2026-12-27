@@ -234,8 +234,9 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
     if shop_res.souvenirs.is_empty() {
         return Err("FAIL: 4K shop PNG failed to read bottom-right owned souvenir".into());
     }
-    // Check OverlayScene output on Physical Kunkka (desolator is Physical core!)
-    let board = build_recommendation_board(
+    // Check OverlayScene output on Physical Kunkka:
+    // 1) v0.2.8 Star-only contract: 0 stars => no_starred_targets == true and 0 target/part boxes.
+    let empty_board = build_recommendation_board(
         &db,
         "npc_dota_hero_kunkka",
         Archetype::Physical,
@@ -244,7 +245,44 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         &HashSet::new(),
         &HashMap::new(),
     );
+    let empty_overlay =
+        engine.build_overlay_scene(&shop_res, &db, &empty_board, &[], 947, true, 0, None);
+    if !empty_overlay.no_starred_targets {
+        return Err("FAIL: 4K shop OverlayScene with 0 stars did not set no_starred_targets == true".into());
+    }
+    let empty_target_boxes = empty_overlay
+        .boxes
+        .iter()
+        .filter(|b| {
+            matches!(
+                b.kind,
+                fulcrum::core::midway::shop::HighlightKind::TargetFinished
+                    | fulcrum::core::midway::shop::HighlightKind::TargetPart
+                    | fulcrum::core::midway::shop::HighlightKind::SuggestPin
+            )
+        })
+        .count();
+    if empty_target_boxes != 0 {
+        return Err(format!(
+            "FAIL: 4K shop OverlayScene with 0 stars produced {empty_target_boxes} target/part boxes (expected 0)"
+        ));
+    }
+
+    // 2) Starring item_desolator => no_starred_targets == false and desolator column/parts highlight.
+    let starred: HashSet<String> = ["item_desolator".to_string()].into_iter().collect();
+    let board = build_recommendation_board(
+        &db,
+        "npc_dota_hero_kunkka",
+        Archetype::Physical,
+        &[],
+        &starred,
+        &HashSet::new(),
+        &HashMap::new(),
+    );
     let overlay = engine.build_overlay_scene(&shop_res, &db, &board, &[], 947, true, 0, None);
+    if overlay.no_starred_targets {
+        return Err("FAIL: 4K shop OverlayScene with starred desolator falsely set no_starred_targets == true".into());
+    }
     if overlay.occluded_hint {
         return Err("FAIL: 4K shop OverlayScene falsely set occluded_hint == true".into());
     }
@@ -371,7 +409,8 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
     if v026_shop_res.shop.offers.iter().any(|o| o.lto && o.id == "item_bracer") {
         return Err("FAIL: purchased greyed-out LTO item_bracer must be filtered out".into());
     }
-    let v026_board = build_recommendation_board(
+    // 3a. Verify v0.2.8 0-star discipline: zero starred targets -> ZERO TargetFinished/TargetPart highlights & no_starred_targets == true
+    let v026_board_empty = build_recommendation_board(
         &db,
         "npc_dota_hero_kunkka",
         Archetype::Physical,
@@ -380,8 +419,58 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         &HashSet::new(),
         &HashMap::new(),
     );
+    let v026_overlay_empty = engine.build_overlay_scene(
+        &v026_shop_res,
+        &db,
+        &v026_board_empty,
+        &v026_bag,
+        1197,
+        true,
+        0,
+        None,
+    );
+    if !v026_overlay_empty.no_starred_targets {
+        return Err("FAIL: 0-star shop scene must set no_starred_targets == true".into());
+    }
+    let unstarred_part_or_target = v026_overlay_empty
+        .boxes
+        .iter()
+        .filter(|b| {
+            matches!(
+                b.kind,
+                fulcrum::core::midway::shop::HighlightKind::TargetFinished
+                    | fulcrum::core::midway::shop::HighlightKind::TargetPart
+                    | fulcrum::core::midway::shop::HighlightKind::SuggestPin
+            )
+        })
+        .count();
+    if unstarred_part_or_target != 0 {
+        return Err(format!(
+            "FAIL: 0-star shop scene must highlight ZERO target/part/pin boxes (got {unstarred_part_or_target})"
+        ));
+    }
+
+    // 3b. With starred targets from Kunkka's core board -> shop highlights >= 2 affordable parts & no_starred_targets == false
+    let starred_kunkka: HashSet<String> = v026_board_empty
+        .core
+        .iter()
+        .take(5)
+        .map(|r| r.item_id.clone())
+        .collect();
+    let v026_board = build_recommendation_board(
+        &db,
+        "npc_dota_hero_kunkka",
+        Archetype::Physical,
+        &v026_bag,
+        &starred_kunkka,
+        &HashSet::new(),
+        &HashMap::new(),
+    );
     let v026_overlay =
         engine.build_overlay_scene(&v026_shop_res, &db, &v026_board, &v026_bag, 1197, true, 0, None);
+    if v026_overlay.no_starred_targets {
+        return Err("FAIL: starred shop scene must clear no_starred_targets".into());
+    }
     let part_green_count = v026_overlay
         .boxes
         .iter()
@@ -389,7 +478,7 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         .count();
     if part_green_count < 2 {
         return Err(format!(
-            "FAIL: v0.2.6 4K Shop with 1197g should highlight >=2 affordable parts (got {part_green_count})"
+            "FAIL: v0.2.6 4K Shop with 1197g and starred targets should highlight >=2 affordable parts (got {part_green_count})"
         ));
     }
 

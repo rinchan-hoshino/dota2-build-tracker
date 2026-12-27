@@ -21,7 +21,20 @@ pub fn place(d: &Data, c: &Ctx, id: &str) -> Place {
             // a share of the item's own numbers: the more the item gives, the more is added
             "item_stat_bonus" => pick(bag.iter().map(|i| { let it = &d.items[*i]; (*i, it.cost as f64 * if it.active { 0.7 } else { 1.0 }) }).collect(), "it has the biggest stats", "no item"),
             "item_active_bonus" => pick(bag.iter().map(|i| { let it = &d.items[*i]; (*i, if it.active && it.cooldown > 0.0 { it.cost as f64 } else { 0.0 }) }).collect(), "its active gets stronger", "you have no item with an active"),
-            "item_extra_charge" => pick(bag.iter().map(|i| { let it = &d.items[*i]; (*i, if it.active && it.cooldown > 0.0 { it.cost as f64 * it.cooldown.min(60.0) / 30.0 } else { 0.0 }) }).collect(), "its active gets a second use", "you have no item with an active"),
+            "item_extra_charge" => {
+                // Passive-CD charge synergy items (#37998/#38302) get top priority over active items.
+                let mut passive: Vec<(&String, f64)> = bag
+                    .iter()
+                    .filter(|i| crate::core::midway::augment::is_passive_charge_synergy_item(i.as_str()))
+                    .map(|i| (*i, 100_000.0 + d.items[*i].cost as f64))
+                    .collect();
+                if !passive.is_empty() {
+                    passive.sort_by(|a, b| b.1.total_cmp(&a.1));
+                    Place::Item(passive[0].0.clone(), "必选充能".to_string())
+                } else {
+                    pick(bag.iter().map(|i| { let it = &d.items[*i]; (*i, if it.active && it.cooldown > 0.0 { it.cost as f64 * it.cooldown.min(60.0) / 30.0 } else { 0.0 }) }).collect(), "its active gets a second use", "you have no item with an active")
+                }
+            }
             _ => pick(bag.iter().map(|i| (*i, c.augs.iter().filter(|a| a.on.as_deref() == Some(i.as_str())).count() as f64)).collect(), "it holds the most augments", "no item with other augments yet"),
         },
         "Eldritch" => Place::Nothing(d.tr("only a weakness")),

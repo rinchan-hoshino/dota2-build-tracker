@@ -137,7 +137,7 @@ fn plain_blurb_zh(id: &str) -> Option<&'static str> {
         "item_consecrated_wraps" => "定期叠层加移速和坦度，前排法系拉扯好用",
         "item_cyclone" => "吹风无敌2.5秒躲致命技能，还能驱散负面",
         "item_phylactery" => "单体技能附带额外伤害和减速，技能流前期利器",
-        "item_echo_sabre" => "近战一次普攻瞬间打两下还减速，爆发翻倍",
+        "item_echo_sabre" => "普攻双连击减速，搭充能+1每刀连击勿急升鱼叉",
         "item_dc_enchanted_quiver" => "定期强化普攻必中加275魔伤并加远程射程",
         "item_meteor_hammer" => "引导砸陨星造成大范围眩晕和持续灼烧",
         "item_witch_blade" => "普攻附带按智力结算的毒伤和减速，智力输出装",

@@ -66,8 +66,9 @@ pub fn plan(d: &Data, ctx: &Ctx, build: &Build, shop: &ShopRead, before: &[Step]
         }
         // a life is there after a free re-roll too, a good item column is not: re-roll first
         if let Some(p) = shop.life.filter(|_| !shop.reroll.is_some_and(|r| r.0 == 0 && s.c.gold >= tune::FREE_REROLL_KEEP) || shop.cols.is_empty()) {
-            if p <= s.c.gold - keep && !before.iter().chain(&s.steps).any(|t| t.kind == Kind::Life) {
-                let life_idx = s.c.lives.unwrap_or(2).clamp(0, 4) as usize;
+            let life_idx = s.c.lives.unwrap_or(2).clamp(0, 4) as usize;
+            let allow_life = life_idx <= 1 || (is_final_shop && life_idx < 3);
+            if allow_life && p <= s.c.gold - keep && !before.iter().chain(&s.steps).any(|t| t.kind == Kind::Life) {
                 let v = tune::LIFE_POINTS[life_idx] * if s.c.diff <= 2 { 0.5 } else { 1.0 };
                 o.push((v, Step::new(Kind::Life, "life", p)));
             }

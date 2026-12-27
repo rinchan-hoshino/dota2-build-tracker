@@ -514,6 +514,17 @@ impl MidwayDb {
             .map(|a| a.id.as_str())
     }
 
+    /// Archetype-conditioned full item stat (supports both hero & `neutral:<short>` archetypes).
+    pub fn arch_item_stat(&self, hero_npc: &str, arch_id: &str, item_id: &str) -> Option<&ArchItemStat> {
+        if arch_id.starts_with("neutral:") {
+            return self
+                .neutral_archetype(arch_id)
+                .and_then(|n| n.item_stats.get(item_id));
+        }
+        self.build_archetype(hero_npc, arch_id)
+            .and_then(|a| a.item_stats.get(item_id))
+    }
+
     /// Archetype-conditioned natural item stat (`(natural_score, eq_delta, sample_n)`).
     /// Supports both hero build archetypes and cross-hero `neutral:<short>` archetypes.
     pub fn arch_item_score(&self, hero_npc: &str, arch_id: &str, item_id: &str) -> (f32, f32, f32) {

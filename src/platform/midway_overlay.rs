@@ -653,6 +653,44 @@ pub fn render_midway_overlay(
         draw_text_simple(dc, gfx, "末关清仓", &f_bold, tip, GOLD_FRAME);
     }
 
+    // 5c. 0-Star empty-state light guidance pill at top of shop (vanishes immediately on >= 1 star)
+    if scene.no_starred_targets {
+        let (ax0, ax1) = if scene.is_final_shop {
+            (0.16, 0.42)
+        } else {
+            (0.35, 0.65)
+        };
+        let anchor = shop_norm_to_dip_rect(
+            &place,
+            NormRect {
+                x: ax0,
+                y: 0.088,
+                w: ax1 - ax0,
+                h: 0.024,
+            },
+            w_dip,
+            h_dip,
+        );
+        let pill_w = 228.0f32;
+        let cx = (anchor.left + anchor.right) * 0.5;
+        let tip = D2D_RECT_F {
+            left: (cx - pill_w * 0.5).max(8.0),
+            top: anchor.top.max(8.0),
+            right: (cx + pill_w * 0.5).max(8.0 + pill_w),
+            bottom: anchor.top.max(8.0) + 22.0,
+        };
+        fill_chamfer_rect(dc, gfx, tip, 3.0, PILL_BG);
+        stroke_rect(dc, tip, BRONZE_MUTED_BORDER, 1.0);
+        draw_text_simple(
+            dc,
+            gfx,
+            "☆ 未收藏目标装，可在侧栏点星追踪",
+            &f_sub,
+            tip,
+            GOLD_FRAME,
+        );
+    }
+
     // 6. Keep pure-GSI Skill-Up Pill visible beside bottom-center hero portrait even while shop is open!
     if let Some(ref hint) = scene.skill_hint {
         render_skill_up_pill(dc, gfx, hint, client_w, client_h, scale, &f_bold, &f_lead);

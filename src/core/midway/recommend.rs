@@ -112,11 +112,12 @@ pub struct RecommendedItem {
     pub bucket: ItemBucket,
     pub cost: i32,
     pub win_points: f32,
+    /// Real high-difficulty pick rate inside this archetype (`0.0..=1.0`).
+    pub pick_rate: f32,
     pub sample_runs: f32,
     pub in_native_pool: bool,
     pub starred: bool,
-    /// True if player already owns at least one component of this item (UI indicator only;
-    /// NEVER forces negative or sub-`+2.0%` items into Core/Utility).
+    /// True if player already owns at least one component of this item (UI indicator only).
     pub has_owned_parts: bool,
     /// Non-empty if a teammate already owns a unique aura from the same group (e.g. "队友已有·大祭品").
     pub teammate_aura_note: Option<String>,
@@ -189,9 +190,69 @@ pub fn build_recommendation_board(
     )
 }
 
-/// Build the archetype-conditioned natural single-list recommendation board for `(hero_npc, arch_id)`.
-/// Supports both hero build archetypes and cross-hero `neutral:<souvenir_short>` archetypes.
-/// Natural score: `EB(kappa=80) * min(pick_rate / 15%, 1.0)` — zero artificial Core/Antique split.
+/// Unfinished stepping-stone / low-tier early transition items that must NOT clutter the primary
+/// Core column (they remain accessible in the collapsible `其他` section).
+const CORE_STEPPING_STONES: &[&str] = &[
+    "item_lesser_crit",
+    "item_maelstrom",
+    "item_dragon_lance",
+    "item_yasha",
+    "item_kaya",
+    "item_sange",
+    "item_bracer",
+    "item_null_talisman",
+    "item_wraith_band",
+    "item_falcon_blade",
+    "item_soul_ring",
+    "item_buckler",
+    "item_headdress",
+    "item_ring_of_basilius",
+    "item_pavise",
+    "item_vanguard",
+    "item_veil_of_discord",
+    "item_mekansm",
+    "item_ancient_janggo",
+    "item_mask_of_madness",
+    "item_aether_lens",
+    "item_phylactery",
+    "item_witch_blade",
+    "item_meteor_hammer",
+    "item_dagon",
+    "item_dagon_2",
+    "item_dagon_3",
+    "item_dagon_4",
+    "item_necronomicon",
+    "item_necronomicon_2",
+    "item_necronomicon_3",
+    "item_specialists_array",
+    "item_dc_quickening_charm",
+    "item_dc_vambrace",
+];
+
+#[inline]
+fn is_low_tier_core_noise(it: &MidwayItem) -> bool {
+    if it.id == "item_aghanims_shard" {
+        return false;
+    }
+    if it.is_boots && it.cost < 3000 {
+        return true;
+    }
+    if it.cost < 2400 {
+        return true;
+    }
+    CORE_STEPPING_STONES.contains(&it.id.as_str())
+}
+
+/// Build the archetype-conditioned dual-column recommendation board for `(hero_npc, arch_id)`.
+///
+/// v0.2.8 rules:
+/// - **Left column (`核心装`)**: NO `+2.0%` hard cutoff. Includes native-pool archetype-relevant core
+///   finished items (excluding low-tier stepping stones & cheap boots), paced cleanly at `4..=8` items,
+///   and strictly sorted descending by equal-wealth win-rate delta (`win_points`).
+/// - **Right column (`功能装`, Plan 1)**: NO `+2.0%` hard cutoff. Selects `3..=4` most-used high-difficulty
+///   defensive/mobility/utility staples (filtering extreme outliers `win_points < -12.0`), sorted descending
+///   by real high-difficulty `pick_rate` (displayed as `出场 XX%`). Guaranteed `3..=4` items across 31/31 heroes.
+/// - **Collapsible `其他`**: Untruncated remainder across all 5 `OtherCategory` tabs, sorted by `win_points`.
 #[allow(clippy::too_many_arguments)]
 pub fn build_recommendation_board_for_archetype(
     db: &MidwayDb,
@@ -203,10 +264,6 @@ pub fn build_recommendation_board_for_archetype(
     teammate_auras: &HashSet<String>,
     forced_variants: &std::collections::HashMap<String, usize>,
 ) -> RecommendationBoard {
-    let mut core = Vec::new();
-    let mut utility = Vec::new();
-    let mut other = Vec::new();
-
     let has_conditioned = !arch_id.is_empty()
         && (db.neutral_archetype(arch_id).is_some()
             || db
@@ -215,17 +272,34 @@ pub fn build_recommendation_board_for_archetype(
                 .any(|a| a.id == arch_id));
     let is_neutral = arch_id.starts_with("neutral:");
 
+    // Estimate total archetype sample count for fallback pick_rate when unconditioned
+    let arch_total_n: f32 = if is_neutral {
+        db.neutral_archetype(arch_id)
+            .map(|n| n.sample_n.max(1) as f32)
+            .unwrap_or(500.0)
+    } else {
+        db.build_archetype(hero_npc, arch_id)
+            .map(|a| a.sample_n.max(1) as f32)
+            .unwrap_or(500.0)
+    };
+
+    let mut all_recs: Vec<(RecommendedItem, bool, bool, bool)> = Vec::new();
+
     for it in &db.raw.items {
         if !it.is_recommendable() {
             continue;
         }
         let starred = starred_ids.contains(&it.id);
         let has_owned_parts = has_any_owned_component(db, &it.id, bag);
-        let (pts, runs) = if has_conditioned {
-            let (nat_score, _eq_delta, sample_n) = db.arch_item_score(hero_npc, arch_id, &it.id);
-            (nat_score, sample_n)
+        let (pts, pick_rate, runs) = if has_conditioned {
+            if let Some(st) = db.arch_item_stat(hero_npc, arch_id, &it.id) {
+                (st.score, st.pick_rate, st.sample_n as f32)
+            } else {
+                (0.0, 0.0, 0.0)
+            }
         } else {
-            db.item_win_points(hero_npc, &it.id)
+            let (wp, r) = db.item_win_points(hero_npc, &it.id);
+            (wp, (r / arch_total_n).clamp(0.0, 1.0), r)
         };
         let in_native_pool = db.is_native_to_hero(&it.id, hero_npc);
         let aura_note = db.aura_group_of(&it.id).and_then(|g| {
@@ -242,6 +316,7 @@ pub fn build_recommendation_board_for_archetype(
             it.core_archetypes.contains(&arch)
         };
         let is_utility_for_arch = !is_core_for_arch && it.utility_archetypes.contains(&arch);
+        let is_any_utility = !it.utility_archetypes.is_empty();
 
         let Some(craft) = resolve_craft_tree(
             db,
@@ -252,32 +327,16 @@ pub fn build_recommendation_board_for_archetype(
             continue;
         };
 
-        let passes_threshold =
-            in_native_pool && rounded_win_points_tenths(pts) >= RECOMMEND_WIN_POINTS_TENTHS_THRESHOLD;
-
-        let bucket = if starred {
-            if is_utility_for_arch || (!is_core_for_arch && !it.utility_archetypes.is_empty()) {
-                ItemBucket::Utility
-            } else {
-                ItemBucket::Core
-            }
-        } else if passes_threshold && (is_core_for_arch || has_conditioned && !is_utility_for_arch) {
-            ItemBucket::Core
-        } else if passes_threshold && is_utility_for_arch {
-            ItemBucket::Utility
-        } else {
-            ItemBucket::Other
-        };
-
         let rec = RecommendedItem {
             item_id: it.id.clone(),
             icon_id: it.icon_id,
             zh: it.zh.clone(),
             blurb_zh: it.blurb_zh.clone(),
             category: it.category,
-            bucket,
+            bucket: ItemBucket::Other,
             cost: it.cost,
             win_points: pts,
+            pick_rate,
             sample_runs: runs,
             in_native_pool,
             starred,
@@ -285,25 +344,151 @@ pub fn build_recommendation_board_for_archetype(
             teammate_aura_note: aura_note,
             craft,
         };
+        all_recs.push((rec, is_core_for_arch, is_utility_for_arch, is_any_utility));
+    }
 
-        match bucket {
-            ItemBucket::Core => core.push(rec),
-            ItemBucket::Utility => utility.push(rec),
-            ItemBucket::Other => other.push(rec),
+    // ---- 1. Select Left Column (`核心装`): NO +2.0% hard gate, 4..=8 natural core items ----
+    // Primary core candidates: native pool, core for this archetype (or neutral non-utility),
+    // excluding low-tier stepping stones & cheap boots.
+    let mut selected_core_ids: HashSet<String> = HashSet::new();
+    let mut selected_util_ids: HashSet<String> = HashSet::new();
+
+    // Always include starred items in their natural column
+    for (rec, is_core_for_arch, is_util_for_arch, is_any_util) in &all_recs {
+        if rec.starred {
+            if *is_util_for_arch || (!*is_core_for_arch && *is_any_util) {
+                selected_util_ids.insert(rec.item_id.clone());
+            } else {
+                selected_core_ids.insert(rec.item_id.clone());
+            }
         }
     }
 
-    // Strict transparent sort: (starred DESC, natural_score/win_points DESC, item_id ASC)
-    let cmp_rec = |a: &RecommendedItem, b: &RecommendedItem| {
+    // Score unstarred core candidates by real archetype relevance (pick_rate + positive win_points)
+    let mut core_cands: Vec<(usize, f32, bool)> = Vec::new();
+    for (idx, (rec, is_core_for_arch, is_util_for_arch, _)) in all_recs.iter().enumerate() {
+        if rec.starred || !rec.in_native_pool || *is_util_for_arch {
+            continue;
+        }
+        let Some(raw) = db.item(&rec.item_id) else {
+            continue;
+        };
+        if is_low_tier_core_noise(raw) {
+            continue;
+        }
+        let role_ok = *is_core_for_arch || (has_conditioned && rec.pick_rate >= 0.14);
+        if !role_ok {
+            continue;
+        }
+        let strong = rec.sample_runs >= 8.0
+            && (rec.pick_rate >= 0.08 || (rec.pick_rate >= 0.03 && rec.win_points >= 1.5));
+        // Relevance rank for selecting the 4..=8 core slots (final display order is strictly win_points DESC)
+        let relevance = rec.pick_rate * 2.0
+            + (rec.win_points.max(0.0) / 18.0)
+            + if *is_core_for_arch { 0.15 } else { 0.0 };
+        core_cands.push((idx, relevance, strong));
+    }
+    core_cands.sort_by(|a, b| {
+        b.2.cmp(&a.2)
+            .then_with(|| b.1.total_cmp(&a.1))
+            .then_with(|| all_recs[a.0].0.item_id.cmp(&all_recs[b.0].0.item_id))
+    });
+
+    let target_core_max = 8usize;
+    let target_core_min = 4usize;
+    for &(idx, _, strong) in &core_cands {
+        let cur = selected_core_ids.len();
+        if cur >= target_core_max {
+            break;
+        }
+        if strong || cur < target_core_min {
+            selected_core_ids.insert(all_recs[idx].0.item_id.clone());
+        }
+    }
+
+    // ---- 2. Select Right Column (`功能装`, Plan 1): NO +2.0% hard gate, 3..=4 high-diff staples ----
+    // Rank strictly by real high-difficulty pick_rate (filtering extreme outliers < -12.0%).
+    let mut util_cands: Vec<(usize, u8, f32, f32)> = Vec::new();
+    for (idx, (rec, _, is_util_for_arch, is_any_util)) in all_recs.iter().enumerate() {
+        if rec.starred || !rec.in_native_pool || selected_core_ids.contains(&rec.item_id) {
+            continue;
+        }
+        if !*is_util_for_arch && !*is_any_util {
+            continue;
+        }
+        // Exclude raw base blink if upgraded blinks are available unless blink itself has strong pick rate;
+        // filter extreme negative outliers (< -12.0%).
+        if rec.win_points < -12.0 {
+            continue;
+        }
+        let tier: u8 = if *is_util_for_arch && rec.sample_runs >= 5.0 && rec.pick_rate >= 0.005 {
+            3 // Primary: archetype-matched utility with real sample
+        } else if *is_any_util && rec.sample_runs >= 5.0 && rec.pick_rate >= 0.01 {
+            2 // Secondary: universal/cross-role defensive utility with real sample
+        } else if *is_util_for_arch {
+            1 // Fallback: archetype-matched utility
+        } else {
+            0 // Last resort fallback: universal utility
+        };
+        let fallback_runs = db.item_win_points(hero_npc, &rec.item_id).1;
+        util_cands.push((idx, tier, rec.pick_rate, fallback_runs));
+    }
+    util_cands.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| b.2.total_cmp(&a.2))
+            .then_with(|| b.3.total_cmp(&a.3))
+            .then_with(|| all_recs[a.0].0.item_id.cmp(&all_recs[b.0].0.item_id))
+    });
+
+    let target_util_max = 4usize;
+    let target_util_min = 3usize;
+    for &(idx, tier, _, _) in &util_cands {
+        let cur = selected_util_ids.len();
+        if cur >= target_util_max {
+            break;
+        }
+        if tier >= 3 || cur < target_util_min {
+            selected_util_ids.insert(all_recs[idx].0.item_id.clone());
+        }
+    }
+
+    // ---- 3. Partition into Core / Utility / Other and sort strictly by each column's single metric ----
+    let mut core = Vec::new();
+    let mut utility = Vec::new();
+    let mut other = Vec::new();
+
+    for (mut rec, _, _, _) in all_recs {
+        if selected_core_ids.contains(&rec.item_id) {
+            rec.bucket = ItemBucket::Core;
+            core.push(rec);
+        } else if selected_util_ids.contains(&rec.item_id) {
+            rec.bucket = ItemBucket::Utility;
+            utility.push(rec);
+        } else {
+            rec.bucket = ItemBucket::Other;
+            other.push(rec);
+        }
+    }
+
+    // Left column (`核心装`) & `其他`: strictly sorted by (starred DESC, win_points DESC, item_id ASC)
+    let cmp_by_wp = |a: &RecommendedItem, b: &RecommendedItem| {
         b.starred
             .cmp(&a.starred)
             .then_with(|| b.win_points.total_cmp(&a.win_points))
             .then_with(|| a.item_id.cmp(&b.item_id))
     };
+    // Right column (`功能装`): strictly sorted by (starred DESC, pick_rate DESC, win_points DESC, item_id ASC)
+    let cmp_by_pick = |a: &RecommendedItem, b: &RecommendedItem| {
+        b.starred
+            .cmp(&a.starred)
+            .then_with(|| b.pick_rate.total_cmp(&a.pick_rate))
+            .then_with(|| b.win_points.total_cmp(&a.win_points))
+            .then_with(|| a.item_id.cmp(&b.item_id))
+    };
 
-    core.sort_by(cmp_rec);
-    utility.sort_by(cmp_rec);
-    other.sort_by(cmp_rec);
+    core.sort_by(cmp_by_wp);
+    utility.sort_by(cmp_by_pick);
+    other.sort_by(cmp_by_wp);
 
     RecommendationBoard {
         hero_npc: hero_npc.to_string(),
@@ -424,7 +609,7 @@ mod tests {
     }
 
     #[test]
-    fn strict_threshold_and_monotonic_order_across_all_31_heroes() {
+    fn v028_dual_column_invariants_across_all_31_heroes_and_all_archetypes() {
         let db = real_db();
         assert_eq!(db.raw.heroes.len(), 31);
 
@@ -433,97 +618,97 @@ mod tests {
         let empty_variants = HashMap::new();
 
         for hero in &db.raw.heroes {
-            let default_arch = hero.archetypes.first().copied().unwrap_or(Archetype::Physical);
-            let board = build_recommendation_board(
-                &db,
-                &hero.npc,
-                default_arch,
-                &[],
-                &empty_stars,
-                &empty_auras,
-                &empty_variants,
-            );
-
             assert!(
-                !board.core.is_empty(),
-                "hero {} ({:?}) must have non-empty core recommendations",
-                hero.npc,
-                default_arch
+                !hero.build_archetypes.is_empty(),
+                "hero {} must have at least 1 data-mined archetype",
+                hero.npc
             );
+            for arch in &hero.build_archetypes {
+                let board = build_recommendation_board_for_archetype(
+                    &db,
+                    &hero.npc,
+                    arch.role_archetype,
+                    &arch.id,
+                    &[],
+                    &empty_stars,
+                    &empty_auras,
+                    &empty_variants,
+                );
 
-            // Every unstarred item in core & utility MUST satisfy:
-            // 1) recommendable finished item (zero raw components!)
-            // 2) in_native_pool && display >= +2.0%
-            // 3) strictly belongs to core_archetypes / utility_archetypes for `default_arch`
-            for item in board.core.iter().chain(board.utility.iter()) {
-                let raw = db.item(&item.item_id).expect("item exists");
+                // Left column: 4..=8 core items, NO +2.0% hard gate, strictly descending by win_points
                 assert!(
-                    raw.is_recommendable(),
-                    "hero {} raw/special item {} leaked into {:?}",
-                    hero.npc, item.item_id, item.bucket
-                );
-                assert!(
-                    item.in_native_pool,
-                    "hero {} unstarred item {} in {:?} must be in native pool",
-                    hero.npc, item.item_id, item.bucket
-                );
-                assert!(
-                    rounded_win_points_tenths(item.win_points) >= RECOMMEND_WIN_POINTS_TENTHS_THRESHOLD,
-                    "hero {} item {} in {:?} has rounded win_points {} ({}) < +2.0%",
+                    (4..=8).contains(&board.core.len()),
+                    "hero {} ({}) expected 4..=8 core items, got {}",
                     hero.npc,
-                    item.item_id,
-                    item.bucket,
-                    format_win_points(item.win_points),
-                    item.win_points
+                    arch.name_zh,
+                    board.core.len()
                 );
-                if item.bucket == ItemBucket::Core && hero.build_archetypes.is_empty() {
-                    assert!(
-                        raw.core_archetypes.contains(&default_arch),
-                        "hero {} item {} in Core does not have {:?} in core_archetypes ({:?})",
-                        hero.npc, item.item_id, default_arch, raw.core_archetypes
-                    );
-                } else if item.bucket == ItemBucket::Utility {
-                    assert!(
-                        raw.utility_archetypes.contains(&default_arch),
-                        "hero {} item {} in Utility does not have {:?} in utility_archetypes ({:?})",
-                        hero.npc, item.item_id, default_arch, raw.utility_archetypes
-                    );
-                }
-            }
-
-            // Strictly descending by win_points
-            for bucket in [&board.core, &board.utility, &board.other] {
-                for w in bucket.windows(2) {
+                for w in board.core.windows(2) {
                     assert!(
                         w[0].win_points >= w[1].win_points,
-                        "hero {} board not monotonically sorted: {} ({}) before {} ({})",
+                        "hero {} ({}) core not sorted by win_points: {} ({}) before {} ({})",
                         hero.npc,
+                        arch.name_zh,
                         w[0].item_id,
                         w[0].win_points,
                         w[1].item_id,
                         w[1].win_points
                     );
                 }
-            }
 
-            // Every item in `other` MUST match at least one of the 5 OtherCategory tabs (zero orphans!)
-            for rec in &board.other {
-                let it = db.item(&rec.item_id).expect("item exists");
-                assert!(it.is_recommendable());
-                let matched_any = OtherCategory::ALL
-                    .iter()
-                    .any(|&cat| item_matches_other_category(&db, it, cat));
+                // Right column: strictly 3..=4 utility items (0 empty!), sorted descending by pick_rate
                 assert!(
-                    matched_any,
-                    "item {} in `other` matched ZERO OtherCategory tabs",
-                    rec.item_id
+                    (3..=4).contains(&board.utility.len()),
+                    "hero {} ({}) expected 3..=4 utility items, got {}",
+                    hero.npc,
+                    arch.name_zh,
+                    board.utility.len()
                 );
+                for w in board.utility.windows(2) {
+                    assert!(
+                        w[0].pick_rate >= w[1].pick_rate,
+                        "hero {} ({}) utility not sorted by pick_rate: {} ({}) before {} ({})",
+                        hero.npc,
+                        arch.name_zh,
+                        w[0].item_id,
+                        w[0].pick_rate,
+                        w[1].item_id,
+                        w[1].pick_rate
+                    );
+                }
+
+                // Zero raw components, zero special items, zero cheap boots in Core
+                for item in board.core.iter().chain(board.utility.iter()) {
+                    let raw = db.item(&item.item_id).expect("item exists");
+                    assert!(raw.is_recommendable());
+                    assert!(item.in_native_pool);
+                    if item.bucket == ItemBucket::Core {
+                        assert!(
+                            !(raw.is_boots && raw.cost < 3000),
+                            "cheap boots {} leaked into Core for {}",
+                            item.item_id,
+                            hero.npc
+                        );
+                    }
+                }
+
+                // `other` strictly descending by win_points and every item matches >= 1 tab
+                for w in board.other.windows(2) {
+                    assert!(w[0].win_points >= w[1].win_points);
+                }
+                for rec in &board.other {
+                    let it = db.item(&rec.item_id).expect("item exists");
+                    assert!(it.is_recommendable());
+                    assert!(OtherCategory::ALL
+                        .iter()
+                        .any(|&cat| item_matches_other_category(&db, it, cat)));
+                }
             }
         }
     }
 
     #[test]
-    fn owning_boots_never_leaks_negative_or_sub_threshold_boots() {
+    fn owning_boots_never_leaks_cheap_boots_into_core() {
         let db = real_db();
         let bag = vec!["item_boots".to_string(), "item_ogre_axe".to_string()];
         for hero in &db.raw.heroes {
@@ -537,13 +722,12 @@ mod tests {
                     &HashSet::new(),
                     &HashMap::new(),
                 );
-                for rec in board.core.iter().chain(board.utility.iter()) {
+                for rec in &board.core {
+                    let raw = db.item(&rec.item_id).unwrap();
                     assert!(
-                        rounded_win_points_tenths(rec.win_points)
-                            >= RECOMMEND_WIN_POINTS_TENTHS_THRESHOLD,
-                        "owning item_boots/ogre_axe leaked sub-+2.0% item {} ({}) for {} {:?}",
+                        !(raw.is_boots && raw.cost < 3000),
+                        "owning item_boots/ogre_axe leaked cheap boots {} for {} {:?}",
                         rec.item_id,
-                        format_win_points(rec.win_points),
                         hero.npc,
                         arch
                     );
