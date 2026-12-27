@@ -1,99 +1,95 @@
 # Fulcrum Architecture
 
-Fulcrum is a zero-login, single-file native Windows desktop assistant for Dota 2 written in 100% pure Rust (0 `.py` files across the entire repository). It operates strictly via official Valve Game State Integration (GSI) and passive GDI screen-region capture—zero memory reading, zero DLL injection, zero `SetWindowsHookEx`.
+Fulcrum is a zero-login, single-file native Windows desktop assistant for Dota 2 written in 100% pure Rust (0 `.py` files across the entire repository). It operates strictly via official Valve Game State Integration (GSI) and passive window-only `Windows.Graphics.Capture` (WGC)—zero memory reading, zero DLL injection, zero `SetWindowsHookEx`, zero display-affinity capture exclusion.
 
 ## 1. Dual-Mode Architecture
 
-Fulcrum runs two tightly integrated modes inside one executable (`fulcrum.exe`):
+Fulcrum runs two tightly integrated modes inside one single-binary executable (`fulcrum.exe`, `< 64 MB`):
 
 | Mode | Purpose | Activation | Windows Used |
 | :--- | :--- | :--- | :--- |
-| **Mode 1 (`DraftBp`)** | Ranked All Pick & Captain's Mode real-time BP draft assistant | Default; auto-activates on standard Dota 2 matches (`customgamename == None`) | Single unified 460×600 Forged-Iron HUD (`324×40` collapsed capsule) |
-| **Mode 2 (`Midway`)** | Midway of Madness (*Dark Carnival Act II*) build & shop assistant | Auto-activates when GSI reports `map.customgamename` containing `dark_carnival`; also switchable anytime via top-bar `[BP \| 迷乱]` capsule or tray menu | **Window 1**: Full-screen 100% click-through transparent overlay locked to Dota 2's client area (`midway_overlay.rs`)<br>**Window 2**: Same 460×600 Forged-Iron side panel (`midway_ui.rs`) |
+| **Mode 1 (`DraftBp`)** | Ranked All Pick & Captain's Mode real-time BP draft assistant | Default; auto-activates on standard Dota 2 matches (`customgamename == None`) | Single unified `460×600` Forged-Iron HUD (`184×32` ultra-minimal collapsed strip) |
+| **Mode 2 (`Midway`)** | Midway of Madness (*Dark Carnival Act II*) build, shop, reward & skill-up assistant | Auto-activates when GSI reports `map.customgamename` containing `dark_carnival`; also switchable anytime via top-bar `[BP \| 迷乱]` capsule | **Window 1**: Full-screen 100% click-through transparent overlay locked to Dota 2's client area (`midway_overlay.rs`)<br>**Window 2**: Same `460×600` Forged-Iron side panel (`midway_ui.rs`) |
 
-Manual mode switches from the top bar or tray are respected for the duration of the current match and automatically reset when `map.matchid` changes.
+Manual mode switches from the top bar are respected for the duration of the current match and automatically reset when `map.matchid` changes.
 
 ## 2. Layered Module Boundaries
 
 ```text
 src/
 ├── core/                      # 100% cross-platform pure Rust logic (tested natively on macOS/Linux/Win)
-│   ├── atlas.rs               # FPA1 binary image atlas codec (hero portraits & 199 item icons)
-│   ├── model.rs               # AppMode, DraftState, UserPrefs, SurfaceAlphaProfile
-│   ├── gsi.rs                 # Valve GSI JSON parser (draft/hero/player/map/items/abilities)
+│   ├── atlas.rs               # FPA1 binary image atlas codec (128 Valve hero portraits & 199 item icons)
+│   ├── model.rs               # AppMode, DraftState, UserPrefs (incl. combat_auto_collapse), SurfaceAlphaProfile
+│   ├── gsi.rs                 # Valve GSI JSON parser (draft/hero/player/map/items/abilities + mom::game::Game + is_game_in_progress)
 │   ├── engine.rs              # Mode 1 3D log-odds Empirical Bayes BP engine
 │   ├── search.rs              # Mode 1 hero search (ZH/EN/pinyin/slang)
 │   ├── vision.rs              # Mode 1 top-bar 10-pick + 10-ban NCC matcher
-│   ├── ui_nav.rs              # Pixel-identical Mode 1/2 TopBarLayout, ClickThroughPressMachine, WindowShellState, TrayCommand
+│   ├── ui_nav.rs              # Pixel-identical TopBarLayout, CollapsedStripLayout (184×32), SettingsPopoverLayout, ScrollbarGeometry/DragState, CombatCollapseController, ClickThroughPressMachine, WindowShellState
 │   ├── updater.rs             # RFC 8032 Ed25519 signed self-update verifier
-│   └── midway/                # Mode 2 pure engine
-│       ├── mod.rs             # MidwaySession runtime coordinator
-│       ├── data.rs            # Embedded midway_data.json indexed database
+│   └── midway/                # Mode 2 pure engine (source-level parity port of midway-of-madness-cn)
+│       ├── mod.rs             # MidwaySession runtime coordinator (GSI + MomFrameAnalysis + OverlayScene)
+│       ├── data.rs            # Embedded midway_data.json (31 heroes, 199 items with per-archetype core/utility sets, 830 affixes, 186 souvenirs)
 │       ├── archetype.rs       # Opening build archetype recommendation & isolated Star buckets
-│       ├── recommend.rs       # Single-metric (in_native_pool && display >= +2.0% win_points) Core/Utility dual-column engine & 5-category `其他` pool
+│       ├── recommend.rs       # Role-bound Core/Utility dual-column recommender (>= +2.0% win_points, zero negative-boots leak), 5-category `其他`, HeroPickRec
 │       ├── recipe.rs          # Multi-recipe optimal craft tree & antique ready-to-roll state
 │       ├── augment.rs         # Attached-part & standalone augment legality, socket & ROI scoring
-│       ├── shop.rs            # 2-frame anti-jitter ShopStabilizer & OverlayScene builder
-│       └── vision.rs          # ShopGeometry, 6×4 icon matcher, SHOP sign detector, OCR matchers
-└── platform/                  # Windows-native Win32 + Direct2D/DirectComposition/WinRT layer
-    ├── d2d.rs                 # D3D11/DXGI/DComp/D2D/DWrite/WIC engine + portrait & item bitmap caches
-    ├── ui_chrome.rs           # Shared theme tokens, window shell, pixel-identical top bar, collapsed capsule, segmented bar, chips, footer, scrollbar
-    ├── ui.rs                  # Mode 1 Forged-Iron HUD renderer (relocated [AP | CM] in subheader)
-    ├── midway_ui.rs           # Mode 2 460×600 dual-column panel, 31-hero picker popover, honest idle pricing, 5-category `其他` grid
-    ├── midway_overlay.rs      # Mode 2 Window 1 full-screen transparent click-through overlay
-    ├── capture.rs             # Mode 1 header scanner + Mode 2 local-ROI scanner & WinRT OCR
-    ├── app.rs                 # Unified Win32 message loop, hotkeys, DPI/drag/scroll, prefs persistence
-    ├── tray.rs                # Lock-free TPM_RETURNCMD system tray menu
+│       ├── shop.rs            # OverlayScene, HighlightKind, ActiveTargets (Star lock-in rules)
+│       ├── ocr_nn.rs          # Cross-platform `rten 0.28` + `PP-OCRv6` offline Chinese/English OCR engine
+│       ├── models_sync.rs     # COS allowlist + SHA-256 verification & atomic extraction for `midway-models-v1.zip`
+│       ├── mom_place.rs       # 16:9 / 16:10 / ultrawide `Place` coordinate mapping & `ShopSignWatch`
+│       ├── mom_icons.rs       # Shop icon backup, bottom-right souvenir row, teammates, lives & 6+3 inventory scanner
+│       ├── mom_engine.rs      # `MomVisionEngine`: unified frame analysis (shop/reward/souvenirs/mates/in_combat/skill-up)
+│       └── mom/               # Ported `mom-core` (`read`, `tongue`, `advise`, `augs`, `build`, `data`, `engine`, `game`) + embedded JSON tables
+└── platform/                  # Windows-native Win32 + Direct2D/DirectComposition layer
+    ├── d2d.rs                 # D3D11/DXGI/DComp/D2D/DWrite/WIC engine + 128 hero / 199 item caches + 1/2-button `ClickThroughBtnRenderer`
+    ├── ui_chrome.rs           # Shared theme tokens, window shell, pixel-identical top bar (with `[⚙]`), `184×32` collapsed strip, `[⚙]` Settings Popover, interactive scrollbar, footer
+    ├── ui.rs                  # Mode 1 Forged-Iron HUD renderer (relocated `[AP | CM]` + `[重置]` in subheader)
+    ├── midway_ui.rs           # Mode 2 `460×600` panel (`36×26` 11:8 item icons, `22×16` craft icons, 31-hero picker with official Bex portrait, Window 2 `推荐英雄`, collapsible `其他`)
+    ├── midway_overlay.rs      # Mode 2 Window 1 overlay (Shop highlights, Crumpy/Door Prize/17-visitor reward cards, pure-GSI skill-up pill; zero hero-pick bar, zero `1-2-3`)
+    ├── capture.rs             # Single-path WGC scanner: Mode 1 draft header + Mode 2 `MomVisionEngine` (`rten` + `PP-OCRv6`) + background `models_sync` auto-downloader
+    ├── app.rs                 # Unified Win32 message loop (0 tray icons, `×` -> `PostQuitMessage(0)`, `CombatCollapseController`, `184×32` 2-button click-through, `[⚙]` popover, draggable scrollbar, `WM_APP_ACTIVATE` clamp)
     ├── gsi_server.rs          # Local 127.0.0.1:43895 HTTP GSI receiver
     ├── steam.rs               # Read-only Steam library & GSI cfg discovery
-    ├── winhttp.rs             # Keyless WinHTTP incremental OpenDota fetcher & update downloader
+    ├── winhttp.rs             # Keyless WinHTTP incremental OpenDota fetcher, updater & models_sync downloader
     ├── updater.rs             # Atomic .old/.new self-swap & relaunch
     └── single_instance.rs     # Named mutex single-instance guard
 ```
 
-## 3. GSI vs Passive Vision Boundaries
+## 3. Vision, Offline `PP-OCRv6` (`rten`) & `models_sync` Architecture
 
 - **Authoritative from Valve GSI (`127.0.0.1:43895`)**:
-  - Game phase (`HeroSelection`, `StrategyTime`, `InGame`, `PostGame`), `map.customgamename`, `map.matchid`.
-  - Player hero (`hero.name`, `hero.id`), total gold (`player.gold`), Aghanim's Shard/Scepter ownership, and complete 6+3+6 owned inventory (`items.slot0..5`, `backpack0..2`, `stash0..5`).
-  - Spectator/tournament full `draft` block for Mode 1.
-- **Passive Window-Only `Windows.Graphics.Capture` (WGC) Vision (`capture.rs`)**:
-  - Uses pure single-path `Windows.Graphics.Capture` (`IGraphicsCaptureItemInterop::CreateForWindow` + `Direct3D11CaptureFramePool::CreateFreeThreaded` + `D3D11_USAGE_STAGING` readback with strict `RowPitch` row copying, subscribing to `item.Closed` to rebuild invalidated sessions). Sets `IsCursorCaptureEnabled(false)` and `IsBorderRequired(false)`, aligns client coordinates via `DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)` + `ClientToScreen(0, 0)`, slices all ROIs in-memory from the latest frame (reusing the cached frame when stationary). Mode 1 and Mode 2 scanner threads are strictly mutually exclusive via shared `midway_active` (at most 1 WGC session on `dota_hwnd` at any moment), and both threads immediately close their WGC session & frame pool whenever Dota 2 leaves foreground, minimizes, closes, exits Mode 2, or (in Mode 1 with GSI online) leaves Hero Selection/Strategy Time. Never sets `WDA_EXCLUDEFROMCAPTURE`, so Fulcrum remains normally capturable by QQ/OBS/screenshot tools.
-  - **Mode 2 sleep discipline**: Scanner idles at low-duty `300–350ms` sleep whenever `AppMode != Midway`, Dota 2 is minimized, or neither Dota 2 nor Fulcrum is foreground; polls at `180ms` during combat and `55ms` while the shop is open.
-  - **Shop Sign & Steady-State Hash**: Slices only the vertical 3/4-column `SHOP`/`商店` sign strips (`<0.3ms`). Only when open does it inspect `shop_core_roi` (plus a one-shot silent top-bar `stage_roi` OCR to auto-track the current round internally for R11 early-filler exit and R13+ thresholds—never exposed in UI). A 16×10 quantized luminance FNV-1a hash (`roi_sample_hash_rgb24`) skips all icon matching and OCR once 2 consecutive identical frames lock.
-  - **Fast Icon Templates + Targeted WinRT OCR**: Item headers and parts match against `assets/midway_items.bin` 6×4 RGB fingerprints (`<0.1ms`, strict dual threshold `L1 <= 0.120` & `margin >= 0.023`). Local WinRT `Windows.Media.Ocr` (`zh-Hans-CN` + `en-US`) runs strictly on:
-    1. Tiny part augment strips and right-side `AUGMENTS` offers **only after** the `<0.2ms` color-variance pre-filter (`detect_augment_strip_tier`) fires;
-    2. Individual shop column title ROIs **only when** icon template matching fails (e.g., occluded by the mouse cursor);
-    3. The tiny top-center stage sign ROI (`stage_roi`) on shop open to track the round number (`STAGE 1-2`, `Round 5`, `第5关`, `5/15`).
-  - **Teammates & Team Auras**: Periodically scans top-left 3 teammate portraits (reusing `FPA1` hero templates) and bottom 6+3 inventory slots — guarded by non-empty GSI `bag`, `>=1.5s` cooldown after any GSI `bag/gold` change, at least 2 recognized non-player items, and 2-frame consecutive confirmation — before annotating duplicate team auras (manually unchecked auras are excluded for the rest of the match).
-  - **Socket Availability Boundary**: Valve GSI does not report per-item already-socketed augment counts; `augment.rs` therefore checks each owned item's `sockets` capacity minus session-tracked `estimated_used_sockets` (defaulting to full socket capacity when untracked).
+  - Game phase (`HeroSelection`, `StrategyTime`, `InGame`, `PostGame`), `raw_state` (`is_game_in_progress()`), `map.customgamename`, `map.matchid`.
+  - Player hero (`hero.name`, `hero.id`), total gold (`player.gold`), Aghanim's Shard/Scepter ownership, complete 6+3+6 owned inventory, and `mom::game::Game` abilities for pure-GSI `SkillUpHint` (`[Q] 学习 · 技能名`).
+- **Single-Path WGC + Offline `rten 0.28` + `PP-OCRv6` (`capture.rs` & `mom_engine.rs`)**:
+  - Legacy WinRT `Windows.Media.Ocr` is completely removed from Mode 2. Mode 2 runs ONE unified cross-platform offline OCR engine (`PP-OCRv6_det_small.onnx` + `PP-OCRv6_rec_small.onnx` + `letters.txt` via `rten 0.28`) feeding the ported `mom-core` pipeline (`read.rs`, `tongue.rs`, `advise.rs`, `mom_place.rs`, `mom_icons.rs`).
+  - **Zero-Break Model Auto-Sync (`models_sync.rs`)**: `fulcrum.exe` stays single-binary (`< 64 MB`) for Ed25519-signed in-place COS updates. Portable ZIPs bundle `models/` (4 files). When auto-updating from an older release where `models/` is absent locally, `capture.rs` spawns a single background WinHTTP thread to fetch `MIDWAY_MODELS_URL` (strictly under `COS_BASE_URL`), verifies exact `SHA-256` (`MIDWAY_MODELS_SHA256`), atomically extracts into `<exe_dir>/models/` (falling back to `%LOCALAPPDATA%\Fulcrum\models\`), and hot-initializes `MomVisionEngine` (showing `• 同步模型` in the top bar during sync).
+  - **Zero False Occlusion**: `unread == 0` never triggers any occlusion warning. Partial `unread > 0` still renders all clearly readable columns and only suppresses `刷新商店`; the subtle top-right pill `部分栏目未识别，移开遮挡` appears only after `unread > 0` persists `>= 1500ms`.
+  - **0-CPU Sleep Discipline**: Mode 1 and Mode 2 WGC sessions are mutually exclusive (`midway_active`). Capture stops immediately whenever Dota 2 is unfocused, minimized, closed, or inactive; static frames are skipped via `shot_sample_hash_bgra`.
 
-## 4. Key State-Machine Invariants
+## 4. Combat-Only Auto-Collapse, `184×32` Two-Button Click-Through & Zero-Tray UX
 
-1. **Strict 2-Frame Anti-Jitter Shop Stabilizer (`ShopStabilizer`)**:
-   - States: `Idle` → `Scanning` → `Unstable` → `Locked`.
-   - Signature covers every column header `item_id`, every part `item_id` + attached augment `(affix_id, tier, has_penalty)`, and every standalone augment.
-   - If any expected shop column (3 or 4) is unreadable (`None`), or any color-prefiltered augment strip has pending OCR (`augment_strip_detected && augment.is_none()` / `pending_standalone_ocr`), state is strictly `Unstable`.
-   - When already `Locked`, a 2-frame hover grace preserves existing column highlights if a single column is momentarily occluded while immediately suppressing `show_reroll_hint`.
-   - A layout must produce identical full signatures across **2 consecutive frames** with zero unread columns and zero pending augment OCR to reach `Locked`.
-   - **Hard Invariant**: `OverlayScene.show_reroll_hint` is mathematically impossible to emit unless `state == StabilityState::Locked` and zero target finished items, zero missing parts, and zero high-value augments matched.
-2. **Strict Star Lock-In Highlighting (`derive_active_targets`)**:
-   - Core bucket: `0` starred → highlight top auto-recommended Core items (including promoted antiques); `>=1` starred → highlight **only** starred Core items.
-   - Utility bucket: `0` starred → **zero** utility items highlighted on screen; `>=1` starred → highlight **only** starred Utility items.
-   - Stars are persisted per `(hero_npc, archetype)` key in `UserPrefs.midway_stars`. Switching archetypes preserves isolated Star buckets while continuing to remind the player about any uncompleted item for which components are already in the bag.
-3. **True-DPI Creation & Dual-HWND Single-Button Click-Through Discipline**:
-   - **Unified Brand Icon**: Both Mode 1 and Mode 2 top bars and collapsed capsules render `assets/icon.png` directly via WIC -> cached `ID2D1Bitmap1`.
-   - **True-DPI Pre-Creation Sizing**: Before `CreateWindowExW`, `app.rs` queries `MonitorFromPoint` + `GetDpiForMonitor(..., MDT_EFFECTIVE_DPI)` and creates the main HWND directly at physical pixel size (`(dip * scale).round()`), preventing Win11 4K 150% DWM hit-test truncation.
-   - **Window 1 (`midway_overlay.rs`)**: Permanently `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOPMOST` (zero `WDA_EXCLUDEFROMCAPTURE`), returning `HTTRANSPARENT` and `MA_NOACTIVATE` unconditionally; completely cleared and hidden during combat (`!shop_open && hero_pick_recs.is_empty()`) or Mode 1.
-   - **Window 2 (`app.rs` + `ui.rs` / `midway_ui.rs`)**:
-     - **Interactive mode (`click_through == false`)**: Pure `WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` (+ `WS_EX_TOPMOST` when pinned), strictly WITHOUT `WS_EX_LAYERED` or `WS_EX_TRANSPARENT`. 100% of the physical window is solid and clickable.
-     - **Click-through mode (`click_through == true`)**: Main HWND adds `WS_EX_LAYERED | WS_EX_TRANSPARENT` so all clicks pass through to Dota 2, while an owned `FulcrumClickThroughBtnClass` popup HWND (pure `WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`, rendered via `ClickThroughBtnRenderer`) floats at the exact physical coordinates of `btn_click_through` (`x=290, y=7.5, w=32, h=21` DIP in both modes) so the `穿透` button itself is ALWAYS clickable. Zero `Alt+T`, zero Alt-hold polling, zero automatic click-through switching. Anti-lockout invariants couple collapse and click-through cleanly.
+1. **Combat-Only Auto-Collapse (`CombatCollapseController` in `src/core/ui_nav.rs`)**:
+   - **Never** modeled as "only show when shop is open". Auto-collapses strictly on entering genuine combat and auto-expands on leaving combat (unless manually collapsed via `[—]`). Clicking `[展开]` during combat sets `combat_override_expanded = true` so the panel stays expanded for the rest of that fight without fighting the user.
+   - **Mode 1 (`DraftBp`)**: Combat = `GsiSnapshot::is_game_in_progress()` (`DOTA_GAMERULES_STATE_GAME_IN_PROGRESS`); non-combat = Menu / Hero Selection / Strategy Time / Pre-Game / Post-Game.
+   - **Mode 2 (`Midway`)**: Combat = `detect_in_combat(screen, round, shop_open, reward_present)` in `mom_engine.rs`:
+     - Always `false` when `shop_open`, `reward_present`, `round_of` reports `up_next == true`, or top-center banner contains safe-room cues (`后台`, `介绍`, `接下来`, `站到按钮`, `完成`, `准备`, `UP NEXT`, `BACKSTAGE`, `INTRO`, `COMPLETED`).
+     - Returns `true` ONLY on positive active stage encounter (`round_of` yields `Some((1..=15, false))` without safe-room cues). Uncertain frames default to `false`.
+     - Verified on both real 4K Chinese screenshots (Intro/Crumpy and Backstage/Shop both evaluate `in_combat == false`).
+2. **Ultra-Minimal `184×32` Collapsed Strip & Two-Button Click-Through Following**:
+   - Anchored right-aligned to the expanded window's top-right corner (`apply_window_size_anchored`). Contains ONLY brand icon + `FULCRUM` (left drag handle) and TWO buttons (`[穿透]` at `x=98, w=36` + `[展开]` at `x=138, w=38`), zero `×` and zero extra controls.
+   - When `click_through == true`, the main HWND keeps `WS_EX_LAYERED | WS_EX_TRANSPARENT` in BOTH expanded and collapsed states. The dedicated owned floating `ct_btn_hwnd` (`ClickThroughBtnRenderer` + `ClickThroughPressMachine`) dynamically aligns over:
+     - Expanded mode: single `[穿透]` button (`x=304..336`).
+     - Collapsed mode: BOTH adjacent `[穿透]` + `[展开]` buttons (`x=98..176`), so both click-through toggle and manual expand remain 100% clickable with zero bounce-back.
+3. **Zero System Tray + Unified `[⚙]` Settings Popover + Draggable Scrollbar**:
+   - System tray (`tray.rs`) is completely removed (`0` tray icons). Top-bar `×` executes `PostQuitMessage(0)` for clean exit; `Alt+B` toggles visibility; re-launching sends `WM_APP_ACTIVATE` which restores, clamps to the active monitor work area, and brings to `HWND_TOP`.
+   - Shared `[⚙]` `SettingsPopover` (`228×192`, anchored `x=220, y=40`) works identically in Mode 1 & Mode 2 (closes on outside click / `Esc` / `[⚙]`, blocks underlying clicks & wheel): window opacity 3-segment bar, `战斗自动收起` toggle, `重置当前面板`, `刷新排位高分局数据`, `检查更新` + `v0.2.5`, and `Alt+B`.
+   - Mode 1 & Mode 2 share `ScrollbarGeometry` + `ScrollbarDragState` (`14 DIP` right-edge hit zone, `4 DIP` idle → `6 DIP` `#B89758` hover/drag). `SetCapture(hwnd)` and `ReleaseCapture()` are strictly invoked outside `RefCell::borrow_mut()` scopes to prevent re-entrant borrow panics.
 
-## 5. Pure-Rust Offline Asset & Release Pipeline (`xtask`)
+## 5. Pure-Rust Offline Asset, 4K Gate & Release Pipeline (`xtask`)
 
-All offline data baking, icon packing, verification sheet rendering, and signed release publishing live under `xtask/` with zero Python scripts:
-
-- `assets/meta_matrix.json` & `assets/hero_portraits.bin` (`FPA1`, 127 heroes) — baked via `xtask fetch-meta` & `xtask build-portraits`.
-- `assets/midway_data.json` (31 heroes, 199 items with 100% plain-language Chinese one-liners, 830 affixes with 100% Chinese display names, 186 souvenirs) & `assets/midway_items.bin` (`FPA1`, 199 real item icons) — baked via `xtask build-midway` and embedded directly into `fulcrum.exe` via `include_bytes!`.
-- `xtask render-midway-verify` — renders a `<= 1800px` 3-panel Mode 2 visual verification sheet using the real baked binary atlases and CJK TrueType font (`fontdue`).
-- Cross-compilation from macOS targets `x86_64-pc-windows-msvc` via `cargo xwin build --release` producing a single portable `fulcrum.exe` with static CRT (`opt-level = "s"`, `lto = true`, `strip = true`).
+- `assets/meta_matrix.json` & `assets/hero_portraits.bin` (`FPA1`, **128 Valve heroes** including `id=150` `贝克斯` / Bex & Bogg official portrait).
+- `assets/midway_data.json` & `assets/midway_items.bin` (`FPA1`, 199 item icons, per-archetype `core_archetypes` / `utility_archetypes`).
+- `xtask build-models-pack`: builds deterministic `dist/midway-models-v1.zip` (4 files) and prints exact SHA-256.
+- `xtask verify-real-4k`: runs `MomVisionEngine` + `PP-OCRv6` end-to-end against the owner's two real 4K Chinese Dota 2 screenshots (Shop & Crumpy), asserting 100% recognition (`unread == 0`, souvenirs, Crumpy top pick) and `in_combat == false` on both.
+- `xtask render-midway-verify`: renders `/Users/rin/.rin/work/fulcrum-v025-verify.png` (`<= 1800px` wide) 3-panel verification sheet.
+- `xtask package` & `xtask publish-cos`: bundles `Fulcrum-v0.2.5-win64-portable.zip` (`fulcrum.exe < 64 MB` + `models/` 4 files) and publishes `fulcrum.exe`, portable zip, `midway-models-v1.zip` (SHA-256 verified), and Ed25519-signed `latest.json` to personal COS.

@@ -2,12 +2,15 @@
 //! Single source of truth for BOTH Mode 1 (`ui.rs`) and Mode 2 (`midway_ui.rs`).
 //! Zero duplicated palette constants, zero duplicated top-bar / collapsed-capsule / footer code.
 
-use crate::core::model::{AppMode, SurfaceAlphaProfile};
-use crate::core::ui_nav::{NavRect, TopBarLayout, COLLAPSED_WINDOW_H, COLLAPSED_WINDOW_W, DRAFT_WINDOW_W};
-use crate::core::updater::UpdateState;
+use crate::core::model::{AppMode, OpacityPreset, SurfaceAlphaProfile};
+use crate::core::ui_nav::{
+    CollapsedStripLayout, NavRect, ScrollbarDragState, ScrollbarGeometry, SettingsPopoverLayout,
+    TopBarLayout, COLLAPSED_WINDOW_H, COLLAPSED_WINDOW_W, DRAFT_WINDOW_W,
+};
+use crate::core::updater::{UpdateState, CURRENT_VERSION};
 use crate::platform::d2d::{
     draw_line, draw_text_simple, fill_chamfer_rect, fill_diamond, fill_rect, stroke_chamfer_rect,
-    stroke_rect, GraphicsEngine,
+    stroke_circle, stroke_rect, GraphicsEngine,
 };
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
@@ -300,8 +303,32 @@ pub struct TopBarProps<'a> {
     pub update_state: &'a UpdateState,
     pub click_through: bool,
     pub pinned_topmost: bool,
+    pub settings_open: bool,
     pub alpha: SurfaceAlphaProfile,
     pub hover_pos: Option<(f32, f32)>,
+}
+
+/// Draw a crisp Direct2D vector settings gear glyph centered inside `r` (`22×21` DIP).
+fn draw_settings_gear_glyph(dc: &ID2D1DeviceContext, r: D2D_RECT_F, color: D2D1_COLOR_F) {
+    let cx = (r.left + r.right) * 0.5;
+    let cy = (r.top + r.bottom) * 0.5;
+    // Outer ring + inner hub
+    stroke_circle(dc, cx, cy, 4.1, color, 1.35);
+    stroke_circle(dc, cx, cy, 1.5, color, 1.1);
+    // 8 crisp gear teeth
+    for k in 0..8 {
+        let ang = (k as f32) * std::f32::consts::FRAC_PI_4;
+        let (s, c) = ang.sin_cos();
+        draw_line(
+            dc,
+            cx + c * 4.3,
+            cy + s * 4.3,
+            cx + c * 6.2,
+            cy + s * 6.2,
+            color,
+            1.35,
+        );
+    }
 }
 
 /// Unified pixel-identical top header bar (`460 × 36` DIP) shared by Mode 1 and Mode 2.
@@ -394,7 +421,7 @@ pub fn render_top_bar(
         );
     }
 
-    // Right controls: `穿透`, `置顶`, `重置`, `▴`, `×` — identical coordinates & BRONZE theme in both modes
+    // Right controls: `穿透`, `置顶`, `[⚙]`, `—`, `×` — identical coordinates & BRONZE theme in both modes
     if let Some(ctr) = top_bar.btn_click_through {
         draw_chip(
             dc,
@@ -423,31 +450,41 @@ pub fn render_top_bar(
             9.3,
         );
     }
-    if let Some(cr) = top_bar.btn_clear {
-        draw_chip(
-            dc,
-            gfx,
-            nav_to_d2d(cr),
-            "重置",
-            false,
-            theme::BRONZE_GOLD,
-            theme::BRONZE_WELL,
-            p.alpha,
-            p.hover_pos,
-            9.3,
-        );
+    if let Some(sr) = top_bar.btn_settings {
+        let dr = nav_to_d2d(sr);
+        let is_hov = hovered(dr, p.hover_pos);
+        let bg = if is_hov {
+            with_alpha(theme::BG_SLATE_HOVER, p.alpha.card_alpha)
+        } else if p.settings_open {
+            with_alpha(theme::BRONZE_WELL, p.alpha.well_alpha)
+        } else {
+            with_alpha(theme::BG_SLATE_2, p.alpha.card_alpha)
+        };
+        let bdr = if p.settings_open {
+            theme::BRONZE_GOLD
+        } else {
+            theme::BRONZE_DARK
+        };
+        let fg = if p.settings_open || is_hov {
+            theme::BRONZE_GOLD
+        } else {
+            theme::TEXT_ASH
+        };
+        fill_chamfer_rect(dc, gfx, dr, 2.5, bg);
+        stroke_chamfer_rect(dc, gfx, dr, 2.5, bdr, if p.settings_open { 0.9 } else { 0.8 });
+        draw_settings_gear_glyph(dc, dr, fg);
     }
     draw_chip(
         dc,
         gfx,
         nav_to_d2d(top_bar.btn_collapse),
-        "▴",
+        "—",
         false,
         theme::BRONZE_GOLD,
         theme::BRONZE_WELL,
         p.alpha,
         p.hover_pos,
-        10.0,
+        9.5,
     );
     if let Some(clr) = top_bar.btn_close {
         draw_chip(
@@ -467,34 +504,33 @@ pub fn render_top_bar(
     top_bar
 }
 
-/// Unified `324 × 40` DIP collapsed capsule shared by Mode 1 and Mode 2.
-pub fn render_collapsed_capsule(
+/// Ultra-minimal `184 × 32` DIP collapsed strip shared by Mode 1 and Mode 2 (spec §7.2).
+/// Left: `16×16` official `assets/icon.png` + `FULCRUM`.
+/// Right: ONLY `[穿透]` (`x=98, w=36`) and `[展开]` (`x=138, w=38`). ZERO `×`, ZERO other controls!
+pub fn render_collapsed_strip(
     dc: &ID2D1DeviceContext,
     gfx: &GraphicsEngine,
-    status_dot: D2D1_COLOR_F,
-    summary: &str,
+    click_through: bool,
     alpha: SurfaceAlphaProfile,
     hover_pos: Option<(f32, f32)>,
 ) -> TopBarLayout {
+    let strip = CollapsedStripLayout::standard();
     let top_bar = TopBarLayout::collapsed();
     let bounds = rect(0.5, 0.5, COLLAPSED_W - 1.0, COLLAPSED_H - 1.0);
     fill_chamfer_rect(
         dc,
         gfx,
         bounds,
-        5.0,
+        4.0,
         with_alpha(theme::BG_OBSIDIAN, alpha.bg_alpha),
     );
-    stroke_chamfer_rect(dc, gfx, bounds, 5.0, theme::BRONZE_GOLD, 1.0);
+    stroke_chamfer_rect(dc, gfx, bounds, 4.0, theme::BRONZE_GOLD, 1.0);
 
-    // Brand icon (`16×16` at `x = 10, y = 12`)
-    gfx.draw_brand_icon(dc, 10.0, 12.0, 16.0, 16.0);
-
-    // Status dot + summary text (`x = 34..260`)
-    fill_diamond(dc, gfx, 34.0, COLLAPSED_H * 0.5, 2.8, status_dot);
-    if let Ok(f_lead) = gfx.create_text_format(
-        10.8,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    // Brand icon (`16×16` at `x = 8, y = 8`) + `FULCRUM` wordmark
+    gfx.draw_brand_icon(dc, 8.0, 8.0, 16.0, 16.0);
+    if let Ok(f_brand) = gfx.create_text_format(
+        10.5,
+        DWRITE_FONT_WEIGHT_BOLD,
         DWRITE_TEXT_ALIGNMENT_LEADING,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
         false,
@@ -502,57 +538,323 @@ pub fn render_collapsed_capsule(
         draw_text_simple(
             dc,
             gfx,
-            summary,
-            &f_lead,
-            rect(42.0, 0.0, 218.0, COLLAPSED_H),
+            "FULCRUM",
+            &f_brand,
+            rect(28.0, 0.0, 66.0, COLLAPSED_H),
             theme::TEXT_IVORY,
         );
     }
 
-    // Expand `[▾]` and Close `[×]` buttons
-    let btn_exp = nav_to_d2d(top_bar.btn_collapse);
-    if hovered(btn_exp, hover_pos) {
-        fill_chamfer_rect(
-            dc,
-            gfx,
-            btn_exp,
-            2.0,
-            with_alpha(theme::BG_SLATE_HOVER, alpha.card_alpha),
-        );
-    }
-    if let Ok(f_bold) = gfx.create_text_format(
-        11.0,
-        DWRITE_FONT_WEIGHT_BOLD,
+    // ONLY two buttons: `[穿透]` + `[展开]`
+    draw_chip(
+        dc,
+        gfx,
+        nav_to_d2d(strip.btn_click_through),
+        "穿透",
+        click_through,
+        theme::BRONZE_GOLD,
+        theme::BRONZE_WELL,
+        alpha,
+        hover_pos,
+        9.2,
+    );
+    draw_chip(
+        dc,
+        gfx,
+        nav_to_d2d(strip.btn_expand),
+        "展开",
+        false,
+        theme::BRONZE_GOLD,
+        theme::BRONZE_WELL,
+        alpha,
+        hover_pos,
+        9.2,
+    );
+
+    top_bar
+}
+
+/// Shared in-app `[⚙]` Settings Popover (`228 × 192` DIP, anchored `x=220, y=40`), 100% shared by Mode 1 & Mode 2.
+pub fn render_settings_popover(
+    dc: &ID2D1DeviceContext,
+    gfx: &GraphicsEngine,
+    opacity_preset: OpacityPreset,
+    combat_auto_collapse: bool,
+    update_state: &UpdateState,
+    hotkey_label: &str,
+    alpha: SurfaceAlphaProfile,
+    hover_pos: Option<(f32, f32)>,
+) -> SettingsPopoverLayout {
+    let pop = SettingsPopoverLayout::anchored();
+    let b = nav_to_d2d(pop.bounds);
+
+    // Subtle dark scrim under popover
+    fill_chamfer_rect(dc, gfx, b, 5.0, theme::BG_OBSIDIAN);
+    stroke_chamfer_rect(dc, gfx, b, 5.0, theme::BRONZE_GOLD, 1.15);
+
+    let Ok(f_lbl) = gfx.create_text_format(
+        10.2,
+        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    ) else {
+        return pop;
+    };
+    let Ok(f_right) = gfx.create_text_format(
+        9.6,
+        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        DWRITE_TEXT_ALIGNMENT_TRAILING,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    ) else {
+        return pop;
+    };
+    let Ok(f_micro) = gfx.create_text_format(
+        9.2,
+        DWRITE_FONT_WEIGHT_SEMI_BOLD,
         DWRITE_TEXT_ALIGNMENT_CENTER,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
         false,
-    ) {
-        draw_text_simple(dc, gfx, "▾", &f_bold, btn_exp, theme::BRONZE_GOLD);
+    ) else {
+        return pop;
+    };
+
+    // Row 1: `窗口透明度` + 3-segment `[标准 | 轻透 | 半透]`
+    draw_text_simple(
+        dc,
+        gfx,
+        "窗口透明度",
+        &f_lbl,
+        rect(pop.bounds.left + 12.0, pop.bounds.top + 12.0, 66.0, 22.0),
+        theme::TEXT_ASH,
+    );
+    for (r, preset) in [
+        (pop.btn_opacity_standard, OpacityPreset::Standard),
+        (pop.btn_opacity_light, OpacityPreset::LightGlass),
+        (pop.btn_opacity_translucent, OpacityPreset::Translucent),
+    ] {
+        draw_chip(
+            dc,
+            gfx,
+            nav_to_d2d(r),
+            preset.zh_label(),
+            opacity_preset == preset,
+            theme::BRONZE_GOLD,
+            theme::BRONZE_WELL,
+            alpha,
+            hover_pos,
+            9.2,
+        );
     }
 
-    if let Some(clr) = top_bar.btn_close {
-        let btn_cls = nav_to_d2d(clr);
-        if hovered(btn_cls, hover_pos) {
-            fill_chamfer_rect(
-                dc,
-                gfx,
-                btn_cls,
-                2.0,
-                with_alpha(theme::BG_SLATE_HOVER, alpha.card_alpha),
-            );
-        }
-        if let Ok(f_micro) = gfx.create_text_format(
-            9.5,
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            DWRITE_TEXT_ALIGNMENT_CENTER,
-            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-            false,
-        ) {
-            draw_text_simple(dc, gfx, "×", &f_micro, btn_cls, theme::TEXT_ASH);
-        }
-    }
+    // Row 2: `战斗自动收起` toggle row
+    let r_auto = nav_to_d2d(pop.btn_combat_auto_collapse);
+    fill_chamfer_rect(
+        dc,
+        gfx,
+        r_auto,
+        3.0,
+        if hovered(r_auto, hover_pos) {
+            theme::BG_SLATE_HOVER
+        } else {
+            theme::BG_SLATE_1
+        },
+    );
+    stroke_chamfer_rect(dc, gfx, r_auto, 3.0, theme::BRONZE_DARK, 0.8);
+    draw_text_simple(
+        dc,
+        gfx,
+        "战斗自动收起",
+        &f_lbl,
+        rect(r_auto.left + 8.0, r_auto.top, 140.0, 24.0),
+        theme::TEXT_IVORY,
+    );
+    let badge_r = rect(r_auto.right - 36.0, r_auto.top + 4.0, 28.0, 16.0);
+    fill_chamfer_rect(
+        dc,
+        gfx,
+        badge_r,
+        2.0,
+        if combat_auto_collapse {
+            theme::RADIANT_WELL
+        } else {
+            theme::BG_SLATE_2
+        },
+    );
+    stroke_rect(
+        dc,
+        badge_r,
+        if combat_auto_collapse {
+            theme::RADIANT
+        } else {
+            theme::BRONZE_DARK
+        },
+        0.8,
+    );
+    draw_text_simple(
+        dc,
+        gfx,
+        if combat_auto_collapse { "开" } else { "关" },
+        &f_micro,
+        badge_r,
+        if combat_auto_collapse {
+            theme::WIN_POS
+        } else {
+            theme::TEXT_ASH
+        },
+    );
 
-    top_bar
+    // Row 3: `重置当前面板`
+    let r_reset = nav_to_d2d(pop.btn_reset_panel);
+    fill_chamfer_rect(
+        dc,
+        gfx,
+        r_reset,
+        3.0,
+        if hovered(r_reset, hover_pos) {
+            theme::BG_SLATE_HOVER
+        } else {
+            theme::BG_SLATE_1
+        },
+    );
+    stroke_chamfer_rect(dc, gfx, r_reset, 3.0, theme::BRONZE_DARK, 0.8);
+    draw_text_simple(
+        dc,
+        gfx,
+        "重置当前面板",
+        &f_lbl,
+        rect(r_reset.left + 8.0, r_reset.top, 188.0, 24.0),
+        theme::TEXT_IVORY,
+    );
+
+    // Row 4: `刷新排位高分局数据`
+    let r_meta = nav_to_d2d(pop.btn_refresh_meta);
+    fill_chamfer_rect(
+        dc,
+        gfx,
+        r_meta,
+        3.0,
+        if hovered(r_meta, hover_pos) {
+            theme::BG_SLATE_HOVER
+        } else {
+            theme::BG_SLATE_1
+        },
+    );
+    stroke_chamfer_rect(dc, gfx, r_meta, 3.0, theme::BRONZE_DARK, 0.8);
+    draw_text_simple(
+        dc,
+        gfx,
+        "刷新排位高分局数据",
+        &f_lbl,
+        rect(r_meta.left + 8.0, r_meta.top, 188.0, 24.0),
+        theme::TEXT_IVORY,
+    );
+
+    // Row 5: `检查更新` / emerald `立即更新 vX.Y.Z` + right-aligned `v0.2.5`
+    let r_upd = nav_to_d2d(pop.btn_check_update);
+    let (upd_lbl, upd_fg, upd_bg, upd_bdr) = match update_state {
+        UpdateState::Available(m) => (
+            format!("立即更新 v{}", m.version),
+            theme::WIN_POS,
+            theme::RADIANT_WELL,
+            theme::RADIANT,
+        ),
+        UpdateState::Downloading { .. } => (
+            format!("下载更新 {}%", update_state.progress_percent().unwrap_or(0)),
+            theme::BRONZE_GOLD,
+            theme::BRONZE_WELL,
+            theme::BRONZE_DIM,
+        ),
+        UpdateState::Checking => (
+            "正在检查更新...".to_string(),
+            theme::TEXT_ASH,
+            theme::BG_SLATE_1,
+            theme::BRONZE_DARK,
+        ),
+        _ => (
+            "检查更新".to_string(),
+            theme::TEXT_IVORY,
+            theme::BG_SLATE_1,
+            theme::BRONZE_DARK,
+        ),
+    };
+    fill_chamfer_rect(
+        dc,
+        gfx,
+        r_upd,
+        3.0,
+        if hovered(r_upd, hover_pos) {
+            theme::BG_SLATE_HOVER
+        } else {
+            upd_bg
+        },
+    );
+    stroke_chamfer_rect(dc, gfx, r_upd, 3.0, upd_bdr, 0.85);
+    draw_text_simple(
+        dc,
+        gfx,
+        &upd_lbl,
+        &f_lbl,
+        rect(r_upd.left + 8.0, r_upd.top, 134.0, 24.0),
+        upd_fg,
+    );
+    draw_text_simple(
+        dc,
+        gfx,
+        &format!("v{CURRENT_VERSION}"),
+        &f_right,
+        rect(r_upd.right - 56.0, r_upd.top, 48.0, 24.0),
+        theme::TEXT_ASH,
+    );
+
+    // Divider + `显隐快捷键` right-aligned `Alt+B` (zero parentheses!)
+    draw_line(
+        dc,
+        pop.bounds.left + 12.0,
+        pop.bounds.top + 160.0,
+        pop.bounds.right - 12.0,
+        pop.bounds.top + 160.0,
+        theme::BRONZE_DARK,
+        0.8,
+    );
+    let r_hk = nav_to_d2d(pop.hotkey_row);
+    draw_text_simple(
+        dc,
+        gfx,
+        "显隐快捷键",
+        &f_lbl,
+        rect(r_hk.left, r_hk.top, 110.0, 20.0),
+        theme::TEXT_ASH,
+    );
+    draw_text_simple(
+        dc,
+        gfx,
+        hotkey_label,
+        &f_right,
+        rect(r_hk.right - 84.0, r_hk.top, 84.0, 20.0),
+        theme::BRONZE_GOLD,
+    );
+
+    pop
+}
+
+/// Interactive draggable scrollbar (4 DIP idle -> 6 DIP weathered bronze `#B89758` on hover/drag).
+pub fn draw_interactive_scrollbar(
+    dc: &ID2D1DeviceContext,
+    geom: &ScrollbarGeometry,
+    drag: &ScrollbarDragState,
+) {
+    if !geom.visible {
+        return;
+    }
+    let active = drag.dragging || drag.hovered;
+    let col = if active {
+        crate::platform::d2d::rgba(184, 151, 88, 0.96) // #B89758
+    } else {
+        theme::BRONZE_DIM
+    };
+    fill_rect(dc, nav_to_d2d(geom.thumb_rect), col);
 }
 
 /// Unified 24px bottom status strip at `y = 576..600` for BOTH Mode 1 and Mode 2.
@@ -603,20 +905,4 @@ pub fn draw_footer_bar(
     }
 }
 
-/// Slim 3px scrollbar thumb on right edge `x = 452` when `max_scroll > 0`.
-pub fn draw_scrollbar(
-    dc: &ID2D1DeviceContext,
-    viewport: D2D_RECT_F,
-    scroll_y: f32,
-    max_scroll: f32,
-    content_h: f32,
-) {
-    if max_scroll <= 1.0 {
-        return;
-    }
-    let vp_h = (viewport.bottom - viewport.top).max(1.0);
-    let thumb_h = ((vp_h / content_h.max(1.0)) * vp_h).clamp(24.0, vp_h);
-    let frac = (scroll_y / max_scroll).clamp(0.0, 1.0);
-    let thumb_y = viewport.top + frac * (vp_h - thumb_h);
-    fill_rect(dc, rect(452.0, thumb_y, 3.0, thumb_h), theme::BRONZE_DIM);
-}
+// Legacy slim scrollbar helper removed in favor of `draw_interactive_scrollbar`.

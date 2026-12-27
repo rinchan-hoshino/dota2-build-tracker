@@ -336,42 +336,7 @@ impl MomVisionEngine {
         game: &MomGame,
         owned_souvenirs: &[String],
     ) -> Option<SkillUpHint> {
-        let base: Vec<String> = game.skills.iter().map(|s| s.name.clone()).collect();
-        let early_ult = if owned_souvenirs
-            .iter()
-            .any(|s| s.contains("scepter") || s.contains("ult"))
-        {
-            Some(1)
-        } else {
-            None
-        };
-        let sk = advise::skills(self.data, game, &base, 0, early_ult);
-        if sk.free <= 0 {
-            return None;
-        }
-        let next_name = sk.next?;
-        let idx = game
-            .skills
-            .iter()
-            .position(|s| s.name == next_name)
-            .unwrap_or(0);
-        let key_label = match idx {
-            0 => "Q",
-            1 => "W",
-            2 => "E",
-            _ => "R",
-        };
-        let ability_zh = self.data.name(&next_name);
-        let ability_zh = if ability_zh.is_empty() || ability_zh == next_name {
-            next_name.clone()
-        } else {
-            ability_zh
-        };
-        Some(SkillUpHint {
-            key_label: key_label.to_string(),
-            ability_id: next_name,
-            ability_zh,
-        })
+        recommend_skill_up_gsi(self.data, game, owned_souvenirs)
     }
 
     /// Build a Fulcrum `OverlayScene` from a `MomFrameAnalysis` + active `RecommendationBoard`.
@@ -391,6 +356,64 @@ impl MomVisionEngine {
         unread_elapsed_ms: u64,
         skill_hint: Option<SkillUpHint>,
     ) -> OverlayScene {
+        build_mom_overlay_scene(analysis, db, board, bag, gold, unread_elapsed_ms, skill_hint)
+    }
+}
+
+/// Pure-GSI skill-up recommendation (`advise::skills` + `skills.json`), usable without loading OCR models.
+pub fn recommend_skill_up_gsi(
+    data: &MomData,
+    game: &MomGame,
+    owned_souvenirs: &[String],
+) -> Option<SkillUpHint> {
+    let base: Vec<String> = game.skills.iter().map(|s| s.name.clone()).collect();
+    let early_ult = if owned_souvenirs
+        .iter()
+        .any(|s| s.contains("scepter") || s.contains("ult"))
+    {
+        Some(1)
+    } else {
+        None
+    };
+    let sk = advise::skills(data, game, &base, 0, early_ult);
+    if sk.free <= 0 {
+        return None;
+    }
+    let next_name = sk.next?;
+    let idx = game
+        .skills
+        .iter()
+        .position(|s| s.name == next_name)
+        .unwrap_or(0);
+    let key_label = match idx {
+        0 => "Q",
+        1 => "W",
+        2 => "E",
+        _ => "R",
+    };
+    let ability_zh = data.name(&next_name);
+    let ability_zh = if ability_zh.is_empty() || ability_zh == next_name {
+        next_name.clone()
+    } else {
+        ability_zh
+    };
+    Some(SkillUpHint {
+        key_label: key_label.to_string(),
+        ability_id: next_name,
+        ability_zh,
+    })
+}
+
+/// Pure free-function builder for `OverlayScene` from `MomFrameAnalysis` + `RecommendationBoard`.
+pub fn build_mom_overlay_scene(
+    analysis: &MomFrameAnalysis,
+    db: &MidwayDb,
+    board: &RecommendationBoard,
+    bag: &[String],
+    gold: i32,
+    unread_elapsed_ms: u64,
+    skill_hint: Option<SkillUpHint>,
+) -> OverlayScene {
         let shop = &analysis.shop;
         if !shop.open {
             return OverlayScene {
@@ -642,7 +665,6 @@ impl MomVisionEngine {
             reward: None,
             skill_hint: None,
         }
-    }
 }
 
 #[cfg(test)]

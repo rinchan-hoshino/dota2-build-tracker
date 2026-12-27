@@ -40,7 +40,7 @@ impl GsiDraftBlock {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct GsiSnapshot {
     pub phase: GamePhase,
     pub my_side: Option<Side>,
@@ -61,6 +61,8 @@ pub struct GsiSnapshot {
     /// Spectator `hero.team2` / `hero.team3` fallback picks (during strategy / in-game)
     pub spectator_radiant_heroes: [Option<u16>; 5],
     pub spectator_dire_heroes: [Option<u16>; 5],
+    /// Parsed `mom::game::Game` view (abilities, level, souvenirs, clock, etc.) for Mode 2 pure-GSI skill-up hints.
+    pub mom_game: crate::core::midway::mom::game::Game,
     pub raw_state: String,
 }
 
@@ -70,6 +72,12 @@ impl GsiSnapshot {
         self.custom_game_name
             .as_deref()
             .is_some_and(|n| n.to_ascii_lowercase().contains("dark_carnival"))
+    }
+
+    /// True strictly during active match gameplay (`DOTA_GAMERULES_STATE_GAME_IN_PROGRESS`),
+    /// excluding Hero Selection, Strategy Time, and Pre-Game.
+    pub fn is_game_in_progress(&self) -> bool {
+        self.raw_state == "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS"
     }
 }
 
@@ -309,6 +317,8 @@ pub fn parse_gsi_payload(json_bytes: &[u8], db: &HeroDb) -> Result<GsiSnapshot, 
         || v.pointer("/player/team2").is_some()
         || v.pointer("/player/team3").is_some();
 
+    let mom_game = crate::core::midway::mom::game::parse(&v);
+
     Ok(GsiSnapshot {
         phase,
         my_side,
@@ -324,6 +334,7 @@ pub fn parse_gsi_payload(json_bytes: &[u8], db: &HeroDb) -> Result<GsiSnapshot, 
         draft,
         spectator_radiant_heroes,
         spectator_dire_heroes,
+        mom_game,
         raw_state,
     })
 }

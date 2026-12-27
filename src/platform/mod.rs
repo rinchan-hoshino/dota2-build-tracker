@@ -6,7 +6,6 @@ pub mod midway_overlay;
 pub mod midway_ui;
 pub mod single_instance;
 pub mod steam;
-pub mod tray;
 pub mod ui;
 pub mod ui_chrome;
 pub mod updater;

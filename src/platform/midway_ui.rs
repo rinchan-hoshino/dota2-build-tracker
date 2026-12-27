@@ -1,18 +1,21 @@
 //! Window 2: Mode 2 (Midway of Madness) side panel rendered inside Fulcrum's
-//! 460×600 Forged-Iron main window (plus 324×40 collapsed capsule).
-//! Shares 100% of theme tokens, top bar, collapsed capsule, segmented bars, chips,
-//! scrollbar, and footer with Mode 1 via `crate::platform::ui_chrome`.
+//! 460×600 Forged-Iron main window (plus 184×32 ultra-minimal collapsed strip).
+//! Shares 100% of theme tokens, top bar, collapsed strip, settings popover, segmented bars,
+//! chips, interactive scrollbar, and footer with Mode 1 via `crate::platform::ui_chrome`.
 
 use crate::core::midway::data::{Archetype, ItemCategory, MidwayDb};
-use crate::core::midway::recipe::{resolve_craft_tree, CraftNode};
+use crate::core::midway::models_sync::ModelSyncStatus;
+use crate::core::midway::recipe::CraftNode;
 use crate::core::midway::recommend::{
-    format_win_points, item_matches_other_category, rounded_win_points_tenths, ItemBucket,
+    format_win_points, item_matches_other_category, rounded_win_points_tenths,
     OtherCategory, RecommendedItem, RECOMMEND_WIN_POINTS_TENTHS_THRESHOLD,
 };
 use crate::core::midway::shop::StabilityState;
 use crate::core::midway::{search_midway_heroes, MidwaySession};
 use crate::core::model::{AppMode, HeroDb, OpacityPreset};
-use crate::core::ui_nav::TopBarLayout;
+use crate::core::ui_nav::{
+    ScrollbarDragState, ScrollbarGeometry, SettingsPopoverLayout, TopBarLayout,
+};
 use crate::core::updater::UpdateState;
 use crate::platform::d2d::{
     draw_hero_portrait, draw_item_icon, draw_text_simple, fill_chamfer_rect, fill_rect, rgba,
@@ -32,12 +35,12 @@ use windows::Win32::Graphics::DirectWrite::{
 
 const PAD: f32 = 12.0;
 const INNER_W: f32 = EXPANDED_W - PAD * 2.0; // 436.0
-const CONTENT_W: f32 = 432.0; // x = 12..444 (leaves room for 3px scrollbar at x=452)
+const CONTENT_W: f32 = 432.0; // x = 12..444 (leaves room for interactive scrollbar)
 const COL_W: f32 = 212.0;
 const COL_GUTTER: f32 = 8.0;
 const LEFT_COL_X: f32 = PAD;
 const RIGHT_COL_X: f32 = PAD + COL_W + COL_GUTTER; // 232.0
-const CARD_H: f32 = 46.0;
+const CARD_H: f32 = 42.0;
 const CARD_GAP: f32 = 4.0;
 
 #[derive(Debug, Clone)]
@@ -51,16 +54,19 @@ pub struct MidwayItemHit {
 #[derive(Debug, Default, Clone)]
 pub struct MidwayUiHitMap {
     pub top_bar: TopBarLayout,
+    pub settings_popover: Option<SettingsPopoverLayout>,
     pub hero_selector_rect: D2D_RECT_F,
+    pub btn_back_to_picks: D2D_RECT_F,
     pub hero_picker_rect: D2D_RECT_F,
     pub hero_picker_cells: Vec<(D2D_RECT_F, String)>,
+    pub hero_pick_cards: Vec<(D2D_RECT_F, String)>,
     pub caret_pos: (f32, f32),
-    pub btn_early_fill: D2D_RECT_F,
     pub btn_toggle_other: D2D_RECT_F,
     pub archetype_btns: Vec<(D2D_RECT_F, Archetype)>,
     pub other_cat_btns: Vec<(D2D_RECT_F, OtherCategory)>,
     pub item_hits: Vec<MidwayItemHit>,
     pub scroll_viewport: D2D_RECT_F,
+    pub scrollbar: ScrollbarGeometry,
     pub max_scroll: f32,
 }
 
@@ -71,12 +77,17 @@ pub struct MidwayRenderState<'a> {
     pub collapsed: bool,
     pub pinned_topmost: bool,
     pub click_through: bool,
+    pub settings_open: bool,
+    pub combat_auto_collapse: bool,
+    pub hotkey_label: &'a str,
+    pub model_sync_status: ModelSyncStatus,
     pub opacity_preset: OpacityPreset,
     pub gsi_connected: bool,
     pub hero_picker_open: bool,
     pub hero_picker_query: &'a str,
     pub ime_comp: &'a str,
     pub scroll_y: f32,
+    pub scrollbar_drag: ScrollbarDragState,
     pub update_state: &'a UpdateState,
     pub hover_pos: Option<(f32, f32)>,
 }
@@ -99,28 +110,8 @@ fn render_midway_collapsed(
 ) -> MidwayUiHitMap {
     let mut hits = MidwayUiHitMap::default();
     let alpha = st.opacity_preset.surface_alphas(st.click_through);
-    let starred_n = st.session.current_stars().len();
-    let label = if let Some(h) = st.db.hero(&st.session.hero_npc) {
-        if starred_n > 0 {
-            format!("{} · {} · 锁{starred_n}", h.zh, st.session.selected_archetype.zh())
-        } else {
-            format!("{} · {}", h.zh, st.session.selected_archetype.zh())
-        }
-    } else {
-        "迷乱待机".to_string()
-    };
-    let dot = match st.session.stabilizer.state {
-        StabilityState::Locked => TEAL_ACCENT,
-        StabilityState::Scanning | StabilityState::Unstable => BRONZE_GOLD,
-        StabilityState::Idle => {
-            if st.gsi_connected {
-                WIN_POS
-            } else {
-                TEXT_IRON
-            }
-        }
-    };
-    hits.top_bar = ui_chrome::render_collapsed_capsule(dc, gfx, dot, &label, alpha, st.hover_pos);
+    hits.top_bar =
+        ui_chrome::render_collapsed_strip(dc, gfx, st.click_through, alpha, st.hover_pos);
     hits
 }
 
@@ -161,19 +152,26 @@ fn render_midway_expanded(
     ui_chrome::draw_window_shell(dc, gfx, alpha);
 
     // 1. Unified Pixel-Identical Top Bar (`ui_chrome::render_top_bar`)
-    let (sync_lbl, sync_dot, sync_fg, sync_bg, sync_bdr) = match st.session.stabilizer.state {
-        StabilityState::Locked => ("商店锁定", TEAL_ACCENT, TEAL_ACCENT, TEAL_WELL, TEAL_ACCENT),
-        StabilityState::Scanning | StabilityState::Unstable => {
-            ("商店识别", BRONZE_GOLD, BRONZE_GOLD, BRONZE_WELL, BRONZE_DIM)
-        }
-        StabilityState::Idle => {
-            if st.gsi_connected {
-                ("迷乱同步", WIN_POS, WIN_POS, RADIANT_WELL, RADIANT)
-            } else {
-                ("迷乱待机", TEXT_IRON, TEXT_ASH, BG_SLATE_2, BRONZE_DARK)
+    let (sync_lbl, sync_dot, sync_fg, sync_bg, sync_bdr) =
+        if st.model_sync_status == ModelSyncStatus::Syncing {
+            ("同步模型", BRONZE_GOLD, BRONZE_GOLD, BRONZE_WELL, BRONZE_DIM)
+        } else {
+            match st.session.stabilizer.state {
+                StabilityState::Locked => {
+                    ("商店锁定", TEAL_ACCENT, TEAL_ACCENT, TEAL_WELL, TEAL_ACCENT)
+                }
+                StabilityState::Scanning | StabilityState::Unstable => {
+                    ("商店识别", BRONZE_GOLD, BRONZE_GOLD, BRONZE_WELL, BRONZE_DIM)
+                }
+                StabilityState::Idle => {
+                    if st.gsi_connected {
+                        ("迷乱同步", WIN_POS, WIN_POS, RADIANT_WELL, RADIANT)
+                    } else {
+                        ("迷乱待机", TEXT_IRON, TEXT_ASH, BG_SLATE_2, BRONZE_DARK)
+                    }
+                }
             }
-        }
-    };
+        };
     hits.top_bar = ui_chrome::render_top_bar(
         dc,
         gfx,
@@ -187,6 +185,7 @@ fn render_midway_expanded(
             update_state: st.update_state,
             click_through: st.click_through,
             pinned_topmost: st.pinned_topmost,
+            settings_open: st.settings_open,
             alpha,
             hover_pos: st.hover_pos,
         },
@@ -340,9 +339,24 @@ fn render_midway_expanded(
             rect(244.0, 42.0, 200.0, 30.0),
             BRONZE_GOLD,
         );
+    } else if !st.session.hero_pick_recs.is_empty() && st.session.manual_hero_preview {
+        let back_r = rect(356.0, 46.0, 88.0, 22.0);
+        hits.btn_back_to_picks = back_r;
+        ui_chrome::draw_chip(
+            dc,
+            gfx,
+            back_r,
+            "← 推荐英雄",
+            true,
+            BRONZE_GOLD,
+            BRONZE_WELL,
+            alpha,
+            st.hover_pos,
+            9.3,
+        );
     }
 
-    // 3. Archetype Strip (`y = 78..102`, `h = 24.0`) + `[过渡]` toggle chip
+    // 3. Archetype Strip (`y = 78..100`, `h = 22.0`) — ZERO `[过渡]` button, ZERO `单英雄最高胜率` subtitle!
     draw_text_simple(dc, gfx, "流派", &f_sm, rect(PAD, 78.0, 26.0, 22.0), TEXT_ASH);
     let avail = &st.session.archetype_rec.available;
     let arch_labels: Vec<String> = avail
@@ -360,7 +374,7 @@ fn render_midway_expanded(
         .iter()
         .position(|&a| a == st.session.selected_archetype)
         .unwrap_or(0);
-    let seg_w = ((avail.len() as f32) * 58.0).clamp(58.0, 352.0);
+    let seg_w = ((avail.len() as f32) * 62.0).clamp(62.0, 404.0);
     let arch_rects = ui_chrome::draw_segmented_bar(
         dc,
         gfx,
@@ -375,35 +389,8 @@ fn render_midway_expanded(
         hits.archetype_btns.push((r, a));
     }
 
-    let early_btn = rect(402.0, 78.0, 42.0, 22.0);
-    hits.btn_early_fill = early_btn;
-    ui_chrome::draw_chip(
-        dc,
-        gfx,
-        early_btn,
-        "过渡",
-        st.session.early_fill_enabled,
-        WARN_AMBER,
-        BRONZE_WELL,
-        alpha,
-        st.hover_pos,
-        9.4,
-    );
-
-    // Optional 1-line concise archetype tag (`y = 103..117`)
-    if !st.session.archetype_rec.reason_zh.is_empty() {
-        draw_text_simple(
-            dc,
-            gfx,
-            &st.session.archetype_rec.reason_zh,
-            &f_sm,
-            rect(PAD, 103.0, CONTENT_W, 14.0),
-            TEXT_ASH,
-        );
-    }
-
-    // 4. Scrollable Viewport (`y = 120..574`)
-    let viewport = rect(PAD, 120.0, CONTENT_W, FOOTER_Y - 122.0);
+    // 4. Scrollable Viewport (`y = 106..574`)
+    let viewport = rect(PAD, 106.0, CONTENT_W, FOOTER_Y - 108.0);
     hits.scroll_viewport = viewport;
 
     let shop_ids = st.session.stabilizer.visible_shop_item_ids();
@@ -415,6 +402,118 @@ fn render_midway_expanded(
     }
 
     let mut cy = viewport.top - st.scroll_y;
+
+    // 4a. Hero Selection Recommendations Section inside Window 2 (ZERO Window 1 top black strip!)
+    let show_hero_picks = !st.session.hero_pick_recs.is_empty() && !st.session.manual_hero_preview;
+    if show_hero_picks {
+        draw_text_simple(
+            dc,
+            gfx,
+            "推荐英雄 · 点击预览出装",
+            &f_sm_bold,
+            rect(LEFT_COL_X, cy, CONTENT_W, 18.0),
+            BRONZE_GOLD,
+        );
+        cy += 22.0;
+
+        for rec in &st.session.hero_pick_recs {
+            let card_r = rect(LEFT_COL_X, cy, CONTENT_W, 46.0);
+            let is_hov = !st.hero_picker_open && !st.settings_open && hovered(card_r, st.hover_pos);
+            fill_chamfer_rect(
+                dc,
+                gfx,
+                card_r,
+                3.5,
+                if is_hov { bg_slate_hover } else { bg_slate_1 },
+            );
+            stroke_chamfer_rect(
+                dc,
+                gfx,
+                card_r,
+                3.5,
+                if is_hov { BRONZE_GOLD } else { BRONZE_DARK },
+                0.9,
+            );
+
+            // Real 16:9 Valve portrait (`52 × 29 DIP`)
+            let port_r = rect(card_r.left + 8.0, card_r.top + 8.5, 52.0, 29.0);
+            let short = st
+                .db
+                .hero(&rec.hero_npc)
+                .map(|h| h.short.as_str())
+                .unwrap_or("hero");
+            draw_hero_portrait_or_monogram(
+                dc,
+                gfx,
+                st.hero_db,
+                &rec.hero_npc,
+                &rec.zh,
+                short,
+                port_r,
+            );
+
+            // Middle-top: Chinese name + role chip
+            draw_text_simple(
+                dc,
+                gfx,
+                &rec.zh,
+                &f_hero,
+                rect(card_r.left + 68.0, card_r.top + 5.0, 140.0, 18.0),
+                TEXT_IVORY,
+            );
+            let role_chip = rect(card_r.left + 212.0, card_r.top + 6.0, 38.0, 16.0);
+            fill_chamfer_rect(dc, gfx, role_chip, 2.0, bronze_well);
+            stroke_rect(dc, role_chip, BRONZE_DIM, 0.75);
+            draw_text_simple(
+                dc,
+                gfx,
+                rec.primary_archetype.zh(),
+                &f_micro,
+                role_chip,
+                BRONZE_GOLD,
+            );
+
+            // Middle-bottom: factual team reason
+            draw_text_simple(
+                dc,
+                gfx,
+                &rec.reason_zh,
+                &f_sm,
+                rect(card_r.left + 68.0, card_r.top + 25.0, 270.0, 16.0),
+                TEXT_ASH,
+            );
+
+            // Right: real win-rate delta
+            let delta_str = format_win_points(rec.win_delta);
+            let delta_col = if rec.win_delta >= 0.5 {
+                WIN_POS
+            } else if rec.win_delta <= -0.5 {
+                WIN_NEG
+            } else {
+                TEXT_IVORY
+            };
+            draw_text_simple(
+                dc,
+                gfx,
+                &delta_str,
+                &f_gold,
+                rect(card_r.right - 84.0, card_r.top + 4.0, 74.0, 38.0),
+                delta_col,
+            );
+
+            let clipped = D2D_RECT_F {
+                left: card_r.left,
+                top: card_r.top.max(viewport.top),
+                right: card_r.right,
+                bottom: card_r.bottom.min(viewport.bottom),
+            };
+            if clipped.bottom > clipped.top {
+                hits.hero_pick_cards.push((clipped, rec.hero_npc.clone()));
+            }
+            cy += 50.0;
+        }
+        cy += 6.0;
+    }
 
     // Dual Column Headers (`核心装` left | `功能装` right)
     let core_title = if starred_core_cnt > 0 {
@@ -531,72 +630,6 @@ fn render_midway_expanded(
         }
     }
 
-    // Early Transition Fillers (ONLY when `[过渡]` is ON)
-    if st.session.early_fill_enabled && !st.session.board.early_fillers.is_empty() {
-        cy += 6.0;
-        draw_text_simple(
-            dc,
-            gfx,
-            "过渡装",
-            &f_sm_bold,
-            rect(LEFT_COL_X, cy, CONTENT_W, 18.0),
-            WARN_AMBER,
-        );
-        cy += 20.0;
-
-        let filler_recs: Vec<RecommendedItem> = st
-            .session
-            .board
-            .early_fillers
-            .iter()
-            .filter_map(|id| {
-                let it = st.db.item(id)?;
-                let (pts, runs) = st.db.item_win_points(&st.session.hero_npc, id);
-                let craft = resolve_craft_tree(st.db, id, &st.session.bag, None)?;
-                Some(RecommendedItem {
-                    item_id: it.id.clone(),
-                    icon_id: it.icon_id,
-                    zh: it.zh.clone(),
-                    blurb_zh: it.blurb_zh.clone(),
-                    category: it.category,
-                    bucket: ItemBucket::Other,
-                    cost: it.cost,
-                    win_points: pts,
-                    sample_runs: runs,
-                    in_native_pool: true,
-                    starred: st.session.current_stars().contains(id),
-                    has_owned_parts: false,
-                    teammate_aura_note: None,
-                    craft,
-                })
-            })
-            .collect();
-
-        cy = draw_two_col_grid(
-            dc,
-            gfx,
-            st,
-            &filler_recs,
-            cy,
-            viewport,
-            &shop_ids,
-            bg_slate_1,
-            bg_slate_2,
-            bg_slate_hover,
-            bronze_well,
-            antique_well,
-            teal_well,
-            &f_card_title,
-            &f_body,
-            &f_sm,
-            &f_sm_bold,
-            &f_micro,
-            &f_right,
-            &f_star,
-            &mut hits,
-        );
-    }
-
     // Bottom Collapsible Section `其他`
     cy += 8.0;
     let other_hdr = rect(LEFT_COL_X, cy, CONTENT_W, 26.0);
@@ -702,8 +735,16 @@ fn render_midway_expanded(
     let vp_h = viewport.bottom - viewport.top;
     hits.max_scroll = (content_h - vp_h).max(0.0);
 
-    // Slim scrollbar at `x = 452`
-    ui_chrome::draw_scrollbar(dc, viewport, st.scroll_y, hits.max_scroll, content_h);
+    // Interactive draggable scrollbar (4 DIP idle -> 6 DIP `#B89758` on hover/drag)
+    hits.scrollbar = ScrollbarGeometry::compute(
+        EXPANDED_W,
+        viewport.top,
+        vp_h,
+        content_h,
+        st.scroll_y,
+        st.scrollbar_drag.dragging || st.scrollbar_drag.hovered,
+    );
+    ui_chrome::draw_interactive_scrollbar(dc, &hits.scrollbar, &st.scrollbar_drag);
 
     // 5. Unified Footer Status Bar (`y = 576..600`)
     let shop_status = match st.session.stabilizer.state {
@@ -725,6 +766,20 @@ fn render_midway_expanded(
     // 6. Floating 31-Hero Visual Picker Popover (drawn on top of scrolled list!)
     if st.hero_picker_open {
         draw_hero_picker_popover(dc, gfx, st, bg_slate_1, bg_slate_hover, bronze_well, &f_body, &f_micro, &mut hits);
+    }
+
+    // 7. Shared In-App `[⚙]` Settings Popover (drawn on top when open!)
+    if st.settings_open {
+        hits.settings_popover = Some(ui_chrome::render_settings_popover(
+            dc,
+            gfx,
+            st.opacity_preset,
+            st.combat_auto_collapse,
+            st.update_state,
+            st.hotkey_label,
+            alpha,
+            st.hover_pos,
+        ));
     }
 
     // Crisp outer chassis border
@@ -829,56 +884,7 @@ fn draw_hero_picker_popover(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_two_col_grid(
-    dc: &ID2D1DeviceContext,
-    gfx: &GraphicsEngine,
-    st: &MidwayRenderState<'_>,
-    items: &[RecommendedItem],
-    cy: f32,
-    viewport: D2D_RECT_F,
-    shop_ids: &HashSet<String>,
-    bg_slate_1: D2D1_COLOR_F,
-    bg_slate_2: D2D1_COLOR_F,
-    bg_slate_hover: D2D1_COLOR_F,
-    bronze_well: D2D1_COLOR_F,
-    antique_well: D2D1_COLOR_F,
-    teal_well: D2D1_COLOR_F,
-    f_card_title: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
-    f_body: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
-    f_sm: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
-    f_sm_bold: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
-    f_micro: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
-    f_right: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
-    f_star: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
-    hits: &mut MidwayUiHitMap,
-) -> f32 {
-    let refs: Vec<&RecommendedItem> = items.iter().collect();
-    draw_two_col_ref_grid(
-        dc,
-        gfx,
-        st,
-        &refs,
-        cy,
-        viewport,
-        shop_ids,
-        bg_slate_1,
-        bg_slate_2,
-        bg_slate_hover,
-        bronze_well,
-        antique_well,
-        teal_well,
-        f_card_title,
-        f_body,
-        f_sm,
-        f_sm_bold,
-        f_micro,
-        f_right,
-        f_star,
-        hits,
-    )
-}
-
+/// Shared 2-column reference item grid for the collapsible `其他` section.
 #[allow(clippy::too_many_arguments)]
 fn draw_two_col_ref_grid(
     dc: &ID2D1DeviceContext,
@@ -977,8 +983,8 @@ fn draw_two_col_ref_grid(
                         f_right,
                     );
                     if let (Some(idx), Some(vrect)) = (opt_hit_idx, vr) {
-                        if let Some(hit) = hits.item_hits.get_mut(idx) {
-                            hit.variant_rect = Some(vrect);
+                        if let Some(h) = hits.item_hits.get_mut(idx) {
+                            h.variant_rect = Some(vrect);
                         }
                     }
                 }
@@ -988,8 +994,8 @@ fn draw_two_col_ref_grid(
     cy
 }
 
-/// Shared compact 2-line item card (`212 × 46` DIP) reused identically across
-/// Core, Utility, Early Fillers, and `其他`.
+/// Shared compact 2-line item card (`212 × 42` DIP, exact `11:8` `36×26` item icon) reused identically
+/// across Core, Utility, and `其他`.
 #[allow(clippy::too_many_arguments)]
 fn draw_compact_item_card(
     dc: &ID2D1DeviceContext,
@@ -1045,8 +1051,8 @@ fn draw_compact_item_card(
         if rec.starred || is_expanded { 1.1 } else { 0.8 },
     );
 
-    // Left icon (`28 × 28` DIP at `x + 6, y + 9`)
-    let icon_r = rect(x + 6.0, y + 9.0, 28.0, 28.0);
+    // Left icon (exact `11:8` aspect ratio: `36 × 26` DIP, vertically centered in `42 DIP` card)
+    let icon_r = rect(x + 5.0, y + 8.0, 36.0, 26.0);
     if !draw_item_icon(dc, gfx, rec.icon_id, icon_r) {
         fill_rect(dc, icon_r, bg_slate_2);
     }
@@ -1060,13 +1066,13 @@ fn draw_compact_item_card(
     // Line 1: Item Chinese name + compact `古` badge (if antique) + rightmost star button
     let max_name_chars = if is_antique { 6 } else { 8 };
     let display_name = truncate_chars(&rec.zh, max_name_chars);
-    let name_w = if is_antique { 124.0 } else { 146.0 };
+    let name_w = if is_antique { 122.0 } else { 142.0 };
     draw_text_simple(
         dc,
         gfx,
         &display_name,
         f_card_title,
-        rect(x + 40.0, y + 5.0, name_w, 17.0),
+        rect(x + 46.0, y + 4.0, name_w, 16.0),
         if st.session.live_match_active && rec.craft.completed {
             WIN_POS
         } else {
@@ -1075,13 +1081,13 @@ fn draw_compact_item_card(
     );
 
     if is_antique {
-        let badge_r = rect(x + COL_W - 40.0, y + 7.0, 16.0, 14.0);
+        let badge_r = rect(x + COL_W - 40.0, y + 5.0, 16.0, 14.0);
         fill_chamfer_rect(dc, gfx, badge_r, 2.0, antique_well);
         stroke_rect(dc, badge_r, ANTIQUE_PURP, 0.75);
         draw_text_simple(dc, gfx, "古", f_micro, badge_r, ANTIQUE_PURP);
     }
 
-    let star_r = rect(x + COL_W - 22.0, y + 4.0, 20.0, 22.0);
+    let star_r = rect(x + COL_W - 22.0, y + 3.0, 20.0, 20.0);
     if !st.hero_picker_open && hovered(star_r, st.hover_pos) {
         fill_chamfer_rect(dc, gfx, star_r, 2.0, bg_slate_hover);
     }
@@ -1111,13 +1117,13 @@ fn draw_compact_item_card(
         gfx,
         &wp_lbl,
         f_sm_bold,
-        rect(x + 40.0, y + 24.0, 44.0, 17.0),
+        rect(x + 46.0, y + 22.0, 44.0, 16.0),
         wp_col,
     );
 
     // Subtle muted `他池` badge on line 2 for off-pool items inside `其他` (zero crowding on line 1)
     if !rec.in_native_pool {
-        let tag_r = rect(x + 84.0, y + 26.0, 24.0, 13.0);
+        let tag_r = rect(x + 90.0, y + 23.5, 24.0, 13.0);
         fill_chamfer_rect(dc, gfx, tag_r, 2.0, bg_slate_2);
         stroke_rect(dc, tag_r, BRONZE_DARK, 0.7);
         draw_text_simple(dc, gfx, "他池", f_micro, tag_r, TEXT_IRON);
@@ -1143,7 +1149,7 @@ fn draw_compact_item_card(
         gfx,
         &price_lbl,
         f_right,
-        rect(x + 104.0, y + 24.0, COL_W - 110.0, 17.0),
+        rect(x + 114.0, y + 22.0, COL_W - 120.0, 16.0),
         price_col,
     );
 
@@ -1322,9 +1328,9 @@ fn draw_craft_nodes(
 
         let mut tx = indent + 15.0;
         if node.icon_id > 0 {
-            let ir = rect(tx, row_y + 2.0, 20.0, 14.0);
+            let ir = rect(tx, row_y + 1.0, 22.0, 16.0);
             let _ = draw_item_icon(dc, gfx, node.icon_id, ir);
-            tx += 24.0;
+            tx += 26.0;
         }
 
         let name_col = if node.owned { TEXT_IRON } else { TEXT_IVORY };

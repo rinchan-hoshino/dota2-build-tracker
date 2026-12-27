@@ -591,9 +591,12 @@ pub struct UserPrefs {
     /// Per-(hero, archetype) independent Star lists for Mode 2 (Midway of Madness).
     #[serde(default)]
     pub midway_stars: std::collections::BTreeMap<String, Vec<String>>,
-    /// R1..=R10 early transition filler toggle for Mode 2 (default: true).
+    /// Legacy R1..=R10 early transition filler toggle kept for silent backward compatibility.
     #[serde(default = "default_true")]
     pub midway_early_fill: bool,
+    /// Auto-collapse to the 184×32 minimal strip when entering genuine combat (default: true).
+    #[serde(default = "default_true")]
+    pub combat_auto_collapse: bool,
 }
 
 impl Default for UserPrefs {
@@ -609,6 +612,7 @@ impl Default for UserPrefs {
             opacity_preset: OpacityPreset::Standard,
             midway_stars: std::collections::BTreeMap::new(),
             midway_early_fill: true,
+            combat_auto_collapse: true,
         }
     }
 }

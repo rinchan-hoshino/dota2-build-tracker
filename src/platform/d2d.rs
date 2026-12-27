@@ -849,39 +849,133 @@ impl ClickThroughBtnRenderer {
         self.target.resize(phys_w, phys_h, dpi)
     }
 
-    pub fn render(&self, gfx: &GraphicsEngine, scale: f32, hovered: bool) {
+    pub fn render(
+        &self,
+        gfx: &GraphicsEngine,
+        scale: f32,
+        collapsed: bool,
+        hovered_btn: Option<crate::core::ui_nav::CtFloatingButton>,
+    ) {
+        use crate::core::ui_nav::CtFloatingButton;
+        use crate::platform::ui_chrome::theme;
+        use windows::Win32::Graphics::DirectWrite::{
+            DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+        };
+
         let s = scale.max(0.5);
         let dip_w = (self.target.width_px as f32) / s;
         let dip_h = (self.target.height_px as f32) / s;
-        let r = D2D_RECT_F {
-            left: 0.5,
-            top: 0.5,
-            right: (dip_w - 0.5).max(1.0),
-            bottom: (dip_h - 0.5).max(1.0),
-        };
-        use crate::platform::ui_chrome::theme;
-        let bg = if hovered {
-            theme::BG_SLATE_HOVER
-        } else {
-            theme::BRONZE_WELL
-        };
-        let border = theme::BRONZE_GOLD;
-        let fg = if hovered {
-            theme::TEXT_IVORY
-        } else {
-            theme::BRONZE_GOLD
-        };
-        self.target.begin_frame();
-        fill_chamfer_rect(&self.target.dc, gfx, r, 2.5, bg);
-        stroke_chamfer_rect(&self.target.dc, gfx, r, 2.5, border, 1.1);
-        if let Ok(fmt) = gfx.create_text_format(
-            9.5,
-            windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_CENTER,
-            windows::Win32::Graphics::DirectWrite::DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        let Ok(fmt) = gfx.create_text_format(
+            9.3,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             false,
-        ) {
+        ) else {
+            return;
+        };
+
+        self.target.begin_frame();
+        if !collapsed {
+            let is_hov = hovered_btn == Some(CtFloatingButton::ClickThrough);
+            let r = D2D_RECT_F {
+                left: 0.5,
+                top: 0.5,
+                right: (dip_w - 0.5).max(1.0),
+                bottom: (dip_h - 0.5).max(1.0),
+            };
+            let bg = if is_hov {
+                theme::BG_SLATE_HOVER
+            } else {
+                theme::BRONZE_WELL
+            };
+            let fg = if is_hov {
+                theme::TEXT_IVORY
+            } else {
+                theme::BRONZE_GOLD
+            };
+            fill_chamfer_rect(&self.target.dc, gfx, r, 2.5, bg);
+            stroke_chamfer_rect(&self.target.dc, gfx, r, 2.5, theme::BRONZE_GOLD, 1.1);
             draw_text_simple(&self.target.dc, gfx, "穿透", &fmt, r, fg);
+        } else {
+            // Collapsed strip click-through floating HWND (`78 × 20` DIP):
+            // Left button `[穿透]` (`0..36`), right button `[展开]` (`40..78`).
+            let ct_hov = hovered_btn == Some(CtFloatingButton::ClickThrough);
+            let exp_hov = hovered_btn == Some(CtFloatingButton::Expand);
+
+            let r_ct = D2D_RECT_F {
+                left: 0.5,
+                top: 0.5,
+                right: 35.5f32.min(dip_w - 1.0),
+                bottom: (dip_h - 0.5).max(1.0),
+            };
+            fill_chamfer_rect(
+                &self.target.dc,
+                gfx,
+                r_ct,
+                2.5,
+                if ct_hov {
+                    theme::BG_SLATE_HOVER
+                } else {
+                    theme::BRONZE_WELL
+                },
+            );
+            stroke_chamfer_rect(&self.target.dc, gfx, r_ct, 2.5, theme::BRONZE_GOLD, 1.0);
+            draw_text_simple(
+                &self.target.dc,
+                gfx,
+                "穿透",
+                &fmt,
+                r_ct,
+                if ct_hov {
+                    theme::TEXT_IVORY
+                } else {
+                    theme::BRONZE_GOLD
+                },
+            );
+
+            let r_exp = D2D_RECT_F {
+                left: 40.5f32.min(dip_w - 2.0),
+                top: 0.5,
+                right: (dip_w - 0.5).max(42.0),
+                bottom: (dip_h - 0.5).max(1.0),
+            };
+            fill_chamfer_rect(
+                &self.target.dc,
+                gfx,
+                r_exp,
+                2.5,
+                if exp_hov {
+                    theme::BG_SLATE_HOVER
+                } else {
+                    theme::BG_SLATE_2
+                },
+            );
+            stroke_chamfer_rect(
+                &self.target.dc,
+                gfx,
+                r_exp,
+                2.5,
+                if exp_hov {
+                    theme::BRONZE_GOLD
+                } else {
+                    theme::BRONZE_DIM
+                },
+                1.0,
+            );
+            draw_text_simple(
+                &self.target.dc,
+                gfx,
+                "展开",
+                &fmt,
+                r_exp,
+                if exp_hov {
+                    theme::BRONZE_GOLD
+                } else {
+                    theme::TEXT_IVORY
+                },
+            );
         }
         self.target.end_frame(gfx);
     }
@@ -1185,6 +1279,26 @@ pub fn fill_circle(
         };
         unsafe {
             dc.FillEllipse(&ell, &b);
+        }
+    }
+}
+
+pub fn stroke_circle(
+    dc: &ID2D1DeviceContext,
+    cx: f32,
+    cy: f32,
+    r: f32,
+    color: D2D1_COLOR_F,
+    stroke_width: f32,
+) {
+    if let Ok(b) = brush(dc, color) {
+        let ell = D2D1_ELLIPSE {
+            point: D2D_POINT_2F { x: cx, y: cy },
+            radiusX: r,
+            radiusY: r,
+        };
+        unsafe {
+            dc.DrawEllipse(&ell, &b, stroke_width, None);
         }
     }
 }

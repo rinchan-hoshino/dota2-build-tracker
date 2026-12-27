@@ -18,11 +18,15 @@ use crate::core::midway::archetype::{
 };
 use crate::core::midway::augment::AugmentCtx;
 use crate::core::midway::data::{Archetype, MidwayDb, MidwayHero};
+use crate::core::midway::mom_engine::{
+    build_mom_overlay_scene, embedded_mom_data_zh, recommend_skill_up_gsi, MomFrameAnalysis,
+    RewardOverlayState, SkillUpHint,
+};
 use crate::core::midway::recommend::{
-    build_recommendation_board, recommend_hero_picks, HeroPickRec, OtherCategory,
+    build_recommendation_board, recommend_hero_picks_with_ids, HeroPickRec, OtherCategory,
     RecommendationBoard,
 };
-use crate::core::midway::shop::{OverlayScene, RawShopFrame, ShopStabilizer};
+use crate::core::midway::shop::{OverlayScene, RawShopFrame, ShopStabilizer, StabilityState};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Unified runtime session for Mode 2 (Midway of Madness).
@@ -62,10 +66,22 @@ pub struct MidwaySession {
     pub show_other: bool,
     /// Active 5-category filter tab inside `其他`.
     pub other_category: OtherCategory,
-    /// Low-cost early transition filler toggle.
+    /// Legacy early transition filler toggle (disabled in v0.2.5 UI).
     pub early_fill_enabled: bool,
     pub phase: GamePhase,
     pub hero_pick_recs: Vec<HeroPickRec>,
+    /// True when the user clicked a hero card or picker during HeroSelection to preview builds.
+    pub manual_hero_preview: bool,
+    /// True strictly when `MomVisionEngine` confirms active combat (false in safe room / shop / reward / intro).
+    pub in_combat: bool,
+    /// Latest pure-GSI skill-up hint (`[Q] 学习 · 技能名`).
+    pub skill_hint: Option<SkillUpHint>,
+    /// Latest Crumpy / Door Prize / 17-visitor reward overlay state.
+    pub reward: Option<RewardOverlayState>,
+    /// Unread shop duration tracking (ms) for non-blocking 1500ms occlusion pill.
+    pub unread_since_ms: Option<u64>,
+    /// Latest MomVisionEngine frame analysis (enables instant overlay rebuild on star/archetype toggle).
+    pub last_mom_analysis: Option<MomFrameAnalysis>,
     pub stabilizer: ShopStabilizer,
     /// Cached recommendation board & overlay scene.
     pub board: RecommendationBoard,
@@ -112,6 +128,12 @@ impl MidwaySession {
             early_fill_enabled,
             phase: GamePhase::Idle,
             hero_pick_recs: Vec::new(),
+            manual_hero_preview: false,
+            in_combat: false,
+            skill_hint: None,
+            reward: None,
+            unread_since_ms: None,
+            last_mom_analysis: None,
             stabilizer: ShopStabilizer::default(),
             board: RecommendationBoard {
                 hero_npc: default_hero,
@@ -260,6 +282,12 @@ impl MidwaySession {
         self.expanded_items.clear();
         self.forced_variants.clear();
         self.archetype_manually_pinned = false;
+        self.manual_hero_preview = false;
+        self.in_combat = false;
+        self.skill_hint = None;
+        self.reward = None;
+        self.unread_since_ms = None;
+        self.last_mom_analysis = None;
         self.stabilizer.reset();
         self.recompute(db, now_ms);
     }
@@ -283,8 +311,21 @@ impl MidwaySession {
         }
     }
 
-    /// Apply a live Valve GSI snapshot (hero, gold, bag items, shard/scepter, game phase).
+    /// Apply a live Valve GSI snapshot (hero, gold, bag items, shard/scepter, game phase, skills).
     pub fn apply_gsi(&mut self, db: &MidwayDb, snap: &GsiSnapshot, now_ms: u64) {
+        self.apply_gsi_with_hero_ids(db, snap, now_ms, |_| 0);
+    }
+
+    pub fn apply_gsi_with_hero_ids<F>(
+        &mut self,
+        db: &MidwayDb,
+        snap: &GsiSnapshot,
+        now_ms: u64,
+        hero_id_of: F,
+    ) where
+        F: Fn(&str) -> u16,
+    {
+        let prev_phase = self.phase;
         self.phase = snap.phase;
         if let Some(ref hero_npc) = snap.my_hero_npc {
             if let Some(h) = db.hero(hero_npc) {
@@ -306,11 +347,81 @@ impl MidwaySession {
         self.has_shard = snap.has_shard;
         self.has_scepter = snap.has_scepter;
 
+        // Merge any souvenirs reported in GSI permanent_buffs
+        for s in &snap.mom_game.souvs {
+            if !self.souvenirs.contains(s) {
+                self.souvenirs.push(s.clone());
+            }
+        }
+
         if snap.phase == GamePhase::HeroSelection {
-            self.hero_pick_recs = recommend_hero_picks(db, &self.teammates, &[]);
+            if prev_phase != GamePhase::HeroSelection {
+                self.manual_hero_preview = false;
+            }
+            self.hero_pick_recs =
+                recommend_hero_picks_with_ids(db, &self.teammates, &[], &hero_id_of);
+            self.in_combat = false;
+            self.skill_hint = None;
         } else {
             self.hero_pick_recs.clear();
+            self.manual_hero_preview = false;
+            if snap.phase == GamePhase::Idle || snap.phase == GamePhase::PostGame {
+                self.in_combat = false;
+                self.skill_hint = None;
+            } else if snap.mom_game.live() {
+                self.skill_hint =
+                    recommend_skill_up_gsi(embedded_mom_data_zh(), &snap.mom_game, &self.souvenirs);
+            } else {
+                self.skill_hint = None;
+            }
         }
+        self.recompute(db, now_ms);
+    }
+
+    /// Apply a full `MomFrameAnalysis` produced by `MomVisionEngine` (PP-OCRv6 + mom-core).
+    pub fn apply_mom_analysis(
+        &mut self,
+        db: &MidwayDb,
+        analysis: MomFrameAnalysis,
+        now_ms: u64,
+    ) {
+        if let Some((r, _)) = analysis.round {
+            self.apply_detected_round(db, r, now_ms);
+        }
+        if !analysis.souvenirs.is_empty() {
+            for s in &analysis.souvenirs {
+                if !self.souvenirs.contains(s) {
+                    self.souvenirs.push(s.clone());
+                }
+            }
+        }
+        if !analysis.mates.is_empty() && self.teammates != analysis.mates {
+            self.teammates = analysis.mates.clone();
+        }
+        if let Some(g) = analysis.shop.gold {
+            self.gold = g;
+            self.live_match_active = true;
+        }
+        self.in_combat = analysis.in_combat;
+        self.reward = analysis.reward.clone();
+
+        if analysis.shop.open && analysis.shop.unread > 0 {
+            if self.unread_since_ms.is_none() {
+                self.unread_since_ms = Some(now_ms);
+            }
+        } else {
+            self.unread_since_ms = None;
+        }
+
+        self.stabilizer.state = if !analysis.shop.open {
+            StabilityState::Idle
+        } else if analysis.shop.unread == 0 {
+            StabilityState::Locked
+        } else {
+            StabilityState::Unstable
+        };
+
+        self.last_mom_analysis = Some(analysis);
         self.recompute(db, now_ms);
     }
 
@@ -341,25 +452,47 @@ impl MidwaySession {
             &self.forced_variants,
         );
 
-        let aug_ctx = AugmentCtx {
-            hero_npc: &self.hero_npc,
-            round: self.round,
-            bag: &self.bag,
-            has_shard: self.has_shard,
-            has_scepter: self.has_scepter,
-            souvenirs: &self.souvenirs,
-            used_sockets: &self.estimated_used_sockets,
-        };
-        self.overlay = self.stabilizer.build_overlay_scene(
-            db,
-            &self.board,
-            self.gold,
-            self.round,
-            self.early_fill_enabled,
-            &aug_ctx,
-            now_ms,
-            self.hero_pick_recs.clone(),
-        );
+        if let Some(ref analysis) = self.last_mom_analysis {
+            let unread_elapsed = self
+                .unread_since_ms
+                .map(|t0| now_ms.saturating_sub(t0))
+                .unwrap_or(0);
+            self.overlay = build_mom_overlay_scene(
+                analysis,
+                db,
+                &self.board,
+                &self.bag,
+                self.gold,
+                unread_elapsed,
+                self.skill_hint.clone(),
+            );
+        } else {
+            let aug_ctx = AugmentCtx {
+                hero_npc: &self.hero_npc,
+                round: self.round,
+                bag: &self.bag,
+                has_shard: self.has_shard,
+                has_scepter: self.has_scepter,
+                souvenirs: &self.souvenirs,
+                used_sockets: &self.estimated_used_sockets,
+            };
+            self.overlay = self.stabilizer.build_overlay_scene(
+                db,
+                &self.board,
+                self.gold,
+                self.round,
+                self.early_fill_enabled,
+                &aug_ctx,
+                now_ms,
+                Vec::new(),
+            );
+            if !self.overlay.shop_open {
+                self.overlay.reward = self.reward.clone();
+                if self.reward.is_none() {
+                    self.overlay.skill_hint = self.skill_hint.clone();
+                }
+            }
+        }
     }
 }
 

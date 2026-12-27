@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -29,10 +28,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetMessageW, GetSystemMetrics, GetWindowLongW, GetWindowRect, KillTimer, LoadCursorW,
     LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow,
     SetTimer, SetWindowLongW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
-    GWL_EXSTYLE, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW,
-    IDI_APPLICATION, MA_NOACTIVATE, MSG, SM_CXSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
-    SW_SHOWNOACTIVATE, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_COMMAND, WM_DESTROY,
+    GWL_EXSTYLE, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, ICON_BIG, ICON_SMALL,
+    IDC_ARROW, IDI_APPLICATION, MA_NOACTIVATE, MSG, SM_CXSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
+    SW_SHOWNOACTIVATE, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_DESTROY,
     WM_DPICHANGED, WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_KEYDOWN,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE,
     WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETICON, WM_TIMER, WM_WINDOWPOSCHANGED, WNDCLASSW,
@@ -40,12 +39,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use crate::core::atlas::PortraitAtlas;
 use crate::core::engine::{recommend, DraftReport};
 use crate::core::gsi::{apply_gsi_snapshot, parse_gsi_payload, GamePhase, GsiSnapshot};
 use crate::core::hotkey::HotkeySpec;
 use crate::core::midway::data::MidwayDb;
-use crate::core::midway::vision::build_item_templates_from_atlas;
+use crate::core::midway::models_sync::ModelSyncStatus;
+use crate::core::midway::ocr_nn::resolve_models_dir;
 use crate::core::midway::{search_midway_heroes, MidwaySession};
 use crate::core::model::{
     AppMode, DraftAction, DraftMode, DraftState, HeroDb, MetaMatrix, OpacityPreset, Side,
@@ -53,7 +52,8 @@ use crate::core::model::{
 };
 use crate::core::search::{search_heroes, SearchHit};
 use crate::core::ui_nav::{
-    ClickThroughPressMachine, TopBarAction, TopBarLayout, TrayCommand, TrayMenuSnapshot,
+    ClickThroughPressMachine, CollapsedStripLayout, CombatCollapseController, CtFloatingButton,
+    ScrollbarDragState, SettingsPopoverAction, SettingsPopoverLayout, TopBarAction, TopBarLayout,
     WindowShellState, GSI_LAUNCH_OPTION,
 };
 use crate::core::updater::UpdateState;
@@ -70,7 +70,6 @@ use crate::platform::single_instance::{
     wait_for_old_process_if_requested, SingleInstanceGuard, MAIN_CLASS_NAME, WM_APP_ACTIVATE,
 };
 use crate::platform::steam::{discover_and_setup_steam, SteamDiscovery};
-use crate::platform::tray::{show_tray_context_menu, TrayIcon, WM_APP_TRAY};
 use crate::platform::ui::{
     render_ui, UiHitMap, UiRenderState, COLLAPSED_H, COLLAPSED_W, EXPANDED_H, EXPANDED_W,
 };
@@ -81,7 +80,7 @@ use crate::platform::updater::{
 use crate::platform::winhttp::refresh_hero_stats_incremental;
 use crate::platform::{
     copy_text_to_clipboard, load_hero_db, load_midway_db, load_prefs, save_local_matrix,
-    save_prefs, to_wide_null, EMBEDDED_MIDWAY_ITEMS,
+    save_prefs, to_wide_null,
 };
 
 const HOTKEY_ID: i32 = 1;
@@ -104,10 +103,13 @@ struct AppState {
     ct_btn_renderer: ClickThroughBtnRenderer,
     ct_btn_size: (u32, u32),
     ct_btn_dpi: f32,
-    ct_btn_hovered: bool,
+    ct_btn_hovered_btn: Option<CtFloatingButton>,
     ct_btn_tracking_leave: bool,
     ct_press: ClickThroughPressMachine,
-    _tray: Option<TrayIcon>,
+    settings_open: bool,
+    combat_collapse: CombatCollapseController,
+    scrollbar_drag: ScrollbarDragState,
+    model_sync_status: ModelSyncStatus,
     db: Arc<HeroDb>,
     prefs: UserPrefs,
     shell: WindowShellState,
@@ -168,6 +170,7 @@ impl AppState {
         self.prefs.click_through = self.shell.click_through;
         self.prefs.pinned_topmost = self.shell.pinned_topmost;
         self.prefs.opacity_preset = self.shell.opacity_preset;
+        self.prefs.combat_auto_collapse = self.combat_collapse.auto_collapse_enabled;
         self.prefs.midway_stars = self.midway_session.stars_by_bucket.clone();
         self.prefs.midway_early_fill = self.midway_session.early_fill_enabled;
     }
@@ -229,6 +232,12 @@ impl AppState {
     }
 
     fn apply_window_size(&mut self) {
+        self.apply_window_size_anchored(self.shell.collapsed);
+    }
+
+    /// Resize the main window; when transitioning between expanded (`460×600`) and collapsed (`184×32`),
+    /// keep the top-right corner anchored in place and clamped to the active monitor work area.
+    fn apply_window_size_anchored(&mut self, prev_collapsed: bool) {
         let dpi = self.dpi();
         let scale = dpi / 96.0;
         let (dw, dh) = self.current_dip_size();
@@ -240,15 +249,60 @@ impl AppState {
             } else {
                 HWND_NOTOPMOST
             };
-            let _ = SetWindowPos(
-                self.hwnd,
-                z,
-                0,
-                0,
-                w,
-                h,
-                SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-            );
+            if prev_collapsed != self.shell.collapsed {
+                let mut wr = RECT::default();
+                if GetWindowRect(self.hwnd, &mut wr).is_ok() {
+                    let mut nx = wr.right - w;
+                    let mut ny = wr.top;
+                    let mon = MonitorFromPoint(
+                        POINT {
+                            x: wr.right - 1,
+                            y: wr.top + 1,
+                        },
+                        MONITOR_DEFAULTTONEAREST,
+                    );
+                    let mut mi = MONITORINFO {
+                        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                        ..Default::default()
+                    };
+                    if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                        let work = mi.rcWork;
+                        nx = nx.clamp(work.left, (work.right - w).max(work.left));
+                        ny = ny.clamp(work.top, (work.bottom - h).max(work.top));
+                    }
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        z,
+                        nx,
+                        ny,
+                        w,
+                        h,
+                        SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    );
+                    self.prefs.window_x = Some(nx);
+                    self.prefs.window_y = Some(ny);
+                } else {
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        z,
+                        0,
+                        0,
+                        w,
+                        h,
+                        SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    );
+                }
+            } else {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    z,
+                    0,
+                    0,
+                    w,
+                    h,
+                    SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                );
+            }
         }
         let _ = self.target.resize(w as u32, h as u32, dpi);
     }
@@ -264,6 +318,9 @@ impl AppState {
                     collapsed: self.shell.collapsed,
                     pinned_topmost: self.shell.pinned_topmost,
                     click_through: self.shell.click_through,
+                    settings_open: self.settings_open,
+                    combat_auto_collapse: self.combat_collapse.auto_collapse_enabled,
+                    hotkey_label: &self.prefs.hotkey,
                     opacity_preset: self.shell.opacity_preset,
                     active_slot: self.active_slot,
                     search_active: self.shell.search_active,
@@ -291,12 +348,17 @@ impl AppState {
                     collapsed: self.shell.collapsed,
                     pinned_topmost: self.shell.pinned_topmost,
                     click_through: self.shell.click_through,
+                    settings_open: self.settings_open,
+                    combat_auto_collapse: self.combat_collapse.auto_collapse_enabled,
+                    hotkey_label: &self.prefs.hotkey,
+                    model_sync_status: self.model_sync_status,
                     opacity_preset: self.shell.opacity_preset,
                     gsi_connected: self.gsi_connected,
                     hero_picker_open: self.midway_hero_picker_open,
                     hero_picker_query: &self.midway_hero_query,
                     ime_comp: &self.ime_comp,
                     scroll_y: self.midway_scroll_y,
+                    scrollbar_drag: self.scrollbar_drag,
                     update_state: &self.update_state,
                     hover_pos: self.hover_pos,
                 };
@@ -309,13 +371,18 @@ impl AppState {
 
     fn render_ct_btn(&self) {
         let scale = self.dpi() / 96.0;
-        self.ct_btn_renderer
-            .render(&self.gfx, scale, self.ct_btn_hovered);
+        self.ct_btn_renderer.render(
+            &self.gfx,
+            scale,
+            self.shell.collapsed,
+            self.ct_btn_hovered_btn,
+        );
     }
 
     fn sync_click_through_windows(&mut self) {
-        let active_ct =
-            self.shell.visible && !self.shell.collapsed && self.shell.effective_click_through();
+        // Spec §7.2: BOTH expanded (`1` button `[穿透]` at x=304) AND collapsed (`2` buttons
+        // `[穿透]` + `[展开]` at x=98..176) follow click-through seamlessly!
+        let active_ct = self.shell.visible && self.shell.effective_click_through();
         unsafe {
             let cur = GetWindowLongW(self.hwnd, GWL_EXSTYLE);
             let ct_flags = (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as i32;
@@ -342,9 +409,12 @@ impl AppState {
                 if GetWindowRect(self.hwnd, &mut wr).is_ok() {
                     let dpi = self.dpi();
                     let scale = dpi / 96.0;
-                    if let Some(btn) =
+                    let target_rect = if self.shell.collapsed {
+                        Some(CollapsedStripLayout::standard().ct_floating_bounds())
+                    } else {
                         TopBarLayout::expanded(self.app_mode, false).btn_click_through
-                    {
+                    };
+                    if let Some(btn) = target_rect {
                         let bx = wr.left + (btn.left * scale).round() as i32;
                         let by = wr.top + (btn.top * scale).round() as i32;
                         let bw = ((btn.right - btn.left) * scale).round().max(1.0) as i32;
@@ -374,7 +444,7 @@ impl AppState {
                     }
                 }
             } else {
-                self.ct_btn_hovered = false;
+                self.ct_btn_hovered_btn = None;
                 self.ct_btn_tracking_leave = false;
                 self.ct_press.on_ct_btn_cancel();
                 let _ = ShowWindow(self.ct_btn_hwnd, SW_HIDE);
@@ -440,7 +510,9 @@ impl AppState {
         }
     }
 
-    fn handle_top_bar_action(&mut self, action: TopBarAction) {
+    /// Handle a top-bar button or drag action. Returns `true` iff the caller must invoke
+    /// `SetCapture(hwnd)` strictly OUTSIDE `RefCell::borrow_mut()`.
+    fn handle_top_bar_action(&mut self, action: TopBarAction) -> bool {
         match action {
             TopBarAction::SwitchAppMode => {
                 let next = match self.app_mode {
@@ -448,18 +520,16 @@ impl AppState {
                     AppMode::Midway => AppMode::DraftBp,
                 };
                 self.set_app_mode(next, true);
+                false
             }
             TopBarAction::TriggerUpdate => {
                 self.trigger_update_action();
+                false
             }
             TopBarAction::ToggleClickThrough => {
                 // Arm on WM_LBUTTONDOWN + SetCapture; toggle ONLY on WM_LBUTTONUP inside rect
                 // so `ct_btn_hwnd` never appears under an already-pressed LMB and bounces back.
-                if self.ct_press.on_main_lbutton_down() {
-                    unsafe {
-                        let _ = SetCapture(self.hwnd);
-                    }
-                }
+                self.ct_press.on_main_lbutton_down()
             }
             TopBarAction::TogglePin => {
                 self.shell.pinned_topmost = !self.shell.pinned_topmost;
@@ -468,6 +538,13 @@ impl AppState {
                 self.sync_click_through_windows();
                 save_prefs(&self.prefs);
                 self.render();
+                false
+            }
+            TopBarAction::ToggleSettings => {
+                self.close_popover();
+                self.settings_open = !self.settings_open;
+                self.render();
+                false
             }
             TopBarAction::ClearSession => {
                 if self.app_mode == AppMode::DraftBp {
@@ -483,12 +560,18 @@ impl AppState {
                     self.sync_midway_overlay();
                 }
                 self.render();
+                false
             }
             TopBarAction::ToggleCollapse => {
                 self.toggle_collapse();
+                false
             }
             TopBarAction::CloseWindow => {
-                self.toggle_visible();
+                // Spec §6.3: Zero system tray icon -> `×` cleanly quits the application.
+                unsafe {
+                    PostQuitMessage(0);
+                }
+                false
             }
             TopBarAction::DragWindow => {
                 let mut pt = POINT::default();
@@ -496,32 +579,74 @@ impl AppState {
                 unsafe {
                     let _ = GetCursorPos(&mut pt);
                     let _ = GetWindowRect(self.hwnd, &mut wr);
-                    let _ = SetCapture(self.hwnd);
                 }
                 self.shell.dragging = true;
                 self.drag_offset = (pt.x - wr.left, pt.y - wr.top);
+                true
             }
         }
     }
 
-    fn execute_tray_command(&mut self, cmd: TrayCommand) {
-        match cmd {
-            TrayCommand::ToggleShow => self.toggle_visible(),
-            TrayCommand::ToggleCollapse => self.toggle_collapse(),
-            TrayCommand::ToggleClickThrough => self.toggle_click_through(),
-            TrayCommand::OpacityStandard => self.set_opacity_preset(OpacityPreset::Standard),
-            TrayCommand::OpacityLight => self.set_opacity_preset(OpacityPreset::LightGlass),
-            TrayCommand::OpacityTranslucent => self.set_opacity_preset(OpacityPreset::Translucent),
-            TrayCommand::SwitchToDraftBp => self.set_app_mode(AppMode::DraftBp, true),
-            TrayCommand::SwitchToMidway => self.set_app_mode(AppMode::Midway, true),
-            TrayCommand::RefreshMeta => self.trigger_meta_refresh(),
-            TrayCommand::CheckUpdate => self.trigger_update_action(),
-            TrayCommand::ClearDraft => {
-                self.handle_top_bar_action(TopBarAction::ClearSession);
+    /// Intercept clicks while the shared `[⚙]` Settings Popover is open (works identically in Mode 1 & Mode 2).
+    fn handle_settings_popover_click(&mut self, dx: f32, dy: f32) -> bool {
+        if !self.settings_open {
+            return false;
+        }
+        let pop = SettingsPopoverLayout::anchored();
+        if let Some(act) = pop.hit_test(dx, dy) {
+            match act {
+                SettingsPopoverAction::SetOpacity(preset) => {
+                    self.set_opacity_preset(preset);
+                }
+                SettingsPopoverAction::ToggleCombatAutoCollapse => {
+                    let prev_collapsed = self.shell.collapsed;
+                    let next_enabled = !self.combat_collapse.auto_collapse_enabled;
+                    let changed = self.combat_collapse.set_auto_collapse_enabled(next_enabled);
+                    self.sync_prefs_from_shell();
+                    save_prefs(&self.prefs);
+                    if changed {
+                        self.shell.collapsed = self.combat_collapse.is_collapsed();
+                        self.settings_open = false;
+                        self.apply_window_size_anchored(prev_collapsed);
+                        self.sync_click_through_windows();
+                    }
+                    self.render();
+                }
+                SettingsPopoverAction::ResetCurrentPanel => {
+                    self.settings_open = false;
+                    let _ = self.handle_top_bar_action(TopBarAction::ClearSession);
+                }
+                SettingsPopoverAction::RefreshMetaData => {
+                    self.settings_open = false;
+                    self.trigger_meta_refresh();
+                }
+                SettingsPopoverAction::CheckOrApplyUpdate => {
+                    self.settings_open = false;
+                    self.trigger_update_action();
+                }
             }
-            TrayCommand::Quit => unsafe {
-                PostQuitMessage(0);
-            },
+            return true;
+        }
+        // Clicking inside popover non-button area consumes the click; clicking outside (or `[⚙]`) closes it.
+        if !pop.bounds.contains(dx, dy) {
+            self.settings_open = false;
+            self.render();
+        }
+        true
+    }
+
+    /// Apply combat-only auto-collapse transitions from Mode 1 (`is_game_in_progress`) or Mode 2 (`in_combat`).
+    fn apply_combat_state(&mut self, now_in_combat: bool) {
+        if self.combat_collapse.on_combat_state(now_in_combat) {
+            let prev_collapsed = self.shell.collapsed;
+            self.shell.collapsed = self.combat_collapse.is_collapsed();
+            if self.shell.collapsed {
+                self.close_popover();
+                self.settings_open = false;
+            }
+            self.apply_window_size_anchored(prev_collapsed);
+            self.sync_click_through_windows();
+            self.render();
         }
     }
 
@@ -632,32 +757,27 @@ impl AppState {
 
     fn toggle_collapse(&mut self) {
         self.release_drag_if_active();
-        self.shell.toggle_collapse();
+        let prev_collapsed = self.shell.collapsed;
+        if prev_collapsed {
+            self.combat_collapse.on_manual_expand();
+        } else {
+            self.combat_collapse.on_manual_collapse();
+        }
+        self.shell.collapsed = self.combat_collapse.is_collapsed();
+        self.shell.search_active = false;
+        self.shell.dragging = false;
         self.close_popover();
+        self.settings_open = false;
         self.sync_prefs_from_shell();
-        self.apply_window_size();
+        self.apply_window_size_anchored(prev_collapsed);
         self.sync_click_through_windows();
         save_prefs(&self.prefs);
         self.render();
     }
 
-    fn toggle_visible(&mut self) {
-        self.release_drag_if_active();
-        self.shell.toggle_visible();
-        if !self.shell.visible {
-            self.close_popover();
-        }
-        unsafe {
-            let cmd = if self.shell.visible {
-                SW_SHOWNOACTIVATE
-            } else {
-                SW_HIDE
-            };
-            let _ = ShowWindow(self.hwnd, cmd);
-        }
-        self.sync_click_through_windows();
-        if self.shell.visible {
-            self.render();
+    fn expand_from_collapsed(&mut self) {
+        if self.shell.collapsed {
+            self.toggle_collapse();
         }
     }
 
@@ -741,6 +861,9 @@ impl AppState {
                 }
                 self.sync_click_through_windows();
             }
+            if self.app_mode == AppMode::DraftBp {
+                self.apply_combat_state(snap.is_game_in_progress());
+            }
             self.recompute();
             self.render();
         }
@@ -754,13 +877,18 @@ impl AppState {
             self.dota_client_rect = upd.dota_client_rect;
             let now = self.now_ms();
 
-            if let Some(r) = upd.detected_round {
-                self.midway_session
-                    .apply_detected_round(&self.midway_db, r, now);
-                dirty = true;
+            if let Some(status) = upd.model_sync_status {
+                if self.model_sync_status != status {
+                    self.model_sync_status = status;
+                    dirty = true;
+                }
             }
-            if let Some(frame) = upd.shop_frame {
-                self.midway_session.apply_shop_frame(&self.midway_db, frame);
+            if let Some(analysis) = upd.mom_analysis {
+                self.midway_session
+                    .apply_mom_analysis(&self.midway_db, analysis, now);
+                if self.app_mode == AppMode::Midway {
+                    self.apply_combat_state(self.midway_session.in_combat);
+                }
                 dirty = true;
             }
             if let Some(mates) = upd.teammates {
@@ -779,14 +907,17 @@ impl AppState {
         }
     }
 
-    fn handle_midway_click(&mut self, dx: f32, dy: f32) {
+    /// Handle Mode 2 click. Returns `true` iff caller must invoke `SetCapture(hwnd)` outside `borrow_mut()`.
+    fn handle_midway_click(&mut self, dx: f32, dy: f32) -> bool {
+        if self.handle_settings_popover_click(dx, dy) {
+            return false;
+        }
         let h = self.midway_hits.clone();
         if let Some(act) = h.top_bar.hit_test(dx, dy) {
-            self.handle_top_bar_action(act);
-            return;
+            return self.handle_top_bar_action(act);
         }
         if self.shell.collapsed {
-            return;
+            return false;
         }
 
         // Floating 31-Hero Visual Picker Popover takes priority when open
@@ -794,26 +925,49 @@ impl AppState {
             if point_in_rect(dx, dy, h.hero_selector_rect) {
                 self.close_popover();
                 self.render();
-                return;
+                return false;
             }
             for (cr, npc) in &h.hero_picker_cells {
                 if point_in_rect(dx, dy, *cr) {
                     self.select_midway_hero(npc);
-                    return;
+                    return false;
                 }
             }
             if point_in_rect(dx, dy, h.hero_picker_rect) {
-                return;
+                return false;
             }
             self.close_popover();
             self.render();
-            return;
+            return false;
+        }
+
+        // Interactive draggable scrollbar (thumb drag or track jump-and-drag)
+        if let Some(new_scroll) =
+            self.scrollbar_drag
+                .on_lbutton_down(&h.scrollbar, dx, dy, self.midway_scroll_y)
+        {
+            self.midway_scroll_y = new_scroll;
+            self.render();
+            return true;
         }
 
         let now = self.now_ms();
+        if point_in_rect(dx, dy, h.btn_back_to_picks) {
+            self.midway_session.manual_hero_preview = false;
+            self.midway_scroll_y = 0.0;
+            self.render();
+            return false;
+        }
         if point_in_rect(dx, dy, h.hero_selector_rect) {
             self.open_midway_hero_picker();
-            return;
+            return false;
+        }
+        for (cr, npc) in &h.hero_pick_cards {
+            if point_in_rect(dx, dy, *cr) {
+                self.midway_session.manual_hero_preview = true;
+                self.select_midway_hero(npc);
+                return false;
+            }
         }
 
         for &(r, arch) in &h.archetype_btns {
@@ -822,28 +976,19 @@ impl AppState {
                 self.midway_scroll_y = 0.0;
                 self.sync_midway_overlay();
                 self.render();
-                return;
+                return false;
             }
-        }
-        if point_in_rect(dx, dy, h.btn_early_fill) {
-            let next = !self.midway_session.early_fill_enabled;
-            self.midway_session.set_early_fill(&self.midway_db, next);
-            self.sync_prefs_from_shell();
-            save_prefs(&self.prefs);
-            self.sync_midway_overlay();
-            self.render();
-            return;
         }
         if point_in_rect(dx, dy, h.btn_toggle_other) {
             self.midway_session.show_other = !self.midway_session.show_other;
             self.render();
-            return;
+            return false;
         }
         for &(r, cat) in &h.other_cat_btns {
             if point_in_rect(dx, dy, r) {
                 self.midway_session.select_other_category(cat);
                 self.render();
-                return;
+                return false;
             }
         }
 
@@ -854,7 +999,7 @@ impl AppState {
                 save_prefs(&self.prefs);
                 self.sync_midway_overlay();
                 self.render();
-                return;
+                return false;
             }
             if let Some(vr) = item.variant_rect {
                 if point_in_rect(dx, dy, vr) {
@@ -862,16 +1007,17 @@ impl AppState {
                         .cycle_recipe_variant(&self.midway_db, &item.item_id);
                     self.sync_midway_overlay();
                     self.render();
-                    return;
+                    return false;
                 }
             }
             if point_in_rect(dx, dy, item.card_rect) {
                 self.midway_session.toggle_expand_item(&item.item_id);
                 self.midway_session.recompute(&self.midway_db, now);
                 self.render();
-                return;
+                return false;
             }
         }
+        false
     }
 
     fn handle_vision(&mut self) {
@@ -1135,12 +1281,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         app.shell.on_toggle_hotkey();
                         if !app.shell.visible {
                             app.close_popover();
+                            app.settings_open = false;
                             let _ = ShowWindow(app.hwnd, SW_HIDE);
                             app.sync_click_through_windows();
                         } else {
                             if prev_collapsed != app.shell.collapsed {
+                                app.combat_collapse.on_manual_expand();
                                 app.sync_prefs_from_shell();
-                                app.apply_window_size();
+                                app.apply_window_size_anchored(prev_collapsed);
                                 save_prefs(&app.prefs);
                             }
                             let _ = ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
@@ -1156,63 +1304,58 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
                     app.release_drag_if_active();
+                    let prev_collapsed = app.shell.collapsed;
                     app.shell.on_activate_instance();
+                    app.combat_collapse.on_manual_expand();
                     app.sync_prefs_from_shell();
-                    app.apply_window_size();
+                    app.apply_window_size_anchored(prev_collapsed);
+
+                    // Clamp restored window strictly inside active monitor work area and bring to HWND_TOP
+                    let mut wr = RECT::default();
+                    if GetWindowRect(app.hwnd, &mut wr).is_ok() {
+                        let w = (wr.right - wr.left).max(1);
+                        let h = (wr.bottom - wr.top).max(1);
+                        let mon = MonitorFromPoint(
+                            POINT {
+                                x: wr.left + w / 2,
+                                y: wr.top + h / 2,
+                            },
+                            MONITOR_DEFAULTTONEAREST,
+                        );
+                        let mut mi = MONITORINFO {
+                            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                            ..Default::default()
+                        };
+                        let mut nx = wr.left;
+                        let mut ny = wr.top;
+                        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                            let work = mi.rcWork;
+                            nx = nx.clamp(work.left, (work.right - w).max(work.left));
+                            ny = ny.clamp(work.top, (work.bottom - h).max(work.top));
+                        }
+                        let z = if app.shell.pinned_topmost {
+                            HWND_TOPMOST
+                        } else {
+                            HWND_TOP
+                        };
+                        let _ = SetWindowPos(
+                            app.hwnd,
+                            z,
+                            nx,
+                            ny,
+                            0,
+                            0,
+                            SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        );
+                        app.prefs.window_x = Some(nx);
+                        app.prefs.window_y = Some(ny);
+                    }
                     save_prefs(&app.prefs);
                     let _ = ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
                     app.sync_click_through_windows();
                     app.render();
                 }
             });
-            return LRESULT(0);
-        }
-        WM_APP_TRAY => {
-            let ev = (lparam.0 & 0xFFFF) as u32;
-            if ev == WM_RBUTTONUP {
-                // Copy minimal read-only state and COMPLETELY release the RefCell borrow
-                // before entering TrackPopupMenu's nested message loop.
-                let menu_ctx = APP.with(|cell| {
-                    cell.borrow().as_ref().map(|app| {
-                        (
-                            app.hwnd,
-                            TrayMenuSnapshot::build(
-                                app.shell.visible,
-                                app.shell.collapsed,
-                                app.shell.click_through,
-                                app.shell.opacity_preset,
-                                app.app_mode,
-                                &app.update_state,
-                            ),
-                        )
-                    })
-                });
-                if let Some((menu_hwnd, snap)) = menu_ctx {
-                    if let Some(cmd) = show_tray_context_menu(menu_hwnd, &snap) {
-                        APP.with(|cell| {
-                            if let Some(app) = cell.borrow_mut().as_mut() {
-                                app.execute_tray_command(cmd);
-                            }
-                        });
-                    }
-                }
-            } else if ev == WM_LBUTTONUP {
-                APP.with(|cell| {
-                    if let Some(app) = cell.borrow_mut().as_mut() {
-                        app.toggle_visible();
-                    }
-                });
-            }
-            return LRESULT(0);
-        }
-        WM_COMMAND => {
-            if let Some(cmd) = TrayCommand::from_id(wparam.0 & 0xFFFF) {
-                APP.with(|cell| {
-                    if let Some(app) = cell.borrow_mut().as_mut() {
-                        app.execute_tray_command(cmd);
-                    }
-                });
-            }
             return LRESULT(0);
         }
         WM_APP_GSI_UPDATE => {
@@ -1259,7 +1402,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             APP.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(app) = guard.as_mut() {
-                        if app.shell.visible && !app.shell.collapsed && app.shell.click_through {
+                        if app.shell.visible && app.shell.click_through {
                             app.sync_click_through_windows();
                         }
                     }
@@ -1333,6 +1476,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         app.prefs.window_y = Some(ny);
                         return;
                     }
+                    if app.app_mode == AppMode::Midway && !app.shell.collapsed {
+                        let geom = app.midway_hits.scrollbar;
+                        if let Some(new_scroll) = app.scrollbar_drag.on_mouse_move(&geom, dx, dy) {
+                            app.midway_scroll_y = new_scroll;
+                            app.hover_pos = Some((dx, dy));
+                            app.render();
+                            return;
+                        }
+                    }
                     app.hover_pos = Some((dx, dy));
                     app.render();
                 }
@@ -1343,6 +1495,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
+                    if app.settings_open {
+                        return;
+                    }
                     if app.app_mode == AppMode::Midway
                         && !app.shell.collapsed
                         && !app.midway_hero_picker_open
@@ -1358,16 +1513,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_LBUTTONDOWN => {
             let (dx, dy) = to_dip(hwnd, lparam);
+            let mut need_capture = false;
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
                     if app.app_mode == AppMode::Midway {
-                        app.handle_midway_click(dx, dy);
+                        need_capture = app.handle_midway_click(dx, dy);
+                        return;
+                    }
+                    if app.handle_settings_popover_click(dx, dy) {
                         return;
                     }
                     let h = app.hits.clone();
                     // Button-first top-bar hit testing
                     if let Some(act) = h.top_bar.hit_test(dx, dy) {
-                        app.handle_top_bar_action(act);
+                        need_capture = app.handle_top_bar_action(act);
                         return;
                     }
                     if app.shell.collapsed {
@@ -1390,6 +1549,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         return;
                     }
 
+                    if point_in_rect(dx, dy, h.btn_clear) {
+                        let _ = app.handle_top_bar_action(TopBarAction::ClearSession);
+                        return;
+                    }
                     if point_in_rect(dx, dy, h.btn_draft_mode) {
                         app.toggle_draft_mode();
                         return;
@@ -1471,6 +1634,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                 }
             });
+            // SetCapture MUST be invoked outside RefCell::borrow_mut() to prevent re-entrant borrow panics.
+            if need_capture {
+                let _ = SetCapture(hwnd);
+            }
             return LRESULT(0);
         }
         WM_LBUTTONUP => {
@@ -1480,7 +1647,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let mut should_save_prefs = false;
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
-                    if app.ct_press.main_ct_btn_pressed {
+                    if app.scrollbar_drag.dragging {
+                        app.scrollbar_drag.on_lbutton_up_or_cancel();
+                        release_capture = true;
+                        app.render();
+                    } else if app.ct_press.main_ct_btn_pressed {
                         release_capture = true;
                         let top_bar = match app.app_mode {
                             AppMode::DraftBp => &app.hits.top_bar,
@@ -1521,6 +1692,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(app) = guard.as_mut() {
                         app.ct_press.on_main_cancel();
+                        app.scrollbar_drag.on_lbutton_up_or_cancel();
                         app.shell.dragging = false;
                     }
                 }
@@ -1568,6 +1740,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let vk = wparam.0 as u16;
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
+                    if vk == VK_ESCAPE.0 && app.settings_open {
+                        app.settings_open = false;
+                        app.render();
+                        return;
+                    }
                     if !app.shell.search_active {
                         return;
                     }
@@ -1684,11 +1861,20 @@ unsafe extern "system" fn ct_btn_wndproc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    let hit_btn_for_point = |collapsed: bool, lx: f32, ly: f32| -> Option<CtFloatingButton> {
+        if collapsed {
+            CollapsedStripLayout::standard().hit_test_floating_local(lx, ly)
+        } else {
+            Some(CtFloatingButton::ClickThrough)
+        }
+    };
+
     match msg {
         WM_MOUSEACTIVATE => {
             return LRESULT(MA_NOACTIVATE as isize);
         }
         WM_MOUSEMOVE => {
+            let (lx, ly) = to_dip(hwnd, lparam);
             APP.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(app) = guard.as_mut() {
@@ -1703,8 +1889,9 @@ unsafe extern "system" fn ct_btn_wndproc(
                                 app.ct_btn_tracking_leave = true;
                             }
                         }
-                        if !app.ct_btn_hovered {
-                            app.ct_btn_hovered = true;
+                        let hov = hit_btn_for_point(app.shell.collapsed, lx, ly);
+                        if app.ct_btn_hovered_btn != hov {
+                            app.ct_btn_hovered_btn = hov;
                             app.render_ct_btn();
                         }
                     }
@@ -1717,8 +1904,8 @@ unsafe extern "system" fn ct_btn_wndproc(
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(app) = guard.as_mut() {
                         app.ct_btn_tracking_leave = false;
-                        if app.ct_btn_hovered {
-                            app.ct_btn_hovered = false;
+                        if app.ct_btn_hovered_btn.is_some() {
+                            app.ct_btn_hovered_btn = None;
                             app.render_ct_btn();
                         }
                     }
@@ -1735,16 +1922,22 @@ unsafe extern "system" fn ct_btn_wndproc(
                 && px < rc.right
                 && py >= rc.top
                 && py < rc.bottom;
+            let mut need_capture = false;
             if inside {
+                let (lx, ly) = to_dip(hwnd, lparam);
                 APP.with(|cell| {
                     if let Ok(mut guard) = cell.try_borrow_mut() {
                         if let Some(app) = guard.as_mut() {
-                            if app.ct_press.on_ct_btn_lbutton_down() {
-                                let _ = SetCapture(hwnd);
+                            if let Some(btn) = hit_btn_for_point(app.shell.collapsed, lx, ly) {
+                                need_capture = app.ct_press.on_ct_floating_down(btn);
                             }
                         }
                     }
                 });
+            }
+            // SetCapture strictly outside RefCell::borrow_mut()!
+            if need_capture {
+                let _ = SetCapture(hwnd);
             }
             return LRESULT(0);
         }
@@ -1757,18 +1950,24 @@ unsafe extern "system" fn ct_btn_wndproc(
                 && px < rc.right
                 && py >= rc.top
                 && py < rc.bottom;
+            let (lx, ly) = to_dip(hwnd, lparam);
             let mut release_capture = false;
-            let mut should_toggle = false;
+            let mut triggered_btn: Option<CtFloatingButton> = None;
             APP.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(app) = guard.as_mut() {
                         if app.ct_press.ct_btn_pressed {
                             release_capture = true;
                         }
-                        if app.ct_press.on_ct_btn_lbutton_up(inside) {
-                            app.ct_btn_hovered = false;
+                        let release_hit = if inside {
+                            hit_btn_for_point(app.shell.collapsed, lx, ly)
+                        } else {
+                            None
+                        };
+                        if let Some(btn) = app.ct_press.on_ct_floating_up(release_hit) {
+                            app.ct_btn_hovered_btn = None;
                             app.ct_btn_tracking_leave = false;
-                            should_toggle = true;
+                            triggered_btn = Some(btn);
                         }
                     }
                 }
@@ -1777,11 +1976,14 @@ unsafe extern "system" fn ct_btn_wndproc(
             if release_capture {
                 let _ = ReleaseCapture();
             }
-            if should_toggle {
+            if let Some(btn) = triggered_btn {
                 APP.with(|cell| {
                     if let Ok(mut guard) = cell.try_borrow_mut() {
                         if let Some(app) = guard.as_mut() {
-                            app.toggle_click_through();
+                            match btn {
+                                CtFloatingButton::ClickThrough => app.toggle_click_through(),
+                                CtFloatingButton::Expand => app.expand_from_collapsed(),
+                            }
                         }
                     }
                 });
@@ -2058,7 +2260,6 @@ pub fn run_app() -> Result<(), String> {
     let actual_dpi = unsafe { GetDpiForWindow(hwnd).max(96) as f32 };
     let (ct_btn_hwnd, ct_btn_renderer, ct_btn_size) =
         create_click_through_btn_window(&gfx, hwnd, shell.pinned_topmost, actual_dpi)?;
-    let tray = Some(TrayIcon::new(hwnd));
 
     if let Ok(spec) = HotkeySpec::parse(&prefs.hotkey) {
         unsafe {
@@ -2091,20 +2292,8 @@ pub fn run_app() -> Result<(), String> {
         vis_tx,
     );
 
-    // Mode 2 (Midway of Madness) database, item icon templates, transparent overlay, and ROI scanner
+    // Mode 2 (Midway of Madness) database, transparent overlay, and PP-OCRv6 + mom-core scanner
     let midway_db = Arc::new(load_midway_db());
-    let item_templates = Arc::new(
-        PortraitAtlas::parse(EMBEDDED_MIDWAY_ITEMS)
-            .map(|atlas| build_item_templates_from_atlas(&atlas, &midway_db))
-            .unwrap_or_default(),
-    );
-    let hero_id_to_npc: Arc<HashMap<u16, String>> = Arc::new(
-        db.matrix
-            .heroes
-            .iter()
-            .map(|h| (h.id, h.npc.clone()))
-            .collect(),
-    );
     let midway_session = MidwaySession::new(
         &midway_db,
         prefs.midway_stars.clone(),
@@ -2116,9 +2305,6 @@ pub fn run_app() -> Result<(), String> {
     spawn_midway_vision_scanner(
         hwnd.0 as isize,
         midway_db.clone(),
-        item_templates,
-        hero_templates,
-        hero_id_to_npc,
         midway_active_flag.clone(),
         midway_shared_bag.clone(),
         midway_shared_hero.clone(),
@@ -2134,6 +2320,16 @@ pub fn run_app() -> Result<(), String> {
 
     let draft = DraftState::default();
     let report = recommend(&db, &draft, &prefs.comfort_heroes, 5);
+    let initial_model_status = if resolve_models_dir().is_some() {
+        ModelSyncStatus::Ready
+    } else {
+        ModelSyncStatus::Missing
+    };
+    let combat_collapse = CombatCollapseController {
+        auto_collapse_enabled: prefs.combat_auto_collapse,
+        user_manual_collapsed: shell.collapsed,
+        ..CombatCollapseController::default()
+    };
 
     let mut state = AppState {
         gfx,
@@ -2143,10 +2339,13 @@ pub fn run_app() -> Result<(), String> {
         ct_btn_renderer,
         ct_btn_size,
         ct_btn_dpi: actual_dpi,
-        ct_btn_hovered: false,
+        ct_btn_hovered_btn: None,
         ct_btn_tracking_leave: false,
         ct_press: ClickThroughPressMachine::default(),
-        _tray: tray,
+        settings_open: false,
+        combat_collapse,
+        scrollbar_drag: ScrollbarDragState::default(),
+        model_sync_status: initial_model_status,
         db,
         prefs,
         shell,
@@ -2292,6 +2491,9 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             collapsed: false,
             pinned_topmost: true,
             click_through: false,
+            settings_open: false,
+            combat_auto_collapse: true,
+            hotkey_label: "Alt+B",
             opacity_preset: OpacityPreset::Standard,
             active_slot: None,
             search_active: false,
@@ -2351,6 +2553,9 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             collapsed: false,
             pinned_topmost: true,
             click_through: false,
+            settings_open: false,
+            combat_auto_collapse: true,
+            hotkey_label: "Alt+B",
             opacity_preset: OpacityPreset::Standard,
             active_slot: None,
             search_active: false,
@@ -2388,6 +2593,9 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             collapsed: true,
             pinned_topmost: true,
             click_through: false,
+            settings_open: false,
+            combat_auto_collapse: true,
+            hotkey_label: "Alt+B",
             opacity_preset: OpacityPreset::Standard,
             active_slot: None,
             search_active: false,

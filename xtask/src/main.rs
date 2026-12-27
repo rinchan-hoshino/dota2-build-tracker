@@ -921,6 +921,13 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
     let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
     let exe_bytes = fs::read(&exe_path).map_err(|e| e.to_string())?;
+    const MAX_EXE_BYTES: usize = 64 * 1024 * 1024;
+    if exe_bytes.len() >= MAX_EXE_BYTES {
+        return Err(format!(
+            "fulcrum.exe exceeds 64 MB single-binary limit ({:.2} MB)",
+            exe_bytes.len() as f64 / (1024.0 * 1024.0)
+        ));
+    }
     zip.start_file("Fulcrum/fulcrum.exe", opts)
         .map_err(|e| e.to_string())?;
     zip.write_all(&exe_bytes).map_err(|e| e.to_string())?;
@@ -936,9 +943,41 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         zip.write_all(&bytes).map_err(|e| e.to_string())?;
     }
 
+    // Bundle offline PP-OCRv6 models (`models/` 4 files) into the portable zip
+    let models_dir = std::env::var("FULCRUM_MODELS_DIR")
+        .ok()
+        .map(PathBuf::from)
+        .filter(|d| d.is_dir())
+        .or_else(|| {
+            let local = root.join("models");
+            local.is_dir().then_some(local)
+        })
+        .unwrap_or_else(|| {
+            PathBuf::from("/Users/rin/.rin/Projects/midway-of-madness-cn/src/app/res/linux")
+        });
+    for mfile in fulcrum::core::midway::models_sync::ALLOWED_MODEL_FILES {
+        let mpath = models_dir.join(mfile);
+        if !mpath.is_file() {
+            return Err(format!(
+                "Required PP-OCRv6 model file missing: {} (set FULCRUM_MODELS_DIR if needed)",
+                mpath.display()
+            ));
+        }
+        let bytes = fs::read(&mpath).map_err(|e| e.to_string())?;
+        zip.start_file(format!("Fulcrum/models/{mfile}"), opts)
+            .map_err(|e| e.to_string())?;
+        zip.write_all(&bytes).map_err(|e| e.to_string())?;
+    }
+
     zip.finish().map_err(|e| e.to_string())?;
+    let exe_mb = exe_bytes.len() as f64 / (1024.0 * 1024.0);
     let mb = fs::metadata(&zip_path).map(|m| m.len()).unwrap_or(0) as f64 / (1024.0 * 1024.0);
-    println!("Packaged portable release -> {} ({:.2} MB)", zip_path.display(), mb);
+    println!(
+        "Packaged portable release -> {} ({:.2} MB; fulcrum.exe = {:.2} MB, +4 PP-OCRv6 model files)",
+        zip_path.display(),
+        mb,
+        exe_mb
+    );
     Ok(())
 }
 

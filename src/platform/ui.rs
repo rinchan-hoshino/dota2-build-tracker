@@ -5,7 +5,9 @@ use crate::core::model::{
     SyncSource, ROLE_NAMES,
 };
 use crate::core::search::SearchHit;
-use crate::core::ui_nav::{should_show_gsi_launch_banner, TopBarLayout, GSI_LAUNCH_OPTION};
+use crate::core::ui_nav::{
+    should_show_gsi_launch_banner, SettingsPopoverLayout, TopBarLayout, GSI_LAUNCH_OPTION,
+};
 use crate::core::updater::UpdateState;
 use crate::platform::d2d::{
     draw_hero_portrait, draw_line, draw_text_simple, fill_chamfer_rect, fill_diamond,
@@ -48,6 +50,7 @@ pub struct UiHitMap {
     pub rec_rows: Vec<(D2D_RECT_F, D2D_RECT_F, u16)>, // (row_rect, star_rect, hero_id)
     pub btn_copy_gsi_opt: D2D_RECT_F,
     pub btn_refresh: D2D_RECT_F,
+    pub settings_popover: Option<SettingsPopoverLayout>,
     pub caret_pos: (f32, f32),
 }
 
@@ -58,6 +61,9 @@ pub struct UiRenderState<'a> {
     pub collapsed: bool,
     pub pinned_topmost: bool,
     pub click_through: bool,
+    pub settings_open: bool,
+    pub combat_auto_collapse: bool,
+    pub hotkey_label: &'a str,
     pub opacity_preset: OpacityPreset,
     pub active_slot: Option<SlotTarget>,
     pub search_active: bool,
@@ -162,26 +168,11 @@ fn render_collapsed(
 ) -> UiHitMap {
     let mut hits = UiHitMap::default();
     let alpha = st.opacity_preset.surface_alphas(st.click_through);
-    let picked_count = st.draft.radiant_picks.len() + st.draft.dire_picks.len();
-    let turn_label = if st.report.action_mode == DraftAction::Ban {
-        "禁选"
-    } else {
-        "选人"
-    };
-    let summary = if picked_count > 0 {
-        format!("{picked_count}/10 · {turn_label}")
-    } else {
-        "等待选人".to_string()
-    };
-    let dot = match st.draft.sync_source {
-        SyncSource::GsiSpectator | SyncSource::GsiPlayer => WIN_POS,
-        SyncSource::VisionAuto => BRONZE_GOLD,
-        SyncSource::Waiting => TEXT_IRON,
-    };
-    let top_bar = ui_chrome::render_collapsed_capsule(dc, gfx, dot, &summary, alpha, st.hover_pos);
+    let top_bar =
+        ui_chrome::render_collapsed_strip(dc, gfx, st.click_through, alpha, st.hover_pos);
     hits.btn_collapse = nav_to_d2d(top_bar.btn_collapse);
-    if let Some(clr) = top_bar.btn_close {
-        hits.btn_close = nav_to_d2d(clr);
+    if let Some(ctr) = top_bar.btn_click_through {
+        hits.btn_click_through = nav_to_d2d(ctr);
     }
     if let Some(&seg) = top_bar.drag_segments.first() {
         hits.drag_bar = nav_to_d2d(seg);
@@ -302,6 +293,7 @@ fn render_expanded(
             update_state: st.update_state,
             click_through: st.click_through,
             pinned_topmost: st.pinned_topmost,
+            settings_open: st.settings_open,
             alpha,
             hover_pos: st.hover_pos,
         },
@@ -311,7 +303,6 @@ fn render_expanded(
     }
     hits.btn_close = nav_to_d2d(top_bar.btn_close.unwrap());
     hits.btn_collapse = nav_to_d2d(top_bar.btn_collapse);
-    hits.btn_clear = nav_to_d2d(top_bar.btn_clear.unwrap());
     hits.btn_pin = nav_to_d2d(top_bar.btn_pin.unwrap());
     hits.btn_click_through = nav_to_d2d(top_bar.btn_click_through.unwrap());
     if let Some(&seg) = top_bar.drag_segments.first() {
@@ -319,9 +310,23 @@ fn render_expanded(
     }
     hits.top_bar = top_bar;
 
-    // 2. Subheader: Mode label + Relocated `[AP | CM]` segmented switcher + Turn/Side status (y: 40..58)
+    // 2. Subheader: Mode label + Relocated `[AP | CM]` segmented switcher + Turn/Side status + `[重置]` (y: 40..58)
     let is_cm = st.draft.mode == DraftMode::CaptainsMode;
     let meta_y = 40.0;
+    let clear_r = rect(EXPANDED_W - pad - 38.0, meta_y, 38.0, 18.0);
+    hits.btn_clear = clear_r;
+    ui_chrome::draw_chip(
+        dc,
+        gfx,
+        clear_r,
+        "重置",
+        false,
+        BRONZE_GOLD,
+        BRONZE_WELL,
+        alpha,
+        st.hover_pos,
+        9.2,
+    );
     let mode_lbl_r = rect(pad, meta_y, 60.0, 18.0);
     fill_chamfer_rect(dc, gfx, mode_lbl_r, 3.0, BG_SLATE_1);
     stroke_chamfer_rect(dc, gfx, mode_lbl_r, 3.0, BRONZE_DARK, 0.8);
@@ -377,16 +382,16 @@ fn render_expanded(
                 BRONZE_DARK,
             ),
         };
-        let step_r = rect(146.0, meta_y, 152.0, 18.0);
+        let step_r = rect(144.0, meta_y, 134.0, 18.0);
         fill_chamfer_rect(dc, gfx, step_r, 3.0, badge_bg);
         stroke_chamfer_rect(dc, gfx, step_r, 3.0, badge_bdr, 0.8);
         draw_text_simple(dc, gfx, &step_text, &f_center, step_r, badge_col);
 
-        // 24-step forged iron/bronze progress timeline
+        // 24-step forged iron/bronze progress timeline (ends before `[重置]` at x=410)
         let done_steps = st.draft.total_picks_and_bans().min(24);
         let cur_step = turn.and_then(|t| t.step_num).unwrap_or(done_steps as u8);
-        let tl_x = 304.0;
-        let tl_w = EXPANDED_W - pad - tl_x;
+        let tl_x = 284.0;
+        let tl_w = clear_r.left - 6.0 - tl_x;
         let seg_gap = 1.5f32;
         let seg_w = (tl_w - seg_gap * 23.0) / 24.0;
         for i in 0..24 {
@@ -411,7 +416,7 @@ fn render_expanded(
             Some(Side::Dire) => ("己方 · 夜魇", WIN_NEG, DIRE_WELL, DIRE),
             None => ("观战 · 天辉", BRONZE_GOLD, BRONZE_WELL, BRONZE_DIM),
         };
-        let side_r = rect(pad + inner_w - 86.0, meta_y, 86.0, 18.0);
+        let side_r = rect(clear_r.left - 6.0 - 82.0, meta_y, 82.0, 18.0);
         fill_chamfer_rect(dc, gfx, side_r, 3.0, side_bg);
         stroke_chamfer_rect(dc, gfx, side_r, 3.0, side_bdr, 0.8);
         draw_text_simple(dc, gfx, side_txt, &f_center, side_r, side_col);
@@ -1201,6 +1206,20 @@ fn render_expanded(
                 }
             }
         }
+    }
+
+    // In-app `[⚙]` Settings Popover drawn on top when open
+    if st.settings_open {
+        hits.settings_popover = Some(ui_chrome::render_settings_popover(
+            dc,
+            gfx,
+            st.opacity_preset,
+            st.combat_auto_collapse,
+            st.update_state,
+            st.hotkey_label,
+            alpha,
+            st.hover_pos,
+        ));
     }
 
     // Outer bronze chamfered frame stroke drawn last so edges are razor-clean

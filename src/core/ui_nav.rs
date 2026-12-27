@@ -2,7 +2,6 @@
 //! unified GSI launch-option banner visibility rules, and desktop shell / tray state machine.
 
 use crate::core::model::{AppMode, OpacityPreset};
-use crate::core::updater::{UpdateState, CURRENT_VERSION};
 
 /// Expanded and ultra-minimal collapsed logical DIP dimensions for Fulcrum HUD.
 pub const DRAFT_WINDOW_W: f32 = 460.0;
@@ -569,93 +568,9 @@ pub fn should_show_gsi_launch_banner(gsi_connected: bool, has_gsi_launch_opt: bo
     !gsi_connected && !has_gsi_launch_opt
 }
 
-/// System tray popup menu command IDs returned synchronously via `TPM_RETURNCMD | TPM_NONOTIFY`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(usize)]
-pub enum TrayCommand {
-    ToggleShow = 5001,
-    ToggleCollapse = 5002,
-    RefreshMeta = 5003,
-    ClearDraft = 5004,
-    Quit = 5005,
-    CheckUpdate = 5006,
-    ToggleClickThrough = 5007,
-    OpacityStandard = 5008,
-    OpacityLight = 5009,
-    OpacityTranslucent = 5010,
-    SwitchToDraftBp = 5011,
-    SwitchToMidway = 5012,
-}
-
-impl TrayCommand {
-    pub const fn id(self) -> usize {
-        self as usize
-    }
-
-    pub fn from_id(id: usize) -> Option<Self> {
-        match id {
-            5001 => Some(Self::ToggleShow),
-            5002 => Some(Self::ToggleCollapse),
-            5003 => Some(Self::RefreshMeta),
-            5004 => Some(Self::ClearDraft),
-            5005 => Some(Self::Quit),
-            5006 => Some(Self::CheckUpdate),
-            5007 => Some(Self::ToggleClickThrough),
-            5008 => Some(Self::OpacityStandard),
-            5009 => Some(Self::OpacityLight),
-            5010 => Some(Self::OpacityTranslucent),
-            5011 => Some(Self::SwitchToDraftBp),
-            5012 => Some(Self::SwitchToMidway),
-            _ => None,
-        }
-    }
-}
-
-/// Owned, lock-free snapshot copied out of `AppState` BEFORE opening the modal Win32 tray menu.
-/// Ensures `RefCell<Option<AppState>>` is never borrowed across `TrackPopupMenu`'s nested message loop.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrayMenuSnapshot {
-    pub visible: bool,
-    pub collapsed: bool,
-    pub click_through: bool,
-    pub opacity_preset: OpacityPreset,
-    pub app_mode: AppMode,
-    pub update_label: String,
-}
-
-impl TrayMenuSnapshot {
-    pub fn build(
-        visible: bool,
-        collapsed: bool,
-        click_through: bool,
-        opacity_preset: OpacityPreset,
-        app_mode: AppMode,
-        update_state: &UpdateState,
-    ) -> Self {
-        let update_label = match update_state {
-            UpdateState::Available(m) => {
-                format!("立即更新至 v{} (当前 v{CURRENT_VERSION})", m.version)
-            }
-            UpdateState::Downloading { .. } => format!(
-                "正在下载更新 {}% (当前 v{CURRENT_VERSION})",
-                update_state.progress_percent().unwrap_or(0)
-            ),
-            UpdateState::Checking => format!("正在检查更新 (当前 v{CURRENT_VERSION})"),
-            _ => format!("检查更新 (当前 v{CURRENT_VERSION})"),
-        };
-        Self {
-            visible,
-            collapsed,
-            click_through,
-            opacity_preset,
-            app_mode,
-            update_label,
-        }
-    }
-}
-
 /// Pure cross-platform desktop window shell state machine.
-/// Keeps single-button click-through, anti-lockout invariants, manual-only collapse, and focus rules deterministic.
+/// Supports click-through in BOTH expanded mode (1-button floating `[穿透]`)
+/// and ultra-minimal collapsed mode (2-button floating `[穿透]` + `[展开]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowShellState {
     pub visible: bool,
@@ -692,28 +607,23 @@ impl WindowShellState {
         self.search_active
     }
 
-    /// Toggle click-through cleanly.
-    /// Anti-lockout invariant: turning click-through ON while collapsed automatically expands
-    /// so the dedicated `穿透` toggle button is always reachable on screen.
+    /// Toggle click-through cleanly while preserving `collapsed` state:
+    /// - Expanded mode floats 1 button (`[穿透]`) at `x=304`.
+    /// - Collapsed mode floats 2 buttons (`[穿透]` + `[展开]`) at `x=98..176`.
     pub fn toggle_click_through(&mut self) {
         self.click_through = !self.click_through;
         self.dragging = false;
         if self.click_through {
             self.search_active = false;
-            self.collapsed = false;
         }
     }
 
-    /// Manual-only collapse toggle (never triggered automatically by GSI or timers).
-    /// Anti-lockout invariant: collapsing while click-through is ON automatically disables
-    /// click-through so the collapsed capsule remains clickable.
+    /// Toggle collapsed state cleanly while preserving `click_through` state
+    /// so the 184×32 collapsed strip follows click-through seamlessly.
     pub fn toggle_collapse(&mut self) {
         self.collapsed = !self.collapsed;
         self.search_active = false;
         self.dragging = false;
-        if self.collapsed {
-            self.click_through = false;
-        }
     }
 
     /// Toggle window visibility cleanly.
@@ -840,7 +750,6 @@ impl ClickThroughPressMachine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
 
     fn assert_layout_invariants(layout: &TopBarLayout) {
         let buttons = layout.interactive_buttons();
@@ -1120,53 +1029,7 @@ mod tests {
     }
 
     #[test]
-    fn tray_snapshot_drops_refcell_borrow_before_modal_loop_allowing_reentrant_timer_and_gsi() {
-        let cell = RefCell::new(WindowShellState {
-            click_through: true,
-            ..WindowShellState::default()
-        });
-
-        // 1. Acquire brief read-only borrow ONLY to build the owned snapshot, then drop it immediately.
-        let snapshot = {
-            let st = cell.borrow();
-            TrayMenuSnapshot::build(
-                st.visible,
-                st.collapsed,
-                st.click_through,
-                st.opacity_preset,
-                AppMode::DraftBp,
-                &UpdateState::Idle,
-            )
-        };
-        assert!(snapshot.click_through);
-        assert!(snapshot.visible);
-        assert!(!snapshot.collapsed);
-
-        // 2. Simulate modal TrackPopupMenu(..., TPM_RETURNCMD | TPM_NONOTIFY):
-        //    While the popup menu is open, background WM_APP_GSI_UPDATE fires re-entrantly
-        //    and calls borrow_mut(). This MUST NOT panic!
-        let selected_cmd_id: usize = {
-            {
-                let mut st = cell.borrow_mut();
-                st.on_gsi_hero_selection(true);
-                assert!(st.effective_click_through());
-            }
-            TrayCommand::ToggleClickThrough.id()
-        };
-
-        // 3. Menu closes and returns command synchronously; execute after modal loop finishes.
-        let cmd = TrayCommand::from_id(selected_cmd_id).expect("valid tray command");
-        assert_eq!(cmd, TrayCommand::ToggleClickThrough);
-        {
-            let mut st = cell.borrow_mut();
-            st.toggle_click_through();
-            assert!(!st.click_through);
-            assert!(!st.effective_click_through());
-        }
-    }
-
-    #[test]
-    fn click_through_never_locks_out_controls_and_never_auto_collapses() {
+    fn collapsed_strip_follows_click_through_and_hotkey_rules() {
         let mut st = WindowShellState::default();
         assert!(!st.effective_click_through());
         assert!(!st.should_activate_on_mouse());
@@ -1176,15 +1039,19 @@ mod tests {
         assert!(st.click_through);
         assert!(st.effective_click_through());
 
-        // Anti-lockout: collapsing while click-through is ON automatically disables click-through
+        // Collapsing while click-through is ON preserves click-through (2-button floating strip)
         st.toggle_collapse();
         assert!(st.collapsed);
-        assert!(!st.click_through);
-        assert!(!st.effective_click_through());
-
-        // Anti-lockout: enabling click-through while collapsed automatically expands
-        st.toggle_click_through();
         assert!(st.click_through);
+        assert!(st.effective_click_through());
+
+        // Toggling click-through OFF while collapsed keeps it collapsed
+        st.toggle_click_through();
+        assert!(!st.click_through);
+        assert!(st.collapsed);
+
+        // Expanding back
+        st.toggle_collapse();
         assert!(!st.collapsed);
 
         // GSI transitions never auto-collapse the window into a strip
@@ -1204,7 +1071,6 @@ mod tests {
         // Manual collapse + Alt+B expands instead of staying stuck as a strip
         st.toggle_collapse();
         assert!(st.collapsed);
-        assert!(!st.click_through);
         st.on_toggle_hotkey();
         assert!(st.visible);
         assert!(!st.collapsed);
@@ -1220,29 +1086,6 @@ mod tests {
         // Only opening search allows mouse activation
         st.search_active = true;
         assert!(st.should_activate_on_mouse());
-    }
-
-    #[test]
-    fn tray_command_roundtrip_covers_all_menu_ids() {
-        let all = [
-            TrayCommand::ToggleShow,
-            TrayCommand::ToggleCollapse,
-            TrayCommand::RefreshMeta,
-            TrayCommand::ClearDraft,
-            TrayCommand::Quit,
-            TrayCommand::CheckUpdate,
-            TrayCommand::ToggleClickThrough,
-            TrayCommand::OpacityStandard,
-            TrayCommand::OpacityLight,
-            TrayCommand::OpacityTranslucent,
-            TrayCommand::SwitchToDraftBp,
-            TrayCommand::SwitchToMidway,
-        ];
-        for cmd in all {
-            assert_eq!(TrayCommand::from_id(cmd.id()), Some(cmd));
-        }
-        assert_eq!(TrayCommand::from_id(0), None);
-        assert_eq!(TrayCommand::from_id(9999), None);
     }
 
     #[test]

@@ -376,11 +376,32 @@ pub fn cmd_publish_cos(
 
     let exe_key = format!("fulcrum/releases/v{version}/fulcrum.exe");
     let zip_key = format!("fulcrum/releases/v{version}/{zip_name}");
+    let models_key = "fulcrum/midway-models-v1.zip";
     let manifest_key = "fulcrum/latest.json";
 
     let exe_url = format!("{COS_BASE_URL}releases/v{version}/fulcrum.exe");
     let zip_url = format!("{COS_BASE_URL}releases/v{version}/{zip_name}");
+    let models_url = fulcrum::core::midway::models_sync::MIDWAY_MODELS_URL;
     let manifest_url = format!("{COS_BASE_URL}latest.json");
+
+    // Verify deterministic `dist/midway-models-v1.zip` exists and matches baked SHA-256
+    let models_zip_path = root.join("dist").join("midway-models-v1.zip");
+    if !models_zip_path.is_file() {
+        return Err(format!(
+            "Missing {} — run `cargo run --release -p xtask -- build-models-pack` first",
+            models_zip_path.display()
+        ));
+    }
+    let models_bytes = fs::read(&models_zip_path).map_err(|e| e.to_string())?;
+    let models_sha256 = sha256_hex(&models_bytes);
+    if !models_sha256.eq_ignore_ascii_case(fulcrum::core::midway::models_sync::MIDWAY_MODELS_SHA256)
+    {
+        return Err(format!(
+            "dist/midway-models-v1.zip SHA-256 mismatch: local={} vs baked MIDWAY_MODELS_SHA256={}",
+            models_sha256,
+            fulcrum::core::midway::models_sync::MIDWAY_MODELS_SHA256
+        ));
+    }
 
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -443,6 +464,19 @@ pub fn cmd_publish_cos(
         &zip_bytes,
     )?;
 
+    println!(
+        "Uploading midway-models-v1.zip ({:.2} MB, SHA-256 verified) -> {models_url}",
+        models_bytes.len() as f64 / (1024.0 * 1024.0)
+    );
+    cos_put_object(
+        &agent,
+        &cos_cfg,
+        models_key,
+        "application/zip",
+        Some("public, max-age=31536000, immutable"),
+        &models_bytes,
+    )?;
+
     println!("Uploading signed latest.json -> {manifest_url}");
     cos_put_object(
         &agent,
@@ -480,6 +514,19 @@ pub fn cmd_publish_cos(
     println!(
         "  [OK] {zip_url} (HTTP 200, {} bytes, SHA-256 verified)",
         remote_zip.len()
+    );
+
+    let remote_models = verify_public_get(&agent, models_url)?;
+    let remote_models_sha = sha256_hex(&remote_models);
+    if remote_models.len() != models_bytes.len() || remote_models_sha != models_sha256 {
+        return Err(format!(
+            "Remote midway-models-v1.zip verification mismatch! sha256={} (expected {})",
+            remote_models_sha, models_sha256
+        ));
+    }
+    println!(
+        "  [OK] {models_url} (HTTP 200, {} bytes, SHA-256 verified)",
+        remote_models.len()
     );
 
     let bust_url = format!("{manifest_url}?_v={now_secs}");
