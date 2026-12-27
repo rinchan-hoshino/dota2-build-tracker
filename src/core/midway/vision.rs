@@ -885,7 +885,8 @@ mod tests {
                 active: false,
                 cooldown: 0.0,
                 archetypes: vec![Archetype::Physical],
-                is_utility_base: false,
+                core_archetypes: vec![Archetype::Physical],
+                    utility_archetypes: vec![],
                 is_boots: false,
             }],
             affixes: vec![MidwayAffix {

@@ -2,6 +2,7 @@ mod cos_publish;
 mod meta_zh;
 mod midway_bake;
 mod midway_verify;
+mod real4k_gate;
 
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -33,6 +34,8 @@ fn usage() {
          \x20 cargo run -p xtask -- init-signing-key\n\
          \x20 cargo run -p xtask -- publish-cos --notes \"<release notes>\" [--exe <path>] [--out <dir>]\n\
          \x20 cargo run -p xtask -- build-midway [--src <midway-repo>] [--offline]\n\
+         \x20 cargo run -p xtask -- build-models-pack [--src <dir>] [--out <zip>]\n\
+         \x20 cargo run -p xtask -- verify-real-4k [--models <dir>]\n\
          \x20 cargo run -p xtask -- render-midway-verify [<out.png>]\n\
          \x20 cargo run -p xtask -- render-fix-verify [<out.png>]\n\
          \x20 cargo run -p xtask -- stitch-verify <ap.png> <cm.png> <pill.png> <out.png>"
@@ -54,6 +57,8 @@ fn main() {
         "init-signing-key" => cos_publish::cmd_init_signing_key(),
         "publish-cos" => cos_publish::cmd_publish_cos(&repo_root(), &args[1..], cmd_package),
         "build-midway" => midway_bake::cmd_build_midway(&repo_root(), &args[1..]),
+        "build-models-pack" => real4k_gate::cmd_build_models_pack(&repo_root(), &args[1..]),
+        "verify-real-4k" => real4k_gate::cmd_verify_real_4k(&repo_root(), &args[1..]),
         "render-midway-verify" => midway_verify::cmd_render_midway_verify(&repo_root(), &args[1..]),
         "render-fix-verify" => midway_verify::cmd_render_fix_verify(&repo_root(), &args[1..]),
         "stitch-verify" => cmd_stitch_verify(&args[1..]),

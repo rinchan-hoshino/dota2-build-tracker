@@ -1,0 +1,332 @@
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use fulcrum::core::midway::data::{Archetype, MidwayDb};
+use fulcrum::core::midway::models_sync::{sha256_hex, ALLOWED_MODEL_FILES};
+use fulcrum::core::midway::mom::build::Ctx;
+use fulcrum::core::midway::mom_engine::MomVisionEngine;
+use fulcrum::core::midway::mom_place::Shot;
+use fulcrum::core::midway::recommend::build_recommendation_board;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, DateTime};
+
+const DEFAULT_MODELS_SRC: &str = "/Users/rin/.rin/Projects/midway-of-madness-cn/src/app/res/linux";
+const SHOP_4K_PNG: &str = "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586639284524290170/input/0-image.png";
+const CRUMPY_4K_PNG: &str = "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586638717731479665/input/0-image.png";
+
+/// Deterministically pack `dist/midway-models-v1.zip` (fixed timestamp 2026-01-01 00:00:00,
+/// sorted file order, deflate compression) and print its exact SHA-256.
+pub fn cmd_build_models_pack(repo_root: &Path, args: &[String]) -> Result<(), String> {
+    let mut src_dir = PathBuf::from(DEFAULT_MODELS_SRC);
+    let mut out_zip = repo_root.join("dist").join("midway-models-v1.zip");
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--src" => {
+                if let Some(p) = args.get(i + 1) {
+                    src_dir = PathBuf::from(p);
+                    i += 2;
+                    continue;
+                }
+            }
+            "--out" => {
+                if let Some(p) = args.get(i + 1) {
+                    out_zip = PathBuf::from(p);
+                    i += 2;
+                    continue;
+                }
+            }
+            other => return Err(format!("Unknown build-models-pack arg: {other}")),
+        }
+        i += 1;
+    }
+
+    if let Some(parent) = out_zip.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+
+    let mut sorted_files = ALLOWED_MODEL_FILES.to_vec();
+    sorted_files.sort();
+
+    let fixed_dt = DateTime::from_date_and_time(2026, 1, 1, 0, 0, 0)
+        .map_err(|e| format!("fixed datetime: {e}"))?;
+    let opts = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .compression_level(Some(6))
+        .last_modified_time(fixed_dt)
+        .unix_permissions(0o644);
+
+    let mut zip_buf = std::io::Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut zip_buf);
+        for name in &sorted_files {
+            let p = src_dir.join(name);
+            let data = fs::read(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
+            zw.start_file(*name, opts)
+                .map_err(|e| format!("zip start {name}: {e}"))?;
+            zw.write_all(&data)
+                .map_err(|e| format!("zip write {name}: {e}"))?;
+        }
+        zw.finish().map_err(|e| format!("zip finish: {e}"))?;
+    }
+
+    let bytes = zip_buf.into_inner();
+    let sha = sha256_hex(&bytes);
+    fs::write(&out_zip, &bytes).map_err(|e| format!("write {}: {e}", out_zip.display()))?;
+    println!(
+        "Built deterministic models pack: {}\n  Size: {:.2} MB ({} bytes)\n  SHA-256: {}",
+        out_zip.display(),
+        bytes.len() as f64 / (1024.0 * 1024.0),
+        bytes.len(),
+        sha
+    );
+    Ok(())
+}
+
+fn load_png_as_shot(path: &Path) -> Result<Shot, String> {
+    let img = image::open(path)
+        .map_err(|e| format!("open {}: {e}", path.display()))?
+        .to_rgba8();
+    let (w, h) = img.dimensions();
+    Ok(Shot::from_rgba_scaled(w, h, img.as_raw(), 0))
+}
+
+/// Hard verification gate on the owner's two actual 4K Chinese Dota 2 screenshots:
+/// 1) 4K Chinese Shop PNG (`1586639284524290170/input/0-image.png`)
+/// 2) 4K Chinese Crumpy Souvenir PNG (`1586638717731479665/input/0-image.png`)
+pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), String> {
+    let mut models_dir = std::env::var("FULCRUM_MODELS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(DEFAULT_MODELS_SRC));
+    let mut shop_path = PathBuf::from(SHOP_4K_PNG);
+    let mut crumpy_path = PathBuf::from(CRUMPY_4K_PNG);
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--models" => {
+                if let Some(p) = args.get(i + 1) {
+                    models_dir = PathBuf::from(p);
+                    i += 2;
+                    continue;
+                }
+            }
+            "--shop" => {
+                if let Some(p) = args.get(i + 1) {
+                    shop_path = PathBuf::from(p);
+                    i += 2;
+                    continue;
+                }
+            }
+            "--crumpy" => {
+                if let Some(p) = args.get(i + 1) {
+                    crumpy_path = PathBuf::from(p);
+                    i += 2;
+                    continue;
+                }
+            }
+            other => return Err(format!("Unknown verify-real-4k arg: {other}")),
+        }
+        i += 1;
+    }
+
+    println!("Loading PP-OCRv6 models from {} ...", models_dir.display());
+    let t0 = Instant::now();
+    let engine = MomVisionEngine::load_from_dir(&models_dir)?;
+    println!("Models ready in {:.0}ms", t0.elapsed().as_secs_f64() * 1000.0);
+
+    let db_bytes = fs::read(repo_root.join("assets").join("midway_data.json"))
+        .map_err(|e| format!("read midway_data.json: {e}"))?;
+    let db = MidwayDb::from_json(&db_bytes)?;
+
+    // ---- 1. Real 4K Chinese Shop PNG ----
+    println!("\n[1/2] Verifying 4K Chinese Shop PNG: {}", shop_path.display());
+    let shop_shot = load_png_as_shot(&shop_path)?;
+    let t_shop = Instant::now();
+    let shop_ctx = Ctx {
+        hero: "npc_dota_hero_kunkka".to_string(),
+        diff: 1,
+        round: 2,
+        bag: vec![],
+        gold: 947,
+        factor: 1.0,
+        cap: 9,
+        ..Default::default()
+    };
+    let shop_res = engine.analyze_shot(&shop_shot, &shop_ctx, 1.0)?;
+    let shop_ms = t_shop.elapsed().as_secs_f64() * 1000.0;
+
+    let col_ids: Vec<&str> = shop_res.shop.cols.iter().map(|c| c.id.as_str()).collect();
+    let offer_summary: Vec<String> = shop_res
+        .shop
+        .offers
+        .iter()
+        .map(|o| format!("{} (lto={}, price={}, tier={})", o.id, o.lto, o.price, o.tier))
+        .collect();
+    println!(
+        "  Shop ({:.0}ms): open={}, unread={}, in_combat={}, gold={:?}, cols={:?}, offers={:?}, souvs={:?}",
+        shop_ms,
+        shop_res.shop.open,
+        shop_res.shop.unread,
+        shop_res.in_combat,
+        shop_res.shop.gold,
+        col_ids,
+        offer_summary,
+        shop_res.souvenirs
+    );
+
+    if !shop_res.shop.open {
+        return Err("FAIL: 4K shop PNG did not detect shop.open == true".into());
+    }
+    if shop_res.shop.unread != 0 {
+        return Err(format!(
+            "FAIL: 4K shop PNG had unread={} (expected 0)",
+            shop_res.shop.unread
+        ));
+    }
+    if shop_res.in_combat {
+        return Err("FAIL: 4K shop PNG falsely evaluated in_combat == true".into());
+    }
+    if shop_res.shop.gold != Some(947) {
+        return Err(format!(
+            "FAIL: 4K shop PNG gold={:?} (expected Some(947))",
+            shop_res.shop.gold
+        ));
+    }
+    for expected_col in [
+        "item_power_treads",
+        "item_mask_of_madness",
+        "item_desolator",
+    ] {
+        if !col_ids.contains(&expected_col) {
+            return Err(format!(
+                "FAIL: 4K shop PNG missing expected column {expected_col} (got {col_ids:?})"
+            ));
+        }
+    }
+    if !shop_res
+        .shop
+        .offers
+        .iter()
+        .any(|o| o.lto && o.id == "item_bracer")
+    {
+        return Err(format!(
+            "FAIL: 4K shop PNG missing limited-time offer item_bracer (got {offer_summary:?})"
+        ));
+    }
+    if !shop_res
+        .shop
+        .offers
+        .iter()
+        .any(|o| !o.lto && o.id.contains("ghostship"))
+    {
+        return Err(format!(
+            "FAIL: 4K shop PNG missing Ghostship standalone augment (got {offer_summary:?})"
+        ));
+    }
+    if shop_res.souvenirs.is_empty() {
+        return Err("FAIL: 4K shop PNG failed to read bottom-right owned souvenir".into());
+    }
+    // Check OverlayScene output on Physical Kunkka (desolator is Physical core!)
+    let board = build_recommendation_board(
+        &db,
+        "npc_dota_hero_kunkka",
+        Archetype::Physical,
+        &[],
+        &HashSet::new(),
+        &HashSet::new(),
+        &HashMap::new(),
+    );
+    let overlay = engine.build_overlay_scene(&shop_res, &db, &board, &[], 947, 0, None);
+    if overlay.occluded_hint {
+        return Err("FAIL: 4K shop OverlayScene falsely set occluded_hint == true".into());
+    }
+    if overlay.boxes.is_empty() {
+        return Err("FAIL: 4K shop OverlayScene produced 0 highlight boxes".into());
+    }
+    for b in &overlay.boxes {
+        if b.rect.w <= 0.0 || b.rect.h <= 0.0 || b.rect.x < 0.0 || b.rect.y < 0.0 {
+            return Err(format!("FAIL: invalid overlay box rect: {:?}", b.rect));
+        }
+    }
+    println!(
+        "  OverlayScene PASS: {} highlight boxes, occluded_hint=false, show_reroll_hint={}",
+        overlay.boxes.len(),
+        overlay.show_reroll_hint
+    );
+
+    // ---- 2. Real 4K Chinese Crumpy Souvenir PNG ----
+    println!(
+        "\n[2/2] Verifying 4K Chinese Crumpy PNG: {}",
+        crumpy_path.display()
+    );
+    let crumpy_shot = load_png_as_shot(&crumpy_path)?;
+    let t_crumpy = Instant::now();
+    let crumpy_ctx = Ctx {
+        hero: "npc_dota_hero_kunkka".to_string(),
+        diff: 1,
+        round: 1,
+        bag: vec![],
+        gold: 0,
+        factor: 1.0,
+        cap: 9,
+        ..Default::default()
+    };
+    let crumpy_res = engine.analyze_shot(&crumpy_shot, &crumpy_ctx, 1.0)?;
+    let crumpy_ms = t_crumpy.elapsed().as_secs_f64() * 1000.0;
+
+    if crumpy_res.in_combat {
+        return Err("FAIL: 4K Crumpy PNG falsely evaluated in_combat == true".into());
+    }
+    let Some(reward) = &crumpy_res.reward else {
+        return Err("FAIL: 4K Crumpy PNG returned reward == None".into());
+    };
+    println!(
+        "  Crumpy ({:.0}ms): npc={} ({}), in_combat={}, pick_idx={:?}, skip={}",
+        crumpy_ms, reward.npc_en, reward.npc_zh, crumpy_res.in_combat, reward.pick_idx, reward.skip
+    );
+    for (idx, c) in reward.cards.iter().enumerate() {
+        println!(
+            "    card[{idx}]: {} ({}) @ ({:.3}, {:.3}) delta={:+.2}% why={}",
+            c.name_zh, c.id, c.x, c.y, c.win_delta, c.why_zh
+        );
+    }
+
+    if reward.npc_en != "Crumpy" {
+        return Err(format!(
+            "FAIL: expected Crumpy, got {}",
+            reward.npc_en
+        ));
+    }
+    if reward.cards.len() != 3 {
+        return Err(format!(
+            "FAIL: expected 3 Crumpy cards, got {}",
+            reward.cards.len()
+        ));
+    }
+    let best_idx = reward
+        .pick_idx
+        .ok_or_else(|| "FAIL: Crumpy pick_idx was None".to_string())?;
+    let best_card = &reward.cards[best_idx];
+    if best_card.win_delta <= 0.0 {
+        return Err(format!(
+            "FAIL: Crumpy best card {} has non-positive win_delta {:.2}",
+            best_card.name_zh, best_card.win_delta
+        ));
+    }
+    for c in &reward.cards {
+        if !(0.1..=0.9).contains(&c.x) || !(0.1..=0.9).contains(&c.y) {
+            return Err(format!(
+                "FAIL: Crumpy card {} has out-of-range coords ({}, {})",
+                c.name_zh, c.x, c.y
+            ));
+        }
+    }
+
+    println!("\nALL REAL-4K HARD GATES PASSED!");
+    Ok(())
+}

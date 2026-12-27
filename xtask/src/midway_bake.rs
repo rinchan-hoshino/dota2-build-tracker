@@ -308,109 +308,193 @@ fn hero_zh_name(short: &str, fallback_en: &str) -> String {
     .to_string()
 }
 
-fn classify_item_archetypes(id: &str, values: Option<&Value>, desc_en: &str) -> (Vec<Archetype>, bool) {
+/// Per-archetype Core vs Utility taxonomy (spec §5.3).
+/// Returns `(core_archetypes, utility_archetypes, combined_archetypes)`.
+fn classify_item_taxonomy(
+    id: &str,
+    values: Option<&Value>,
+    desc_en: &str,
+) -> (Vec<Archetype>, Vec<Archetype>, Vec<Archetype>) {
     use Archetype::*;
-    let utility_ids = [
-        "item_black_king_bar",
-        "item_wind_waker",
-        "item_cyclone",
-        "item_force_staff",
-        "item_hurricane_pike",
-        "item_dc_force_boots",
-        "item_blink",
-        "item_arcane_blink",
-        "item_swift_blink",
-        "item_overwhelming_blink",
-        "item_glimmer_cape",
-        "item_solar_crest",
-        "item_pavise",
-        "item_mekansm",
-        "item_guardian_greaves",
-        "item_pipe",
-        "item_crimson_guard",
-        "item_vladmir",
-        "item_ristuls_devotion",
-        "item_dc_boots_of_bearing",
-        "item_ancient_janggo",
-        "item_ghost",
-        "item_crellas_crozier",
-        "item_rod_of_atos",
-        "item_gungir",
-        "item_orchid",
-        "item_wand_of_the_brine",
-        "item_dc_telescope",
-        "item_dc_trickster_cloak",
-        "item_dc_princes_knife",
-        "item_watchers_gaze",
-        "item_manta",
-        "item_satanic",
-        "item_mage_slayer",
-        "item_desolator",
-        "item_refresher",
-    ];
-    let is_utility_base = utility_ids.contains(&id);
 
-    // Explicit iconic archetype mappings first for 100% precision
-    let explicit: Option<Vec<Archetype>> = match id {
-        "item_greater_crit" | "item_lesser_crit" | "item_dc_ballista" | "item_dc_penta_edged_sword"
-        | "item_butterfly" | "item_monkey_king_bar" | "item_hydras_breath" | "item_mjollnir"
-        | "item_maelstrom" | "item_bfury" | "item_echo_sabre" | "item_harpoon"
-        | "item_specialists_array" | "item_dc_enchanted_quiver" | "item_dc_elven_tunic"
-        | "item_dc_vindicators_axe" | "item_slippers_of_the_abyss" | "item_berserkers_sabatons"
-        | "item_dragon_lance" | "item_sange_and_yasha" | "item_skadi" | "item_bloodthorn"
-        | "item_dc_paladin_sword" | "item_armlet" | "item_mask_of_madness" | "item_moon_shard" => {
-            Some(vec![Physical])
+    let explicit: Option<(Vec<Archetype>, Vec<Archetype>)> = match id {
+        // ---- Mandatory locked placements from spec §5.3 ----
+        "item_watchers_gaze" => Some((vec![Physical, Frontline], vec![])),
+        "item_desolator" => Some((vec![Physical], vec![Frontline])),
+        "item_dc_telescope" => Some((vec![Magic, Support], vec![])),
+        "item_dc_trickster_cloak" => Some((vec![Frontline, Support], vec![])),
+        "item_vladmir"
+        | "item_ristuls_devotion"
+        | "item_solar_crest"
+        | "item_crimson_guard"
+        | "item_pipe"
+        | "item_guardian_greaves"
+        | "item_dc_boots_of_bearing"
+        | "item_mekansm"
+        | "item_ancient_janggo"
+        | "item_pavise"
+        | "item_dc_arcanists_armor" => Some((vec![Frontline, Support], vec![])),
+        "item_glimmer_cape" => Some((vec![Support], vec![Frontline, Magic])),
+        "item_wand_of_the_brine" => Some((vec![Support, Frontline], vec![Magic])),
+        "item_manta" => Some((vec![Physical], vec![Frontline])),
+        "item_orchid" => Some((vec![Physical, Magic], vec![])),
+        "item_gungir" => Some((vec![Physical, Magic], vec![Support])),
+        "item_dc_princes_knife" => Some((vec![Physical], vec![Magic, Support])),
+        "item_crellas_crozier" => Some((vec![Magic, Support], vec![])),
+        "item_refresher" => Some((vec![Magic, Frontline, Support], vec![Physical])),
+        "item_ultimate_scepter" | "item_aghanims_shard" => {
+            Some((vec![Physical, Magic, Frontline, Support], vec![]))
         }
-        "item_dc_spell_prism" | "item_octarine_core" | "item_dc_timeless_relic"
-        | "item_dc_devils_will" | "item_dc_vermillion_robe" | "item_ethereal_blade"
-        | "item_dagon" | "item_dagon_2" | "item_dagon_3" | "item_dagon_4" | "item_dagon_5"
-        | "item_bloodstone" | "item_kaya" | "item_kaya_and_sange" | "item_yasha_and_kaya"
-        | "item_veil_of_discord" | "item_aether_lens" | "item_phylactery" | "item_dc_khanda"
-        | "item_devastator" | "item_witch_blade" | "item_starforge" | "item_meteor_hammer"
-        | "item_caduceus" | "item_dc_quickening_charm" | "item_ultimate_scepter" => {
-            Some(vec![Magic])
-        }
-        "item_dc_arcanists_armor" | "item_dc_giants_ring" | "item_dc_minotaur_horn"
-        | "item_dc_havoc_hammer" | "item_shivas_guard" | "item_radiance" | "item_assault"
-        | "item_vanguard" | "item_crimson_guard" | "item_pipe" | "item_consecrated_wraps"
-        | "item_overwhelming_blink" => Some(vec![Frontline]),
-        "item_guardian_greaves" | "item_mekansm" | "item_solar_crest" | "item_glimmer_cape"
-        | "item_vladmir" | "item_ristuls_devotion" | "item_dc_boots_of_bearing"
-        | "item_arcane_boots" | "item_dc_tranquil_boots" | "item_wand_of_the_brine"
-        | "item_dc_telescope" | "item_dc_trickster_cloak" => Some(vec![Support, Frontline]),
+        "item_satanic" => Some((vec![], vec![Physical, Frontline])),
+        "item_vampire_fangs" => Some((vec![], vec![Physical, Magic])),
+        "item_black_king_bar"
+        | "item_wind_waker"
+        | "item_dc_force_boots"
+        | "item_blink" => Some((vec![], vec![Physical, Magic, Frontline, Support])),
+        "item_swift_blink" => Some((vec![], vec![Physical])),
+        "item_arcane_blink" => Some((vec![], vec![Magic, Support, Frontline])),
+        "item_overwhelming_blink" => Some((vec![], vec![Frontline])),
+        "item_force_staff" | "item_cyclone" => Some((vec![], vec![Magic, Support, Frontline])),
+        "item_hurricane_pike" => Some((vec![], vec![Physical, Magic, Support])),
+        "item_ghost" => Some((vec![], vec![Magic, Support])),
+        "item_rod_of_atos" => Some((vec![], vec![Magic, Support, Physical])),
+        "item_mage_slayer" => Some((vec![], vec![Physical, Frontline])),
+        "item_dc_minotaur_horn" => Some((vec![Frontline], vec![Physical])),
+        "item_caduceus" => Some((vec![Magic], vec![Support])),
+
+        // ---- Finished Physical Core ----
+        "item_greater_crit"
+        | "item_lesser_crit"
+        | "item_dc_ballista"
+        | "item_dc_penta_edged_sword"
+        | "item_butterfly"
+        | "item_monkey_king_bar"
+        | "item_hydras_breath"
+        | "item_mjollnir"
+        | "item_maelstrom"
+        | "item_bfury"
+        | "item_echo_sabre"
+        | "item_harpoon"
+        | "item_specialists_array"
+        | "item_dc_enchanted_quiver"
+        | "item_dc_elven_tunic"
+        | "item_dc_vindicators_axe"
+        | "item_slippers_of_the_abyss"
+        | "item_berserkers_sabatons"
+        | "item_dragon_lance"
+        | "item_sange_and_yasha"
+        | "item_skadi"
+        | "item_bloodthorn"
+        | "item_dc_paladin_sword"
+        | "item_armlet"
+        | "item_mask_of_madness"
+        | "item_moon_shard"
+        | "item_falcon_blade"
+        | "item_power_treads"
+        | "item_phase_boots" => Some((vec![Physical], vec![])),
+
+        // ---- Finished Magic Core ----
+        "item_dc_spell_prism"
+        | "item_octarine_core"
+        | "item_dc_timeless_relic"
+        | "item_dc_devils_will"
+        | "item_dc_vermillion_robe"
+        | "item_ethereal_blade"
+        | "item_dagon"
+        | "item_dagon_2"
+        | "item_dagon_3"
+        | "item_dagon_4"
+        | "item_dagon_5"
+        | "item_bloodstone"
+        | "item_kaya"
+        | "item_kaya_and_sange"
+        | "item_yasha_and_kaya"
+        | "item_veil_of_discord"
+        | "item_aether_lens"
+        | "item_phylactery"
+        | "item_dc_khanda"
+        | "item_devastator"
+        | "item_witch_blade"
+        | "item_starforge"
+        | "item_meteor_hammer"
+        | "item_dc_quickening_charm" => Some((vec![Magic], vec![])),
+
+        // ---- Finished Frontline Core ----
+        "item_dc_giants_ring"
+        | "item_dc_havoc_hammer"
+        | "item_shivas_guard"
+        | "item_radiance"
+        | "item_assault"
+        | "item_vanguard"
+        | "item_consecrated_wraps" => Some((vec![Frontline], vec![])),
+
+        // ---- Finished Support / Boots ----
+        "item_arcane_boots" | "item_dc_tranquil_boots" => Some((vec![Support, Magic], vec![])),
+
+        // ---- Multi-archetype Hybrid Core ----
         "item_dc_trident" | "item_dc_apex" | "item_treads_of_ermacor" | "item_dc_vambrace" => {
-            Some(vec![Physical, Magic, Frontline])
+            Some((vec![Physical, Magic, Frontline], vec![]))
         }
-        "item_necronomicon" | "item_necronomicon_2" | "item_necronomicon_3"
-        | "item_necronomicon_4" => Some(vec![Magic, Frontline, Support]),
+        "item_necronomicon"
+        | "item_necronomicon_2"
+        | "item_necronomicon_3"
+        | "item_necronomicon_4" => Some((vec![Magic, Frontline, Support], vec![])),
         _ => None,
     };
 
-    if let Some(a) = explicit {
-        return (a, is_utility_base);
-    }
+    let (core, util) = if let Some(pair) = explicit {
+        pair
+    } else {
+        let mut archs = Vec::new();
+        let keys_str = values
+            .and_then(|v| v.as_object())
+            .map(|o| o.keys().cloned().collect::<Vec<_>>().join(" "))
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let text = format!("{keys_str} {}", desc_en.to_ascii_lowercase());
 
-    let mut archs = Vec::new();
-    let keys_str = values
-        .and_then(|v| v.as_object())
-        .map(|o| o.keys().cloned().collect::<Vec<_>>().join(" "))
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let text = format!("{keys_str} {}", desc_en.to_ascii_lowercase());
+        if text.contains("damage")
+            || text.contains("attack_speed")
+            || text.contains("crit")
+            || text.contains("agility")
+        {
+            archs.push(Physical);
+        }
+        if text.contains("spell")
+            || text.contains("intellect")
+            || text.contains("mana")
+            || text.contains("cooldown")
+        {
+            archs.push(Magic);
+        }
+        if text.contains("armor")
+            || text.contains("health")
+            || text.contains("strength")
+            || text.contains("block")
+            || text.contains("magic_resist")
+        {
+            archs.push(Frontline);
+        }
+        if text.contains("aura")
+            || text.contains("heal")
+            || text.contains("ally")
+            || text.contains("barrier")
+        {
+            archs.push(Support);
+        }
+        if archs.is_empty() {
+            archs.push(Frontline);
+        }
+        (archs, vec![])
+    };
 
-    if text.contains("damage") || text.contains("attack_speed") || text.contains("crit") || text.contains("agility") {
-        archs.push(Physical);
+    let mut combined = core.clone();
+    for a in &util {
+        if !combined.contains(a) {
+            combined.push(*a);
+        }
     }
-    if text.contains("spell") || text.contains("intellect") || text.contains("mana") || text.contains("cooldown") {
-        archs.push(Magic);
-    }
-    if text.contains("armor") || text.contains("health") || text.contains("strength") || text.contains("block") || text.contains("magic_resist") {
-        archs.push(Frontline);
-    }
-    if text.contains("aura") || text.contains("heal") || text.contains("ally") || text.contains("barrier") {
-        archs.push(Support);
-    }
-    (archs, is_utility_base)
+    (core, util, combined)
 }
 
 fn classify_souvenir_archetypes(desc_en: &str, name_en: &str) -> Vec<Archetype> {
@@ -739,8 +823,8 @@ pub fn cmd_build_midway(repo_root: &Path, args: &[String]) -> Result<(), String>
         let behavior = raw["behavior"].as_str().unwrap_or("");
         let active = !behavior.is_empty() && !behavior.contains("PASSIVE") && cooldown > 0.0;
         let desc_en = raw["description_en"].as_str().unwrap_or("");
-        let (archetypes, is_utility_base) =
-            classify_item_archetypes(&id, raw.get("values"), desc_en);
+        let (core_archetypes, utility_archetypes, archetypes) =
+            classify_item_taxonomy(&id, raw.get("values"), desc_en);
         let is_boots = has_boots(&id, &boots_ids, 0);
 
         let jpg = if let Some(real) = fetched_icons[idx].take() {
@@ -771,7 +855,8 @@ pub fn cmd_build_midway(repo_root: &Path, args: &[String]) -> Result<(), String>
             active,
             cooldown,
             archetypes,
-            is_utility_base,
+            core_archetypes,
+            utility_archetypes,
             is_boots,
         });
     }

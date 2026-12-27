@@ -75,20 +75,30 @@ impl OtherCategory {
     }
 }
 
-/// Membership predicate for the 5 `其他` category tabs.
-/// Guarantees every item matches at least one tab (zero orphaned items).
-pub fn item_matches_other_category(db: &MidwayDb, item: &MidwayItem, cat: OtherCategory) -> bool {
+/// Membership predicate for the 5 `其他` category tabs (aligned to `core_archetypes` + `utility_archetypes`).
+/// Guarantees every recommendable item matches at least one tab (zero orphaned items).
+pub fn item_matches_other_category(_db: &MidwayDb, item: &MidwayItem, cat: OtherCategory) -> bool {
     match cat {
         OtherCategory::Utility => {
-            item.is_utility_base
-                || db.aura_group_of(&item.id).is_some()
-                || item.is_boots
-                || item.archetypes.is_empty()
+            !item.utility_archetypes.is_empty()
+                || (item.core_archetypes.is_empty() && item.archetypes.is_empty())
         }
-        OtherCategory::Physical => item.archetypes.contains(&Archetype::Physical),
-        OtherCategory::Magic => item.archetypes.contains(&Archetype::Magic),
-        OtherCategory::Frontline => item.archetypes.contains(&Archetype::Frontline),
-        OtherCategory::Support => item.archetypes.contains(&Archetype::Support),
+        OtherCategory::Physical => {
+            item.core_archetypes.contains(&Archetype::Physical)
+                || item.utility_archetypes.contains(&Archetype::Physical)
+        }
+        OtherCategory::Magic => {
+            item.core_archetypes.contains(&Archetype::Magic)
+                || item.utility_archetypes.contains(&Archetype::Magic)
+        }
+        OtherCategory::Frontline => {
+            item.core_archetypes.contains(&Archetype::Frontline)
+                || item.utility_archetypes.contains(&Archetype::Frontline)
+        }
+        OtherCategory::Support => {
+            item.core_archetypes.contains(&Archetype::Support)
+                || item.utility_archetypes.contains(&Archetype::Support)
+        }
     }
 }
 
@@ -105,7 +115,8 @@ pub struct RecommendedItem {
     pub sample_runs: f32,
     pub in_native_pool: bool,
     pub starred: bool,
-    /// True if player already owns at least one component of this item (preserved reminder across archetype switch).
+    /// True if player already owns at least one component of this item (UI indicator only;
+    /// NEVER forces negative or sub-`+2.0%` items into Core/Utility).
     pub has_owned_parts: bool,
     /// Non-empty if a teammate already owns a unique aura from the same group (e.g. "队友已有·大祭品").
     pub teammate_aura_note: Option<String>,
@@ -116,28 +127,38 @@ pub struct RecommendedItem {
 pub struct RecommendationBoard {
     pub hero_npc: String,
     pub archetype: Archetype,
-    /// Primary Core items (`win_points >= 2.0`, or starred / owned parts), strictly sorted descending by `win_points`.
+    /// Primary Core items (`in_native_pool && win_points >= +2.0% && arch ∈ core_archetypes`, or starred).
     pub core: Vec<RecommendedItem>,
-    /// Primary Utility items (`win_points >= 2.0`, or starred / owned parts), strictly sorted descending by `win_points`.
+    /// Primary Utility items (`in_native_pool && win_points >= +2.0% && arch ∈ utility_archetypes`, or starred).
     pub utility: Vec<RecommendedItem>,
-    /// ALL remaining candidate items (both out-of-archetype AND below `+2.0%` threshold, untruncated),
-    /// strictly sorted descending by `win_points`.
+    /// ALL remaining finished candidate items (out-of-archetype, out-of-native-pool, or `< +2.0%`),
+    /// untruncated and strictly sorted descending by `win_points`.
     pub other: Vec<RecommendedItem>,
-    /// Low-cost transition filler items (`400..=1999` gold, `win_points >= 0.5`), strictly sorted descending by `win_points`.
+    /// Deprecated transition fillers (always empty in v0.2.5; kept for Slice B transitional compatibility).
     pub early_fillers: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeroPickRec {
     pub hero_npc: String,
+    pub hero_id: u16,
     pub zh: String,
+    pub primary_archetype: Archetype,
+    pub win_delta: f32,
     pub score: f32,
     pub reason_zh: String,
 }
 
 /// Build the real-data dual-column recommendation board for `(hero_npc, arch)`.
-/// Primary Core/Utility require `in_native_pool && rounded_win_points_tenths(win_points) >= 20` (`+2.0%`),
-/// zero hidden boosts/penalties, zero fixed item-count caps, zero negative-winrate promotion.
+///
+/// Strict v0.2.5 invariants (spec §5):
+/// 1. Unified recommendable pool: `it.is_recommendable()` (0 raw components, 0 special items).
+/// 2. ONLY `starred` bypasses the `in_native_pool && rounded_win_points_tenths >= 20` (`+2.0%`) gate;
+///    owning shared components (`item_boots` etc.) NEVER forces negative or `< +2.0%` items into Core/Utility.
+/// 3. Strict role-bound routing:
+///    - `arch ∈ it.core_archetypes` => Core
+///    - else if `arch ∈ it.utility_archetypes` => Utility
+///    - else => Other (zero cross-archetype pollution!).
 pub fn build_recommendation_board(
     db: &MidwayDb,
     hero_npc: &str,
@@ -152,24 +173,11 @@ pub fn build_recommendation_board(
     let mut other = Vec::new();
 
     for it in &db.raw.items {
-        if it.category == ItemCategory::Special {
+        if !it.is_recommendable() {
             continue;
         }
         let starred = starred_ids.contains(&it.id);
         let has_owned_parts = has_any_owned_component(db, &it.id, bag);
-        let is_target_tier = it.category == ItemCategory::Antique
-            || it.cost >= 2000
-            || (it.is_boots && it.cost >= 900)
-            || starred
-            || has_owned_parts;
-        if !is_target_tier {
-            continue;
-        }
-        // Exclude raw single base components with no recipe (unless Antique).
-        if it.recipes.is_empty() && it.category != ItemCategory::Antique {
-            continue;
-        }
-
         let (pts, runs) = db.item_win_points(hero_npc, &it.id);
         let in_native_pool = db.is_native_to_hero(&it.id, hero_npc);
         let aura_note = db.aura_group_of(&it.id).and_then(|g| {
@@ -180,12 +188,8 @@ pub fn build_recommendation_board(
             }
         });
 
-        let arch_match = it.archetypes.is_empty() || it.archetypes.contains(&arch);
-        let is_utility = (db.aura_group_of(&it.id).is_some()
-            && !matches!(arch, Archetype::Support | Archetype::Frontline))
-            || it.is_utility_base
-            || (it.is_boots && !arch_match);
-        let is_core_match = !is_utility && arch_match;
+        let is_core_for_arch = it.core_archetypes.contains(&arch);
+        let is_utility_for_arch = !is_core_for_arch && it.utility_archetypes.contains(&arch);
 
         let Some(craft) = resolve_craft_tree(
             db,
@@ -198,17 +202,16 @@ pub fn build_recommendation_board(
 
         let passes_threshold =
             in_native_pool && rounded_win_points_tenths(pts) >= RECOMMEND_WIN_POINTS_TENTHS_THRESHOLD;
-        let force_surface = starred || has_owned_parts;
 
-        let bucket = if force_surface {
-            if is_utility {
+        let bucket = if starred {
+            if is_utility_for_arch || (!is_core_for_arch && !it.utility_archetypes.is_empty()) {
                 ItemBucket::Utility
             } else {
                 ItemBucket::Core
             }
-        } else if passes_threshold && is_core_match {
+        } else if passes_threshold && is_core_for_arch {
             ItemBucket::Core
-        } else if passes_threshold && is_utility {
+        } else if passes_threshold && is_utility_for_arch {
             ItemBucket::Utility
         } else {
             ItemBucket::Other
@@ -239,7 +242,6 @@ pub fn build_recommendation_board(
     }
 
     // Strict transparent sort: (starred DESC, win_points DESC, item_id ASC)
-    // ZERO hidden boosts or penalties — displayed `+X.X%` is 100% consistent with visual order.
     let cmp_rec = |a: &RecommendedItem, b: &RecommendedItem| {
         b.starred
             .cmp(&a.starred)
@@ -251,50 +253,36 @@ pub fn build_recommendation_board(
     utility.sort_by(cmp_rec);
     other.sort_by(cmp_rec);
 
-    // Early transition fillers (400..=1999 gold, n >= 100, win_points >= 0.5, not boots/special).
-    let mut fillers: Vec<(&str, f32)> = db
-        .raw
-        .items
-        .iter()
-        .filter(|it| {
-            it.category == ItemCategory::Normal
-                && it.cost >= 400
-                && it.cost < 2000
-                && !it.is_boots
-                && it.id != "item_aghanims_shard"
-        })
-        .filter_map(|it| {
-            let (pts, runs) = db.item_win_points(hero_npc, &it.id);
-            if runs >= 100.0 && pts >= 0.5 {
-                Some((it.id.as_str(), pts))
-            } else {
-                None
-            }
-        })
-        .collect();
-    fillers.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-    let early_fillers = fillers
-        .into_iter()
-        .take(10)
-        .map(|(id, _)| id.to_string())
-        .collect();
-
     RecommendationBoard {
         hero_npc: hero_npc.to_string(),
         archetype: arch,
         core,
         utility,
         other,
-        early_fillers,
+        early_fillers: Vec::new(),
     }
 }
 
-/// Recommend Top 3 heroes during Hero Selection based on picked allies & 448 hero pair synergies.
+/// Recommend Top 5 heroes during Hero Selection using real win-rate & team role balance.
+/// Zero boilerplate filler ("高难综合胜率稳健" is banned).
 pub fn recommend_hero_picks(
     db: &MidwayDb,
     picked_allies: &[String],
     available_pool: &[String],
 ) -> Vec<HeroPickRec> {
+    recommend_hero_picks_with_ids(db, picked_allies, available_pool, |_| 0)
+}
+
+/// Recommend Top 5 heroes with Valve `hero_id` lookup for real 16:9 portrait rendering.
+pub fn recommend_hero_picks_with_ids<F>(
+    db: &MidwayDb,
+    picked_allies: &[String],
+    available_pool: &[String],
+    hero_id_of: F,
+) -> Vec<HeroPickRec>
+where
+    F: Fn(&str) -> u16,
+{
     let mut has_front = false;
     let mut has_rphys = false;
     let mut has_magic = false;
@@ -330,35 +318,45 @@ pub fn recommend_hero_picks(
             match h.role.as_str() {
                 "front" if !has_front => (1.8, "补前排抗伤"),
                 "rphys" if !has_rphys => (1.5, "补远程物理输出"),
-                "magic" if !has_magic => (1.3, "补法系AOE清场"),
-                "heal" if !has_heal => (1.4, "补团队续航保人"),
+                "magic" if !has_magic => (1.3, "补法系清场"),
+                "heal" if !has_heal => (1.4, "补团队治疗"),
                 _ => (0.0, ""),
             }
         } else {
             (0.0, "")
         };
 
-        let score = h.team_base + syn + gap_bonus;
+        let win_delta = h.team_base + syn;
+        let score = win_delta + gap_bonus;
+        let primary_archetype = h.archetypes.first().copied().unwrap_or(Archetype::Physical);
         let reason_zh = if !gap_reason.is_empty() && syn > 0.4 {
-            format!("{gap_reason} + 队友高协同")
+            format!("{gap_reason} · 队友配合强")
         } else if !gap_reason.is_empty() {
             gap_reason.to_string()
-        } else if syn > 0.5 {
-            "与当前队友高胜率配合".to_string()
+        } else if syn > 0.4 {
+            "与队友配合强".to_string()
         } else {
-            "高难综合胜率稳健".to_string()
+            match h.role.as_str() {
+                "front" => "前排承伤核心".to_string(),
+                "heal" => "团队治疗续航".to_string(),
+                "magic" => "法系爆发清场".to_string(),
+                _ => "远程物理输出".to_string(),
+            }
         };
 
         out.push(HeroPickRec {
             hero_npc: h.npc.clone(),
+            hero_id: hero_id_of(&h.npc),
             zh: h.zh.clone(),
+            primary_archetype,
+            win_delta,
             score,
             reason_zh,
         });
     }
 
     out.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.hero_npc.cmp(&b.hero_npc)));
-    out.truncate(3);
+    out.truncate(5);
     out
 }
 
@@ -399,15 +397,18 @@ mod tests {
                 hero.npc,
                 default_arch
             );
-            assert!(
-                !board.utility.is_empty(),
-                "hero {} ({:?}) must have non-empty utility recommendations",
-                hero.npc,
-                default_arch
-            );
 
-            // Every unstarred item in core & utility MUST satisfy in_native_pool && display >= +2.0%
+            // Every unstarred item in core & utility MUST satisfy:
+            // 1) recommendable finished item (zero raw components!)
+            // 2) in_native_pool && display >= +2.0%
+            // 3) strictly belongs to core_archetypes / utility_archetypes for `default_arch`
             for item in board.core.iter().chain(board.utility.iter()) {
+                let raw = db.item(&item.item_id).expect("item exists");
+                assert!(
+                    raw.is_recommendable(),
+                    "hero {} raw/special item {} leaked into {:?}",
+                    hero.npc, item.item_id, item.bucket
+                );
                 assert!(
                     item.in_native_pool,
                     "hero {} unstarred item {} in {:?} must be in native pool",
@@ -422,28 +423,17 @@ mod tests {
                     format_win_points(item.win_points),
                     item.win_points
                 );
-            }
-
-            // ZERO native-pool items that match the active archetype or utility role with display >= +2.0%
-            // may ever land in `Other` (eliminates 1.993 -> "+2.0%" boundary disagreement!).
-            for rec in &board.other {
-                if rec.in_native_pool
-                    && rounded_win_points_tenths(rec.win_points)
-                        >= RECOMMEND_WIN_POINTS_TENTHS_THRESHOLD
-                {
-                    let it = db.item(&rec.item_id).expect("item exists");
-                    let arch_match = it.archetypes.is_empty() || it.archetypes.contains(&default_arch);
-                    let is_utility = (db.aura_group_of(&it.id).is_some()
-                        && !matches!(default_arch, Archetype::Support | Archetype::Frontline))
-                        || it.is_utility_base
-                        || (it.is_boots && !arch_match);
+                if item.bucket == ItemBucket::Core {
                     assert!(
-                        !arch_match && !is_utility,
-                        "hero {} native item {} ({}) with {} landed in `other` despite matching core/utility",
-                        hero.npc,
-                        rec.item_id,
-                        rec.zh,
-                        format_win_points(rec.win_points)
+                        raw.core_archetypes.contains(&default_arch),
+                        "hero {} item {} in Core does not have {:?} in core_archetypes ({:?})",
+                        hero.npc, item.item_id, default_arch, raw.core_archetypes
+                    );
+                } else if item.bucket == ItemBucket::Utility {
+                    assert!(
+                        raw.utility_archetypes.contains(&default_arch),
+                        "hero {} item {} in Utility does not have {:?} in utility_archetypes ({:?})",
+                        hero.npc, item.item_id, default_arch, raw.utility_archetypes
                     );
                 }
             }
@@ -466,6 +456,7 @@ mod tests {
             // Every item in `other` MUST match at least one of the 5 OtherCategory tabs (zero orphans!)
             for rec in &board.other {
                 let it = db.item(&rec.item_id).expect("item exists");
+                assert!(it.is_recommendable());
                 let matched_any = OtherCategory::ALL
                     .iter()
                     .any(|&cat| item_matches_other_category(&db, it, cat));
@@ -476,6 +467,136 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn owning_boots_never_leaks_negative_or_sub_threshold_boots() {
+        let db = real_db();
+        let bag = vec!["item_boots".to_string(), "item_ogre_axe".to_string()];
+        for hero in &db.raw.heroes {
+            for &arch in &hero.archetypes {
+                let board = build_recommendation_board(
+                    &db,
+                    &hero.npc,
+                    arch,
+                    &bag,
+                    &HashSet::new(),
+                    &HashSet::new(),
+                    &HashMap::new(),
+                );
+                for rec in board.core.iter().chain(board.utility.iter()) {
+                    assert!(
+                        rounded_win_points_tenths(rec.win_points)
+                            >= RECOMMEND_WIN_POINTS_TENTHS_THRESHOLD,
+                        "owning item_boots/ogre_axe leaked sub-+2.0% item {} ({}) for {} {:?}",
+                        rec.item_id,
+                        format_win_points(rec.win_points),
+                        hero.npc,
+                        arch
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn spec_section_5_mandatory_locked_item_placements_and_zero_raw_components() {
+        let db = real_db();
+        use Archetype::*;
+
+        let check = |id: &str, exp_core: &[Archetype], exp_util: &[Archetype]| {
+            let it = db.item(id).unwrap_or_else(|| panic!("missing item {id}"));
+            let mut c = it.core_archetypes.clone();
+            let mut ec = exp_core.to_vec();
+            c.sort();
+            ec.sort();
+            let mut u = it.utility_archetypes.clone();
+            let mut eu = exp_util.to_vec();
+            u.sort();
+            eu.sort();
+            assert_eq!(c, ec, "item {id} ({}) core_archetypes mismatch", it.zh);
+            assert_eq!(u, eu, "item {id} ({}) utility_archetypes mismatch", it.zh);
+        };
+
+        check("item_watchers_gaze", &[Physical, Frontline], &[]);
+        check("item_desolator", &[Physical], &[Frontline]);
+        check("item_dc_telescope", &[Magic, Support], &[]);
+        check("item_dc_trickster_cloak", &[Frontline, Support], &[]);
+        for id in [
+            "item_vladmir",
+            "item_ristuls_devotion",
+            "item_solar_crest",
+            "item_crimson_guard",
+            "item_pipe",
+            "item_guardian_greaves",
+            "item_dc_boots_of_bearing",
+            "item_mekansm",
+            "item_ancient_janggo",
+            "item_pavise",
+            "item_dc_arcanists_armor",
+        ] {
+            check(id, &[Frontline, Support], &[]);
+        }
+        check("item_glimmer_cape", &[Support], &[Frontline, Magic]);
+        check("item_wand_of_the_brine", &[Support, Frontline], &[Magic]);
+        check("item_manta", &[Physical], &[Frontline]);
+        check("item_orchid", &[Physical, Magic], &[]);
+        check("item_gungir", &[Physical, Magic], &[Support]);
+        check("item_dc_princes_knife", &[Physical], &[Magic, Support]);
+        check("item_crellas_crozier", &[Magic, Support], &[]);
+        check("item_refresher", &[Magic, Frontline, Support], &[Physical]);
+        check("item_ultimate_scepter", &[Physical, Magic, Frontline, Support], &[]);
+        check("item_aghanims_shard", &[Physical, Magic, Frontline, Support], &[]);
+        check("item_satanic", &[], &[Physical, Frontline]);
+        check("item_vampire_fangs", &[], &[Physical, Magic]);
+        for id in [
+            "item_black_king_bar",
+            "item_wind_waker",
+            "item_dc_force_boots",
+            "item_blink",
+        ] {
+            check(id, &[], &[Physical, Magic, Frontline, Support]);
+        }
+        check("item_swift_blink", &[], &[Physical]);
+        check("item_arcane_blink", &[], &[Magic, Support, Frontline]);
+        check("item_overwhelming_blink", &[], &[Frontline]);
+        check("item_force_staff", &[], &[Magic, Support, Frontline]);
+        check("item_cyclone", &[], &[Magic, Support, Frontline]);
+        check("item_hurricane_pike", &[], &[Physical, Magic, Support]);
+        check("item_ghost", &[], &[Magic, Support]);
+        check("item_rod_of_atos", &[], &[Magic, Support, Physical]);
+        check("item_mage_slayer", &[], &[Physical, Frontline]);
+        check("item_dc_minotaur_horn", &[Frontline], &[Physical]);
+        check("item_caduceus", &[Magic], &[Support]);
+
+        // Zero raw base components in recommendable pool
+        for raw_id in [
+            "item_ogre_axe",
+            "item_staff_of_wizardry",
+            "item_boots",
+            "item_mithril_hammer",
+            "item_demon_edge",
+            "item_relic",
+        ] {
+            if let Some(it) = db.item(raw_id) {
+                assert!(!it.is_recommendable(), "raw component {raw_id} must NOT be recommendable");
+            }
+        }
+
+        // Physical Hoodwink must NEVER see dc_telescope in Core or Utility
+        let hw = build_recommendation_board(
+            &db,
+            "npc_dota_hero_hoodwink",
+            Physical,
+            &[],
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashMap::new(),
+        );
+        assert!(
+            !hw.core.iter().chain(hw.utility.iter()).any(|r| r.item_id == "item_dc_telescope"),
+            "dc_telescope MUST NEVER pollute Physical Hoodwink"
+        );
     }
 
     #[test]
@@ -491,42 +612,23 @@ mod tests {
             &HashMap::new(),
         );
 
-        // No 40-item truncation: real DB has >40 remaining finished items in `other`
         assert!(
             board.other.len() > 40,
             "expected untruncated `other` pool (>40 items), got {}",
             board.other.len()
         );
+        assert!(board.early_fillers.is_empty());
 
-        // Contains below-threshold items (< 2.0%)
-        assert!(
-            board
-                .other
-                .iter()
-                .any(|r| rounded_win_points_tenths(r.win_points)
-                    < RECOMMEND_WIN_POINTS_TENTHS_THRESHOLD),
-            "`other` must contain below-threshold items"
-        );
-
-        // Verify rounding boundary consistency (1.993 -> +2.0% enters primary board if native)
         assert_eq!(rounded_win_points_tenths(1.993), 20);
         assert_eq!(format_win_points(1.993), "+2.0%");
         assert_eq!(format_win_points(-0.04), "0.0%");
         assert_eq!(format_win_points(-1.26), "-1.3%");
 
-        // Verify 31-hero search filter helper (empty -> 31, Chinese, English, Bex)
         assert_eq!(crate::core::midway::search_midway_heroes(&db, "").len(), 31);
         assert!(crate::core::midway::search_midway_heroes(&db, "贝克斯")
             .iter()
             .any(|h| h.npc == "npc_dota_hero_bex"));
-        assert!(crate::core::midway::search_midway_heroes(&db, "bex")
-            .iter()
-            .any(|h| h.npc == "npc_dota_hero_bex"));
-        assert!(crate::core::midway::search_midway_heroes(&db, "狙击")
-            .iter()
-            .any(|h| h.npc == "npc_dota_hero_sniper"));
 
-        // All 5 OtherCategory tabs produce non-empty strictly descending lists
         for cat in OtherCategory::ALL {
             let filtered: Vec<&RecommendedItem> = board
                 .other

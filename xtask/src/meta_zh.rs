@@ -139,5 +139,6 @@ pub const ZH_META: &[ZhHeroMeta] = &[
     ZhHeroMeta { id: 137, zh: "兽", aliases: &["s", "pb", "兽", "大兽"], roles_w: [0.0, 0.70, 0.95, 0.35, 0.0], dims: [0.98, 0.95, 0.45, 0.85, 0.40, 0.90] },
     ZhHeroMeta { id: 138, zh: "琼英碧灵", aliases: &["nl", "muerta", "奶绿"], roles_w: [0.85, 0.30, 0.0, 0.75, 0.60], dims: [0.65, 0.30, 0.75, 0.90, 0.85, 0.80] },
     ZhHeroMeta { id: 145, zh: "凯", aliases: &["kai", "kez", "鸟人"], roles_w: [0.90, 0.85, 0.25, 0.0, 0.0], dims: [0.60, 0.55, 0.65, 0.85, 0.95, 0.85] },
+    ZhHeroMeta { id: 150, zh: "贝克斯", aliases: &["bks", "bex", "beikesi"], roles_w: [0.0, 0.35, 0.15, 0.75, 0.75], dims: [0.60, 0.30, 0.45, 0.85, 0.25, 0.80] },
     ZhHeroMeta { id: 155, zh: "拉戈", aliases: &["lg", "largo"], roles_w: [0.25, 0.45, 0.65, 0.55, 0.45], dims: [0.65, 0.65, 0.45, 0.70, 0.45, 0.75] },
 ];

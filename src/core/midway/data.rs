@@ -100,12 +100,30 @@ pub struct MidwayItem {
     pub sockets: i32,
     pub active: bool,
     pub cooldown: f32,
-    /// Archetype affinities inferred from item stats/effects (for bucket & archetype scoring).
+    /// Combined archetype affinities (`core_archetypes ∪ utility_archetypes`).
     pub archetypes: Vec<Archetype>,
-    /// True if item is fundamentally a utility / defensive / aura tool rather than primary DPS/tank core.
-    pub is_utility_base: bool,
+    /// Archetypes where this item is a primary Core item ("出得越多越好 / 核心数值或核心职责").
+    #[serde(default)]
+    pub core_archetypes: Vec<Archetype>,
+    /// Archetypes where this item is a scoped single-point Utility item ("有就行 / 非多多益善").
+    #[serde(default)]
+    pub utility_archetypes: Vec<Archetype>,
     /// True if boots or upgrades from boots.
     pub is_boots: bool,
+}
+
+impl MidwayItem {
+    /// Unified recommendable finished-item pool (spec §5.2):
+    /// Excludes `special` items and raw base components (`ogre_axe`, `staff_of_wizardry`, etc.),
+    /// while explicitly allowing standalone finished items (`aghanims_shard`, `blink`, `ghost`).
+    #[inline]
+    pub fn is_recommendable(&self) -> bool {
+        self.category != ItemCategory::Special
+            && (!self.recipes.is_empty()
+                || self.id == "item_aghanims_shard"
+                || self.id == "item_blink"
+                || self.id == "item_ghost")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,5 +1,6 @@
 use crate::core::midway::augment::{evaluate_augment, AugmentCtx, AugmentEval};
 use crate::core::midway::data::{ItemCategory, MidwayDb};
+use crate::core::midway::mom_engine::{RewardOverlayState, SkillUpHint};
 use crate::core::midway::recommend::{HeroPickRec, RecommendationBoard};
 use std::collections::{HashMap, HashSet};
 
@@ -106,6 +107,10 @@ pub struct OverlayScene {
     pub boxes: Vec<OverlayBox>,
     /// Hero selection Top 3 floating badges (empty outside hero pick).
     pub hero_pick_recs: Vec<HeroPickRec>,
+    /// Crumpy / Door Prize / 17-visitor reward popup overlay state.
+    pub reward: Option<RewardOverlayState>,
+    /// Pure-GSI skill-up recommendation pill beside bottom-center hero portrait.
+    pub skill_hint: Option<SkillUpHint>,
 }
 
 /// Active highlight targets derived strictly from the owner's Star lock-in rules:
@@ -593,6 +598,8 @@ impl ShopStabilizer {
             occluded_hint: !is_strictly_locked && self.is_occluded_long(now_ms),
             boxes,
             hero_pick_recs: Vec::new(),
+            reward: None,
+            skill_hint: None,
         }
     }
 }

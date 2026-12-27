@@ -1,6 +1,12 @@
 pub mod archetype;
 pub mod augment;
 pub mod data;
+pub mod models_sync;
+pub mod mom;
+pub mod mom_engine;
+pub mod mom_icons;
+pub mod mom_place;
+pub mod ocr_nn;
 pub mod recipe;
 pub mod recommend;
 pub mod shop;
@@ -447,7 +453,8 @@ mod tests {
                     active: false,
                     cooldown: 0.0,
                     archetypes: vec![Archetype::Physical],
-                    is_utility_base: false,
+                    core_archetypes: vec![Archetype::Physical],
+                    utility_archetypes: vec![],
                     is_boots: false,
                 },
                 MidwayItem {
@@ -465,7 +472,8 @@ mod tests {
                     active: false,
                     cooldown: 0.0,
                     archetypes: vec![Archetype::Physical],
-                    is_utility_base: false,
+                    core_archetypes: vec![Archetype::Physical],
+                    utility_archetypes: vec![],
                     is_boots: false,
                 },
                 MidwayItem {
@@ -483,7 +491,8 @@ mod tests {
                     active: false,
                     cooldown: 0.0,
                     archetypes: vec![Archetype::Physical],
-                    is_utility_base: false,
+                    core_archetypes: vec![Archetype::Physical],
+                    utility_archetypes: vec![],
                     is_boots: false,
                 },
                 MidwayItem {
@@ -501,7 +510,8 @@ mod tests {
                     active: false,
                     cooldown: 0.0,
                     archetypes: vec![Archetype::Physical],
-                    is_utility_base: false,
+                    core_archetypes: vec![Archetype::Physical],
+                    utility_archetypes: vec![],
                     is_boots: false,
                 },
                 MidwayItem {
@@ -519,7 +529,8 @@ mod tests {
                     active: false,
                     cooldown: 0.0,
                     archetypes: vec![Archetype::Physical],
-                    is_utility_base: false,
+                    core_archetypes: vec![Archetype::Physical],
+                    utility_archetypes: vec![],
                     is_boots: false,
                 },
                 MidwayItem {
@@ -537,7 +548,8 @@ mod tests {
                     active: false,
                     cooldown: 0.0,
                     archetypes: vec![Archetype::Physical],
-                    is_utility_base: false,
+                    core_archetypes: vec![Archetype::Physical],
+                    utility_archetypes: vec![],
                     is_boots: false,
                 },
                 MidwayItem {
@@ -555,7 +567,8 @@ mod tests {
                     active: true,
                     cooldown: 16.0,
                     archetypes: vec![Archetype::Magic],
-                    is_utility_base: true,
+                    core_archetypes: vec![],
+                    utility_archetypes: vec![Archetype::Magic],
                     is_boots: false,
                 },
                 MidwayItem {
@@ -573,7 +586,8 @@ mod tests {
                     active: false,
                     cooldown: 0.0,
                     archetypes: vec![Archetype::Magic],
-                    is_utility_base: false,
+                    core_archetypes: vec![Archetype::Magic],
+                    utility_archetypes: vec![],
                     is_boots: false,
                 },
                 MidwayItem {
@@ -591,7 +605,8 @@ mod tests {
                     active: false,
                     cooldown: 0.0,
                     archetypes: vec![Archetype::Magic],
-                    is_utility_base: false,
+                    core_archetypes: vec![Archetype::Magic],
+                    utility_archetypes: vec![],
                     is_boots: false,
                 },
                 MidwayItem {
@@ -609,7 +624,8 @@ mod tests {
                     active: false,
                     cooldown: 0.0,
                     archetypes: vec![Archetype::Support],
-                    is_utility_base: true,
+                    core_archetypes: vec![],
+                    utility_archetypes: vec![Archetype::Support],
                     is_boots: false,
                 },
                 MidwayItem {
@@ -627,7 +643,8 @@ mod tests {
                     active: false,
                     cooldown: 0.0,
                     archetypes: vec![Archetype::Physical],
-                    is_utility_base: false,
+                    core_archetypes: vec![Archetype::Physical],
+                    utility_archetypes: vec![],
                     is_boots: false,
                 },
                 MidwayItem {
@@ -645,7 +662,8 @@ mod tests {
                     active: false,
                     cooldown: 0.0,
                     archetypes: vec![Archetype::Frontline],
-                    is_utility_base: false,
+                    core_archetypes: vec![Archetype::Frontline],
+                    utility_archetypes: vec![],
                     is_boots: false,
                 },
             ],
@@ -935,13 +953,14 @@ mod tests {
         };
         sess.apply_shop_frame(&db, f.clone());
         sess.apply_shop_frame(&db, f);
-        assert!(sess
+        // v0.2.5 (spec §5.1): EarlyFiller / [过渡] is permanently removed.
+        assert!(!sess
             .overlay
             .boxes
             .iter()
             .any(|b| b.kind == HighlightKind::EarlyFiller));
 
-        // Round 11 -> EarlyFiller automatically disappears!
+        // Round 11 -> still zero EarlyFiller
         sess.round = 11;
         sess.recompute(&db, 3100);
         assert!(!sess
@@ -1103,12 +1122,12 @@ mod tests {
                 .utility
                 .iter()
                 .any(|r| r.item_id == "item_wind_waker")
-                && sess
+                && !sess
                     .board
                     .utility
                     .iter()
                     .any(|r| r.item_id == "item_vladmir"),
-            "genuine utility & team aura items must remain in utility bucket"
+            "wind_waker stays in Magic utility, while Frontline/Support aura item_vladmir does not pollute Magic utility"
         );
         assert!(
             sess.board
