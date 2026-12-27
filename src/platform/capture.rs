@@ -7,7 +7,10 @@ use crate::core::midway::vision::{
     match_icon_fp, match_item_name_ocr, parse_round_from_ocr, roi_sample_hash_rgb24,
     ItemIconTemplate, ShopGeometry, ShopSignWatch,
 };
-use crate::core::vision::{scan_draft_header, top_bar_ban_rects, HeroTemplate};
+use crate::core::vision::{
+    is_bgra_client_black_frame, scan_draft_header, top_bar_ban_rects, CaptureFallbackState,
+    HeroTemplate,
+};
 use crate::platform::to_wide_null;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,9 +24,9 @@ use windows::Media::Ocr::OcrEngine;
 use windows::Security::Cryptography::CryptographicBuffer;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
-    GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
-    HBITMAP, HDC, HGDIOBJ,
+    BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
+    GetDC, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    DIB_RGB_COLORS, HBITMAP, HDC, SRCCOPY,
 };
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
@@ -53,19 +56,20 @@ pub struct MidwayVisionUpdate {
     pub detected_round: Option<i32>,
 }
 
-/// Reusable per-thread GDI surface for window-scoped capture via
-/// `PrintWindow(dota_hwnd, hdc_mem, PW_RENDERFULLCONTENT)`.
-/// Captures `dota_hwnd`'s own DWM surface at most ONCE per scan tick and slices all ROIs
-/// in-memory so Fulcrum's overlay windows never occlude vision capture.
+/// Reusable per-thread GDI surface for single-capture-per-tick vision scanning.
+/// Prefers window-scoped `PrintWindow(dota_hwnd, hdc_mem, PW_RENDERFULLCONTENT)` with 24-point
+/// black-frame detection, automatically falling back to a single client-area `BitBlt` (with a
+/// 20-frame cooldown after 2 consecutive black frames) when Flip Model D3D/Vulkan returns black.
+/// Always slices all ROIs in-memory and strictly unselects `hbm` from `hdc_mem` before `GetDIBits`.
 pub struct WindowCaptureSurface {
     hdc_mem: HDC,
     hbm: HBITMAP,
-    old_obj: HGDIOBJ,
     win_w: u32,
     win_h: u32,
     client_dx: i32,
     client_dy: i32,
     bgra: Vec<u8>,
+    fallback: CaptureFallbackState,
 }
 
 impl Default for WindowCaptureSurface {
@@ -73,12 +77,12 @@ impl Default for WindowCaptureSurface {
         Self {
             hdc_mem: HDC::default(),
             hbm: HBITMAP::default(),
-            old_obj: HGDIOBJ::default(),
             win_w: 0,
             win_h: 0,
             client_dx: 0,
             client_dy: 0,
             bgra: Vec::new(),
+            fallback: CaptureFallbackState::default(),
         }
     }
 }
@@ -92,15 +96,11 @@ impl Drop for WindowCaptureSurface {
 impl WindowCaptureSurface {
     fn release(&mut self) {
         unsafe {
+            if !self.hbm.is_invalid() {
+                let _ = DeleteObject(self.hbm);
+                self.hbm = HBITMAP::default();
+            }
             if !self.hdc_mem.is_invalid() {
-                if !self.old_obj.is_invalid() {
-                    SelectObject(self.hdc_mem, self.old_obj);
-                    self.old_obj = HGDIOBJ::default();
-                }
-                if !self.hbm.is_invalid() {
-                    let _ = DeleteObject(self.hbm);
-                    self.hbm = HBITMAP::default();
-                }
                 let _ = DeleteDC(self.hdc_mem);
                 self.hdc_mem = HDC::default();
             }
@@ -137,10 +137,8 @@ impl WindowCaptureSurface {
                 let _ = DeleteDC(hdc_mem);
                 return false;
             }
-            let old_obj = SelectObject(hdc_mem, hbm);
             self.hdc_mem = hdc_mem;
             self.hbm = hbm;
-            self.old_obj = old_obj;
             self.win_w = w;
             self.win_h = h;
             self.bgra.resize((w as usize) * (h as usize) * 4, 0);
@@ -148,49 +146,134 @@ impl WindowCaptureSurface {
         }
     }
 
-    /// Capture `hwnd`'s full DWM window surface once into the reusable BGRA scratch buffer.
-    /// Computes client-area offset `(client_dx, client_dy)` from `GetWindowRect` and `client_screen_origin`.
+    /// Read top-down BGRA32 pixels from `self.hbm` into `self.bgra`.
+    /// Caller MUST ensure `self.hbm` is NOT currently selected into `self.hdc_mem` (MSDN requirement).
+    unsafe fn read_dibits(&mut self, w: u32, h: u32) -> bool {
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w as i32,
+                biHeight: -(h as i32), // top-down DIB
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let lines = GetDIBits(
+            self.hdc_mem,
+            self.hbm,
+            0,
+            h,
+            Some(self.bgra.as_mut_ptr() as *mut _),
+            &mut bmi,
+            DIB_RGB_COLORS,
+        );
+        lines > 0
+    }
+
+    /// Fallback: capture `dota_hwnd`'s client rect once from desktop screen DC via `BitBlt`.
+    unsafe fn capture_client_bitblt(
+        &mut self,
+        client_screen_origin: POINT,
+        client_w: u32,
+        client_h: u32,
+    ) -> bool {
+        if !self.ensure_size(client_w, client_h) {
+            return false;
+        }
+        self.client_dx = 0;
+        self.client_dy = 0;
+
+        let hdc_screen = GetDC(HWND::default());
+        if hdc_screen.is_invalid() {
+            return false;
+        }
+        let old = SelectObject(self.hdc_mem, self.hbm);
+        let blt_ok = BitBlt(
+            self.hdc_mem,
+            0,
+            0,
+            client_w as i32,
+            client_h as i32,
+            hdc_screen,
+            client_screen_origin.x,
+            client_screen_origin.y,
+            SRCCOPY,
+        )
+        .is_ok();
+        SelectObject(self.hdc_mem, old);
+        let _ = ReleaseDC(HWND::default(), hdc_screen);
+
+        blt_ok && self.read_dibits(client_w, client_h)
+    }
+
+    /// Capture `hwnd`'s surface once per scan tick into the reusable BGRA scratch buffer.
+    /// Tries `PrintWindow(PW_RENDERFULLCONTENT)` first (with 24-point black-frame detection) and
+    /// falls back to single-frame client-area `BitBlt` if `PrintWindow` fails or returns black.
     pub fn capture_window(&mut self, hwnd: HWND, client_screen_origin: POINT) -> bool {
         unsafe {
             let mut win_rect = RECT::default();
-            if GetWindowRect(hwnd, &mut win_rect).is_err() {
-                return false;
-            }
-            let w = (win_rect.right - win_rect.left).max(0) as u32;
-            let h = (win_rect.bottom - win_rect.top).max(0) as u32;
-            if !self.ensure_size(w, h) {
-                return false;
-            }
-            self.client_dx = client_screen_origin.x - win_rect.left;
-            self.client_dy = client_screen_origin.y - win_rect.top;
-
-            if !PrintWindow(hwnd, self.hdc_mem, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool()
+            let mut client_rect = RECT::default();
+            if GetWindowRect(hwnd, &mut win_rect).is_err()
+                || GetClientRect(hwnd, &mut client_rect).is_err()
             {
                 return false;
             }
+            let win_w = (win_rect.right - win_rect.left).max(0) as u32;
+            let win_h = (win_rect.bottom - win_rect.top).max(0) as u32;
+            let client_w = (client_rect.right - client_rect.left).max(0) as u32;
+            let client_h = (client_rect.bottom - client_rect.top).max(0) as u32;
+            if win_w == 0 || win_h == 0 || client_w == 0 || client_h == 0 {
+                return false;
+            }
 
-            let mut bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: w as i32,
-                    biHeight: -(h as i32), // top-down DIB
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let lines = GetDIBits(
-                self.hdc_mem,
-                self.hbm,
-                0,
-                h,
-                Some(self.bgra.as_mut_ptr() as *mut _),
-                &mut bmi,
-                DIB_RGB_COLORS,
-            );
-            lines > 0
+            if self.fallback.begin_tick(hwnd.0 as usize) {
+                if self.ensure_size(win_w, win_h) {
+                    self.client_dx = client_screen_origin.x - win_rect.left;
+                    self.client_dy = client_screen_origin.y - win_rect.top;
+
+                    let old = SelectObject(self.hdc_mem, self.hbm);
+                    let pw_ok =
+                        PrintWindow(hwnd, self.hdc_mem, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT))
+                            .as_bool();
+                    // Unselect bitmap from DC before GetDIBits (MSDN requirement)
+                    SelectObject(self.hdc_mem, old);
+
+                    let valid_non_black = pw_ok
+                        && self.read_dibits(win_w, win_h)
+                        && !is_bgra_client_black_frame(
+                            &self.bgra,
+                            win_w,
+                            win_h,
+                            self.client_dx,
+                            self.client_dy,
+                            client_w,
+                            client_h,
+                        );
+                    if let Some(entered_fallback) =
+                        self.fallback.record_print_window_result(valid_non_black)
+                    {
+                        if entered_fallback {
+                            eprintln!(
+                                "[fulcrum::capture] PrintWindow returned consecutive black frames; switching to single-frame client BitBlt fallback (20-frame cooldown)"
+                            );
+                        } else {
+                            eprintln!(
+                                "[fulcrum::capture] PrintWindow recovered non-black frame; resuming window-scoped capture"
+                            );
+                        }
+                    }
+                    if valid_non_black {
+                        return true;
+                    }
+                } else {
+                    let _ = self.fallback.record_print_window_result(false);
+                }
+            }
+
+            self.capture_client_bitblt(client_screen_origin, client_w, client_h)
         }
     }
 

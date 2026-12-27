@@ -398,6 +398,115 @@ pub fn scan_draft_header(
     res
 }
 
+/// Detect whether a captured BGRA32 window buffer is a black frame inside its client region.
+/// Samples a uniform 6×4 grid (24 points) across the client area; returns `true` only if
+/// all 24 samples have `max(R, G, B) < 4` (or if the region/buffer is invalid).
+pub fn is_bgra_client_black_frame(
+    bgra: &[u8],
+    buf_w: u32,
+    buf_h: u32,
+    client_dx: i32,
+    client_dy: i32,
+    client_w: u32,
+    client_h: u32,
+) -> bool {
+    if buf_w == 0 || buf_h == 0 || client_w == 0 || client_h == 0 {
+        return true;
+    }
+    let expected = (buf_w as usize).saturating_mul(buf_h as usize).saturating_mul(4);
+    if bgra.len() < expected {
+        return true;
+    }
+    let x0 = client_dx.max(0) as u32;
+    let y0 = client_dy.max(0) as u32;
+    if x0 >= buf_w || y0 >= buf_h {
+        return true;
+    }
+    let cw = client_w.min(buf_w - x0);
+    let ch = client_h.min(buf_h - y0);
+    if cw == 0 || ch == 0 {
+        return true;
+    }
+
+    let stride = (buf_w as usize) * 4;
+    for row in 0..4u32 {
+        let py = (y0 + ((row * 2 + 1) * ch) / 8).min(buf_h - 1) as usize;
+        for col in 0..6u32 {
+            let px = (x0 + ((col * 2 + 1) * cw) / 12).min(buf_w - 1) as usize;
+            let off = py * stride + px * 4;
+            let b = bgra[off];
+            let g = bgra[off + 1];
+            let r = bgra[off + 2];
+            if r.max(g).max(b) >= 4 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Pure state machine governing `PrintWindow` black-frame detection and `BitBlt` cooldown fallback.
+/// After 2 consecutive black/failed `PrintWindow` frames on the same HWND, skips `PrintWindow`
+/// for 20 ticks (using single-frame client `BitBlt` directly) before re-probing `PrintWindow`.
+/// Changing the target HWND immediately resets state and probes `PrintWindow` fresh.
+#[derive(Debug, Clone, Default)]
+pub struct CaptureFallbackState {
+    last_hwnd_key: usize,
+    consecutive_black: u8,
+    cooldown_remaining: u8,
+    in_fallback_mode: bool,
+}
+
+impl CaptureFallbackState {
+    pub const BLACK_STREAK_THRESHOLD: u8 = 2;
+    pub const BITBLT_COOLDOWN_FRAMES: u8 = 20;
+
+    /// Call at the start of each capture tick. Returns `true` if `PrintWindow` should be attempted,
+    /// or `false` if we are in `BitBlt` cooldown and should skip straight to `BitBlt`.
+    pub fn begin_tick(&mut self, hwnd_key: usize) -> bool {
+        if hwnd_key != self.last_hwnd_key {
+            self.last_hwnd_key = hwnd_key;
+            self.consecutive_black = 0;
+            self.cooldown_remaining = 0;
+            self.in_fallback_mode = false;
+        }
+        if self.cooldown_remaining > 0 {
+            self.cooldown_remaining -= 1;
+            return false;
+        }
+        true
+    }
+
+    /// Record the outcome of a `PrintWindow` attempt (`true` = succeeded and non-black).
+    /// Returns `Some(true)` on transition into `BitBlt` fallback mode, `Some(false)` on recovery
+    /// back to `PrintWindow`, or `None` when the steady mode did not change.
+    pub fn record_print_window_result(&mut self, valid_non_black: bool) -> Option<bool> {
+        if valid_non_black {
+            self.consecutive_black = 0;
+            self.cooldown_remaining = 0;
+            if self.in_fallback_mode {
+                self.in_fallback_mode = false;
+                return Some(false);
+            }
+            None
+        } else {
+            self.consecutive_black = self.consecutive_black.saturating_add(1);
+            if self.consecutive_black >= Self::BLACK_STREAK_THRESHOLD {
+                self.cooldown_remaining = Self::BITBLT_COOLDOWN_FRAMES;
+                if !self.in_fallback_mode {
+                    self.in_fallback_mode = true;
+                    return Some(true);
+                }
+            }
+            None
+        }
+    }
+
+    pub fn is_in_fallback_mode(&self) -> bool {
+        self.in_fallback_mode
+    }
+}
+
 /// Lightweight Valve VPK v1/v2 directory header verifier & hero-portrait path scanner.
 #[derive(Debug, Clone)]
 pub struct VpkSummary {
@@ -619,5 +728,77 @@ mod tests {
         for (&hid, &slot_idx) in sample_ids.iter().zip(target_slots.iter()) {
             assert_eq!(res.picks[slot_idx], Some(hid), "slot {slot_idx} mismatch");
         }
+    }
+
+    #[test]
+    fn bgra_black_frame_detector_samples_client_grid_accurately() {
+        let (w, h) = (120u32, 80u32);
+        // All-zero frame -> black
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        assert!(is_bgra_client_black_frame(&bgra, w, h, 10, 10, 100, 60));
+
+        // Near-black noise (max channel 3 < 4) -> still black
+        for px in bgra.chunks_exact_mut(4) {
+            px[0] = 2;
+            px[1] = 3;
+            px[2] = 1;
+            px[3] = 255;
+        }
+        assert!(is_bgra_client_black_frame(&bgra, w, h, 10, 10, 100, 60));
+
+        // Bright pixel outside client area (in title bar y=2) -> still black inside client
+        let title_off = (2 * w as usize + 50) * 4;
+        bgra[title_off + 2] = 220;
+        assert!(is_bgra_client_black_frame(&bgra, w, h, 10, 10, 100, 60));
+
+        // Non-black pixel at one of the 6×4 grid sample points inside client -> non-black
+        let sample_x = 10 + ((2 * 2 + 1) * 100) / 12;
+        let sample_y = 10 + ((1 * 2 + 1) * 60) / 8;
+        let off = (sample_y as usize * w as usize + sample_x as usize) * 4;
+        bgra[off + 1] = 4;
+        assert!(!is_bgra_client_black_frame(&bgra, w, h, 10, 10, 100, 60));
+    }
+
+    #[test]
+    fn capture_fallback_state_enters_cooldown_after_two_blacks_and_reprobes() {
+        let mut st = CaptureFallbackState::default();
+        let hwnd_a = 0x1001usize;
+        let hwnd_b = 0x2002usize;
+
+        // Tick 1: probe PW -> black (streak 1, no cooldown yet)
+        assert!(st.begin_tick(hwnd_a));
+        assert_eq!(st.record_print_window_result(false), None);
+        assert!(!st.is_in_fallback_mode());
+
+        // Tick 2: probe PW -> black (streak 2 -> enters fallback + 20-frame cooldown)
+        assert!(st.begin_tick(hwnd_a));
+        assert_eq!(st.record_print_window_result(false), Some(true));
+        assert!(st.is_in_fallback_mode());
+
+        // Next 20 ticks skip PW straight to BitBlt
+        for _ in 0..CaptureFallbackState::BITBLT_COOLDOWN_FRAMES {
+            assert!(!st.begin_tick(hwnd_a));
+        }
+
+        // Tick 23: cooldown expired -> re-probe PW; if still black, re-enters 20-frame cooldown silently
+        assert!(st.begin_tick(hwnd_a));
+        assert_eq!(st.record_print_window_result(false), None);
+        assert!(!st.begin_tick(hwnd_a));
+
+        // Switching to a new HWND resets immediately and probes PW fresh
+        assert!(st.begin_tick(hwnd_b));
+        assert!(!st.is_in_fallback_mode());
+
+        // Recovery path on hwnd_b
+        assert_eq!(st.record_print_window_result(false), None);
+        assert!(st.begin_tick(hwnd_b));
+        assert_eq!(st.record_print_window_result(false), Some(true));
+        for _ in 0..CaptureFallbackState::BITBLT_COOLDOWN_FRAMES {
+            assert!(!st.begin_tick(hwnd_b));
+        }
+        assert!(st.begin_tick(hwnd_b));
+        assert_eq!(st.record_print_window_result(true), Some(false));
+        assert!(!st.is_in_fallback_mode());
+        assert!(st.begin_tick(hwnd_b));
     }
 }
