@@ -23,6 +23,7 @@ const V029_TIMBER_OWNED_4K_PNG: &str = "/Users/rin/.rin/app-support/chat-media/d
 const V029_TIMBER_EUL_4K_PNG: &str = "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586719047544733717/input/0-image.png";
 const V029_HEROPICK_REF_PNG: &str = "/Users/rin/.rin/work/fulcrum/pregame-heropick-ref.png";
 const V029_PERK_REF_PNG: &str = "/Users/rin/.rin/work/fulcrum/pregame-perk-ref.png";
+const V0212_ORACLE_SKILL_4K_PNG: &str = "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586750046081122374/input/0-image.png";
 
 /// Deterministically pack `dist/midway-models-v1.zip` (fixed timestamp 2026-01-01 00:00:00,
 /// sorted file order, deflate compression) and print its exact SHA-256.
@@ -1199,6 +1200,126 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         socket_ms,
         wg_ms
     );
-    println!("\nALL 12 REAL-4K & PREGAME HARD GATES PASSED!");
+
+    // [13/13] Real 4K Oracle Lv1 Intro (`介绍 1:29`, 5-slot HUD `[0,1,2,4]` with omitted GSI `ability_points`)
+    let oracle_path = Path::new(V0212_ORACLE_SKILL_4K_PNG);
+    if !oracle_path.is_file() {
+        return Err(format!(
+            "FAIL: missing v0.2.12 Oracle 4K screenshot: {}",
+            oracle_path.display()
+        ));
+    }
+    let oracle_shot = load_png_as_shot(oracle_path)?;
+    let oracle_ctx = Ctx {
+        hero: "npc_dota_hero_oracle".to_string(),
+        diff: 6,
+        round: 1,
+        bag: vec!["item_boots".to_string()],
+        gold: 50,
+        factor: 1.0,
+        cap: 9,
+        souvs: vec!["item_dark_carnival_relic_false_prophets_manuscripts".to_string()],
+        ..Default::default()
+    };
+    let t_oracle = Instant::now();
+    let oracle_res = engine.analyze_shot_with_skill_points(&oracle_shot, &oracle_ctx, 1.0, true)?;
+    let oracle_ms = t_oracle.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "\n[13/13] Real 4K Oracle Lv1 Intro 5-Slot Skill-Up ({:.0}ms): open={} in_combat={} plus_btns={} souvs={:?}",
+        oracle_ms,
+        oracle_res.shop.open,
+        oracle_res.in_combat,
+        oracle_res.hud_plus_buttons.len(),
+        oracle_res.souvenirs
+    );
+    if oracle_res.shop.open || oracle_res.in_combat {
+        return Err(format!(
+            "FAIL: Oracle Lv1 Intro must have shop_open=false, in_combat=false; got open={} in_combat={}",
+            oracle_res.shop.open, oracle_res.in_combat
+        ));
+    }
+    if oracle_res.hud_plus_buttons.len() != 4 {
+        return Err(format!(
+            "FAIL: Oracle Lv1 Intro must detect 4 gold '+' buttons [Q,W,E,R] across 5 slots; got {} ({:?})",
+            oracle_res.hud_plus_buttons.len(),
+            oracle_res.hud_plus_buttons
+        ));
+    }
+    let oracle_place = fulcrum::core::midway::mom_place::Place::of(
+        fulcrum::core::midway::mom_place::PixelRect::new(0, 0, oracle_shot.w, oracle_shot.h),
+    );
+    let mut sess = fulcrum::core::midway::MidwaySession::new(&db, std::collections::BTreeMap::new(), false);
+    let oracle_gsi_json = serde_json::json!({
+        "map": {
+            "customgamename": "dark_carnival",
+            "game_state": "DOTA_GAMERULES_STATE_PRE_GAME",
+            "matchid": "0"
+        },
+        "hero": {
+            "id": 111,
+            "name": "npc_dota_hero_oracle",
+            "level": 1,
+            "alive": true,
+            "permanent_buffs": {
+                "modifier_item_dark_carnival_relic_false_prophets_manuscripts": {}
+            }
+        },
+        "player": { "gold": 50 },
+        "items": { "slot0": { "name": "item_boots" } },
+        "abilities": {
+            "ability0": { "name": "oracle_fortunes_end_dc", "level": 0, "ultimate": false, "passive": false, "ability_active": true },
+            "ability1": { "name": "oracle_fates_edict_dc", "level": 0, "ultimate": false, "passive": false, "ability_active": true },
+            "ability2": { "name": "oracle_purifying_flames_dc", "level": 0, "ultimate": false, "passive": false, "ability_active": true },
+            "ability3": { "name": "oracle_prognosticate", "level": 1, "ultimate": false, "passive": true, "ability_active": true },
+            "ability4": { "name": "oracle_false_promise_dc", "level": 0, "ultimate": true, "passive": false, "ability_active": true }
+        }
+    });
+    let hero_db = fulcrum::core::model::HeroDb::load_with_embedded_baseline(
+        None,
+        include_bytes!("../../assets/meta_matrix.json"),
+    )?;
+    let oracle_snap = fulcrum::core::gsi::parse_gsi_payload(
+        oracle_gsi_json.to_string().as_bytes(),
+        &hero_db,
+    )?;
+    assert_eq!(oracle_snap.mom_game.ability_points, None);
+    sess.apply_gsi(&db, &oracle_snap, 1000);
+    sess.apply_mom_analysis(&db, oracle_res.clone(), 1100);
+    let hint_r = sess
+        .overlay
+        .skill_hint
+        .as_ref()
+        .ok_or("FAIL: Oracle Lv1 PRE_GAME with omitted ability_points must produce overlay.skill_hint")?;
+    if hint_r.key_label != "R" || hint_r.ability_id != "oracle_false_promise_dc" {
+        return Err(format!("FAIL: expected R (oracle_false_promise_dc), got {:?}", hint_r));
+    }
+    let (r_icon, r_plus) = fulcrum::core::midway::pregame::resolve_hud_skill_rects(
+        &oracle_place,
+        hint_r.slot_index,
+        hint_r.total_slots,
+        hint_r.key_label == "R",
+        &sess.overlay.hud_plus_buttons,
+    )
+    .ok_or("FAIL: resolve_hud_skill_rects returned None for Oracle Lv1 R")?;
+    if (r_plus.x - 0.524).abs() > 0.006 || ((r_icon.x + r_icon.w * 0.5) - (r_plus.x + r_plus.w * 0.5)).abs() > 0.002 {
+        return Err(format!("FAIL: Oracle R box misaligned: icon={:?} plus={:?}", r_icon, r_plus));
+    }
+    let (q_icon, q_plus) = fulcrum::core::midway::pregame::resolve_hud_skill_rects(
+        &oracle_place,
+        0,
+        4,
+        false,
+        &sess.overlay.hud_plus_buttons,
+    )
+    .ok_or("FAIL: resolve_hud_skill_rects returned None for Oracle Lv1 Q")?;
+    if (q_plus.x - 0.403).abs() > 0.006 || ((q_icon.x + q_icon.w * 0.5) - (q_plus.x + q_plus.w * 0.5)).abs() > 0.002 {
+        return Err(format!("FAIL: Oracle Q box misaligned: icon={:?} plus={:?}", q_icon, q_plus));
+    }
+    println!(
+        "  Oracle Lv1 verified: R icon=({:.4},{:.4},{:.4},{:.4}) plus=({:.4},{:.4},{:.4},{:.4}) | Q plus_x={:.4}",
+        r_icon.x, r_icon.y, r_icon.w, r_icon.h, r_plus.x, r_plus.y, r_plus.w, r_plus.h, q_plus.x
+    );
+
+    println!("\nALL 13 REAL-4K & PREGAME HARD GATES PASSED!");
     Ok(())
 }

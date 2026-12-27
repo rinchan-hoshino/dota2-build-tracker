@@ -574,17 +574,22 @@ impl MidwaySession {
                 self.combat_debounce.force_safe();
                 self.in_combat = false;
             }
-            // Strict InGame + valid 31-hero + ability_points > 0 gate:
-            // StrategyTime / HeroSelection / Idle / PostGame / unpicked / placeholder hero MUST yield None!
+            // Strict InGame (incl. PRE_GAME intro stage `介绍 1:29`) + Midway mode + valid 31-hero gate:
+            // - Real Valve Dota 2 GSI omits `hero.ability_points` (`None`), so only explicit `Some(<= 0)`
+            //   short-circuits here; when `None`, `recommend_skill_up_gsi` -> `advise::skills` derives
+            //   `free = (level - spent - attr + gift).max(0)` and returns `None` when `free == 0`.
+            // - StrategyTime / HeroSelection / Idle / PostGame / unpicked / placeholder hero MUST yield None!
             let valid_midway_hero = snap
                 .my_hero_npc
                 .as_deref()
                 .is_some_and(|npc| db.hero(npc).is_some());
+            let gsi_allows_skill_points = snap.mom_game.ability_points.map_or(true, |ap| ap > 0);
             if snap.phase == GamePhase::InGame
-                && snap.mom_game.live()
+                && snap.is_dark_carnival()
                 && valid_midway_hero
                 && snap.mom_game.level >= 1
-                && snap.mom_game.ability_points.unwrap_or(0) > 0
+                && !snap.mom_game.skills.is_empty()
+                && gsi_allows_skill_points
             {
                 self.skill_hint =
                     recommend_skill_up_gsi(embedded_mom_data_zh(), &snap.mom_game, &self.souvenirs);
@@ -2612,6 +2617,156 @@ mod tests {
         assert!(sess.unread_since_ms.is_none());
         assert!(sess.overlay.skill_hint.is_none());
         assert!(sess.overlay.hud_plus_buttons.is_empty());
+    }
+
+    #[test]
+    fn v0212_gsi_omitted_ability_points_and_pregame_oracle_skill_hint() {
+        use crate::core::midway::mom::game::{Game, Skill};
+
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("midway_data.json");
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
+
+        let mk_oracle_game = |state: &str, id: &str, level: i32, q_lvl: i32, ap: Option<i32>, souvs: Vec<String>| Game {
+            event: true,
+            id: id.into(),
+            state: state.into(),
+            alive: true,
+            hero: "npc_dota_hero_oracle".into(),
+            level,
+            gold: 50,
+            ability_points: ap,
+            skills: vec![
+                Skill { name: "oracle_fortunes_end_dc".into(), level: q_lvl, ult: false, passive: false },
+                Skill { name: "oracle_fates_edict_dc".into(), level: 0, ult: false, passive: false },
+                Skill { name: "oracle_purifying_flames_dc".into(), level: 0, ult: false, passive: false },
+                Skill { name: "oracle_prognosticate".into(), level: 1, ult: false, passive: true },
+                Skill { name: "oracle_false_promise_dc".into(), level: 0, ult: true, passive: false },
+            ],
+            items: vec!["item_boots".into()],
+            souvs,
+            ..Default::default()
+        };
+
+        let mk_snap = |phase: GamePhase, raw_state: &str, custom: Option<&str>, mom_game: Game| GsiSnapshot {
+            phase,
+            my_side: None,
+            my_hero_id: Some(111),
+            my_hero_npc: Some("npc_dota_hero_oracle".into()),
+            custom_game_name: custom.map(String::from),
+            match_id: if mom_game.id.is_empty() { None } else { Some(mom_game.id.clone()) },
+            gold: Some(50),
+            items: mom_game.items.clone(),
+            has_shard: false,
+            has_scepter: false,
+            is_spectator: false,
+            draft: None,
+            spectator_radiant_heroes: [None; 5],
+            spectator_dire_heroes: [None; 5],
+            mom_game,
+            raw_state: raw_state.into(),
+        };
+
+        // 1. Real Valve GSI in PRE_GAME (`介绍 1:29`) with `ability_points: None` and empty match_id:
+        //    Oracle Lv1 with 0 spent -> MUST recommend Q (`oracle_fortunes_end_dc`)!
+        sess.apply_gsi(
+            &db,
+            &mk_snap(
+                GamePhase::InGame,
+                "DOTA_GAMERULES_STATE_PRE_GAME",
+                Some("dark_carnival"),
+                mk_oracle_game("pre_game", "", 1, 0, None, vec![]),
+            ),
+            1000,
+        );
+        let hint_q = sess
+            .skill_hint
+            .clone()
+            .expect("PRE_GAME Oracle Lv1 with omitted ability_points must emit Q hint");
+        assert_eq!(hint_q.key_label, "Q");
+        assert_eq!(hint_q.ability_id, "oracle_fortunes_end_dc");
+
+        // 2. With `虚妄先知的手稿` (`false_prophets_manuscripts`, allows R at Lv1) + omitted ability_points:
+        //    MUST recommend R (`oracle_false_promise_dc`)!
+        sess.apply_gsi(
+            &db,
+            &mk_snap(
+                GamePhase::InGame,
+                "DOTA_GAMERULES_STATE_PRE_GAME",
+                Some("dark_carnival"),
+                mk_oracle_game(
+                    "pre_game",
+                    "88123",
+                    1,
+                    0,
+                    None,
+                    vec!["item_dark_carnival_relic_false_prophets_manuscripts".into()],
+                ),
+            ),
+            1100,
+        );
+        let hint_r = sess
+            .skill_hint
+            .clone()
+            .expect("Oracle Lv1 with false_prophets_manuscripts must emit R hint");
+        assert_eq!(hint_r.key_label, "R");
+        assert_eq!(hint_r.ability_id, "oracle_false_promise_dc");
+
+        // 3. Once Lv1 skill point is spent (`q_lvl = 1`, `ability_points = None`) -> `free == 0` -> MUST return None!
+        sess.apply_gsi(
+            &db,
+            &mk_snap(
+                GamePhase::InGame,
+                "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS",
+                Some("dark_carnival"),
+                mk_oracle_game("game_in_progress", "88123", 1, 1, None, vec![]),
+            ),
+            1200,
+        );
+        assert!(
+            sess.skill_hint.is_none(),
+            "spent Lv1 point with omitted ability_points must return None"
+        );
+
+        // 4. Explicit `ability_points = Some(0)` -> MUST still return None even if q_lvl = 0!
+        sess.apply_gsi(
+            &db,
+            &mk_snap(
+                GamePhase::InGame,
+                "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS",
+                Some("dark_carnival"),
+                mk_oracle_game("game_in_progress", "88123", 1, 0, Some(0), vec![]),
+            ),
+            1300,
+        );
+        assert!(
+            sess.skill_hint.is_none(),
+            "explicit ability_points=Some(0) must return None"
+        );
+
+        // 5. StrategyTime / HeroSelection / non-Midway with `ability_points = None` -> MUST return None!
+        for (phase, raw, custom) in [
+            (GamePhase::HeroSelection, "DOTA_GAMERULES_STATE_HERO_SELECTION", Some("dark_carnival")),
+            (GamePhase::StrategyTime, "DOTA_GAMERULES_STATE_STRATEGY_TIME", Some("dark_carnival")),
+            (GamePhase::Idle, "DOTA_GAMERULES_STATE_INIT", Some("dark_carnival")),
+            (GamePhase::PostGame, "DOTA_GAMERULES_STATE_POST_GAME", Some("dark_carnival")),
+            (GamePhase::InGame, "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS", None),
+        ] {
+            sess.apply_gsi(
+                &db,
+                &mk_snap(
+                    phase,
+                    raw,
+                    custom,
+                    mk_oracle_game("game_in_progress", "88123", 1, 0, None, vec![]),
+                ),
+                1400,
+            );
+            assert!(
+                sess.skill_hint.is_none(),
+                "phase={phase:?} custom={custom:?} must never emit skill_hint"
+            );
+        }
     }
 
     #[test]

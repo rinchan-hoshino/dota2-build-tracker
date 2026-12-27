@@ -918,9 +918,9 @@ pub fn resolve_hud_skill_rects(
         let mut ws: Vec<f32> = plus_buttons.iter().map(|b| b.w * to_16_9).collect();
         ws.sort_by(f32::total_cmp);
         let med_bw_16_9 = ws[ws.len() / 2];
-        let width_pref: u8 = if med_bw_16_9 >= 0.0304 {
+        let width_pref: u8 = if med_bw_16_9 >= 0.0290 {
             4
-        } else if med_bw_16_9 >= 0.0275 {
+        } else if med_bw_16_9 >= 0.0256 {
             5
         } else {
             6
@@ -1453,6 +1453,34 @@ mod tests {
             resolve_hud_skill_rects(&place, 3, 4, true, &qe_buttons).is_none(),
             "Target R with no matching '+' button must return None"
         );
+    }
+
+    #[test]
+    fn resolve_hud_skill_rects_fits_oracle_5slot_with_innate_gap_at_slot3() {
+        let place = Place::of(PixelRect::new(0, 0, 3836, 2156));
+        // Real 4K Oracle Lv1 detected gold `+` buttons on 5-slot HUD `[Q=0, W=1, E=2, gap=3, R=4]`
+        let oracle_btns = vec![
+            NormRect { x: 0.4033, y: 0.8381, w: 0.0266, h: 0.0288 },
+            NormRect { x: 0.4335, y: 0.8381, w: 0.0266, h: 0.0288 },
+            NormRect { x: 0.4638, y: 0.8381, w: 0.0334, h: 0.0288 },
+            NormRect { x: 0.5242, y: 0.8381, w: 0.0271, h: 0.0288 },
+        ];
+        // Even when GSI reports `total_slots = 4` (passive innate excluded), multi-slot pitch fit
+        // MUST infer 5-slot layout and align Q/W/E/R onto their exact gold `+` buttons!
+        let (q_icon, q_plus) = resolve_hud_skill_rects(&place, 0, 4, false, &oracle_btns)
+            .expect("Oracle Q must resolve");
+        assert!((q_plus.x - 0.4033).abs() < 0.002);
+        assert!(((q_icon.x + q_icon.w * 0.5) - (q_plus.x + q_plus.w * 0.5)).abs() < 0.001);
+
+        let (r_icon, r_plus) = resolve_hud_skill_rects(&place, 3, 4, true, &oracle_btns)
+            .expect("Oracle R must resolve to slot 4");
+        assert!((r_plus.x - 0.5242).abs() < 0.002);
+        assert!(((r_icon.x + r_icon.w * 0.5) - (r_plus.x + r_plus.w * 0.5)).abs() < 0.001);
+
+        // Single-`+` button on 5-slot Oracle (`w = 0.0266`) must still classify as 5-slot (not 6-slot!)
+        let (_, r_single_plus) = resolve_hud_skill_rects(&place, 3, 4, true, &oracle_btns[3..4])
+            .expect("Single R + button on 5-slot Oracle must resolve");
+        assert!((r_single_plus.x - 0.5242).abs() < 0.002);
     }
 
     #[test]

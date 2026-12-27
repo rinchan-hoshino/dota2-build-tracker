@@ -4642,3 +4642,150 @@ pub fn cmd_render_v0211_verify(root: &Path, args: &[String]) -> Result<(), Strin
 
     Ok(())
 }
+
+/// Render v0.2.12 verification image on the owner's real 4K Oracle Lv1 Intro screenshot (`0-image.png`),
+/// proving end-to-end pure-GSI (omitted `ability_points`, `PRE_GAME`) + live 5-slot `[0,1,2,4]` gold `+`
+/// anchor rendering to `/Users/rin/.rin/work/fulcrum/v0212-verify/verify-v0212-oracle-skill.png`.
+pub fn cmd_render_v0212_verify(root: &Path, args: &[String]) -> Result<(), String> {
+    use fulcrum::core::midway::mom::build::Ctx;
+    use fulcrum::core::midway::mom_engine::MomVisionEngine;
+    use fulcrum::core::midway::mom_place::{PixelRect, Place, Shot};
+
+    let out_dir = args
+        .first()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/Users/rin/.rin/work/fulcrum/v0212-verify"));
+    std::fs::create_dir_all(&out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
+
+    let models_dir = std::env::var("FULCRUM_MODELS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            PathBuf::from("/Users/rin/.rin/Projects/midway-of-madness-cn/src/app/res/linux")
+        });
+    let db = MidwayDb::from_json(
+        &std::fs::read(root.join("assets/midway_data.json")).map_err(|e| e.to_string())?,
+    )?;
+    let engine = MomVisionEngine::load_from_dir(&models_dir)?;
+
+    let render_overlay_1080 = |bg: &RgbaImage,
+                               scene: &fulcrum::core::midway::shop::OverlayScene|
+     -> Result<RgbaImage, String> {
+        let dip_w = 1920u32;
+        let dip_h = 1080u32;
+        let scale = bg.width() as f32 / dip_w as f32;
+        let mut c = Canvas::new(dip_w, dip_h, C_BG_OUTER)?;
+        c.img = DynamicImage::ImageRgba8(bg.clone())
+            .resize_exact(dip_w, dip_h, FilterType::Lanczos3)
+            .to_rgba8();
+        render_midway_overlay_exact(&mut c, scene, bg.width(), bg.height(), scale);
+        Ok(c.img)
+    };
+
+    let oracle_4k_path = Path::new(
+        "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586750046081122374/input/0-image.png",
+    );
+    let oracle_rgba = image::open(oracle_4k_path)
+        .map_err(|e| format!("open oracle 4k: {e}"))?
+        .to_rgba8();
+    let oracle_shot = Shot::from_rgba_scaled(
+        oracle_rgba.width(),
+        oracle_rgba.height(),
+        oracle_rgba.as_raw(),
+        0,
+    );
+    let oracle_ctx = Ctx {
+        hero: "npc_dota_hero_oracle".to_string(),
+        diff: 6,
+        round: 1,
+        bag: vec!["item_boots".to_string()],
+        gold: 50,
+        factor: 1.0,
+        cap: 9,
+        souvs: vec!["item_dark_carnival_relic_false_prophets_manuscripts".to_string()],
+        ..Default::default()
+    };
+    let oracle_res = engine.analyze_shot_with_skill_points(&oracle_shot, &oracle_ctx, 1.0, true)?;
+
+    let hero_db = fulcrum::core::model::HeroDb::load_with_embedded_baseline(
+        None,
+        include_bytes!("../../assets/meta_matrix.json"),
+    )?;
+    let gsi_json = serde_json::json!({
+        "map": {
+            "customgamename": "dark_carnival",
+            "game_state": "DOTA_GAMERULES_STATE_PRE_GAME",
+            "matchid": "0"
+        },
+        "hero": {
+            "id": 111,
+            "name": "npc_dota_hero_oracle",
+            "level": 1,
+            "alive": true,
+            "permanent_buffs": {
+                "modifier_item_dark_carnival_relic_false_prophets_manuscripts": {}
+            }
+        },
+        "player": { "gold": 50 },
+        "items": { "slot0": { "name": "item_boots" } },
+        "abilities": {
+            "ability0": { "name": "oracle_fortunes_end_dc", "level": 0, "ultimate": false, "passive": false, "ability_active": true },
+            "ability1": { "name": "oracle_fates_edict_dc", "level": 0, "ultimate": false, "passive": false, "ability_active": true },
+            "ability2": { "name": "oracle_purifying_flames_dc", "level": 0, "ultimate": false, "passive": false, "ability_active": true },
+            "ability3": { "name": "oracle_prognosticate", "level": 1, "ultimate": false, "passive": true, "ability_active": true },
+            "ability4": { "name": "oracle_false_promise_dc", "level": 0, "ultimate": true, "passive": false, "ability_active": true }
+        }
+    });
+    let snap = fulcrum::core::gsi::parse_gsi_payload(gsi_json.to_string().as_bytes(), &hero_db)?;
+    let mut sess = fulcrum::core::midway::MidwaySession::new(&db, std::collections::BTreeMap::new(), false);
+    sess.apply_gsi(&db, &snap, 1000);
+    sess.apply_mom_analysis(&db, oracle_res, 1100);
+
+    let hint = sess
+        .overlay
+        .skill_hint
+        .as_ref()
+        .ok_or("oracle overlay.skill_hint is None")?;
+    let place = Place::of(PixelRect::new(0, 0, oracle_shot.w, oracle_shot.h));
+    let (icon_nr, plus_nr) = fulcrum::core::midway::pregame::resolve_hud_skill_rects(
+        &place,
+        hint.slot_index,
+        hint.total_slots,
+        hint.key_label == "R",
+        &sess.overlay.hud_plus_buttons,
+    )
+    .ok_or("resolve_hud_skill_rects returned None for oracle verify")?;
+
+    let rendered = render_overlay_1080(&oracle_rgba, &sess.overlay)?;
+    let out_path = out_dir.join("verify-v0212-oracle-skill.png");
+    rendered
+        .save(&out_path)
+        .map_err(|e| format!("save {}: {e}", out_path.display()))?;
+    println!(
+        "Rendered v0.2.12 Oracle skill-up verify: {} ({}x{})\n  hint: [{}] {} (slot {}/{})\n  detected '+' buttons: {}\n  icon_nr=({:.4}, {:.4}, {:.4}, {:.4}) -> 4K px ({:.0}, {:.0}, {:.0}x{:.0})\n  plus_nr=({:.4}, {:.4}, {:.4}, {:.4}) -> 4K px ({:.0}, {:.0}, {:.0}x{:.0})",
+        out_path.display(),
+        rendered.width(),
+        rendered.height(),
+        hint.key_label,
+        hint.ability_zh,
+        hint.slot_index,
+        hint.total_slots,
+        sess.overlay.hud_plus_buttons.len(),
+        icon_nr.x,
+        icon_nr.y,
+        icon_nr.w,
+        icon_nr.h,
+        icon_nr.x * oracle_shot.w as f32,
+        icon_nr.y * oracle_shot.h as f32,
+        icon_nr.w * oracle_shot.w as f32,
+        icon_nr.h * oracle_shot.h as f32,
+        plus_nr.x,
+        plus_nr.y,
+        plus_nr.w,
+        plus_nr.h,
+        plus_nr.x * oracle_shot.w as f32,
+        plus_nr.y * oracle_shot.h as f32,
+        plus_nr.w * oracle_shot.w as f32,
+        plus_nr.h * oracle_shot.h as f32,
+    );
+    Ok(())
+}

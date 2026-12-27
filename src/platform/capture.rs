@@ -765,6 +765,7 @@ pub fn spawn_midway_vision_scanner(
         let mut last_rect: Option<(i32, i32, u32, u32)> = None;
         let mut last_fg = false;
         let mut last_shop_open = false;
+        let mut last_scan_skill_points = false;
         let mut last_factor: f64 = 1.0;
         let mut last_ocr_at = std::time::Instant::now() - Duration::from_secs(10);
         let mut sign_close_streak: u8 = 0;
@@ -1057,8 +1058,20 @@ pub fn spawn_midway_vision_scanner(
                 if ocr_due {
                     last_ocr_at = std::time::Instant::now();
                     if let Some(shot) = surface.slice_client_bgra_shot(cw, ch) {
+                        let snap_ctx = shared_ctx
+                            .lock()
+                            .ok()
+                            .map(|g| g.clone())
+                            .unwrap_or_default();
+                        let want_skill_plus = snap_ctx.ability_points > 0;
+                        let wake_on_skill = want_skill_plus && !last_scan_skill_points;
                         let h = shot_sample_hash_bgra(&shot);
-                        if !wake_on_open && h != 0 && h == last_frame_hash && steady_hits >= 2 {
+                        if !wake_on_open
+                            && !wake_on_skill
+                            && h != 0
+                            && h == last_frame_hash
+                            && steady_hits >= 2
+                        {
                             // Frame completely static across >=2 scans: skip redundant OCR!
                         } else {
                             if h != 0 && h == last_frame_hash {
@@ -1068,11 +1081,6 @@ pub fn spawn_midway_vision_scanner(
                                 steady_hits = 1;
                             }
 
-                            let snap_ctx = shared_ctx
-                                .lock()
-                                .ok()
-                                .map(|g| g.clone())
-                                .unwrap_or_default();
                             let my_bag = snap_ctx.bag.clone();
                             let bag_age = snap_ctx.bag_updated_at.elapsed();
                             let eff_factor = if snap_ctx.factor > 0.5 {
@@ -1086,8 +1094,9 @@ pub fn spawn_midway_vision_scanner(
                                 &shot,
                                 &ctx,
                                 eff_factor,
-                                snap_ctx.ability_points > 0,
+                                want_skill_plus,
                             ) {
+                                last_scan_skill_points = want_skill_plus;
                                 analysis.item_slots = snap_ctx.item_slots.clone();
                                 last_shop_open = analysis.shop.open;
                                 if last_shop_open {
