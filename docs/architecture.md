@@ -89,7 +89,7 @@ src/
      - Collapsed mode: BOTH adjacent `[穿透]` + `[展开]` buttons (`x=98..176`), so both click-through toggle and manual expand remain 100% clickable with zero bounce-back.
 3. **Zero System Tray + Unified `[⚙]` Settings Popover + Draggable Scrollbar**:
    - System tray (`tray.rs`) is completely removed (`0` tray icons). Top-bar `×` executes `PostQuitMessage(0)` for clean exit; `Alt+B` toggles visibility; re-launching sends `WM_APP_ACTIVATE` which restores, clamps to the active monitor work area, and brings to `HWND_TOP`.
-   - Shared `[⚙]` `SettingsPopover` (`228×192`, anchored `x=220, y=40`) works identically in Mode 1 & Mode 2 (closes on outside click / `Esc` / `[⚙]`, blocks underlying clicks & wheel): window opacity 3-segment bar, `战斗自动收起` toggle, `重置当前面板`, `刷新排位高分局数据`, `检查更新` + `v0.2.5`, and `Alt+B`.
+   - Shared `[⚙]` `SettingsPopover` (`228×192`, anchored `x=220, y=40`) works identically in Mode 1 & Mode 2 (closes on outside click / `Esc` / `[⚙]`, blocks underlying clicks & wheel): window opacity 3-segment bar, `战斗自动收起` toggle, `重置当前面板`, `刷新排位高分局数据`, `检查更新` + `v0.2.6`, and `Alt+B`.
    - Mode 1 & Mode 2 share `ScrollbarGeometry` + `ScrollbarDragState` (`14 DIP` right-edge hit zone, `4 DIP` idle → `6 DIP` `#B89758` hover/drag). `SetCapture(hwnd)` and `ReleaseCapture()` are strictly invoked outside `RefCell::borrow_mut()` scopes to prevent re-entrant borrow panics.
 
 ## 5. Pure-Rust Offline Asset, 4K Gate & Release Pipeline (`xtask`)
@@ -100,4 +100,4 @@ src/
 - `xtask verify-real-4k`: runs `MomVisionEngine` + `PP-OCRv6` end-to-end against 5 real 4K Chinese Dota 2 screenshots (v0.2.5 Shop & Crumpy + v0.2.6 Shop w/ purchased greyed-out LTO & `1,197g`, Rubick Visitor `893g`, Crumpy w/ bottom-right souvenir `1,827g`), asserting 100% recognition (`unread == 0`, souvenirs-before-reward, no false `金钱不足`/`skip`, LTO sold-out filtering) and `in_combat == false`.
 - `xtask render-v026-3x4k`: renders `/Users/rin/.rin/work/fulcrum/v026-verify/verify-3x4k.png` (`<= 1800px` wide) plus 3 standalone `1920×1080` DIP-exact real 4K overlay verification images mirroring `midway_overlay.rs`.
 - `xtask render-midway-verify`: renders `/Users/rin/.rin/work/fulcrum-v025-verify.png` (`<= 1800px` wide) 3-panel verification sheet.
-- `xtask package` & `xtask publish-cos`: bundles `Fulcrum-v0.2.5-win64-portable.zip` (`fulcrum.exe < 64 MB` + `models/` 4 files) and publishes `fulcrum.exe`, portable zip, `midway-models-v1.zip` (SHA-256 verified), and Ed25519-signed `latest.json` to personal COS.
+- `xtask package` & `xtask publish-cos`: bundles `Fulcrum-v0.2.6-win64-portable.zip` (`fulcrum.exe < 64 MB` + `models/` 4 files) and publishes `fulcrum.exe`, portable zip, `midway-models-v1.zip` (SHA-256 verified), and Ed25519-signed `latest.json` to personal COS.

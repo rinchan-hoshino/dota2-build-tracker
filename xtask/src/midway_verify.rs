@@ -1093,7 +1093,7 @@ fn draw_settings_popover_preview(c: &mut Canvas, x: i32, y: i32) {
     for (ry, lbl, right_lbl) in [
         (y + 72, "重置当前面板", ""),
         (y + 102, "刷新排位高分局数据", ""),
-        (y + 132, "检查更新", "v0.2.5"),
+        (y + 132, "检查更新", "v0.2.6"),
     ] {
         c.fill_rect(x + 12, ry, 204, 24, C_SLATE_1);
         c.stroke_rect(x + 12, ry, 204, 24, 1, C_BRONZE_DARK);
