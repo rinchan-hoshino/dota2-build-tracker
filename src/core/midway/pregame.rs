@@ -661,30 +661,361 @@ pub fn solve_perk_tree(
 /// (`slot_index` in `0..total_slots`, `total_slots` in `4..=6`), mapped through
 /// `Place::mid_norm_to_screen` for 1080p / 2K / 4K / 21:9 / 16:10 parity.
 ///
-/// Calibrated directly on real 4K captures (`3836×2156`):
-/// - 4-skill layout: `cx = [0.4260, 0.4599, 0.4939, 0.5276]`, `w = 0.0277`, `h = 0.0492`, `y = 0.8755`
-/// - 5-skill layout: centered at `0.4768`, `pitch = 0.0306`, `w = 0.0252`, `h = 0.0448`, `y = 0.8780`
-/// - 6-skill layout: centered at `0.4768`, `pitch = 0.0274`, `w = 0.0226`, `h = 0.0402`, `y = 0.8805`
+/// Calibrated directly on real 4K captures (`3836×2156` 4-skill Windranger/Timbersaw + 5-skill Windranger):
+/// - 4-skill layout: `cx = [0.4258, 0.4597, 0.4936, 0.5275]`, `w = 0.0276`, `h = 0.0492`, `y = 0.8771`
+/// - 5-skill layout: centered at `0.4767`, `pitch = 0.03024`, `w = 0.0261`, `h = 0.0464`, `y = 0.8766`
+/// - 6-skill layout: centered at `0.4767`, `pitch = 0.0274`, `w = 0.0226`, `h = 0.0402`, `y = 0.8820`
 pub fn hud_skill_slot_rect(place: &Place, slot_index: u8, total_slots: u8) -> NormRect {
     let n = total_slots.clamp(4, 6) as usize;
     let idx = (slot_index as usize).min(n - 1);
     let (cx, y, w, h) = match n {
         4 => {
-            const CX4: [f64; 4] = [0.4260, 0.4599, 0.4939, 0.5276];
-            (CX4[idx], 0.8755, 0.0277, 0.0492)
+            const CX4: [f64; 4] = [0.4258, 0.4597, 0.4936, 0.5275];
+            (CX4[idx], 0.8771, 0.0276, 0.0492)
         }
         5 => {
-            let pitch = 0.0306;
-            let cx0 = 0.4768 - 2.0 * pitch;
-            (cx0 + idx as f64 * pitch, 0.8780, 0.0252, 0.0448)
+            let pitch = 0.03024;
+            let cx0 = 0.4767 - 2.0 * pitch;
+            (cx0 + idx as f64 * pitch, 0.8766, 0.0261, 0.0464)
         }
         _ => {
             let pitch = 0.0274;
-            let cx0 = 0.4768 - 2.5 * pitch;
-            (cx0 + idx as f64 * pitch, 0.8805, 0.0226, 0.0402)
+            let cx0 = 0.4767 - 2.5 * pitch;
+            (cx0 + idx as f64 * pitch, 0.8820, 0.0226, 0.0402)
         }
     };
     mid_norm_rect(place, cx - w * 0.5, y, w, h)
+}
+
+#[inline]
+fn is_hud_gold_plus_pixel(r: f32, g: f32, b: f32) -> bool {
+    r > 135.0 && g > 112.0 && b < 175.0 && (r - b) > 38.0 && (g - b) > 22.0 && r >= g * 0.92
+}
+
+/// Dark brown-gold `+` cross pixel inside Dota 2's gold skill-upgrade button
+/// (prevents the vertical bar of `+` from splitting one button into two halves).
+#[inline]
+fn is_hud_dark_plus_cross_pixel(r: f32, g: f32, b: f32) -> bool {
+    r > 25.0 && r < 145.0 && g > 15.0 && g < 115.0 && b < 55.0 && (r - b) > 20.0 && r >= g * 1.05
+}
+
+/// Core deterministic pixel detector for Dota 2's bright gold `+` skill-upgrade buttons inside
+/// an arbitrary pixel ROI `(rx0..rx1, ry0..ry1)`.
+/// Returns detected button bounding boxes in `shot`-normalized `[0, 1]` coords sorted left-to-right.
+/// Runs in `< 0.2ms` at 4K.
+pub fn scan_hud_plus_buttons_in_roi(
+    shot: &Shot,
+    rx0: i32,
+    ry0: i32,
+    rx1: i32,
+    ry1: i32,
+    min_btn_w_px: i32,
+    max_btn_w_px: i32,
+    min_btn_h_px: i32,
+) -> Vec<NormRect> {
+    let x0 = rx0.clamp(0, shot.w.saturating_sub(1));
+    let x1 = rx1.clamp(x0, shot.w);
+    let y0 = ry0.clamp(0, shot.h.saturating_sub(1));
+    let y1 = ry1.clamp(y0, shot.h);
+    let roi_w = x1 - x0;
+    let roi_h = y1 - y0;
+    if roi_w < min_btn_w_px.max(8) || roi_h < min_btn_h_px.max(6) {
+        return Vec::new();
+    }
+
+    let step = ((roi_h / 48).max(1)) as usize;
+    let cols = ((roi_w as usize) + step - 1) / step;
+    let rows = ((roi_h as usize) + step - 1) / step;
+    if cols == 0 || rows == 0 {
+        return Vec::new();
+    }
+
+    // 1. Find the vertical gold band [band_r0..=band_r1] where gold `+` buttons live.
+    let mut row_gold_cols = vec![0usize; rows];
+    for (ri, yy) in (y0..y1).step_by(step).enumerate() {
+        let mut cnt = 0usize;
+        for xx in (x0..x1).step_by(step) {
+            let (r, g, b) = shot.px(xx, yy);
+            if is_hud_gold_plus_pixel(r, g, b) {
+                cnt += 1;
+            }
+        }
+        row_gold_cols[ri] = cnt;
+    }
+
+    let min_row_cols = ((min_btn_w_px as f32 / step as f32) * 0.55).ceil() as usize;
+    let mut best_r0 = 0usize;
+    let mut best_r1 = 0usize;
+    let mut best_len = 0usize;
+    let mut cur_start: Option<usize> = None;
+    for (ri, &cnt) in row_gold_cols.iter().enumerate() {
+        if cnt >= min_row_cols {
+            if cur_start.is_none() {
+                cur_start = Some(ri);
+            }
+        } else if let Some(s) = cur_start.take() {
+            let len = ri - s;
+            if len > best_len {
+                best_len = len;
+                best_r0 = s;
+                best_r1 = ri - 1;
+            }
+        }
+    }
+    if let Some(s) = cur_start {
+        let len = rows - s;
+        if len > best_len {
+            best_len = len;
+            best_r0 = s;
+            best_r1 = rows - 1;
+        }
+    }
+    let band_h_px = (best_len * step) as i32;
+    if best_len < 3 || band_h_px < min_btn_h_px {
+        return Vec::new();
+    }
+
+    // 2. Within the vertical gold band, compute per-column button fraction (gold fill OR dark `+`
+    //    cross) so the center vertical stroke of `+` never splits one button into two halves.
+    let mut col_active = vec![false; cols];
+    for (ci, xx) in (x0..x1).step_by(step).enumerate() {
+        let mut b_cnt = 0usize;
+        for ri in best_r0..=best_r1 {
+            let yy = y0 + (ri * step) as i32;
+            let (r, g, b) = shot.px(xx, yy);
+            if is_hud_gold_plus_pixel(r, g, b) || is_hud_dark_plus_cross_pixel(r, g, b) {
+                b_cnt += 1;
+            }
+        }
+        col_active[ci] = (b_cnt as f32 / best_len as f32) >= 0.45;
+    }
+
+    // Extract contiguous horizontal spans (allowing a 1-step gap for thin anti-aliased seams)
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut ci = 0usize;
+    while ci < cols {
+        if !col_active[ci] {
+            ci += 1;
+            continue;
+        }
+        let s = ci;
+        let mut e = ci;
+        ci += 1;
+        while ci < cols {
+            if col_active[ci] {
+                e = ci;
+                ci += 1;
+            } else if ci + 1 < cols && col_active[ci + 1] {
+                e = ci + 1;
+                ci += 2;
+            } else {
+                break;
+            }
+        }
+        spans.push((s, e));
+    }
+
+    let by0 = y0 + (best_r0 * step) as i32;
+    let by1 = (y0 + ((best_r1 + 1) * step) as i32).min(y1);
+    let bh = (by1 - by0).max(1);
+
+    let mut out = Vec::new();
+    for (s, e) in spans {
+        let bx0 = x0 + (s * step) as i32;
+        let bx1 = (x0 + ((e + 1) * step) as i32).min(x1);
+        let bw = bx1 - bx0;
+        if bw < min_btn_w_px || bw > max_btn_w_px {
+            continue;
+        }
+        // Verify both gold left/right flanks AND dark `+` cross center inside the button
+        // (rejects both dark brown background spans and solid yellow spell VFX).
+        let flank_w = (bw / 3).max(2);
+        let (mut fl_gold, mut fl_tot) = (0usize, 0usize);
+        let (mut fr_gold, mut fr_tot) = (0usize, 0usize);
+        for ri in best_r0..=best_r1 {
+            let yy = y0 + (ri * step) as i32;
+            for xx in (bx0..(bx0 + flank_w).min(bx1)).step_by(step) {
+                let (r, g, b) = shot.px(xx, yy);
+                if is_hud_gold_plus_pixel(r, g, b) {
+                    fl_gold += 1;
+                }
+                fl_tot += 1;
+            }
+            for xx in ((bx1 - flank_w).max(bx0)..bx1).step_by(step) {
+                let (r, g, b) = shot.px(xx, yy);
+                if is_hud_gold_plus_pixel(r, g, b) {
+                    fr_gold += 1;
+                }
+                fr_tot += 1;
+            }
+        }
+        if fl_tot == 0
+            || fr_tot == 0
+            || (fl_gold as f32 / fl_tot as f32) < 0.45
+            || (fr_gold as f32 / fr_tot as f32) < 0.45
+        {
+            continue;
+        }
+        let cx = (bx0 + bx1) / 2;
+        let cy = (by0 + by1) / 2;
+        let (cr, cg, cb) = shot.px(cx, cy);
+        let center_dark = (0.299 * cr + 0.587 * cg + 0.114 * cb) < 125.0;
+        if !center_dark {
+            continue;
+        }
+        out.push(NormRect {
+            x: bx0 as f32 / shot.w.max(1) as f32,
+            y: by0 as f32 / shot.h.max(1) as f32,
+            w: bw as f32 / shot.w.max(1) as f32,
+            h: bh as f32 / shot.h.max(1) as f32,
+        });
+    }
+    out
+}
+
+/// Fast `< 0.2ms` bottom-HUD pixel anchor detecting Dota 2's bright gold `+` upgrade buttons
+/// on a full-screen capture (`1080p / 2K / 4K / 16:10 / 21:9`).
+pub fn scan_hud_plus_buttons(shot: &Shot, place: &Place) -> Vec<NormRect> {
+    let roi = mid_norm_rect(place, 0.35, 0.815, 0.27, 0.060);
+    let rx0 = (roi.x * shot.w as f32).round() as i32;
+    let ry0 = (roi.y * shot.h as f32).round() as i32;
+    let rx1 = ((roi.x + roi.w) * shot.w as f32).round() as i32;
+    let ry1 = ((roi.y + roi.h) * shot.h as f32).round() as i32;
+    let eff_w = place.full.min(place.w()).max(1.0);
+    let min_w = (0.019 * eff_w).round().max(12.0) as i32;
+    let max_w = (0.038 * eff_w).round().max(24.0) as i32;
+    let min_h = (0.020 * shot.h as f64).round().max(8.0) as i32;
+    scan_hud_plus_buttons_in_roi(shot, rx0, ry0, rx1, ry1, min_w, max_w, min_h)
+}
+
+/// Resolve the exact `(icon_rect, plus_button_rect)` in screen-normalized `[0, 1]` coords
+/// for the recommended skill slot:
+/// - When `plus_buttons` are detected from the live HUD frame, snaps directly to the real gold `+`
+///   button grid (100% invariant to innate orbs, 4/5/6 skill counts, or aspect-ratio shifts).
+/// - Otherwise falls back cleanly to calibrated `hud_skill_slot_rect` geometry.
+pub fn resolve_hud_skill_rects(
+    place: &Place,
+    slot_index: u8,
+    total_slots: u8,
+    plus_buttons: &[NormRect],
+) -> (NormRect, NormRect) {
+    let screen_w = place.w().max(1.0) as f32;
+    let screen_h = place.h().max(1.0) as f32;
+    let aspect = screen_w / screen_h;
+
+    if !plus_buttons.is_empty() {
+        // 1. Infer true visible slot count (4/5/6) from median detected gold `+` button width in 16:9 norm
+        //    (4-slot ≈ 0.0313, 5-slot ≈ 0.0295, 6-slot ≈ 0.0256), while respecting explicit `total_slots`.
+        let eff_16_9_w = place.full.min(place.w()).max(1.0) as f32;
+        let mut ws: Vec<f32> = plus_buttons.iter().map(|b| b.w * screen_w / eff_16_9_w).collect();
+        ws.sort_by(f32::total_cmp);
+        let med_bw_16_9 = ws[ws.len() / 2];
+
+        let inferred_slots: u8 = if med_bw_16_9 >= 0.0304 {
+            4
+        } else if med_bw_16_9 >= 0.0275 {
+            5
+        } else {
+            6
+        };
+        let eff_slots = if (4..=6).contains(&total_slots) {
+            total_slots.max(slot_index + 1).clamp(4, 6)
+        } else {
+            inferred_slots.max(slot_index + 1).clamp(4, 6)
+        };
+        let idx = (slot_index as usize).min(eff_slots as usize - 1);
+
+        // Nominal centers for `eff_slots` in screen-normalized coords
+        let nom_rects: Vec<NormRect> = (0..eff_slots)
+            .map(|i| hud_skill_slot_rect(place, i, eff_slots))
+            .collect();
+        let nom_cxs: Vec<f32> = nom_rects.iter().map(|r| r.x + r.w * 0.5).collect();
+        let nom_pitch = if nom_cxs.len() >= 2 {
+            (nom_cxs[1] - nom_cxs[0]).abs().max(0.01)
+        } else {
+            0.0339 * eff_16_9_w / screen_w
+        };
+
+        // Compute best rigid horizontal shift `dx` from nominal slot centers to detected `+` buttons
+        let mut dxs: Vec<f32> = Vec::new();
+        for b in plus_buttons {
+            let bcx = b.x + b.w * 0.5;
+            if let Some(&nearest_nom) = nom_cxs
+                .iter()
+                .min_by(|a, c| (bcx - **a).abs().total_cmp(&(bcx - **c).abs()))
+            {
+                let d = bcx - nearest_nom;
+                if d.abs() <= nom_pitch * 0.58 {
+                    dxs.push(d);
+                }
+            }
+        }
+        dxs.sort_by(f32::total_cmp);
+        let dx = if dxs.is_empty() {
+            0.0
+        } else {
+            dxs[dxs.len() / 2]
+        };
+
+        let target_cx = nom_cxs[idx] + dx;
+
+        // If a detected gold `+` button sits directly at `target_cx`, use its EXACT pixel geometry!
+        let matched_btn = plus_buttons
+            .iter()
+            .min_by(|a, b| {
+                ((a.x + a.w * 0.5) - target_cx)
+                    .abs()
+                    .total_cmp(&((b.x + b.w * 0.5) - target_cx).abs())
+            })
+            .filter(|b| ((b.x + b.w * 0.5) - target_cx).abs() <= nom_pitch * 0.38);
+
+        if let Some(btn) = matched_btn {
+            let bcx = btn.x + btn.w * 0.5;
+            let icon_w = btn.w * 0.883;
+            let icon_h = icon_w * aspect;
+            let gap_y = btn.h * 0.39;
+            let icon_rect = NormRect {
+                x: (bcx - icon_w * 0.5).clamp(0.0, 1.0 - icon_w),
+                y: (btn.y + btn.h + gap_y).clamp(0.0, 1.0 - icon_h),
+                w: icon_w,
+                h: icon_h,
+            };
+            return (icon_rect, *btn);
+        }
+
+        // Otherwise shift the nominal slot by `dx` and align vertically to the detected `+` band
+        let ref_btn = plus_buttons[0];
+        let icon_w = ref_btn.w * 0.883;
+        let icon_h = icon_w * aspect;
+        let gap_y = ref_btn.h * 0.39;
+        let plus_rect = NormRect {
+            x: (target_cx - ref_btn.w * 0.5).clamp(0.0, 1.0 - ref_btn.w),
+            y: ref_btn.y,
+            w: ref_btn.w,
+            h: ref_btn.h,
+        };
+        let icon_rect = NormRect {
+            x: (target_cx - icon_w * 0.5).clamp(0.0, 1.0 - icon_w),
+            y: (ref_btn.y + ref_btn.h + gap_y).clamp(0.0, 1.0 - icon_h),
+            w: icon_w,
+            h: icon_h,
+        };
+        return (icon_rect, plus_rect);
+    }
+
+    // Fallback: calibrated pure-GSI geometry
+    let icon_rect = hud_skill_slot_rect(place, slot_index, total_slots);
+    let plus_w = icon_rect.w * 1.132;
+    let plus_h = icon_rect.h * 0.604;
+    let gap_y = plus_h * 0.39;
+    let cx = icon_rect.x + icon_rect.w * 0.5;
+    let plus_rect = NormRect {
+        x: (cx - plus_w * 0.5).clamp(0.0, 1.0 - plus_w),
+        y: (icon_rect.y - gap_y - plus_h).max(0.0),
+        w: plus_w,
+        h: plus_h,
+    };
+    (icon_rect, plus_rect)
 }
 
 #[cfg(test)]

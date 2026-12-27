@@ -65,6 +65,7 @@ fn main() {
         "render-v027-grid" => midway_verify::cmd_render_v027_grid(&repo_root(), &args[1..]),
         "render-v028-grid" => midway_verify::cmd_render_v028_grid(&repo_root(), &args[1..]),
         "render-v029-verify" => midway_verify::cmd_render_v029_verify(&repo_root(), &args[1..]),
+        "render-v0210-verify" => midway_verify::cmd_render_v0210_verify(&repo_root(), &args[1..]),
         "render-fix-verify" => midway_verify::cmd_render_fix_verify(&repo_root(), &args[1..]),
         "stitch-verify" => cmd_stitch_verify(&args[1..]),
         _ => {

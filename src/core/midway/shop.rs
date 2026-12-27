@@ -122,6 +122,9 @@ pub struct OverlayScene {
     pub reward: Option<RewardOverlayState>,
     /// Pure-GSI skill-up recommendation directly on bottom HUD Q/W/E/R skill icon (`ability_points > 0` only).
     pub skill_hint: Option<SkillUpHint>,
+    /// Live-detected Dota 2 bottom-HUD gold `+` skill-upgrade buttons in screen-normalized `[0, 1]` coords
+    /// (populated only when `ability_points > 0` and shop/reward are closed; empty falls back to calibrated geometry).
+    pub hud_plus_buttons: Vec<NormRect>,
 }
 
 /// Active highlight targets derived strictly from the owner's v0.2.8 Star-only tracking rules:
@@ -167,6 +170,98 @@ pub fn board_has_no_stars(board: &RecommendationBoard) -> bool {
         .chain(board.utility.iter())
         .chain(board.other.iter())
         .all(|r| !r.starred)
+}
+
+/// Unified target match result across ALL shop zones (main columns, bottom `可从物品栏合成`
+/// craft strip, and right-side `限时特惠` LTO offers).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShopTargetMatch {
+    /// Top-level starred finished item (`targets.finished`).
+    Finished { zh: String, is_antique: bool },
+    /// Unowned intermediate recipe item building into a starred target (`targets.intermediate_finished`).
+    Intermediate { item_zh: String, parent_zh: String },
+    /// Missing component for a starred target (`targets.missing_parts`).
+    MissingPart { parent_zh: String },
+}
+
+impl ShopTargetMatch {
+    #[inline]
+    pub fn format_combine_tag(parent_zh: &str) -> String {
+        format!("合→{parent_zh}")
+    }
+}
+
+/// Single source of truth for matching any item ID against `ActiveTargets` across every shop zone
+/// (column headers, column parts, bottom `可从物品栏合成` craftable strip, and right-side `限时特惠`).
+///
+/// Priority order: `finished` -> `intermediate_finished` -> (if `allow_missing_part`) `missing_parts`.
+/// Already-owned finished/intermediate items in `bag_set` are automatically excluded.
+pub fn match_shop_item_target(
+    targets: &ActiveTargets,
+    db: &MidwayDb,
+    item_id: &str,
+    bag_set: &HashSet<&str>,
+    preferred_parents: &[&str],
+    allow_missing_part: bool,
+) -> Option<ShopTargetMatch> {
+    if !bag_set.contains(item_id) {
+        if let Some((zh, is_antique)) = targets.finished.get(item_id) {
+            return Some(ShopTargetMatch::Finished {
+                zh: zh.clone(),
+                is_antique: *is_antique,
+            });
+        }
+        if let Some(parent_names) = targets.intermediate_finished.get(item_id) {
+            let parent_zh = parent_names
+                .iter()
+                .find(|p| preferred_parents.contains(&p.as_str()))
+                .or_else(|| parent_names.first())
+                .cloned()
+                .unwrap_or_default();
+            let item_zh = db
+                .item(item_id)
+                .map(|it| it.zh.clone())
+                .unwrap_or_else(|| item_id.to_string());
+            return Some(ShopTargetMatch::Intermediate { item_zh, parent_zh });
+        }
+    }
+    if allow_missing_part {
+        if let Some(parent_names) = targets.missing_parts.get(item_id) {
+            let parent_zh = parent_names
+                .iter()
+                .find(|p| preferred_parents.contains(&p.as_str()))
+                .or_else(|| parent_names.first())
+                .cloned()
+                .unwrap_or_default();
+            return Some(ShopTargetMatch::MissingPart { parent_zh });
+        }
+    }
+    None
+}
+
+/// Multiset check: returns `true` iff `bag` actually contains every non-scroll ingredient
+/// for at least one recipe in `recipes` (preventing duplicate-component or same-price collisions,
+/// e.g. 550g Dragon Lance vs Sange/Yasha/Kaya in the bottom `可从物品栏合成` strip).
+pub fn bag_satisfies_any_recipe(bag: &[String], recipes: &[Vec<String>]) -> bool {
+    if recipes.is_empty() {
+        return false;
+    }
+    let mut bag_counts: HashMap<&str, usize> = HashMap::new();
+    for b in bag {
+        *bag_counts.entry(b.as_str()).or_insert(0) += 1;
+    }
+    recipes.iter().any(|rec| {
+        let mut need: HashMap<&str, usize> = HashMap::new();
+        for p in rec {
+            if !p.starts_with("item_recipe_") {
+                *need.entry(p.as_str()).or_insert(0) += 1;
+            }
+        }
+        !need.is_empty()
+            && need
+                .iter()
+                .all(|(k, &cnt)| bag_counts.get(k).copied().unwrap_or(0) >= cnt)
+    })
 }
 
 pub fn derive_active_targets(board: &RecommendationBoard, _auto_core_top_k: usize) -> ActiveTargets {
@@ -431,6 +526,7 @@ impl ShopStabilizer {
         };
 
         let targets = derive_active_targets(board, 5);
+        let bag_set: HashSet<&str> = aug_ctx.bag.iter().map(|s| s.as_str()).collect();
         let mut boxes = Vec::new();
         let mut any_primary_hit = false;
 
@@ -442,11 +538,12 @@ impl ShopStabilizer {
 
             let mut skip_ordinary_parts = false;
             let mut col_preferred_parents: Vec<&str> = Vec::new();
-            let col_owned = aug_ctx.bag.iter().any(|b| b == col_id);
 
-            if !col_owned {
-                if let Some((zh, is_antique)) = targets.finished.get(col_id) {
-                    col_preferred_parents.push(zh.as_str());
+            match match_shop_item_target(&targets, db, col_id, &bag_set, &[], false) {
+                Some(ShopTargetMatch::Finished { zh, is_antique }) => {
+                    if let Some((z, _)) = targets.finished.get(col_id) {
+                        col_preferred_parents.push(z.as_str());
+                    }
                     let affordable = col.total_price <= 0 || gold >= col.total_price;
                     if affordable {
                         any_primary_hit = true;
@@ -454,8 +551,8 @@ impl ShopStabilizer {
                         boxes.push(OverlayBox {
                             rect: col.header_rect,
                             kind: HighlightKind::TargetFinished,
-                            is_antique: *is_antique,
-                            label_zh: if *is_antique {
+                            is_antique,
+                            label_zh: if is_antique {
                                 format!("古董·{zh}")
                             } else {
                                 format!("核心·{zh}")
@@ -467,7 +564,7 @@ impl ShopStabilizer {
                         boxes.push(OverlayBox {
                             rect: col.header_rect,
                             kind: HighlightKind::SuggestPin,
-                            is_antique: *is_antique,
+                            is_antique,
                             label_zh: if col.pinned {
                                 format!("已锁·{zh}")
                             } else {
@@ -476,30 +573,32 @@ impl ShopStabilizer {
                             sub_label_zh: Some(format!("差 {} 金", (col.total_price - gold).max(0))),
                         });
                     }
-                } else if let Some(parent_names) = targets.intermediate_finished.get(col_id) {
-                    for p in parent_names {
-                        col_preferred_parents.push(p.as_str());
+                }
+                Some(ShopTargetMatch::Intermediate { item_zh, parent_zh }) => {
+                    if let Some(parent_names) = targets.intermediate_finished.get(col_id) {
+                        for p in parent_names {
+                            col_preferred_parents.push(p.as_str());
+                        }
                     }
                     let affordable = col.total_price <= 0 || gold >= col.total_price;
                     if affordable {
                         any_primary_hit = true;
                         skip_ordinary_parts = true;
-                        let parent_zh = parent_names.first().map(|s| s.as_str()).unwrap_or("");
-                        let col_zh = db.item(col_id).map(|i| i.zh.as_str()).unwrap_or(col_id);
                         let sub = if col.total_price > 0 {
-                            format!("{col_zh} · {}g", col.total_price)
+                            format!("{item_zh} · {}g", col.total_price)
                         } else {
-                            col_zh.to_string()
+                            item_zh
                         };
                         boxes.push(OverlayBox {
                             rect: col.header_rect,
                             kind: HighlightKind::TargetFinished,
                             is_antique: false,
-                            label_zh: format!("→ {parent_zh}"),
+                            label_zh: ShopTargetMatch::format_combine_tag(&parent_zh),
                             sub_label_zh: Some(sub),
                         });
                     }
                 }
+                _ => {}
             }
 
             // Evaluate parts inside this column
@@ -529,8 +628,8 @@ impl ShopStabilizer {
                             .iter()
                             .find(|p| col_preferred_parents.contains(&p.as_str()))
                             .or_else(|| parent_names.first())
-                            .map(|n| format!("→{n}"))
-                            .unwrap_or_default();
+                            .map(|n| format!("合→{n}"))
+                            .unwrap_or_else(|| "配件".to_string());
                         let affordable = part.price <= 0 || gold >= part.price;
                         let sub_label = aug_eval.as_ref().and_then(|ae| {
                             if ae.is_high_value {
@@ -547,7 +646,7 @@ impl ShopStabilizer {
                                 rect: part.rect,
                                 kind: HighlightKind::TargetPart,
                                 is_antique: false,
-                                label_zh: format!("配件{target_hint}"),
+                                label_zh: target_hint,
                                 sub_label_zh: sub_label,
                             });
                         } else if !is_final_shop && !col.pinned {
@@ -680,6 +779,7 @@ impl ShopStabilizer {
             perk_tree: None,
             reward: None,
             skill_hint: None,
+            hud_plus_buttons: Vec::new(),
         }
     }
 }

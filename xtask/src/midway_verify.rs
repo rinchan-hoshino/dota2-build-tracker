@@ -1284,23 +1284,30 @@ fn render_midway_overlay_exact(
         if !hint.ready_now {
             return;
         }
-        let nr = fulcrum::core::midway::pregame::hud_skill_slot_rect(
+        let (icon_nr, plus_nr) = fulcrum::core::midway::pregame::resolve_hud_skill_rects(
             &place,
             hint.slot_index,
             hint.total_slots,
+            &scene.hud_plus_buttons,
         );
-        let rl = (nr.x * w_dip).round() as i32;
-        let rt = (nr.y * h_dip).round() as i32;
-        let rw = (nr.w * w_dip).round().max(12.0) as i32;
-        let rh = (nr.h * h_dip).round().max(12.0) as i32;
+        let rl = (icon_nr.x * w_dip).round() as i32;
+        let rt = (icon_nr.y * h_dip).round() as i32;
+        let rw = (icon_nr.w * w_dip).round().max(12.0) as i32;
+        let rh = (icon_nr.h * h_dip).round().max(12.0) as i32;
         c.fill_rect(rl, rt, rw, rh, bright_gold_wash);
         c.stroke_rect(rl - 2, rt - 2, rw + 4, rh + 4, 2, bright_gold);
 
+        let pl_b = (plus_nr.x * w_dip).round() as i32;
+        let pt_b = (plus_nr.y * h_dip).round() as i32;
+        let pw_b = (plus_nr.w * w_dip).round().max(12.0) as i32;
+        let ph_b = (plus_nr.h * h_dip).round().max(8.0) as i32;
+        c.stroke_rect(pl_b - 1, pt_b - 1, pw_b + 2, ph_b + 2, 2, bright_gold);
+
         let pill_w = 50i32;
         let pill_h = 18i32;
-        let cx = rl + rw / 2;
+        let cx = pl_b + pw_b / 2;
         let pl = (cx - pill_w / 2).clamp(4, (w_dip as i32 - pill_w - 4).max(4));
-        let pt = (rt - pill_h - 6).max(4);
+        let pt = (pt_b - pill_h - 4).max(4);
         c.fill_rect(pl, pt, pill_w, pill_h, reward_card_bg);
         c.stroke_rect(pl, pt, pill_w, pill_h, 1, bright_gold);
         c.draw_text_centered("↑ 加点", pl, pt, pill_w, pill_h, 10.0, bright_gold);
@@ -1769,12 +1776,12 @@ pub fn cmd_render_v026_3x4k(repo_root: &Path, args: &[String]) -> Result<(), Str
         alive: true,
         ability_points: Some(0),
         skills: vec![
-            MomSkill { name: "kunkka_torrent".into(), level: 1, ult: false },
-            MomSkill { name: "kunkka_tidebringer".into(), level: 3, ult: false },
-            MomSkill { name: "kunkka_x_marks_the_spot".into(), level: 1, ult: false },
-            MomSkill { name: "kunkka_return".into(), level: 1, ult: false },
-            MomSkill { name: "kunkka_admirals_rum".into(), level: 1, ult: false },
-            MomSkill { name: "kunkka_ghostship".into(), level: 1, ult: true },
+            MomSkill { name: "kunkka_torrent".into(), level: 1, ult: false, passive: false },
+            MomSkill { name: "kunkka_tidebringer".into(), level: 3, ult: false, passive: false },
+            MomSkill { name: "kunkka_x_marks_the_spot".into(), level: 1, ult: false, passive: false },
+            MomSkill { name: "kunkka_return".into(), level: 1, ult: false, passive: false },
+            MomSkill { name: "kunkka_admirals_rum".into(), level: 1, ult: false, passive: true },
+            MomSkill { name: "kunkka_ghostship".into(), level: 1, ult: true, passive: false },
         ],
         ..MomGame::default()
     };
@@ -3689,7 +3696,7 @@ pub fn cmd_render_v029_verify(repo_root: &Path, args: &[String]) -> Result<(), S
             44 + 26 + row1_h as i32 + 16,
             cell_w,
             row2_h,
-            "(4) 伐木机7g收藏风之杖（第2列 EUL的神圣法杖 顶栏亮出 锁定此列 · → 风之杖）",
+            "(4) 伐木机7g收藏风之杖（第2列 EUL的神圣法杖 顶栏亮出 锁定此列 · 合→风之杖）",
             &shop_eul_ov,
         ),
     ];
@@ -3720,6 +3727,475 @@ pub fn cmd_render_v029_verify(repo_root: &Path, args: &[String]) -> Result<(), S
         .save(&out3)
         .map_err(|e| format!("save {}: {e}", out3.display()))?;
     println!("Rendered v0.2.9 Sheet 3: {} ({}x{})", out3.display(), s3_w, s3_h);
+
+    Ok(())
+}
+
+/// Render v0.2.10 high-resolution 4-panel verification sheet (`<= 1800px` wide) under
+/// `/Users/rin/.rin/work/fulcrum/v0210-verify/verify-v0210-skill-align.png`:
+/// (1) Real Windranger crop with large gold `+` buttons (`1586725291223552051`): live `scan_hud_plus_buttons_in_roi` + skill & `+` dual highlight + `↑ 加点` above `+`;
+/// (2) Real Windranger 4-skill 16:9 4K (`1586726196027195402`): same hero recommending distinct skills (Q vs W vs R) landing accurately on their own slots;
+/// (3) Real Windranger 5-skill 4K (`1586728135129432236`) bottom `Q W E D R` alignment (Q vs R skipping Shard D) + Real Timbersaw 4K zero-regression;
+/// (4) Real 4K Windranger shop bottom `可从物品栏合成` (`魔龙枪 合→弩炮 · 550g`) + Real 4K Timbersaw `锁定此列 · 合→风之杖` + 0-skill-point zero-drawing check.
+pub fn cmd_render_v0210_verify(root: &Path, args: &[String]) -> Result<(), String> {
+    use fulcrum::core::midway::data::Archetype;
+    use fulcrum::core::midway::mom::build::Ctx;
+    use fulcrum::core::midway::mom::game::{Game as MomGame, Skill as MomSkill};
+    use fulcrum::core::midway::mom_engine::{MomVisionEngine, SkillUpHint};
+    use fulcrum::core::midway::mom_place::Shot;
+    use fulcrum::core::midway::recommend::build_recommendation_board;
+    use std::collections::{HashMap, HashSet};
+
+    let out_dir = args
+        .first()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/Users/rin/.rin/work/fulcrum/v0210-verify"));
+    std::fs::create_dir_all(&out_dir).map_err(|e| format!("mkdir {}: {e}", out_dir.display()))?;
+
+    let db = MidwayDb::from_json(
+        &std::fs::read(root.join("assets/midway_data.json")).map_err(|e| e.to_string())?,
+    )?;
+    let models_dir = std::env::var("FULCRUM_MODELS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            PathBuf::from("/Users/rin/.rin/Projects/midway-of-madness-cn/src/app/res/linux")
+        });
+    let engine = MomVisionEngine::load_from_dir(&models_dir)?;
+
+    let render_overlay_1080 = |bg: &RgbaImage,
+                               scene: &fulcrum::core::midway::shop::OverlayScene|
+     -> Result<RgbaImage, String> {
+        let dip_w = 1920u32;
+        let dip_h = 1080u32;
+        let scale = bg.width() as f32 / dip_w as f32;
+        let mut c = Canvas::new(dip_w, dip_h, C_BG_OUTER)?;
+        c.img = DynamicImage::ImageRgba8(bg.clone())
+            .resize_exact(dip_w, dip_h, FilterType::Lanczos3)
+            .to_rgba8();
+        render_midway_overlay_exact(&mut c, scene, bg.width(), bg.height(), scale);
+        Ok(c.img)
+    };
+
+    let wr_crop_rgba = image::open(
+        "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586725291223552051/input/0-image.png",
+    )
+    .map_err(|e| format!("open wr_crop: {e}"))?
+    .to_rgba8();
+    let wr_full_rgba = image::open(
+        "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586726196027195402/input/0-image.png",
+    )
+    .map_err(|e| format!("open wr_full: {e}"))?
+    .to_rgba8();
+    let wr_5skill_rgba = image::open(
+        "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586728135129432236/input/0-image.png",
+    )
+    .map_err(|e| format!("open wr_5skill: {e}"))?
+    .to_rgba8();
+    let timber_4k_rgba = image::open(
+        "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586714752120524851/input/0-image.png",
+    )
+    .map_err(|e| format!("open timber_4k: {e}"))?
+    .to_rgba8();
+    let timber_eul_rgba = image::open(
+        "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586719047544733717/input/0-image.png",
+    )
+    .map_err(|e| format!("open timber_eul: {e}"))?
+    .to_rgba8();
+
+    // ==================== PANEL (1): Real Windranger gold `+` crop live detection ====================
+    let wr_crop_shot = Shot::from_rgba_scaled(
+        wr_crop_rgba.width(),
+        wr_crop_rgba.height(),
+        wr_crop_rgba.as_raw(),
+        0,
+    );
+    let detected_btns = fulcrum::core::midway::pregame::scan_hud_plus_buttons_in_roi(
+        &wr_crop_shot,
+        0,
+        0,
+        wr_crop_shot.w,
+        (wr_crop_shot.h as f32 * 0.52) as i32,
+        70,
+        170,
+        35,
+    );
+    if detected_btns.len() != 2 {
+        return Err(format!(
+            "FAIL: expected exactly 2 gold '+' buttons on wr_crop, got {}: {:?}",
+            detected_btns.len(),
+            detected_btns
+        ));
+    }
+
+    let mut p1_canvas = Canvas::new(wr_crop_rgba.width(), wr_crop_rgba.height(), C_BG_OUTER)?;
+    p1_canvas.img = wr_crop_rgba.clone();
+    let cw_f = wr_crop_rgba.width() as f32;
+    let ch_f = wr_crop_rgba.height() as f32;
+    let aspect_crop = cw_f / ch_f;
+    let bright_gold = Rgba([232, 197, 116, 250]);
+    let bright_gold_wash = Rgba([232, 197, 116, 36]);
+    let teal_anchor = Rgba([94, 212, 198, 220]);
+    let badge_bg = Rgba([16, 19, 25, 240]);
+
+    let b0 = detected_btns[0];
+    p1_canvas.stroke_dashed_rect(
+        (b0.x * cw_f).round() as i32,
+        (b0.y * ch_f).round() as i32,
+        (b0.w * cw_f).round() as i32,
+        (b0.h * ch_f).round() as i32,
+        2,
+        6,
+        4,
+        teal_anchor,
+    );
+
+    let b1 = detected_btns[1];
+    let bcx = b1.x + b1.w * 0.5;
+    let icon_w = b1.w * 0.883;
+    let icon_h = icon_w * aspect_crop;
+    let gap_y = b1.h * 0.39;
+    let il = ((bcx - icon_w * 0.5) * cw_f).round() as i32;
+    let it = ((b1.y + b1.h + gap_y) * ch_f).round() as i32;
+    let iw = (icon_w * cw_f).round() as i32;
+    let ih = (icon_h * ch_f).round() as i32;
+    p1_canvas.fill_rect(il, it, iw, ih, bright_gold_wash);
+    p1_canvas.stroke_rect(il - 2, it - 2, iw + 4, ih + 4, 3, bright_gold);
+
+    let pl_b = (b1.x * cw_f).round() as i32;
+    let pt_b = (b1.y * ch_f).round() as i32;
+    let pw_b = (b1.w * cw_f).round() as i32;
+    let ph_b = (b1.h * ch_f).round() as i32;
+    p1_canvas.stroke_rect(pl_b - 2, pt_b - 2, pw_b + 4, ph_b + 4, 3, bright_gold);
+
+    let pill_w = 78i32;
+    let pill_h = 28i32;
+    let pl = (pl_b + pw_b / 2 - pill_w / 2).clamp(4, wr_crop_rgba.width() as i32 - pill_w - 4);
+    let pt = (pt_b - pill_h - 8).max(4);
+    p1_canvas.fill_rect(pl, pt, pill_w, pill_h, badge_bg);
+    p1_canvas.stroke_rect(pl, pt, pill_w, pill_h, 2, bright_gold);
+    p1_canvas.draw_text_centered("↑ 加点", pl, pt, pill_w, pill_h, 15.0, bright_gold);
+
+    // Helper for tight HUD bottom skill-bar crop
+    let crop_hud_bar = |img: &RgbaImage| -> RgbaImage {
+        let cx0 = (img.width() as f32 * 0.31) as u32;
+        let cy0 = (img.height() as f32 * 0.77) as u32;
+        let cw = (img.width() as f32 * 0.36) as u32;
+        let ch = img.height() - cy0;
+        image::imageops::crop_imm(img, cx0, cy0, cw, ch).to_image()
+    };
+
+    let mom_data = fulcrum::core::midway::mom_engine::embedded_mom_data_zh();
+    let mk_wr_game = |q: i32, w: i32, e: i32, r: i32, lvl: i32, has_shard: bool| MomGame {
+        event: true,
+        id: "wr_verify".into(),
+        state: "game_in_progress".into(),
+        hero: "npc_dota_hero_windrunner".into(),
+        level: lvl,
+        ability_points: Some(1),
+        alive: true,
+        skills: vec![
+            MomSkill { name: "windrunner_shackleshot_dc".into(), level: q, ult: false, passive: false },
+            MomSkill { name: "windrunner_powershot_dc".into(), level: w, ult: false, passive: false },
+            MomSkill { name: "windrunner_windrun_dc".into(), level: e, ult: false, passive: false },
+            MomSkill { name: "windrunner_gale_force_dc".into(), level: if has_shard { 1 } else { 0 }, ult: false, passive: false },
+            MomSkill { name: "windrunner_focusfire_cancel_dc".into(), level: 1, ult: false, passive: false },
+            MomSkill { name: "windrunner_tailwind_dc".into(), level: 1, ult: false, passive: true },
+            MomSkill { name: "windrunner_focusfire_dc".into(), level: r, ult: true, passive: false },
+        ],
+        ..Default::default()
+    };
+
+    // ==================== PANEL (2): Same 4-skill Windranger recommending W (top) vs R (bottom) ====================
+    let wr4_w = fulcrum::core::midway::mom_engine::recommend_skill_up_gsi(
+        mom_data,
+        &mk_wr_game(1, 0, 2, 0, 4, false),
+        &[],
+    )
+    .ok_or("wr4_w None")?;
+    let wr4_r = fulcrum::core::midway::mom_engine::recommend_skill_up_gsi(
+        mom_data,
+        &mk_wr_game(0, 2, 3, 0, 6, false),
+        &[],
+    )
+    .ok_or("wr4_r None")?;
+    let wr4_w_crop = crop_hud_bar(&render_overlay_1080(
+        &wr_full_rgba,
+        &fulcrum::core::midway::shop::OverlayScene {
+            shop_open: false,
+            skill_hint: Some(wr4_w),
+            ..Default::default()
+        },
+    )?);
+    let wr4_r_crop = crop_hud_bar(&render_overlay_1080(
+        &wr_full_rgba,
+        &fulcrum::core::midway::shop::OverlayScene {
+            shop_open: false,
+            skill_hint: Some(wr4_r),
+            ..Default::default()
+        },
+    )?);
+
+    // ==================== PANEL (3): 5-skill Windranger Q vs R (skipping Shard D) + Timbersaw 4K ====================
+    let wr5_q = fulcrum::core::midway::mom_engine::recommend_skill_up_gsi(
+        mom_data,
+        &mk_wr_game(0, 4, 4, 1, 10, true),
+        &[],
+    )
+    .ok_or("wr5_q None")?;
+    let wr5_r = fulcrum::core::midway::mom_engine::recommend_skill_up_gsi(
+        mom_data,
+        &mk_wr_game(0, 2, 3, 0, 6, true),
+        &[],
+    )
+    .ok_or("wr5_r None")?;
+    let wr5_q_crop = crop_hud_bar(&render_overlay_1080(
+        &wr_5skill_rgba,
+        &fulcrum::core::midway::shop::OverlayScene {
+            shop_open: false,
+            skill_hint: Some(wr5_q),
+            ..Default::default()
+        },
+    )?);
+    let wr5_r_crop = crop_hud_bar(&render_overlay_1080(
+        &wr_5skill_rgba,
+        &fulcrum::core::midway::shop::OverlayScene {
+            shop_open: false,
+            skill_hint: Some(wr5_r),
+            ..Default::default()
+        },
+    )?);
+    let timber_w_crop = crop_hud_bar(&render_overlay_1080(
+        &timber_4k_rgba,
+        &fulcrum::core::midway::shop::OverlayScene {
+            shop_open: false,
+            skill_hint: Some(SkillUpHint {
+                ability_id: "shredder_timber_chain_dc".to_string(),
+                key_label: "W".to_string(),
+                ability_zh: "伐木锯链".to_string(),
+                next_level: 3,
+                ready_now: true,
+                slot_index: 1,
+                total_slots: 4,
+            }),
+            ..Default::default()
+        },
+    )?);
+
+    // ==================== PANEL (4): Real 4K Craftable `魔龙枪 合→弩炮 · 550g` + Eul's `合→风之杖` + 0-pt zero draw ====================
+    let wr5_shot = Shot::from_rgba_scaled(
+        wr_5skill_rgba.width(),
+        wr_5skill_rgba.height(),
+        wr_5skill_rgba.as_raw(),
+        0,
+    );
+    let wr5_bag = vec![
+        "item_power_treads".to_string(),
+        "item_lifesteal".to_string(),
+        "item_blade_of_alacrity".to_string(),
+        "item_reaver".to_string(),
+        "item_belt_of_strength".to_string(),
+    ];
+    let wr5_ctx = Ctx {
+        hero: "npc_dota_hero_windrunner".to_string(),
+        diff: 6,
+        round: 7,
+        bag: wr5_bag.clone(),
+        gold: 719,
+        factor: 1.0,
+        cap: 9,
+        ..Default::default()
+    };
+    let wr5_res = engine.analyze_shot(&wr5_shot, &wr5_ctx, 1.0)?;
+    let wr5_stars: HashSet<String> = [
+        "item_dc_ballista".to_string(),
+        "item_satanic".to_string(),
+        "item_sange_and_yasha".to_string(),
+    ]
+    .into_iter()
+    .collect();
+    let wr5_board = build_recommendation_board(
+        &db,
+        "npc_dota_hero_windrunner",
+        Archetype::Physical,
+        &wr5_bag,
+        &wr5_stars,
+        &HashSet::new(),
+        &HashMap::new(),
+    );
+    let wr5_scene = engine.build_overlay_scene(&wr5_res, &db, &wr5_board, &wr5_bag, 719, true, 0, None);
+    let wr5_shop_ov = render_overlay_1080(&wr_5skill_rgba, &wr5_scene)?;
+    let wr5_craft_crop = image::imageops::crop_imm(
+        &wr5_shop_ov,
+        (wr5_shop_ov.width() as f32 * 0.25) as u32,
+        (wr5_shop_ov.height() as f32 * 0.67) as u32,
+        (wr5_shop_ov.width() as f32 * 0.36) as u32,
+        (wr5_shop_ov.height() as f32 * 0.16) as u32,
+    )
+    .to_image();
+
+    let timber_eul_shot = Shot::from_rgba_scaled(
+        timber_eul_rgba.width(),
+        timber_eul_rgba.height(),
+        timber_eul_rgba.as_raw(),
+        0,
+    );
+    let timber_eul_res = engine.analyze_shot(
+        &timber_eul_shot,
+        &Ctx {
+            hero: "npc_dota_hero_shredder".to_string(),
+            diff: 6,
+            round: 6,
+            gold: 7,
+            factor: 1.0,
+            cap: 9,
+            ..Default::default()
+        },
+        1.0,
+    )?;
+    let eul_board = build_recommendation_board(
+        &db,
+        "npc_dota_hero_shredder",
+        Archetype::Magic,
+        &[],
+        &["item_wind_waker".to_string()].into_iter().collect(),
+        &HashSet::new(),
+        &HashMap::new(),
+    );
+    let timber_eul_scene = engine.build_overlay_scene(&timber_eul_res, &db, &eul_board, &[], 7, true, 0, None);
+    let timber_eul_ov = render_overlay_1080(&timber_eul_rgba, &timber_eul_scene)?;
+    let timber_eul_crop = image::imageops::crop_imm(
+        &timber_eul_ov,
+        (timber_eul_ov.width() as f32 * 0.33) as u32,
+        (timber_eul_ov.height() as f32 * 0.09) as u32,
+        (timber_eul_ov.width() as f32 * 0.20) as u32,
+        (timber_eul_ov.height() as f32 * 0.19) as u32,
+    )
+    .to_image();
+
+    let wr_zero_crop = crop_hud_bar(&render_overlay_1080(
+        &wr_full_rgba,
+        &fulcrum::core::midway::shop::OverlayScene {
+            shop_open: false,
+            skill_hint: None,
+            ..Default::default()
+        },
+    )?);
+
+    // ==================== Compose 2×2 High-Res Sheet (1720 × 1060) ====================
+    let pad = 20i32;
+    let gap = 20i32;
+    let cell_w = 830u32;
+    let row1_h = 400u32;
+    let row2_h = 480u32;
+    let sheet_w = (pad as u32) * 2 + cell_w * 2 + gap as u32; // 1720px <= 1800px
+    let sheet_h = (46 + 28 + row1_h as i32 + 18 + 28 + row2_h as i32 + pad) as u32;
+    let mut sheet = Canvas::new(sheet_w, sheet_h, C_BG_OUTER)?;
+
+    sheet.draw_text_clipped(
+        "Fulcrum v0.2.10 全链路验收 · (1) 真实+按钮双检出与避让 (2) 4技能风行W/R动态切换 (3) 5技能风行Q/R跳过D + 伐木机零回归 (4) 魔龙枪可合成+风之杖锁定+0点零绘制",
+        pad,
+        14,
+        sheet_w as i32 - pad * 2,
+        12.8,
+        C_BRONZE,
+    );
+
+    let blit_img = |sheet: &mut Canvas, cx: i32, cy: i32, cw: u32, ch: u32, img: &RgbaImage| {
+        let scaled = DynamicImage::ImageRgba8(img.clone())
+            .resize_exact(cw, ch, FilterType::Lanczos3)
+            .to_rgba8();
+        for py_i in 0..ch {
+            for px_i in 0..cw {
+                sheet.img.put_pixel(
+                    cx as u32 + px_i,
+                    cy as u32 + py_i,
+                    *scaled.get_pixel(px_i, py_i),
+                );
+            }
+        }
+        sheet.stroke_rect(cx, cy, cw as i32, ch as i32, 1, C_BRONZE_DIM);
+    };
+
+    let draw_header = |sheet: &mut Canvas, cx: i32, cy: i32, cw: u32, title: &str| {
+        sheet.fill_rect(cx, cy, cw as i32, 28, C_SLATE_1);
+        sheet.stroke_rect(cx, cy, cw as i32, 28, 1, C_BRONZE_DIM);
+        sheet.draw_text_clipped(title, cx + 8, cy + 7, cw as i32 - 16, 11.0, C_WIN_POS);
+    };
+
+    let y_r1 = 46i32;
+    let y_r2 = y_r1 + 28 + row1_h as i32 + 18;
+    let x_c1 = pad;
+    let x_c2 = pad + cell_w as i32 + gap;
+
+    // Cell (1): wr_crop with detected gold `+` buttons
+    draw_header(
+        &mut sheet,
+        x_c1,
+        y_r1,
+        cell_w,
+        "(1) 真实风行带金色+裁图：检出 2 个+按钮，W槽与+双金框贴齐，↑ 加点顶部避让",
+    );
+    blit_img(&mut sheet, x_c1, y_r1 + 28, cell_w, row1_h, &p1_canvas.img);
+
+    // Cell (2): 4-skill Windranger stacked W vs R
+    draw_header(
+        &mut sheet,
+        x_c2,
+        y_r1,
+        cell_w,
+        "(2) 4技能风行者全屏底栏（排除天生被动与未学魔晶 · 上=推荐W强力击，下=推荐R集中火力）",
+    );
+    let half1 = (row1_h - 6) / 2;
+    blit_img(&mut sheet, x_c2, y_r1 + 28, cell_w, half1, &wr4_w_crop);
+    blit_img(&mut sheet, x_c2, y_r1 + 28 + half1 as i32 + 6, cell_w, row1_h - half1 - 6, &wr4_r_crop);
+
+    // Cell (3): 5-skill Windranger Q (top), 5-skill Windranger R skipping D (mid), Timbersaw 4K W (bot)
+    draw_header(
+        &mut sheet,
+        x_c1,
+        y_r2,
+        cell_w,
+        "(3) 5技能风行 Q/W/E/D/R（上=推荐Q，中=推荐R跳过D魔晶槽）+ 伐木机4K零回归（下=推荐W）",
+    );
+    let third = (row2_h - 12) / 3;
+    blit_img(&mut sheet, x_c1, y_r2 + 28, cell_w, third, &wr5_q_crop);
+    blit_img(&mut sheet, x_c1, y_r2 + 28 + third as i32 + 6, cell_w, third, &wr5_r_crop);
+    blit_img(
+        &mut sheet,
+        x_c1,
+        y_r2 + 28 + (third as i32 + 6) * 2,
+        cell_w,
+        row2_h - third * 2 - 12,
+        &timber_w_crop,
+    );
+
+    // Cell (4): Top-left Craftable `魔龙枪 合→弩炮 · 550g`, Top-right Eul's `锁定此列 · 合→风之杖`, Bottom 0-pt zero draw
+    draw_header(
+        &mut sheet,
+        x_c2,
+        y_r2,
+        cell_w,
+        "(4) 商店「魔龙枪 合→弩炮·550g」与「锁定此列·合→风之杖」（上）+ 0技能点零绘制（下）",
+    );
+    let top_h = 250u32;
+    let bot_h = row2_h - top_h - 6;
+    let left_w = 480u32;
+    let right_w = cell_w - left_w - 6;
+    blit_img(&mut sheet, x_c2, y_r2 + 28, left_w, top_h, &wr5_craft_crop);
+    blit_img(&mut sheet, x_c2 + left_w as i32 + 6, y_r2 + 28, right_w, top_h, &timber_eul_crop);
+    blit_img(&mut sheet, x_c2, y_r2 + 28 + top_h as i32 + 6, cell_w, bot_h, &wr_zero_crop);
+
+    let out = out_dir.join("verify-v0210-skill-align.png");
+    sheet
+        .img
+        .save(&out)
+        .map_err(|e| format!("save {}: {e}", out.display()))?;
+    println!(
+        "Rendered v0.2.10 verification sheet: {} ({}x{})",
+        out.display(),
+        sheet_w,
+        sheet_h
+    );
 
     Ok(())
 }

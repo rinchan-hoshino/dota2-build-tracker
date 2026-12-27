@@ -731,11 +731,11 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
             && b.label_zh == "锁定此列"
             && b.sub_label_zh
                 .as_deref()
-                .is_some_and(|s| s.contains("→ 风之杖"))
+                .is_some_and(|s| s.contains("合→风之杖"))
     });
     if !has_eul_pin {
         return Err(format!(
-            "FAIL: Timbersaw 7g Eul's overlay missing SuggestPin '锁定此列' / '→ 风之杖'; got: {:?}",
+            "FAIL: Timbersaw 7g Eul's overlay missing SuggestPin '锁定此列' / '合→风之杖'; got: {:?}",
             eul_overlay.boxes
         ));
     }
@@ -858,20 +858,156 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         ));
     }
 
-    let total_7_ms =
-        shop_ms + crumpy_ms + v026_shop_ms + rubick_ms + crumpy2_ms + timber1_ms + timber2_ms;
+    // ==================== 10. Real 4K Windranger 5-Skill + Craftable Dragon Lance (550g) Gate ====================
+    let wr_craft_path = PathBuf::from(
+        "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586728135129432236/input/0-image.png",
+    );
+    if !wr_craft_path.is_file() {
+        return Err(format!(
+            "Real 4K Windranger craftable screenshot not found: {}",
+            wr_craft_path.display()
+        ));
+    }
+    let wr_craft_img = image::open(&wr_craft_path)
+        .map_err(|e| format!("open {}: {e}", wr_craft_path.display()))?
+        .to_rgba8();
+    let wr_craft_shot = Shot::from_rgba_scaled(
+        wr_craft_img.width(),
+        wr_craft_img.height(),
+        wr_craft_img.as_raw(),
+        0,
+    );
+    let wr_craft_bag = vec![
+        "item_power_treads".to_string(),
+        "item_lifesteal".to_string(),
+        "item_blade_of_alacrity".to_string(),
+        "item_reaver".to_string(),
+        "item_belt_of_strength".to_string(),
+    ];
+    let wr_craft_ctx = Ctx {
+        hero: "npc_dota_hero_windrunner".to_string(),
+        diff: 6,
+        round: 7,
+        bag: wr_craft_bag.clone(),
+        gold: 719,
+        factor: 1.0,
+        cap: 9,
+        ..Default::default()
+    };
+    let t_wr_craft = Instant::now();
+    let wr_craft_res = engine.analyze_shot(&wr_craft_shot, &wr_craft_ctx, 1.0)?;
+    let wr_craft_ms = t_wr_craft.elapsed().as_secs_f64() * 1000.0;
     println!(
-        "\n7x 4K OCR Timing Summary: total={:.0}ms, avg={:.0}ms/frame [shop1={:.0}ms, crumpy1={:.0}ms, shop2={:.0}ms, rubick={:.0}ms, crumpy2={:.0}ms, timber_owned={:.0}ms, timber_eul={:.0}ms]",
-        total_7_ms,
-        total_7_ms / 7.0,
+        "\n[10/10] Real 4K Windranger 5-Skill & Craftable Strip ({:.0}ms): shop_open={} cols={} unread={} craft={:?} craft_at={:?}",
+        wr_craft_ms,
+        wr_craft_res.shop.open,
+        wr_craft_res.shop.cols.len(),
+        wr_craft_res.shop.unread,
+        wr_craft_res.shop.craft,
+        wr_craft_res.shop.craft_at
+    );
+    // Note: in this live capture, Fulcrum v0.2.9's own `撒旦之邪力 · 差 631g` pill partially occludes
+    // Col 1's total price (`unread <= 1`), which also verifies partial-unread resilience.
+    if !wr_craft_res.shop.open || wr_craft_res.shop.cols.len() != 3 || wr_craft_res.shop.unread > 1 {
+        return Err(format!(
+            "FAIL: Windranger 4K craftable shop open={} cols={} unread={}",
+            wr_craft_res.shop.open,
+            wr_craft_res.shop.cols.len(),
+            wr_craft_res.shop.unread
+        ));
+    }
+    if !wr_craft_res.shop.craft.contains(&550) {
+        return Err(format!(
+            "FAIL: Windranger 4K bottom craftable strip missing 550g Dragon Lance; got {:?}",
+            wr_craft_res.shop.craft
+        ));
+    }
+    let wr_stars: HashSet<String> = [
+        "item_dc_ballista".to_string(),
+        "item_satanic".to_string(),
+        "item_sange_and_yasha".to_string(),
+    ]
+    .into_iter()
+    .collect();
+    let wr_board = build_recommendation_board(
+        &db,
+        "npc_dota_hero_windrunner",
+        Archetype::Physical,
+        &wr_craft_bag,
+        &wr_stars,
+        &HashSet::new(),
+        &HashMap::new(),
+    );
+    let wr_scene = engine.build_overlay_scene(
+        &wr_craft_res,
+        &db,
+        &wr_board,
+        &wr_craft_bag,
+        719,
+        true,
+        0,
+        None,
+    );
+    let has_dragon_lance_craft = wr_scene.boxes.iter().any(|b| {
+        b.kind == fulcrum::core::midway::shop::HighlightKind::TargetFinished
+            && b.label_zh == "可合成"
+            && b.sub_label_zh.as_deref() == Some("魔龙枪 合→弩炮 · 550g")
+    });
+    if !has_dragon_lance_craft {
+        return Err(format!(
+            "FAIL: Windranger 4K craftable strip must highlight '可合成' / '魔龙枪 合→弩炮 · 550g'; got: {:?}",
+            wr_scene.boxes
+        ));
+    }
+    // Anti-collision negative check: removing Blade of Alacrity must NOT falsely match Sange/Yasha/Dragon Lance!
+    let wr_missing_bag = vec!["item_belt_of_strength".to_string()];
+    let wr_missing_board = build_recommendation_board(
+        &db,
+        "npc_dota_hero_windrunner",
+        Archetype::Physical,
+        &wr_missing_bag,
+        &wr_stars,
+        &HashSet::new(),
+        &HashMap::new(),
+    );
+    let wr_missing_scene = engine.build_overlay_scene(
+        &wr_craft_res,
+        &db,
+        &wr_missing_board,
+        &wr_missing_bag,
+        719,
+        true,
+        0,
+        None,
+    );
+    if wr_missing_scene.boxes.iter().any(|b| b.label_zh == "可合成") {
+        return Err(format!(
+            "FAIL: Windranger missing-ingredient bag falsely matched 550g craftable item: {:?}",
+            wr_missing_scene.boxes
+        ));
+    }
+
+    let total_8_ms = shop_ms
+        + crumpy_ms
+        + v026_shop_ms
+        + rubick_ms
+        + crumpy2_ms
+        + timber1_ms
+        + timber2_ms
+        + wr_craft_ms;
+    println!(
+        "\n8x 4K OCR Timing Summary: total={:.0}ms, avg={:.0}ms/frame [shop1={:.0}ms, crumpy1={:.0}ms, shop2={:.0}ms, rubick={:.0}ms, crumpy2={:.0}ms, timber_owned={:.0}ms, timber_eul={:.0}ms, wr_craft={:.0}ms]",
+        total_8_ms,
+        total_8_ms / 8.0,
         shop_ms,
         crumpy_ms,
         v026_shop_ms,
         rubick_ms,
         crumpy2_ms,
         timber1_ms,
-        timber2_ms
+        timber2_ms,
+        wr_craft_ms
     );
-    println!("\nALL 9 REAL-4K & PREGAME HARD GATES PASSED!");
+    println!("\nALL 10 REAL-4K & PREGAME HARD GATES PASSED!");
     Ok(())
 }

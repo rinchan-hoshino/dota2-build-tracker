@@ -584,6 +584,11 @@ impl MidwaySession {
         dst.souvs = self.souvenirs.clone();
         dst.team = self.teammates.clone();
         dst.lives = self.lives;
+        dst.ability_points = if self.skill_hint.as_ref().is_some_and(|h| h.ready_now) {
+            1
+        } else {
+            0
+        };
         dst.mate_items = self
             .teammate_auras
             .iter()

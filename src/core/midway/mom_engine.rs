@@ -24,8 +24,8 @@ use crate::core::midway::pregame::{
 };
 use crate::core::midway::recommend::{recommend_hero_picks, RecommendationBoard};
 use crate::core::midway::shop::{
-    board_has_no_stars, derive_active_targets, HighlightKind, NormRect, OverlayBox, OverlayScene,
-    StabilityState,
+    bag_satisfies_any_recipe, board_has_no_stars, derive_active_targets, match_shop_item_target,
+    HighlightKind, NormRect, OverlayBox, OverlayScene, ShopTargetMatch, StabilityState,
 };
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
@@ -99,6 +99,8 @@ pub struct MidwayCaptureCtx {
     pub team: Vec<String>,
     pub mate_items: Vec<String>,
     pub lives: Option<i32>,
+    /// Unspent hero skill points from Valve GSI (`> 0` triggers `<0.3ms` gold `+` button scan when shop is closed).
+    pub ability_points: i32,
 }
 
 impl Default for MidwayCaptureCtx {
@@ -119,6 +121,7 @@ impl Default for MidwayCaptureCtx {
             team: Vec::new(),
             mate_items: Vec::new(),
             lives: None,
+            ability_points: 0,
         }
     }
 }
@@ -254,6 +257,8 @@ pub struct MomFrameAnalysis {
     pub combat_signal: CombatSignal,
     pub hero_from_screen: Option<String>,
     pub screen_lines: Vec<Line>,
+    /// Live-detected bottom-HUD gold `+` buttons (populated only when `ability_points > 0` and shop/reward are closed).
+    pub hud_plus_buttons: Vec<NormRect>,
 }
 
 static EMBEDDED_MOM_DATA_ZH: OnceLock<MomData> = OnceLock::new();
@@ -465,6 +470,18 @@ impl MomVisionEngine {
         ctx: &Ctx,
         last_factor: f64,
     ) -> Result<MomFrameAnalysis, String> {
+        self.analyze_shot_with_skill_points(full_shot, ctx, last_factor, false)
+    }
+
+    /// Full frame analysis with optional `<0.3ms` bottom-HUD gold `+` button anchoring
+    /// (enabled ONLY when GSI reports `ability_points > 0` and shop/reward are closed).
+    pub fn analyze_shot_with_skill_points(
+        &self,
+        full_shot: &Shot,
+        ctx: &Ctx,
+        last_factor: f64,
+        scan_skill_plus: bool,
+    ) -> Result<MomFrameAnalysis, String> {
         let place = Place::of(PixelRect::new(0, 0, full_shot.w, full_shot.h));
         let (sign_open, _wide, _sig) = place.detect_shop_sign(full_shot);
         let part = if sign_open { Part::Shop } else { Part::Run };
@@ -580,6 +597,12 @@ impl MomVisionEngine {
             }
         }
 
+        let hud_plus_buttons = if scan_skill_plus && !shop.open && reward.is_none() {
+            pregame::scan_hud_plus_buttons(full_shot, &place)
+        } else {
+            Vec::new()
+        };
+
         Ok(MomFrameAnalysis {
             shop,
             raw_reward,
@@ -595,6 +618,7 @@ impl MomVisionEngine {
             combat_signal,
             hero_from_screen,
             screen_lines: lines,
+            hud_plus_buttons,
         })
     }
 
@@ -674,6 +698,8 @@ fn bare_skill_name(s: &str) -> &str {
 
 fn is_sub_or_innate_skill(name: &str) -> bool {
     name.contains("_return")
+        || name.contains("_cancel")
+        || name.contains("generic_hidden")
         || name.contains("innate")
         || name.contains("empty")
         || name.contains("stop_")
@@ -788,12 +814,21 @@ pub fn recommend_skill_up_gsi(
     let ready_now = true;
     let next_level = game.level;
 
-    let visible_slots = game
+    // Count genuine visible bottom-HUD skill slots:
+    // the 4 core slots (`base`) plus any genuinely active/unlocked extra skills that occupy
+    // a 5th/6th HUD slot (strictly excluding passive innate orbs like `windrunner_easy_breezy`
+    // and unlearned/hidden Shard/Scepter slots with `level == 0`).
+    let extra_visible_slots = game
         .skills
         .iter()
-        .filter(|s| !is_sub_or_innate_skill(&s.name))
-        .count()
-        .clamp(4, 6) as u8;
+        .filter(|s| {
+            !base.contains(&s.name)
+                && !is_sub_or_innate_skill(&s.name)
+                && !s.passive
+                && s.level > 0
+        })
+        .count();
+    let visible_slots = (base.len() + extra_visible_slots).clamp(4, 6) as u8;
 
     let (key_label, slot_index) = if ult_skill.is_some_and(|u| u.name == next_name) {
         ("R", visible_slots.saturating_sub(1))
@@ -982,6 +1017,11 @@ pub fn build_mom_overlay_scene_full(
                 } else {
                     None
                 },
+                hud_plus_buttons: if analysis.reward.is_none() {
+                    analysis.hud_plus_buttons.clone()
+                } else {
+                    Vec::new()
+                },
             };
         }
 
@@ -1040,9 +1080,11 @@ pub fn build_mom_overlay_scene_full(
             // parents so e.g. Blades of Attack in a Vladmir's column attributes to Ristul's Devotion.
             let mut col_preferred_parents: Vec<&str> = Vec::new();
 
-            if !bag_set.contains(col.id.as_str()) {
-                if let Some((zh, is_antique)) = targets.finished.get(&col.id) {
-                    col_preferred_parents.push(zh.as_str());
+            match match_shop_item_target(&targets, db, &col.id, &bag_set, &[], false) {
+                Some(ShopTargetMatch::Finished { zh, is_antique }) => {
+                    if let Some((z, _)) = targets.finished.get(&col.id) {
+                        col_preferred_parents.push(z.as_str());
+                    }
                     let can_buy = eff_gold >= col.total || col.total <= 0;
                     if can_buy {
                         any_hit = true;
@@ -1051,13 +1093,13 @@ pub fn build_mom_overlay_scene_full(
                         boxes.push(OverlayBox {
                             rect: header_rect,
                             kind: HighlightKind::TargetFinished,
-                            is_antique: *is_antique,
-                            label_zh: if *is_antique {
+                            is_antique,
+                            label_zh: if is_antique {
                                 "古董目标".to_string()
                             } else {
                                 "核心目标".to_string()
                             },
-                            sub_label_zh: Some(zh.clone()),
+                            sub_label_zh: Some(zh),
                         });
                     } else if !is_final_shop && col.pinned != Some(true) {
                         any_hit = true;
@@ -1065,35 +1107,34 @@ pub fn build_mom_overlay_scene_full(
                         boxes.push(OverlayBox {
                             rect: header_rect,
                             kind: HighlightKind::SuggestPin,
-                            is_antique: *is_antique,
+                            is_antique,
                             label_zh: "锁定此列".to_string(),
                             sub_label_zh: Some(format!("{zh} · 差 {}g", col.total - eff_gold)),
                         });
                     }
-                } else if let Some(parent_names) = targets.intermediate_finished.get(&col.id) {
-                    for p in parent_names {
-                        col_preferred_parents.push(p.as_str());
+                }
+                Some(ShopTargetMatch::Intermediate { item_zh, parent_zh }) => {
+                    if let Some(parent_names) = targets.intermediate_finished.get(&col.id) {
+                        for p in parent_names {
+                            col_preferred_parents.push(p.as_str());
+                        }
                     }
                     let can_buy = eff_gold >= col.total || col.total <= 0;
-                    let parent_zh = parent_names.first().map(|s| s.as_str()).unwrap_or("");
+                    let combine_tag = ShopTargetMatch::format_combine_tag(&parent_zh);
                     if can_buy {
                         any_hit = true;
                         col_pin_emitted = true;
                         skip_ordinary_parts = true;
-                        let col_zh = db
-                            .item(&col.id)
-                            .map(|it| it.zh.as_str())
-                            .unwrap_or(col.id.as_str());
                         let sub = if col.total > 0 {
-                            format!("{col_zh} · {}g", col.total)
+                            format!("{item_zh} · {}g", col.total)
                         } else {
-                            col_zh.to_string()
+                            item_zh
                         };
                         boxes.push(OverlayBox {
                             rect: header_rect,
                             kind: HighlightKind::TargetFinished,
                             is_antique: false,
-                            label_zh: format!("→ {parent_zh}"),
+                            label_zh: combine_tag,
                             sub_label_zh: Some(sub),
                         });
                     } else if !is_final_shop && col.pinned != Some(true) {
@@ -1105,25 +1146,29 @@ pub fn build_mom_overlay_scene_full(
                             is_antique: false,
                             label_zh: "锁定此列".to_string(),
                             sub_label_zh: Some(format!(
-                                "→ {parent_zh} · 差 {}g",
+                                "{combine_tag} · 差 {}g",
                                 col.total - eff_gold
                             )),
                         });
                     }
                 }
+                _ => {}
             }
 
             for part in &col.parts {
                 let part_rect = norm_rect_from_center(cx, part.y + 0.014, col_w, 0.056);
 
                 if !skip_ordinary_parts && !part.owned {
-                    if let Some(parents) = targets.missing_parts.get(&part.id) {
-                        let parent_hint = parents
-                            .iter()
-                            .find(|p| col_preferred_parents.contains(&p.as_str()))
-                            .or_else(|| parents.first())
-                            .cloned()
-                            .unwrap_or_default();
+                    if let Some(ShopTargetMatch::MissingPart { parent_zh }) =
+                        match_shop_item_target(
+                            &targets,
+                            db,
+                            &part.id,
+                            &bag_set,
+                            &col_preferred_parents,
+                            true,
+                        )
+                    {
                         // Ordinary unaffordable parts NEVER trigger `SuggestPin` (aligns with `plan.rs:89-96`).
                         if eff_gold >= part.price || part.price <= 0 {
                             any_hit = true;
@@ -1131,7 +1176,7 @@ pub fn build_mom_overlay_scene_full(
                                 rect: part_rect,
                                 kind: HighlightKind::TargetPart,
                                 is_antique: false,
-                                label_zh: format!("→ {parent_hint}"),
+                                label_zh: ShopTargetMatch::format_combine_tag(&parent_zh),
                                 sub_label_zh: None,
                             });
                         }
@@ -1207,8 +1252,18 @@ pub fn build_mom_overlay_scene_full(
 
         // Bottom "Craftable from inventory" strip (`shop.craft` + `shop.craft_at`),
         // 1:1 aligned to original `engine.rs:329` `(cx, cy, 0.086, 0.050)`.
+        // Reuses `match_shop_item_target` (finished first, then intermediate_finished) PLUS strict
+        // `bag_satisfies_any_recipe` multiset validation to prevent 550g collisions (Dragon Lance vs Sange/Yasha/Kaya).
         if !shop.craft.is_empty() && !shop.craft_at.is_empty() {
             let factor = if shop.factor > 0.5 { shop.factor } else { 1.0 };
+            let mut matched_craft_ids: HashSet<&str> = HashSet::new();
+            let candidate_ids: Vec<&str> = targets
+                .finished
+                .keys()
+                .chain(targets.intermediate_finished.keys())
+                .map(|s| s.as_str())
+                .collect();
+
             for (idx, &craft_price) in shop.craft.iter().enumerate() {
                 let Some(&(cx, cy)) = shop.craft_at.get(idx) else {
                     break;
@@ -1216,22 +1271,48 @@ pub fn build_mom_overlay_scene_full(
                 if craft_price > eff_gold {
                     continue;
                 }
-                let matched_target = targets.finished.iter().find(|(tid, _)| {
-                    !bag_set.contains(tid.as_str())
-                        && db.item(tid).is_some_and(|it| {
-                            let expected = (it.recipe_cost as f64 * factor).round() as i32;
-                            expected > 0 && (expected - craft_price).abs() <= 3
-                        })
+                let hit = candidate_ids.iter().find_map(|&tid| {
+                    if matched_craft_ids.contains(tid) {
+                        return None;
+                    }
+                    let it = db.item(tid)?;
+                    let expected = (it.recipe_cost as f64 * factor).round() as i32;
+                    if expected <= 0 || (expected - craft_price).abs() > 3 {
+                        return None;
+                    }
+                    if !bag_satisfies_any_recipe(bag, &it.recipes) {
+                        return None;
+                    }
+                    match_shop_item_target(&targets, db, tid, &bag_set, &[], false)
+                        .map(|m| (tid, m))
                 });
-                if let Some((_, (zh, is_antique))) = matched_target {
+                if let Some((tid, m)) = hit {
+                    matched_craft_ids.insert(tid);
                     any_hit = true;
-                    boxes.push(OverlayBox {
-                        rect: norm_rect_from_center(cx, cy, 0.086, 0.050),
-                        kind: HighlightKind::TargetFinished,
-                        is_antique: *is_antique,
-                        label_zh: "可合成".to_string(),
-                        sub_label_zh: Some(format!("{zh} · {craft_price}g")),
-                    });
+                    match m {
+                        ShopTargetMatch::Finished { zh, is_antique } => {
+                            boxes.push(OverlayBox {
+                                rect: norm_rect_from_center(cx, cy, 0.086, 0.050),
+                                kind: HighlightKind::TargetFinished,
+                                is_antique,
+                                label_zh: "可合成".to_string(),
+                                sub_label_zh: Some(format!("{zh} · {craft_price}g")),
+                            });
+                        }
+                        ShopTargetMatch::Intermediate { item_zh, parent_zh } => {
+                            boxes.push(OverlayBox {
+                                rect: norm_rect_from_center(cx, cy, 0.086, 0.050),
+                                kind: HighlightKind::TargetFinished,
+                                is_antique: false,
+                                label_zh: "可合成".to_string(),
+                                sub_label_zh: Some(format!(
+                                    "{item_zh} {} · {craft_price}g",
+                                    ShopTargetMatch::format_combine_tag(&parent_zh)
+                                )),
+                            });
+                        }
+                        ShopTargetMatch::MissingPart { .. } => {}
+                    }
                 }
             }
         }
@@ -1292,30 +1373,45 @@ pub fn build_mom_overlay_scene_full(
                     });
                 }
             } else if offer.lto {
-                if let Some((zh, is_antique)) = targets.finished.get(&offer.id) {
-                    if !bag_set.contains(offer.id.as_str())
-                        && (offer.price <= 0 || eff_gold >= offer.price)
-                    {
-                        any_hit = true;
-                        boxes.push(OverlayBox {
-                            rect,
-                            kind: HighlightKind::TargetFinished,
-                            is_antique: *is_antique,
-                            label_zh: "特惠目标".to_string(),
-                            sub_label_zh: Some(zh.clone()),
-                        });
-                    }
-                } else if let Some(parents) = targets.missing_parts.get(&offer.id) {
-                    if offer.price <= 0 || eff_gold >= offer.price {
-                        any_hit = true;
-                        let parent_hint = parents.first().cloned().unwrap_or_default();
-                        boxes.push(OverlayBox {
-                            rect,
-                            kind: HighlightKind::TargetPart,
-                            is_antique: false,
-                            label_zh: format!("特惠 → {parent_hint}"),
-                            sub_label_zh: None,
-                        });
+                if offer.price <= 0 || eff_gold >= offer.price {
+                    match match_shop_item_target(&targets, db, &offer.id, &bag_set, &[], true) {
+                        Some(ShopTargetMatch::Finished { zh, is_antique }) => {
+                            any_hit = true;
+                            boxes.push(OverlayBox {
+                                rect,
+                                kind: HighlightKind::TargetFinished,
+                                is_antique,
+                                label_zh: "特惠目标".to_string(),
+                                sub_label_zh: Some(zh),
+                            });
+                        }
+                        Some(ShopTargetMatch::Intermediate { item_zh, parent_zh }) => {
+                            any_hit = true;
+                            boxes.push(OverlayBox {
+                                rect,
+                                kind: HighlightKind::TargetFinished,
+                                is_antique: false,
+                                label_zh: format!(
+                                    "特惠 {}",
+                                    ShopTargetMatch::format_combine_tag(&parent_zh)
+                                ),
+                                sub_label_zh: Some(item_zh),
+                            });
+                        }
+                        Some(ShopTargetMatch::MissingPart { parent_zh }) => {
+                            any_hit = true;
+                            boxes.push(OverlayBox {
+                                rect,
+                                kind: HighlightKind::TargetPart,
+                                is_antique: false,
+                                label_zh: format!(
+                                    "特惠 {}",
+                                    ShopTargetMatch::format_combine_tag(&parent_zh)
+                                ),
+                                sub_label_zh: None,
+                            });
+                        }
+                        None => {}
                     }
                 }
             } else {
@@ -1421,6 +1517,7 @@ pub fn build_mom_overlay_scene_full(
             reward: None,
             // Keep bottom HUD Q/W/E/R skill-up highlight visible while shop is open.
             skill_hint,
+            hud_plus_buttons: analysis.hud_plus_buttons.clone(),
         }
 }
 
@@ -1613,6 +1710,7 @@ mod tests {
             combat_signal: CombatSignal::ExplicitSafe,
             hero_from_screen: None,
             screen_lines: vec![],
+            hud_plus_buttons: vec![],
         };
 
         let scene = build_mom_overlay_scene(&analysis, &db, &board, &[], 947, true, 0, None);
@@ -1646,6 +1744,7 @@ mod tests {
             team: vec!["npc_dota_hero_sniper".to_string()],
             mate_items: vec!["item_vladmir".to_string()],
             lives: Some(1),
+            ability_points: 0,
         };
         let ctx = cap.to_mom_ctx();
         assert_eq!(ctx.hero, "npc_dota_hero_kunkka");
@@ -1809,6 +1908,7 @@ mod tests {
             combat_signal: CombatSignal::ExplicitSafe,
             hero_from_screen: None,
             screen_lines: vec![],
+            hud_plus_buttons: vec![],
         };
 
         let hint = Some(SkillUpHint {
@@ -1972,11 +2072,11 @@ mod tests {
                 uniq.push(format!("{}_dummy_{}", hero.short, uniq.len()));
             }
             let skills_free1 = vec![
-                Skill { name: uniq[0].clone(), level: 1, ult: false },
-                Skill { name: uniq[1].clone(), level: 1, ult: false },
-                Skill { name: uniq[2].clone(), level: 0, ult: false },
-                Skill { name: format!("{}_innate_extra", hero.short), level: 1, ult: false },
-                Skill { name: uniq[3].clone(), level: 0, ult: true },
+                Skill { name: uniq[0].clone(), level: 1, ult: false, passive: false },
+                Skill { name: uniq[1].clone(), level: 1, ult: false, passive: false },
+                Skill { name: uniq[2].clone(), level: 0, ult: false, passive: false },
+                Skill { name: format!("{}_innate_extra", hero.short), level: 1, ult: false, passive: true },
+                Skill { name: uniq[3].clone(), level: 0, ult: true, passive: false },
             ];
             let g_free1 = MomGame {
                 event: true,
@@ -2155,6 +2255,7 @@ mod tests {
                 combat_signal: CombatSignal::ExplicitSafe,
                 hero_from_screen: None,
                 screen_lines: vec![],
+            hud_plus_buttons: vec![],
             };
             let scene = build_mom_overlay_scene_full(
                 &analysis, &db, &board, &[], 1200, true, 0, None, round, 6, &[], Some(1),
@@ -2298,6 +2399,7 @@ mod tests {
             combat_signal: CombatSignal::ExplicitSafe,
             hero_from_screen: None,
             screen_lines: vec![],
+            hud_plus_buttons: vec![],
         };
 
         // 1) Non-final round (R5) with 2 lives & 800g life -> ZERO life-buy box!
@@ -2413,6 +2515,7 @@ mod tests {
             combat_signal: CombatSignal::ExplicitSafe,
             hero_from_screen: None,
             screen_lines: vec![],
+            hud_plus_buttons: vec![],
         };
         let scene_ord = build_mom_overlay_scene_full(
             &ordinary_part_only, &db, &board, &[], 500, true, 0, None, 3, 6, &[], Some(2),
@@ -2627,6 +2730,7 @@ mod tests {
             combat_signal: CombatSignal::ExplicitSafe,
             hero_from_screen: None,
             screen_lines: vec![],
+            hud_plus_buttons: vec![],
         };
 
         let scene = build_mom_overlay_scene_full(
@@ -2645,13 +2749,13 @@ mod tests {
             scene.boxes
         );
         assert!(
-            finished_boxes.iter().any(|b| b.label_zh == "→ 瑞斯图尔的奉献"
+            finished_boxes.iter().any(|b| b.label_zh == "合→瑞斯图尔的奉献"
                 && b.sub_label_zh.as_deref() == Some("弗拉迪米尔的祭品 · 1215g")),
             "col 1 must highlight Vladmir's header -> 瑞斯图尔的奉献; got: {:?}",
             finished_boxes
         );
         assert!(
-            finished_boxes.iter().any(|b| b.label_zh == "→ 法术棱镜"
+            finished_boxes.iter().any(|b| b.label_zh == "合→法术棱镜"
                 && b.sub_label_zh.as_deref() == Some("加速护符 · 600g")),
             "col 3 must highlight Quickening Charm header -> 法术棱镜; got: {:?}",
             finished_boxes
@@ -2726,6 +2830,7 @@ mod tests {
             combat_signal: CombatSignal::ExplicitSafe,
             hero_from_screen: None,
             screen_lines: vec![],
+            hud_plus_buttons: vec![],
         };
 
         let scene = build_mom_overlay_scene_full(
@@ -2743,7 +2848,7 @@ mod tests {
             scene.boxes
         );
         assert_eq!(
-            part_boxes[0].label_zh, "→ 瑞斯图尔的奉献",
+            part_boxes[0].label_zh, "合→瑞斯图尔的奉献",
             "Blades of Attack inside Vladmir's column must attribute to 瑞斯图尔的奉献, not 代达罗斯之殇"
         );
         let pin_boxes: Vec<&OverlayBox> = scene
@@ -2760,7 +2865,7 @@ mod tests {
         assert_eq!(pin_boxes[0].label_zh, "锁定此列");
         assert_eq!(
             pin_boxes[0].sub_label_zh.as_deref(),
-            Some("→ 瑞斯图尔的奉献 · 差 715g")
+            Some("合→瑞斯图尔的奉献 · 差 715g")
         );
     }
 
@@ -2825,6 +2930,7 @@ mod tests {
             combat_signal: CombatSignal::ExplicitSafe,
             hero_from_screen: None,
             screen_lines: vec![],
+            hud_plus_buttons: vec![],
         };
 
         let scene = build_mom_overlay_scene_full(
@@ -2844,7 +2950,7 @@ mod tests {
         assert_eq!(pin_boxes[0].label_zh, "锁定此列");
         assert_eq!(
             pin_boxes[0].sub_label_zh.as_deref(),
-            Some("→ 风之杖 · 差 2478g")
+            Some("合→风之杖 · 差 2478g")
         );
 
         // Final shop (R14) must suppress SuggestPin
@@ -2922,6 +3028,7 @@ mod tests {
             combat_signal: CombatSignal::ExplicitSafe,
             hero_from_screen: None,
             screen_lines: vec![],
+            hud_plus_buttons: vec![],
         };
 
         let scene = build_mom_overlay_scene_full(
@@ -2967,5 +3074,273 @@ mod tests {
                 assert!(!n.guide_zh.contains(bad), "forbidden '{}' in {}", bad, n.id);
             }
         }
+    }
+
+    #[test]
+    fn v0210_windrunner_visible_slots_excludes_innate_passive_and_unlearned_shard() {
+        use crate::core::midway::mom::game::Skill;
+
+        let data = embedded_mom_data_zh();
+        let base_game = MomGame {
+            event: true,
+            id: "wr_test".into(),
+            state: "game_in_progress".into(),
+            hero: "npc_dota_hero_windrunner".into(),
+            level: 5,
+            ability_points: Some(1),
+            alive: true,
+            skills: vec![
+                Skill { name: "windrunner_shackleshot".into(), level: 1, ult: false, passive: false },
+                Skill { name: "windrunner_powershot".into(), level: 2, ult: false, passive: false },
+                Skill { name: "windrunner_windrun".into(), level: 1, ult: false, passive: false },
+                Skill { name: "windrunner_gale_force".into(), level: 0, ult: false, passive: false },
+                Skill { name: "windrunner_easy_breezy".into(), level: 1, ult: false, passive: true },
+                Skill { name: "windrunner_focusfire".into(), level: 0, ult: true, passive: false },
+            ],
+            ..Default::default()
+        };
+        let hint = recommend_skill_up_gsi(data, &base_game, &[])
+            .expect("Windranger with 1 unspent point must return SkillUpHint");
+        assert!(hint.ready_now);
+        assert_eq!(
+            hint.total_slots, 4,
+            "Windranger without Shard must report 4 visible HUD slots (excluding innate passive & unlearned Shard), got {:?}",
+            hint
+        );
+
+        // Once Aghanim's Shard unlocks `windrunner_gale_force` (`level == 1, passive == false`), it occupies slot 5.
+        let mut shard_game = base_game;
+        shard_game.skills[3].level = 1;
+        let hint_shard = recommend_skill_up_gsi(data, &shard_game, &[])
+            .expect("Windranger with Shard must return SkillUpHint");
+        assert_eq!(
+            hint_shard.total_slots, 5,
+            "Windranger with unlocked Shard skill must report 5 visible HUD slots, got {:?}",
+            hint_shard
+        );
+    }
+
+    #[test]
+    fn v0210_skill_up_slot_x_monotonically_tracks_q_w_e_r_on_4_and_5_slots() {
+        use crate::core::midway::mom::game::Skill;
+        use crate::core::midway::pregame::resolve_hud_skill_rects;
+
+        let data = embedded_mom_data_zh();
+        let place = Place::of(PixelRect::new(0, 0, 3836, 2156));
+
+        // Simulate Windranger advancing levels where optimal recommendation hits E -> W -> R -> Q
+        let mk_wr = |q: i32, w: i32, e: i32, r: i32, lvl: i32, has_shard: bool| MomGame {
+            event: true,
+            id: "wr_mono".into(),
+            state: "game_in_progress".into(),
+            hero: "npc_dota_hero_windrunner".into(),
+            level: lvl,
+            ability_points: Some(1),
+            alive: true,
+            skills: vec![
+                Skill { name: "windrunner_shackleshot_dc".into(), level: q, ult: false, passive: false },
+                Skill { name: "windrunner_powershot_dc".into(), level: w, ult: false, passive: false },
+                Skill { name: "windrunner_windrun_dc".into(), level: e, ult: false, passive: false },
+                Skill { name: "windrunner_gale_force_dc".into(), level: if has_shard { 1 } else { 0 }, ult: false, passive: false },
+                Skill { name: "windrunner_focusfire_cancel_dc".into(), level: 1, ult: false, passive: false },
+                Skill { name: "windrunner_tailwind_dc".into(), level: 1, ult: false, passive: true },
+                Skill { name: "windrunner_focusfire_dc".into(), level: r, ult: true, passive: false },
+            ],
+            ..Default::default()
+        };
+
+        for has_shard in [false, true] {
+            let expected_slots: u8 = if has_shard { 5 } else { 4 };
+            // Case Q: W=4, E=4, R=1, Q=0 at lvl 10 -> must recommend Q (slot 0)
+            let h_q = recommend_skill_up_gsi(data, &mk_wr(0, 4, 4, 1, 10, has_shard), &[]).unwrap();
+            // Case W: E=2, W=0, Q=1 at lvl 4 -> must recommend W (slot 1)
+            let h_w = recommend_skill_up_gsi(data, &mk_wr(1, 0, 2, 0, 4, has_shard), &[]).unwrap();
+            // Case E: Q=0, W=0, E=0 at lvl 1 -> must recommend E (slot 2)
+            let h_e = recommend_skill_up_gsi(data, &mk_wr(0, 0, 0, 0, 1, has_shard), &[]).unwrap();
+            // Case R: Q=0, W=2, E=3, R=0 at lvl 6 -> must recommend R (slot 3 or 4)
+            let h_r = recommend_skill_up_gsi(data, &mk_wr(0, 2, 3, 0, 6, has_shard), &[]).unwrap();
+
+            assert_eq!((h_q.key_label.as_str(), h_q.slot_index, h_q.total_slots), ("Q", 0, expected_slots));
+            assert_eq!((h_w.key_label.as_str(), h_w.slot_index, h_w.total_slots), ("W", 1, expected_slots));
+            assert_eq!((h_e.key_label.as_str(), h_e.slot_index, h_e.total_slots), ("E", 2, expected_slots));
+            assert_eq!((h_r.key_label.as_str(), h_r.slot_index, h_r.total_slots), ("R", expected_slots - 1, expected_slots));
+
+            let xs: Vec<f32> = [&h_q, &h_w, &h_e, &h_r]
+                .iter()
+                .map(|h| resolve_hud_skill_rects(&place, h.slot_index, h.total_slots, &[]).0.x)
+                .collect();
+            for pair in xs.windows(2) {
+                assert!(
+                    pair[1] > pair[0] + 0.025,
+                    "has_shard={has_shard}: Q/W/E/R X coords must strictly increase across distinct slots, got {xs:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn v0210_craft_strip_highlights_dragon_lance_for_ballista_and_avoids_550g_collision() {
+        use crate::core::midway::data::Archetype;
+        use crate::core::midway::recommend::build_recommendation_board;
+        use std::collections::HashMap;
+
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("embedded midway db");
+        // Bag has Blade of Alacrity + Belt of Strength -> can craft Dragon Lance (550g recipe),
+        // which is an intermediate item for starred Ballista (`item_dc_ballista`).
+        // Also star Sange & Yasha (whose components Sange/Yasha ALSO have 550g recipes!) to test collision safety.
+        let bag = vec![
+            "item_power_treads".to_string(),
+            "item_lifesteal".to_string(),
+            "item_blade_of_alacrity".to_string(),
+            "item_reaver".to_string(),
+            "item_belt_of_strength".to_string(),
+        ];
+        let stars: HashSet<String> = [
+            "item_dc_ballista".to_string(),
+            "item_sange_and_yasha".to_string(),
+        ]
+        .into_iter()
+        .collect();
+        let board = build_recommendation_board(
+            &db,
+            "npc_dota_hero_windrunner",
+            Archetype::Physical,
+            &bag,
+            &stars,
+            &HashSet::new(),
+            &HashMap::new(),
+        );
+
+        let analysis = MomFrameAnalysis {
+            shop: ShopRead {
+                open: true,
+                unread: 0,
+                gold: Some(719),
+                craft: vec![550],
+                craft_at: vec![(0.455, 0.755)],
+                ..Default::default()
+            },
+            raw_reward: None,
+            reward: None,
+            hero_pick_scan: None,
+            perk_modal_scan: None,
+            souvenirs: vec![],
+            mates: vec![],
+            lives: Some(3),
+            teammate_inv: vec![],
+            round: Some((7, true)),
+            in_combat: false,
+            combat_signal: CombatSignal::ExplicitSafe,
+            hero_from_screen: None,
+            screen_lines: vec![],
+            hud_plus_buttons: vec![],
+        };
+
+        let scene = build_mom_overlay_scene_full(
+            &analysis, &db, &board, &bag, 719, true, 0, None, 7, 6, &[], Some(3),
+        );
+        let craft_boxes: Vec<&OverlayBox> = scene
+            .boxes
+            .iter()
+            .filter(|b| b.label_zh == "可合成")
+            .collect();
+        assert_eq!(
+            craft_boxes.len(),
+            1,
+            "craft strip must highlight Dragon Lance (550g) for starred Ballista; got: {:?}",
+            scene.boxes
+        );
+        assert_eq!(
+            craft_boxes[0].sub_label_zh.as_deref(),
+            Some("魔龙枪 合→弩炮 · 550g"),
+            "must NOT collide with 550g Sange/Yasha whose ingredients are missing; got: {:?}",
+            craft_boxes[0]
+        );
+
+        // Remove Blade of Alacrity from bag -> Dragon Lance ingredients incomplete -> ZERO false highlight!
+        let missing_bag = vec!["item_belt_of_strength".to_string()];
+        let board_missing = build_recommendation_board(
+            &db,
+            "npc_dota_hero_windrunner",
+            Archetype::Physical,
+            &missing_bag,
+            &stars,
+            &HashSet::new(),
+            &HashMap::new(),
+        );
+        let scene_missing = build_mom_overlay_scene_full(
+            &analysis, &db, &board_missing, &missing_bag, 719, true, 0, None, 7, 6, &[], Some(3),
+        );
+        assert!(
+            scene_missing.boxes.iter().all(|b| b.label_zh != "可合成"),
+            "missing ingredients must NEVER trigger false 550g craft highlight; got: {:?}",
+            scene_missing.boxes
+        );
+    }
+
+    #[test]
+    fn v0210_lto_highlights_intermediate_finished_item() {
+        use crate::core::midway::data::Archetype;
+        use crate::core::midway::mom::read::Offer;
+        use crate::core::midway::recommend::build_recommendation_board;
+        use std::collections::HashMap;
+
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("embedded midway db");
+        let stars: HashSet<String> = ["item_dc_ballista".to_string()].into_iter().collect();
+        let board = build_recommendation_board(
+            &db,
+            "npc_dota_hero_windrunner",
+            Archetype::Physical,
+            &[],
+            &stars,
+            &HashSet::new(),
+            &HashMap::new(),
+        );
+        let analysis = MomFrameAnalysis {
+            shop: ShopRead {
+                open: true,
+                unread: 0,
+                gold: Some(2000),
+                offers: vec![Offer {
+                    id: "item_dragon_lance".into(),
+                    tier: 0,
+                    pen: None,
+                    price: 1520,
+                    x: 0.737,
+                    y: 0.34,
+                    lto: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            raw_reward: None,
+            reward: None,
+            hero_pick_scan: None,
+            perk_modal_scan: None,
+            souvenirs: vec![],
+            mates: vec![],
+            lives: Some(3),
+            teammate_inv: vec![],
+            round: Some((7, true)),
+            in_combat: false,
+            combat_signal: CombatSignal::ExplicitSafe,
+            hero_from_screen: None,
+            screen_lines: vec![],
+            hud_plus_buttons: vec![],
+        };
+        let scene = build_mom_overlay_scene_full(
+            &analysis, &db, &board, &[], 2000, true, 0, None, 7, 6, &[], Some(3),
+        );
+        assert!(
+            scene.boxes.iter().any(|b| {
+                b.kind == HighlightKind::TargetFinished
+                    && b.label_zh == "特惠 合→弩炮"
+                    && b.sub_label_zh.as_deref() == Some("魔龙枪")
+            }),
+            "LTO intermediate item Dragon Lance must highlight '特惠 合→弩炮' / '魔龙枪'; got: {:?}",
+            scene.boxes
+        );
     }
 }

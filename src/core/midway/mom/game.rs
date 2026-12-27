@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Skill { pub name: String, pub level: i32, pub ult: bool }
+pub struct Skill { pub name: String, pub level: i32, pub ult: bool, #[serde(default)] pub passive: bool }
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Game { /// a game of the event is running
     pub event: bool, pub id: String, /// hero_selection, strategy_time, game_in_progress, post_game ...
@@ -25,7 +25,7 @@ pub fn parse(v: &Value) -> Game {
     if let Some(o) = v["items"].as_object() { for (k, x) in o { if k.starts_with("slot") || k.starts_with("stash") { if let Some(n) = x["name"].as_str().filter(|n| n.starts_with("item_")) { items.push(n.to_string()); } } } }
     let mut skills = Vec::new();
     if let Some(o) = v["abilities"].as_object() { let mut k: Vec<_> = o.iter().filter(|(k, _)| k.starts_with("ability")).collect(); k.sort_by_key(|(k, _)| k[7..].parse::<i32>().unwrap_or(99));
-        for (_, a) in k { let n = a["name"].as_str().unwrap_or(""); if n.is_empty() || n.contains("special_bonus") || a["ability_active"] == false && a["level"] == 0 { continue; } skills.push(Skill { name: n.into(), level: i(&a["level"]), ult: a["ultimate"] == true }); } }
+        for (_, a) in k { let n = a["name"].as_str().unwrap_or(""); if n.is_empty() || n.contains("special_bonus") || a["ability_active"] == false && a["level"] == 0 { continue; } skills.push(Skill { name: n.into(), level: i(&a["level"]), ult: a["ultimate"] == true, passive: a["passive"] == true }); } }
     let mut souvs = Vec::new();
     let mut buffs = |b: &Value| { let mut add = |n: &str| if let Some(k) = n.find("dark_carnival_relic_") { souvs.push(format!("item_{}", &n[k..])); };
         match b { Value::Object(o) => o.keys().for_each(|k| add(k)), Value::Array(a) => a.iter().for_each(|x| add(x["name"].as_str().or(x.as_str()).unwrap_or(""))), _ => {} } };

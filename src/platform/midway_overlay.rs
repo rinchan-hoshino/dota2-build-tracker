@@ -10,7 +10,7 @@
 
 use crate::core::midway::mom_engine::{RewardOverlayState, SkillUpHint};
 use crate::core::midway::mom_place::{PixelRect, Place};
-use crate::core::midway::pregame::{hud_skill_slot_rect, HeroPickGridOverlay, PerkTreeOverlay};
+use crate::core::midway::pregame::{resolve_hud_skill_rects, HeroPickGridOverlay, PerkTreeOverlay};
 use crate::core::midway::shop::{HighlightKind, NormRect, OverlayScene};
 use crate::platform::d2d::{
     draw_text_simple, fill_chamfer_rect, fill_rect, rgba, stroke_circle, stroke_dashed_rect,
@@ -493,10 +493,13 @@ fn render_perk_tree_overlay(
 }
 
 /// Direct bottom-HUD Q/W/E/R skill icon highlight (`ability_points > 0` ONLY; 0 points = zero drawing).
+/// Anchors to live-detected Dota 2 gold `+` buttons when available, highlights both the target skill
+/// icon and its `+` button, and places `↑ 加点` cleanly ABOVE the `+` button (zero occlusion).
 fn render_skill_up_direct(
     dc: &ID2D1DeviceContext,
     gfx: &GraphicsEngine,
     hint: &SkillUpHint,
+    hud_plus_buttons: &[NormRect],
     place: &Place,
     w_dip: f32,
     h_dip: f32,
@@ -505,12 +508,13 @@ fn render_skill_up_direct(
     if !hint.ready_now {
         return;
     }
-    let nr = hud_skill_slot_rect(place, hint.slot_index, hint.total_slots);
+    let (icon_nr, plus_nr) =
+        resolve_hud_skill_rects(place, hint.slot_index, hint.total_slots, hud_plus_buttons);
     let r = D2D_RECT_F {
-        left: nr.x * w_dip,
-        top: nr.y * h_dip,
-        right: (nr.x + nr.w) * w_dip,
-        bottom: (nr.y + nr.h) * h_dip,
+        left: icon_nr.x * w_dip,
+        top: icon_nr.y * h_dip,
+        right: (icon_nr.x + icon_nr.w) * w_dip,
+        bottom: (icon_nr.y + icon_nr.h) * h_dip,
     };
     let outer = D2D_RECT_F {
         left: r.left - 1.5,
@@ -521,12 +525,21 @@ fn render_skill_up_direct(
     fill_rect(dc, r, BRIGHT_GOLD_WASH);
     stroke_rect(dc, outer, BRIGHT_GOLD, 2.4);
 
-    // Compact `↑ 加点` tag strictly above the skill icon top edge
-    let pill_w = 48.0f32;
+    // Subtle crisp outer highlight around the matching gold `+` upgrade button above the skill icon
+    let pr = D2D_RECT_F {
+        left: plus_nr.x * w_dip - 1.0,
+        top: plus_nr.y * h_dip - 1.0,
+        right: (plus_nr.x + plus_nr.w) * w_dip + 1.0,
+        bottom: (plus_nr.y + plus_nr.h) * h_dip + 1.0,
+    };
+    stroke_rect(dc, pr, BRIGHT_GOLD, 2.0);
+
+    // Compact `↑ 加点` tag strictly ABOVE the gold `+` button top edge (never covers `+` or `Q/W/E/R`!)
+    let pill_w = 50.0f32;
     let pill_h = 18.0f32;
-    let cx = (r.left + r.right) * 0.5;
+    let cx = (pr.left + pr.right) * 0.5;
     let left = (cx - pill_w * 0.5).clamp(4.0, (w_dip - pill_w - 4.0).max(4.0));
-    let top = (outer.top - pill_h - 4.0).max(4.0);
+    let top = (pr.top - pill_h - 4.0).max(4.0);
     let pill = D2D_RECT_F {
         left,
         top,
@@ -587,7 +600,16 @@ pub fn render_midway_overlay(
         }
         // Pure-GSI Skill-Up direct highlight on bottom HUD Q/W/E/R icon (`ability_points > 0` only)
         if let Some(ref hint) = scene.skill_hint {
-            render_skill_up_direct(dc, gfx, hint, &place, w_dip, h_dip, &f_sub);
+            render_skill_up_direct(
+                dc,
+                gfx,
+                hint,
+                &scene.hud_plus_buttons,
+                &place,
+                w_dip,
+                h_dip,
+                &f_sub,
+            );
         }
         return;
     }
@@ -617,7 +639,7 @@ pub fn render_midway_overlay(
         }
 
         // Top tag pill aligned inside/above the top edge of the box
-        let pill_w = (b.label_zh.chars().count() as f32 * 10.5 + 16.0).clamp(56.0, 180.0);
+        let pill_w = (b.label_zh.chars().count() as f32 * 10.5 + 16.0).clamp(56.0, 210.0);
         let pill_h = 19.0f32;
         let pill = D2D_RECT_F {
             left: r.left,
@@ -779,6 +801,15 @@ pub fn render_midway_overlay(
 
     // 6. Keep pure-GSI Skill-Up direct highlight on bottom HUD icon visible even while shop is open
     if let Some(ref hint) = scene.skill_hint {
-        render_skill_up_direct(dc, gfx, hint, &place, w_dip, h_dip, &f_sub);
+        render_skill_up_direct(
+            dc,
+            gfx,
+            hint,
+            &scene.hud_plus_buttons,
+            &place,
+            w_dip,
+            h_dip,
+            &f_sub,
+        );
     }
 }

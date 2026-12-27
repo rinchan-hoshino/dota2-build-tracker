@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "fulcrum"
-version = "0.2.9"
+version = "0.2.10"
 edition = "2021"
 description = "Fulcrum — Zero-login native Direct2D Dota 2 real-time BP draft assistant"
 license = "MIT"
