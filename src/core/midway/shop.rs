@@ -95,6 +95,8 @@ pub struct OverlayBox {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OverlayScene {
     pub shop_open: bool,
+    /// True when `round >= 14 && shop_open` (final shop all-in liquidation: 0 Pin / 0 Save).
+    pub is_final_shop: bool,
     pub stability: Option<StabilityState>,
     /// True only when Scanning / Unstable -> show subtle 6px corner pulse dot.
     pub show_scanning_dot: bool,
@@ -147,20 +149,8 @@ pub fn derive_active_targets(board: &RecommendationBoard, auto_core_top_k: usize
     // Utility rule: starred_util == 0 => ZERO utility highlights!
     let active_util = starred_util;
 
-    // Also keep reminders for any non-starred item where the player already bought components (Decision 1A).
-    let started_extra: Vec<_> = board
-        .core
-        .iter()
-        .chain(board.utility.iter())
-        .filter(|r| r.has_owned_parts && !r.starred && !r.craft.completed)
-        .collect();
-
     let mut seen = HashSet::new();
-    for item in active_core
-        .into_iter()
-        .chain(active_util.into_iter())
-        .chain(started_extra.into_iter())
-    {
+    for item in active_core.into_iter().chain(active_util.into_iter()) {
         if item.craft.completed || !seen.insert(item.item_id.clone()) {
             continue;
         }
@@ -391,10 +381,12 @@ impl ShopStabilizer {
             };
         }
 
+        let is_final_shop = round >= 14;
         // Not locked yet? Strictly suppress reroll hint and show subtle scanning dot!
         let Some(frame) = &self.locked_frame else {
             return OverlayScene {
                 shop_open: true,
+                is_final_shop,
                 stability: Some(self.state),
                 show_scanning_dot: true,
                 show_reroll_hint: false,
@@ -414,36 +406,34 @@ impl ShopStabilizer {
             };
 
             if let Some((zh, is_antique)) = targets.finished.get(col_id) {
-                any_primary_hit = true;
                 let affordable = col.total_price <= 0 || gold >= col.total_price;
-                let (kind, label, sub) = if affordable {
-                    (
-                        HighlightKind::TargetFinished,
-                        if *is_antique {
+                if affordable {
+                    any_primary_hit = true;
+                    boxes.push(OverlayBox {
+                        rect: col.header_rect,
+                        kind: HighlightKind::TargetFinished,
+                        is_antique: *is_antique,
+                        label_zh: if *is_antique {
                             format!("古董·{zh}")
                         } else {
                             format!("核心·{zh}")
                         },
-                        None,
-                    )
-                } else {
-                    (
-                        HighlightKind::SuggestPin,
-                        if col.pinned {
+                        sub_label_zh: None,
+                    });
+                } else if !is_final_shop {
+                    any_primary_hit = true;
+                    boxes.push(OverlayBox {
+                        rect: col.header_rect,
+                        kind: HighlightKind::SuggestPin,
+                        is_antique: *is_antique,
+                        label_zh: if col.pinned {
                             format!("已锁·{zh}")
                         } else {
                             format!("建议锁定·{zh}")
                         },
-                        Some(format!("差 {} 金", (col.total_price - gold).max(0))),
-                    )
-                };
-                boxes.push(OverlayBox {
-                    rect: col.header_rect,
-                    kind,
-                    is_antique: *is_antique,
-                    label_zh: label,
-                    sub_label_zh: sub,
-                });
+                        sub_label_zh: Some(format!("差 {} 金", (col.total_price - gold).max(0))),
+                    });
+                }
             }
 
             // Evaluate parts inside this column
@@ -468,7 +458,6 @@ impl ShopStabilizer {
                 });
 
                 if let Some(parent_names) = parents {
-                    any_primary_hit = true;
                     let target_hint = parent_names
                         .first()
                         .map(|n| format!("→{n}"))
@@ -483,36 +472,47 @@ impl ShopStabilizer {
                             None
                         }
                     });
-                    boxes.push(OverlayBox {
-                        rect: part.rect,
-                        kind: if affordable {
-                            HighlightKind::TargetPart
-                        } else {
-                            HighlightKind::SuggestPin
-                        },
-                        is_antique: false,
-                        label_zh: if affordable {
-                            format!("配件{target_hint}")
-                        } else {
-                            format!("缺金{target_hint}")
-                        },
-                        sub_label_zh: sub_label,
-                    });
+                    if affordable {
+                        any_primary_hit = true;
+                        boxes.push(OverlayBox {
+                            rect: part.rect,
+                            kind: HighlightKind::TargetPart,
+                            is_antique: false,
+                            label_zh: format!("配件{target_hint}"),
+                            sub_label_zh: sub_label,
+                        });
+                    } else if !is_final_shop {
+                        any_primary_hit = true;
+                        boxes.push(OverlayBox {
+                            rect: part.rect,
+                            kind: HighlightKind::SuggestPin,
+                            is_antique: false,
+                            label_zh: format!("缺金{target_hint}"),
+                            sub_label_zh: sub_label,
+                        });
+                    }
                 } else if let Some(ae) = aug_eval.filter(|ae| ae.is_high_value) {
                     // Non-target part carrying a HIGH-VALUE augment! (Owner's explicit must-have!)
-                    any_primary_hit = true;
                     let affordable = part.price <= 0 || gold >= part.price;
-                    boxes.push(OverlayBox {
-                        rect: part.rect,
-                        kind: if affordable {
-                            HighlightKind::HighValueAugment
-                        } else {
-                            HighlightKind::SuggestPin
-                        },
-                        is_antique: false,
-                        label_zh: ae.badge_zh,
-                        sub_label_zh: Some(ae.affix_zh),
-                    });
+                    if affordable {
+                        any_primary_hit = true;
+                        boxes.push(OverlayBox {
+                            rect: part.rect,
+                            kind: HighlightKind::HighValueAugment,
+                            is_antique: false,
+                            label_zh: ae.badge_zh,
+                            sub_label_zh: Some(ae.affix_zh),
+                        });
+                    } else if !is_final_shop {
+                        any_primary_hit = true;
+                        boxes.push(OverlayBox {
+                            rect: part.rect,
+                            kind: HighlightKind::SuggestPin,
+                            is_antique: false,
+                            label_zh: ae.badge_zh,
+                            sub_label_zh: Some(ae.affix_zh),
+                        });
+                    }
                 }
             }
         }
@@ -572,11 +572,12 @@ impl ShopStabilizer {
         // Never emitted during hover grace (`Unstable`) or `Scanning`!
         let is_strictly_locked = self.state == StabilityState::Locked;
         let (show_reroll_hint, reroll_label_zh) = if is_strictly_locked && !any_primary_hit {
-            if frame.reroll_free_left > 0 && gold >= 450 {
+            if frame.reroll_free_left > 0 && gold >= if is_final_shop { 250 } else { 450 } {
                 (true, format!("免费刷新 ({})", frame.reroll_free_left))
             } else if let Some(cost) = frame.reroll_cost {
                 let share_ok = (cost as f32) <= 0.16 * (gold as f32) * if round >= 13 { 2.0 } else { 1.0 };
-                if gold - cost >= 600 && share_ok {
+                let keep_ok = if is_final_shop { gold - cost >= 300 } else { gold - cost >= 600 && share_ok };
+                if keep_ok {
                     (true, format!("可刷新 ({cost}金)"))
                 } else {
                     (false, String::new())
@@ -590,6 +591,7 @@ impl ShopStabilizer {
 
         OverlayScene {
             shop_open: true,
+            is_final_shop,
             stability: Some(self.state),
             show_scanning_dot: !is_strictly_locked,
             show_reroll_hint,

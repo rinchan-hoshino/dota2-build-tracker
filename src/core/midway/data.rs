@@ -57,6 +57,76 @@ pub enum ItemCategory {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchItemStat {
+    /// Natural single-list score: `EB_eq_delta(kappa=80) * min(pick_rate / 0.15, 1.0)`.
+    pub score: f32,
+    /// Equal-wealth controlled win-rate delta (percentage points, e.g. `+8.7`).
+    pub eq_delta: f32,
+    /// Pick rate inside this archetype (0.0..=1.0).
+    pub pick_rate: f32,
+    pub sample_n: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HeroBuildArchetype {
+    /// Stable slug ID (e.g. `"kunkka_magic_ship"`, `"hoodwink_phys_acorn"`).
+    pub id: String,
+    /// Concise Chinese short name (`3..=4` chars, e.g. `"法系鬼船"`, `"物理水刀"`).
+    pub name_zh: String,
+    /// Broad role category (`Physical | Magic | Frontline | Support`).
+    pub role_archetype: Archetype,
+    /// Unbiased high-difficulty (Diff >= 5) clear win rate in percent (e.g. `58.3`).
+    pub win_rate: f32,
+    pub sample_n: u32,
+    /// Core opening DoorPrize souvenirs (short IDs) that trigger a ONE-TIME auto-switch.
+    #[serde(default)]
+    pub opening_souvenirs: Vec<String>,
+    /// Archetype-conditioned natural single-list item stats (`item_id -> ArchItemStat`).
+    #[serde(default)]
+    pub item_stats: BTreeMap<String, ArchItemStat>,
+    /// Archetype-conditioned augment win deltas (`aug_short -> delta_pct`).
+    #[serde(default)]
+    pub aug_stats: BTreeMap<String, f32>,
+    /// Archetype-conditioned souvenir win deltas (`souv_short -> delta_pct`).
+    #[serde(default)]
+    pub souv_stats: BTreeMap<String, f32>,
+    /// Archetype-conditioned top skill order (first 10 non-attribute abilities).
+    #[serde(default)]
+    pub skill_order: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NeutralBuildArchetype {
+    /// Stable slug ID: `"neutral:<souvenir_short>"` (e.g. `"neutral:deploy_turrets"`).
+    pub id: String,
+    /// Underlying neutral souvenir short ID (e.g. `"deploy_turrets"`).
+    pub souvenir_short: String,
+    /// Concise Chinese short name (`3..=4` chars, e.g. `"基恩炮台"`, `"侧翼机枪"`).
+    pub name_zh: String,
+    /// Broad role category (`Physical | Magic | Frontline | Support`).
+    pub role_archetype: Archetype,
+    /// Overall high-difficulty (Diff >= 5) clear win rate in percent across all heroes.
+    pub win_rate: f32,
+    /// R0 DoorPrize win rate in percent.
+    pub r0_win_rate: f32,
+    /// Same-hero-adjusted high-difficulty win-rate lift in percentage points.
+    pub hero_adj_lift: f32,
+    pub sample_n: u32,
+    /// Per-hero conditional win rate (`hero_npc -> win_rate_pct`) when sample is sufficient.
+    #[serde(default)]
+    pub hero_win_rates: BTreeMap<String, f32>,
+    /// Conditioned natural single-list item stats (`item_id -> ArchItemStat`).
+    #[serde(default)]
+    pub item_stats: BTreeMap<String, ArchItemStat>,
+    /// Conditioned augment win deltas (`aug_short -> delta_pct`).
+    #[serde(default)]
+    pub aug_stats: BTreeMap<String, f32>,
+    /// Conditioned souvenir win deltas (`souv_short -> delta_pct`).
+    #[serde(default)]
+    pub souv_stats: BTreeMap<String, f32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MidwayHero {
     pub npc: String,
     pub short: String,
@@ -66,6 +136,10 @@ pub struct MidwayHero {
     pub role: String,
     /// Valid archetypes for this hero (1..=3), ordered by default affinity.
     pub archetypes: Vec<Archetype>,
+    /// Data-mined high-difficulty (Diff >= 5) distinct gameplay archetypes (1..=3),
+    /// ordered by default priority (highest-WR / primary archetype first).
+    #[serde(default)]
+    pub build_archetypes: Vec<HeroBuildArchetype>,
     /// Economy multiplier relative to average hero.
     pub eco: f32,
     /// Base team win-point delta.
@@ -180,6 +254,9 @@ pub struct MidwayData {
     pub team_pairs: BTreeMap<String, (f32, f32)>,
     pub team_auras: Vec<AuraGroup>,
     pub overlaps: Vec<OverlapGroup>,
+    /// Cross-hero high-winrate neutral souvenir build archetypes (e.g. Keen Beacon turrets).
+    #[serde(default)]
+    pub neutral_archetypes: Vec<NeutralBuildArchetype>,
 }
 
 /// Fast indexed runtime database for Mode 2 (Midway of Madness).
@@ -362,5 +439,158 @@ impl MidwayDb {
             return false;
         };
         it.heroes.is_empty() || it.heroes.iter().any(|h| h == hero_npc)
+    }
+
+    pub fn hero_build_archetypes(&self, hero_npc: &str) -> &[HeroBuildArchetype] {
+        self.hero(hero_npc)
+            .map(|h| h.build_archetypes.as_slice())
+            .unwrap_or(&[])
+    }
+
+    pub fn build_archetype(&self, hero_npc: &str, arch_id: &str) -> Option<&HeroBuildArchetype> {
+        let list = self.hero_build_archetypes(hero_npc);
+        list.iter()
+            .find(|a| a.id == arch_id)
+            .or_else(|| list.first())
+    }
+
+    pub fn default_build_archetype(&self, hero_npc: &str) -> Option<&HeroBuildArchetype> {
+        self.hero_build_archetypes(hero_npc).first()
+    }
+
+    pub fn neutral_archetypes(&self) -> &[NeutralBuildArchetype] {
+        &self.raw.neutral_archetypes
+    }
+
+    pub fn neutral_archetype(&self, arch_id: &str) -> Option<&NeutralBuildArchetype> {
+        let short = arch_id.trim().trim_start_matches("neutral:");
+        self.raw
+            .neutral_archetypes
+            .iter()
+            .find(|n| n.id == arch_id || n.souvenir_short == short)
+    }
+
+    pub fn match_neutral_souvenir_archetype(&self, souv_short: &str) -> Option<&NeutralBuildArchetype> {
+        let short = souv_short
+            .trim()
+            .trim_start_matches("item_dark_carnival_relic_");
+        self.raw
+            .neutral_archetypes
+            .iter()
+            .find(|n| n.souvenir_short == short)
+    }
+
+    pub fn neutral_hero_win_rate(&self, neutral: &NeutralBuildArchetype, hero_npc: &str) -> f32 {
+        neutral
+            .hero_win_rates
+            .get(hero_npc)
+            .copied()
+            .unwrap_or(neutral.win_rate)
+    }
+
+    pub fn archetype_role(&self, hero_npc: &str, arch_id: &str) -> Archetype {
+        if arch_id.starts_with("neutral:") {
+            if let Some(n) = self.neutral_archetype(arch_id) {
+                return n.role_archetype;
+            }
+        }
+        if let Some(a) = self.build_archetype(hero_npc, arch_id) {
+            return a.role_archetype;
+        }
+        self.hero(hero_npc)
+            .and_then(|h| h.archetypes.first().copied())
+            .unwrap_or(Archetype::Physical)
+    }
+
+    /// Returns the hero-specific archetype ID whose `opening_souvenirs` contains `souv_short`.
+    pub fn match_opening_souvenir_archetype(&self, hero_npc: &str, souv_short: &str) -> Option<&str> {
+        let short = souv_short
+            .trim()
+            .trim_start_matches("item_dark_carnival_relic_");
+        self.hero_build_archetypes(hero_npc)
+            .iter()
+            .find(|a| a.opening_souvenirs.iter().any(|s| s == short))
+            .map(|a| a.id.as_str())
+    }
+
+    /// Archetype-conditioned natural item stat (`(natural_score, eq_delta, sample_n)`).
+    /// Supports both hero build archetypes and cross-hero `neutral:<short>` archetypes.
+    pub fn arch_item_score(&self, hero_npc: &str, arch_id: &str, item_id: &str) -> (f32, f32, f32) {
+        if arch_id.starts_with("neutral:") {
+            if let Some(n) = self.neutral_archetype(arch_id) {
+                if let Some(st) = n.item_stats.get(item_id) {
+                    return (st.score, st.eq_delta, st.sample_n as f32);
+                }
+                // Blend fallback to hero default archetype at 0.35x if item not in neutral stats
+                if let Some(def) = self.default_build_archetype(hero_npc) {
+                    if let Some(st) = def.item_stats.get(item_id) {
+                        return (st.score * 0.35, st.eq_delta * 0.35, st.sample_n as f32);
+                    }
+                }
+                return (0.0, 0.0, 0.0);
+            }
+        }
+        if let Some(arch) = self.build_archetype(hero_npc, arch_id) {
+            if let Some(st) = arch.item_stats.get(item_id) {
+                return (st.score, st.eq_delta, st.sample_n as f32);
+            }
+            return (0.0, 0.0, 0.0);
+        }
+        let (pts, runs) = self.item_win_points(hero_npc, item_id);
+        (pts, pts, runs)
+    }
+
+    /// Archetype-conditioned augment win-point delta (supports hero and `neutral:<short>`).
+    pub fn arch_aug_win_points(&self, hero_npc: &str, arch_id: &str, affix_short: &str) -> f32 {
+        let short = affix_short
+            .trim()
+            .trim_start_matches("item_dark_carnival_affix_");
+        if arch_id.starts_with("neutral:") {
+            if let Some(n) = self.neutral_archetype(arch_id) {
+                if let Some(&d) = n.aug_stats.get(short) {
+                    return d;
+                }
+            }
+        }
+        if let Some(arch) = self.build_archetype(hero_npc, arch_id) {
+            if let Some(&d) = arch.aug_stats.get(short) {
+                return d;
+            }
+        }
+        self.aug_win_points(hero_npc, short)
+    }
+
+    /// Archetype-conditioned souvenir win-point delta (supports hero and `neutral:<short>`).
+    pub fn arch_souv_win_points(&self, hero_npc: &str, arch_id: &str, souv_short: &str) -> f32 {
+        let short = souv_short
+            .trim()
+            .trim_start_matches("item_dark_carnival_relic_");
+        if arch_id.starts_with("neutral:") {
+            if let Some(n) = self.neutral_archetype(arch_id) {
+                if let Some(&d) = n.souv_stats.get(short) {
+                    return d;
+                }
+            }
+        }
+        if let Some(arch) = self.build_archetype(hero_npc, arch_id) {
+            if let Some(&d) = arch.souv_stats.get(short) {
+                return d;
+            }
+        }
+        self.souv_win_points(hero_npc, short)
+    }
+
+    /// Archetype-conditioned top skill order (first 10 non-attribute abilities).
+    pub fn arch_skill_order(&self, hero_npc: &str, arch_id: &str) -> Option<&[String]> {
+        let arch = if arch_id.starts_with("neutral:") {
+            self.default_build_archetype(hero_npc)?
+        } else {
+            self.build_archetype(hero_npc, arch_id)?
+        };
+        if arch.skill_order.is_empty() {
+            None
+        } else {
+            Some(&arch.skill_order)
+        }
     }
 }

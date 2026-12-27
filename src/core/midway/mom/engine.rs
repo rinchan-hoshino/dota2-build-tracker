@@ -89,8 +89,30 @@ const FIGHT: i64 = 45_000;
 const STAGE: [[i32; 4]; 4] = [[0; 4], [1, 2, 3, 4], [6, 7, 8, 9], [11, 12, 13, 14]];
 /// "UP NEXT: STAGE 2-3" -> (round, still backstage)
 pub fn round_of(sc: &Screen) -> Option<(i32, bool)> {
-    let top: Vec<String> = sc.lines.iter().filter(|l| l.y < 0.1 && l.x > 0.28 && l.x < 0.72).map(|l| l.s.to_uppercase().replace('|', "I")).collect(); let up = top.iter().any(|t| t.replace(' ', "").contains("UPNEXT"));
-    for t in &top { let n: String = t.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect(); if n.contains("COMPL") { continue; }
+    let top_lines: Vec<&Line> = sc.lines.iter().filter(|l| l.y < 0.1 && l.x > 0.28 && l.x < 0.72).collect();
+    let top: Vec<String> = top_lines.iter().map(|l| l.s.to_uppercase().replace('|', "I")).collect();
+    let up = top.iter().any(|t| t.replace(' ', "").contains("UPNEXT"))
+        || top_lines.iter().any(|l| l.s.contains("接下来") || l.raw.contains("接下来"));
+    for (idx, t) in top.iter().enumerate() {
+        let raw_compact: String = top_lines[idx]
+            .raw
+            .chars()
+            .chain(top_lines[idx].s.chars())
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        if ["盛大终场", "压轴大戏", "最终舞台", "第14关", "阶段3终幕", "关卡3终章", "阶段3终章", "大结局"]
+            .iter()
+            .any(|p| raw_compact.contains(p))
+        {
+            return Some((14, up));
+        }
+        if ["安可", "加演", "返场", "第15关"]
+            .iter()
+            .any(|p| raw_compact.contains(p))
+        {
+            return Some((15, up));
+        }
+        let n: String = t.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect(); if n.contains("COMPL") { continue; }
         if let Some(i) = ["STAGE", "STACE", "5TAGE", "ST4GE", "STA6E", "TAGE", "TACE", "STAG", "STAC", "STA"].iter().find_map(|k| n.find(k).map(|i| i + k.len())) { let r: Vec<char> = n[i..].chars().filter(|c| *c != '-').collect(); let dig = |c: Option<&char>| c.and_then(|c| match c { 'I' | 'L' => Some(1), 'Z' => Some(2), c => c.to_digit(10) }).filter(|v| (1..=3).contains(v)).map(|v| v as usize);
             let Some(s) = dig(r.first()) else { continue }; let rest: String = r[1..].iter().collect(); // only pieces of "FINALE" are readable at times: "FLU", "LE"
             if rest.starts_with('F') || rest.len() >= 2 && rest.ends_with('E') { return Some((STAGE[s][3], up)); } if let Some(k) = dig(r.get(1)) { return Some((STAGE[s][k - 1], up)); } }
@@ -131,7 +153,7 @@ impl Engine {
         if let Some(s) = &self.shop { for c in &s.now.cols { if c.sure || c.pinned == Some(true) { offered.insert(c.id.clone()); } } for o in s.now.offers.iter().filter(|o| o.lto && o.sure && self.d.item(&o.id).is_some()) { if o.price <= self.g.gold { deals.insert(o.id.clone(), o.price); } } }
         Ctx { hero: self.run.hero.clone(), diff: self.run.diff.max(1), round: self.run.round.clamp(1, 14), bag: self.g.items.clone(), gold: self.g.gold, factor: if self.run.factor > 0.0 { self.run.factor } else { 1.0 }, offered, deals, team: self.run.mates.clone(),
             mate_items: self.team_items(), coll: self.p.coll.iter().cloned().collect(),
-            scepter: self.run.scepter || self.g.scepter || self.g.items.iter().any(|i| i == "item_ultimate_scepter"), shard: self.run.shard || self.g.shard, souvs: self.run.souvs.clone(), augs: self.run.augs.clone(), cap: 9 }
+            scepter: self.run.scepter || self.g.scepter || self.g.items.iter().any(|i| i == "item_ultimate_scepter"), shard: self.run.shard || self.g.shard, souvs: self.run.souvs.clone(), augs: self.run.augs.clone(), cap: 9, lives: None }
     }
     /// what the teammates have: read from the screen, corrected by the buttons
     fn team_items(&self) -> Vec<String> {

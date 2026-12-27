@@ -1,5 +1,6 @@
 mod cos_publish;
 mod meta_zh;
+mod midway_archetypes;
 mod midway_bake;
 mod midway_verify;
 mod real4k_gate;

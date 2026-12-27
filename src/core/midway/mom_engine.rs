@@ -90,6 +90,7 @@ pub struct MidwayCaptureCtx {
     pub augs: Vec<OwnAug>,
     pub team: Vec<String>,
     pub mate_items: Vec<String>,
+    pub lives: Option<i32>,
 }
 
 impl Default for MidwayCaptureCtx {
@@ -109,6 +110,7 @@ impl Default for MidwayCaptureCtx {
             augs: Vec::new(),
             team: Vec::new(),
             mate_items: Vec::new(),
+            lives: None,
         }
     }
 }
@@ -130,6 +132,7 @@ impl MidwayCaptureCtx {
             souvs: self.souvs.clone(),
             augs: self.augs.clone(),
             cap: 9,
+            lives: self.lives,
             ..Ctx::default()
         }
     }
@@ -748,10 +751,46 @@ pub fn build_mom_overlay_scene(
     unread_elapsed_ms: u64,
     skill_hint: Option<SkillUpHint>,
 ) -> OverlayScene {
+    build_mom_overlay_scene_full(
+        analysis,
+        db,
+        board,
+        bag,
+        gold,
+        gsi_gold_authoritative,
+        unread_elapsed_ms,
+        skill_hint,
+        analysis.round.map(|(r, _)| r).unwrap_or(1),
+        6,
+        &[],
+        analysis.lives,
+    )
+}
+
+/// Full-context builder for `OverlayScene` from `MomFrameAnalysis` + `RecommendationBoard`.
+/// Handles final-shop liquidation (`round >= 14`: 0 `SuggestPin`, `is_final_shop = true`, aggressive reroll),
+/// dynamic life-buy box (`LIFE_POINTS`), bottom `craft_at` craftable strip, and 4-way right-column offers
+/// (standalone augments, limited-time items, Aghanim's Shard, souvenirs).
+#[allow(clippy::too_many_arguments)]
+pub fn build_mom_overlay_scene_full(
+    analysis: &MomFrameAnalysis,
+    db: &MidwayDb,
+    board: &RecommendationBoard,
+    bag: &[String],
+    gold: i32,
+    gsi_gold_authoritative: bool,
+    unread_elapsed_ms: u64,
+    skill_hint: Option<SkillUpHint>,
+    session_round: i32,
+    diff: i32,
+    used_sockets: &[(String, i32)],
+    session_lives: Option<i32>,
+) -> OverlayScene {
         let shop = &analysis.shop;
         if !shop.open {
             return OverlayScene {
                 shop_open: false,
+                is_final_shop: false,
                 stability: Some(StabilityState::Idle),
                 show_scanning_dot: false,
                 show_reroll_hint: false,
@@ -769,6 +808,14 @@ pub fn build_mom_overlay_scene(
             };
         }
 
+        let eff_round = analysis
+            .round
+            .map(|(r, _)| r)
+            .unwrap_or(session_round)
+            .clamp(1, 15);
+        let is_final_shop = eff_round >= 14;
+        let eff_lives = analysis.lives.or(session_lives).unwrap_or(2).clamp(0, 4) as usize;
+
         let targets = derive_active_targets(board, 4);
         let bag_set: HashSet<&str> = bag.iter().map(|s| s.as_str()).collect();
         // Authoritative Valve GSI gold ALWAYS takes precedence over OCR gold when in a live match.
@@ -777,14 +824,15 @@ pub fn build_mom_overlay_scene(
         } else {
             shop.gold.unwrap_or(gold)
         };
+        let has_shard = bag_set.contains("item_aghanims_shard");
         let aug_ctx = AugmentCtx {
             hero_npc: &board.hero_npc,
-            round: analysis.round.map(|(r, _)| r).unwrap_or(1),
+            round: eff_round,
             bag,
-            has_shard: bag_set.contains("item_aghanims_shard"),
+            has_shard,
             has_scepter: bag_set.contains("item_ultimate_scepter"),
             souvenirs: &analysis.souvenirs,
-            used_sockets: &[],
+            used_sockets,
         };
 
         // Full-screen 16:9 normalized card geometry (rendered directly via Place::shop_norm_to_screen,
@@ -813,9 +861,9 @@ pub fn build_mom_overlay_scene(
 
             if let Some((zh, is_antique)) = targets.finished.get(&col.id) {
                 if !bag_set.contains(col.id.as_str()) {
-                    any_hit = true;
                     let can_buy = eff_gold >= col.total || col.total <= 0;
                     if can_buy {
+                        any_hit = true;
                         col_pin_emitted = true;
                         boxes.push(OverlayBox {
                             rect: header_rect,
@@ -828,7 +876,8 @@ pub fn build_mom_overlay_scene(
                             },
                             sub_label_zh: Some(zh.clone()),
                         });
-                    } else if col.pinned != Some(true) {
+                    } else if !is_final_shop && col.pinned != Some(true) {
+                        any_hit = true;
                         col_pin_emitted = true;
                         boxes.push(OverlayBox {
                             rect: header_rect,
@@ -852,9 +901,9 @@ pub fn build_mom_overlay_scene(
 
                 if !part.owned {
                     if let Some(parents) = targets.missing_parts.get(&part.id) {
-                        any_hit = true;
                         let parent_hint = parents.first().cloned().unwrap_or_default();
                         if eff_gold >= part.price || part.price <= 0 {
+                            any_hit = true;
                             boxes.push(OverlayBox {
                                 rect: part_rect,
                                 kind: HighlightKind::TargetPart,
@@ -862,7 +911,8 @@ pub fn build_mom_overlay_scene(
                                 label_zh: format!("→ {parent_hint}"),
                                 sub_label_zh: None,
                             });
-                        } else if col.pinned != Some(true) && !col_pin_emitted {
+                        } else if !is_final_shop && col.pinned != Some(true) && !col_pin_emitted {
+                            any_hit = true;
                             col_pin_emitted = true;
                             boxes.push(OverlayBox {
                                 rect: part_rect,
@@ -887,7 +937,7 @@ pub fn build_mom_overlay_scene(
                         true,
                         is_target_part,
                     );
-                    if eval.is_high_value {
+                    if eval.is_high_value && (!is_final_shop || part.price <= 0 || eff_gold >= part.price) {
                         any_hit = true;
                         let aug_rect = NormRect {
                             x: part_rect.x,
@@ -913,9 +963,52 @@ pub fn build_mom_overlay_scene(
             }
         }
 
-        // Right-side column 4 offers (standalone augments & limited-time item deals)
+        // Bottom "Craftable from inventory" strip (`shop.craft` + `shop.craft_at`)
+        if !shop.craft.is_empty() && !shop.craft_at.is_empty() {
+            let factor = if shop.factor > 0.5 { shop.factor } else { 1.0 };
+            for (idx, &craft_price) in shop.craft.iter().enumerate() {
+                let Some(&(cx, cy)) = shop.craft_at.get(idx) else {
+                    break;
+                };
+                if craft_price > eff_gold {
+                    continue;
+                }
+                let matched_target = targets.finished.iter().find(|(tid, _)| {
+                    !bag_set.contains(tid.as_str())
+                        && db.item(tid).is_some_and(|it| {
+                            let expected = (it.recipe_cost as f64 * factor).round() as i32;
+                            expected > 0 && (expected - craft_price).abs() <= 3
+                        })
+                });
+                if let Some((_, (zh, is_antique))) = matched_target {
+                    any_hit = true;
+                    let cw = 0.088f32;
+                    let ch = 0.064f32;
+                    boxes.push(OverlayBox {
+                        rect: NormRect {
+                            x: (cx as f32 - cw * 0.5).clamp(0.0, 1.0 - cw),
+                            y: (cy as f32 - ch * 0.5).clamp(0.0, 1.0 - ch),
+                            w: cw,
+                            h: ch,
+                        },
+                        kind: HighlightKind::TargetFinished,
+                        is_antique: *is_antique,
+                        label_zh: "可合成".to_string(),
+                        sub_label_zh: Some(format!("{zh} · {craft_price}g")),
+                    });
+                }
+            }
+        }
+
+        // Right-side column 4 offers: 4-way split (Aghanim's Shard / Souvenir / Limited-Time Item / Standalone Augment)
         for offer in &shop.offers {
-            let oh = if offer.lto { offer_lto_h } else { offer_aug_h };
+            let is_shard = offer.id == "item_aghanims_shard";
+            let souv_opt = db.souvenir(&offer.id);
+            let oh = if offer.lto || is_shard || souv_opt.is_some() {
+                offer_lto_h
+            } else {
+                offer_aug_h
+            };
             let ox = (offer.x as f32 - col_w * 0.5).clamp(0.0, 1.0 - col_w);
             let oy = (offer.y as f32 - 0.012).clamp(0.0, 1.0 - oh);
             let rect = NormRect {
@@ -925,9 +1018,39 @@ pub fn build_mom_overlay_scene(
                 h: oh,
             };
 
-            if offer.lto {
+            if is_shard {
+                if !has_shard && (offer.price <= 0 || eff_gold >= offer.price) {
+                    any_hit = true;
+                    boxes.push(OverlayBox {
+                        rect,
+                        kind: HighlightKind::TargetFinished,
+                        is_antique: false,
+                        label_zh: "魔晶".to_string(),
+                        sub_label_zh: if offer.price > 0 {
+                            Some(format!("{}g", offer.price))
+                        } else {
+                            None
+                        },
+                    });
+                }
+            } else if let Some(souv) = souv_opt {
+                let pts = db.arch_souv_win_points(&board.hero_npc, &board.archetype_id, &souv.short);
+                let threshold = if is_final_shop { 0.5 } else { 1.5 };
+                if pts >= threshold && (offer.price <= 0 || eff_gold >= offer.price) {
+                    any_hit = true;
+                    boxes.push(OverlayBox {
+                        rect,
+                        kind: HighlightKind::HighValueAugment,
+                        is_antique: false,
+                        label_zh: format!("纪念品 +{pts:.1}%"),
+                        sub_label_zh: Some(souv.zh.clone()),
+                    });
+                }
+            } else if offer.lto {
                 if let Some((zh, is_antique)) = targets.finished.get(&offer.id) {
-                    if !bag_set.contains(offer.id.as_str()) {
+                    if !bag_set.contains(offer.id.as_str())
+                        && (offer.price <= 0 || eff_gold >= offer.price)
+                    {
                         any_hit = true;
                         boxes.push(OverlayBox {
                             rect,
@@ -938,15 +1061,17 @@ pub fn build_mom_overlay_scene(
                         });
                     }
                 } else if let Some(parents) = targets.missing_parts.get(&offer.id) {
-                    any_hit = true;
-                    let parent_hint = parents.first().cloned().unwrap_or_default();
-                    boxes.push(OverlayBox {
-                        rect,
-                        kind: HighlightKind::TargetPart,
-                        is_antique: false,
-                        label_zh: format!("特惠 → {parent_hint}"),
-                        sub_label_zh: None,
-                    });
+                    if offer.price <= 0 || eff_gold >= offer.price {
+                        any_hit = true;
+                        let parent_hint = parents.first().cloned().unwrap_or_default();
+                        boxes.push(OverlayBox {
+                            rect,
+                            kind: HighlightKind::TargetPart,
+                            is_antique: false,
+                            label_zh: format!("特惠 → {parent_hint}"),
+                            sub_label_zh: None,
+                        });
+                    }
                 }
             } else {
                 let eval = evaluate_augment(
@@ -959,7 +1084,7 @@ pub fn build_mom_overlay_scene(
                     false,
                     false,
                 );
-                if eval.is_high_value {
+                if eval.is_high_value && (offer.price <= 0 || eff_gold >= offer.price) {
                     any_hit = true;
                     let label = match &eval.placement {
                         AugmentPlacement::BestItem { item_zh, .. } => {
@@ -978,9 +1103,43 @@ pub fn build_mom_overlay_scene(
             }
         }
 
+        // Right-bottom Extra Life box (dynamic LIFE_POINTS[lives])
+        if let Some(life_price) = shop.life {
+            if !shop.life_max && eff_gold >= life_price {
+                let life_pts = crate::core::midway::mom::tune::LIFE_POINTS[eff_lives]
+                    * if diff <= 2 { 0.5 } else { 1.0 };
+                let bar = if eff_round >= 13 {
+                    crate::core::midway::mom::tune::LAST_BAR
+                } else {
+                    crate::core::midway::mom::tune::GOLD_BAR
+                };
+                let rate = 1000.0 * life_pts / life_price.max(250) as f64;
+                if life_pts > 0.0 && (eff_lives <= 1 || rate >= bar) {
+                    any_hit = true;
+                    boxes.push(OverlayBox {
+                        rect: NormRect {
+                            x: 0.725,
+                            y: 0.715,
+                            w: 0.125,
+                            h: 0.075,
+                        },
+                        kind: HighlightKind::TargetFinished,
+                        is_antique: false,
+                        label_zh: if eff_lives == 0 {
+                            "必买命".to_string()
+                        } else {
+                            "买命".to_string()
+                        },
+                        sub_label_zh: Some(format!("{life_price}g")),
+                    });
+                }
+            }
+        }
+
         // Strict occlusion & reroll safety invariants:
         // - unread == 0 NEVER triggers occluded_hint
         // - unread > 0 suppresses reroll halo
+        // - Final shop (R14/R15) aggressively prompts reroll whenever spare gold can roll & buy
         let occluded_hint = shop.unread > 0 && unread_elapsed_ms >= 1500;
         let reroll_rect = shop.reroll.map(|_| NormRect {
             x: 0.488,
@@ -990,15 +1149,25 @@ pub fn build_mom_overlay_scene(
         });
         let show_reroll_hint = shop.unread == 0
             && !any_hit
-            && shop.reroll.is_some_and(|(cost, free)| free > 0 || eff_gold >= cost);
+            && shop.reroll.is_some_and(|(cost, free)| {
+                if free > 0 {
+                    eff_gold >= if is_final_shop { 250 } else { 450 }
+                } else if is_final_shop {
+                    eff_gold - cost >= 300
+                } else {
+                    eff_gold >= cost
+                }
+            });
         let reroll_label_zh = match shop.reroll {
             Some((_, free)) if free > 0 => format!("免费刷新 ({free})"),
+            Some((cost, _)) if is_final_shop => format!("清仓刷新 {cost}g"),
             Some((cost, _)) => format!("刷新商店 {cost}g"),
             None => "刷新商店".to_string(),
         };
 
         OverlayScene {
             shop_open: true,
+            is_final_shop,
             stability: Some(if shop.unread == 0 {
                 StabilityState::Locked
             } else {
@@ -1173,6 +1342,7 @@ mod tests {
                             price: 1600,
                             owned: false,
                             y: 0.30,
+                            end: 0.36,
                             aug: None,
                             seen: true,
                         },
@@ -1181,6 +1351,7 @@ mod tests {
                             price: 1600,
                             owned: false,
                             y: 0.42,
+                            end: 0.48,
                             aug: None,
                             seen: true,
                         },
@@ -1234,6 +1405,7 @@ mod tests {
             }],
             team: vec!["npc_dota_hero_sniper".to_string()],
             mate_items: vec!["item_vladmir".to_string()],
+            lives: Some(1),
         };
         let ctx = cap.to_mom_ctx();
         assert_eq!(ctx.hero, "npc_dota_hero_kunkka");
@@ -1354,6 +1526,7 @@ mod tests {
                             price: 1000,
                             owned: false,
                             y: 0.278,
+                            end: 0.34,
                             aug: None,
                             seen: true,
                         },
@@ -1362,6 +1535,7 @@ mod tests {
                             price: 800,
                             owned: false,
                             y: 0.433,
+                            end: 0.49,
                             aug: None,
                             seen: true,
                         },
@@ -1370,6 +1544,7 @@ mod tests {
                             price: 0,
                             owned: true,
                             y: 0.503,
+                            end: 0.56,
                             aug: None,
                             seen: true,
                         },
@@ -1624,5 +1799,239 @@ mod tests {
         let ov = reward_to_overlay(&raw, &place);
         assert!(!ov.skip, "mandatory Crumpy pick must never set skip=true");
         assert_eq!(ov.pick_idx, Some(0), "must pick highest scoring card");
+    }
+
+    #[test]
+    fn final_shop_r14_and_r15_have_zero_pin_zero_save_and_zero_suggest_pin() {
+        use crate::core::midway::mom::build::{Build, Goal};
+        use crate::core::midway::mom::plan::{plan, Kind};
+        use crate::core::midway::mom::read::{Column, Offer, Part as ShopPart};
+
+        let d = embedded_mom_data_zh();
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("midway_data.json");
+        let build = Build {
+            goals: vec![Goal {
+                id: "item_desolator".into(),
+                points: 8.5,
+                need: 3500,
+                share: 0.0,
+                by: 14,
+                new: false,
+            }],
+            fill: vec![],
+            extra: vec![],
+            alt: vec![],
+            budget: 5000,
+            cost: 3500,
+            score: 8.5,
+        };
+        let shop = ShopRead {
+            open: true,
+            factor: 1.0,
+            cols: vec![Column {
+                id: "item_desolator".into(),
+                total: 3500,
+                shown: 3500,
+                x: 0.35,
+                pinned: Some(false),
+                sure: true,
+                parts: vec![ShopPart {
+                    id: "item_mithril_hammer".into(),
+                    price: 1600,
+                    owned: false,
+                    y: 0.30,
+                    end: 0.36,
+                    aug: None,
+                    seen: true,
+                }],
+                ..Default::default()
+            }],
+            offers: vec![Offer {
+                id: "item_aghanims_shard".into(),
+                price: 1400,
+                x: 0.78,
+                y: 0.30,
+                sure: true,
+                ..Default::default()
+            }],
+            reroll: Some((100, 0)),
+            life: Some(800),
+            ..Default::default()
+        };
+
+        for round in [14, 15] {
+            let ctx = Ctx {
+                hero: "npc_dota_hero_sniper".into(),
+                diff: 6,
+                round,
+                gold: 1200,
+                factor: 1.0,
+                cap: 9,
+                lives: Some(1),
+                ..Ctx::default()
+            };
+            let steps = plan(d, &ctx, &build, &shop, &[]);
+            assert!(
+                !steps.iter().any(|s| s.kind == Kind::Pin),
+                "round {round} must emit ZERO Kind::Pin, got: {steps:?}"
+            );
+            assert!(
+                !steps.iter().any(|s| matches!(s.kind, Kind::Save | Kind::Later)),
+                "round {round} must emit ZERO Kind::Save / Kind::Later, got: {steps:?}"
+            );
+            assert!(
+                steps.iter().any(|s| s.kind == Kind::Life),
+                "round {round} with 1 life and 1200g must buy life under LAST_BAR, got: {steps:?}"
+            );
+
+            // Overlay must also emit ZERO SuggestPin and set is_final_shop = true
+            let board = crate::core::midway::recommend::build_recommendation_board(
+                &db,
+                "npc_dota_hero_sniper",
+                crate::core::midway::data::Archetype::Physical,
+                &[],
+                &HashSet::from(["item_desolator".to_string()]),
+                &HashSet::new(),
+                &std::collections::HashMap::new(),
+            );
+            let analysis = MomFrameAnalysis {
+                shop: shop.clone(),
+                raw_reward: None,
+                reward: None,
+                souvenirs: vec![],
+                mates: vec![],
+                lives: Some(1),
+                teammate_inv: vec![],
+                round: Some((round, true)),
+                in_combat: false,
+                combat_signal: CombatSignal::ExplicitSafe,
+                hero_from_screen: None,
+                screen_lines: vec![],
+            };
+            let scene = build_mom_overlay_scene_full(
+                &analysis, &db, &board, &[], 1200, true, 0, None, round, 6, &[], Some(1),
+            );
+            assert!(scene.is_final_shop, "round {round} must set is_final_shop");
+            assert_eq!(
+                scene
+                    .boxes
+                    .iter()
+                    .filter(|b| b.kind == HighlightKind::SuggestPin)
+                    .count(),
+                0,
+                "round {round} overlay must emit ZERO SuggestPin"
+            );
+        }
+    }
+
+    #[test]
+    fn zero_lives_prioritizes_buying_life_via_life_points_0() {
+        use crate::core::midway::mom::build::Build;
+        use crate::core::midway::mom::plan::{plan, Kind};
+
+        let d = embedded_mom_data_zh();
+        let shop = ShopRead {
+            open: true,
+            factor: 1.0,
+            life: Some(1000),
+            ..Default::default()
+        };
+        let build = Build::default();
+
+        // 0 lives -> LIFE_POINTS[0] = 4.0 -> 4.0 / 1.0k = 4.0 >= GOLD_BAR (1.7) -> buys life
+        let ctx_zero = Ctx {
+            hero: "npc_dota_hero_sniper".into(),
+            diff: 6,
+            round: 8,
+            gold: 1200,
+            factor: 1.0,
+            cap: 9,
+            lives: Some(0),
+            ..Ctx::default()
+        };
+        let steps_zero = plan(d, &ctx_zero, &build, &shop, &[]);
+        assert!(
+            steps_zero.iter().any(|s| s.kind == Kind::Life),
+            "0 lives must buy life (LIFE_POINTS[0] = 4.0), got: {steps_zero:?}"
+        );
+
+        // 4 lives -> LIFE_POINTS[4] = 0.0 -> never buys life
+        let ctx_full = Ctx {
+            lives: Some(4),
+            ..ctx_zero
+        };
+        let steps_full = plan(d, &ctx_full, &build, &shop, &[]);
+        assert!(
+            !steps_full.iter().any(|s| s.kind == Kind::Life),
+            "4+ lives must NOT buy life (LIFE_POINTS[4] = 0.0), got: {steps_full:?}"
+        );
+    }
+
+    #[test]
+    fn round_of_and_tongue_parse_en_and_zh_final_stage_titles() {
+        let d = embedded_mom_data_zh();
+        let t = d.tongue.as_ref().expect("zh tongue");
+        for (raw, expected) in [
+            ("接下来：盛大终场", 14),
+            ("盛大终场", 14),
+            ("压轴大戏", 14),
+            ("最终舞台", 14),
+            ("第14关", 14),
+            ("阶段3终幕", 14),
+            ("UP NEXT: GRAND FINALE", 14),
+            ("接下来：安可", 15),
+            ("安可", 15),
+            ("加演", 15),
+            ("第15关", 15),
+            ("UP NEXT: ENCORE", 15),
+        ] {
+            let line = Line {
+                s: raw.to_string(),
+                raw: raw.to_string(),
+                x: 0.44,
+                y: 0.04,
+                w: 0.14,
+                h: 0.025,
+            };
+            let translated = t.screen(vec![line]);
+            let sc = Screen {
+                ar: 16.0 / 9.0,
+                lines: translated,
+                pins: vec![],
+                icons: vec![],
+            };
+            let got = round_of(&sc).map(|(r, _)| r);
+            assert_eq!(got, Some(expected), "failed to parse final round title: {raw}");
+        }
+    }
+
+    #[test]
+    fn tongue_maps_levels_plus_1_and_read_rejects_unmatched_tier_zero() {
+        let d = embedded_mom_data_zh();
+        let t = d.tongue.as_ref().expect("zh tongue");
+        assert_eq!(
+            t.label("LEVELS"),
+            Some("Additional Levels"),
+            "LEVELS must map deterministically to Additional Levels"
+        );
+        assert_eq!(
+            t.label("额外等级"),
+            Some("Additional Levels"),
+            "额外等级 must map deterministically to Additional Levels"
+        );
+        let lines = t.screen(vec![Line {
+            s: "LEVELS: +1".into(),
+            raw: "LEVELS: +1".into(),
+            x: 0.72,
+            y: 0.32,
+            w: 0.08,
+            h: 0.018,
+        }]);
+        assert!(
+            lines[0].s.starts_with("ADDITIONAL LEVELS: +1"),
+            "expected ADDITIONAL LEVELS: +1, got: {}",
+            lines[0].s
+        );
     }
 }

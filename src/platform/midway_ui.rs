@@ -3,7 +3,7 @@
 //! Shares 100% of theme tokens, top bar, collapsed strip, settings popover, segmented bars,
 //! chips, interactive scrollbar, and footer with Mode 1 via `crate::platform::ui_chrome`.
 
-use crate::core::midway::data::{Archetype, ItemCategory, MidwayDb};
+use crate::core::midway::data::{ItemCategory, MidwayDb};
 use crate::core::midway::models_sync::ModelSyncStatus;
 use crate::core::midway::recipe::CraftNode;
 use crate::core::midway::recommend::{
@@ -62,7 +62,9 @@ pub struct MidwayUiHitMap {
     pub hero_pick_cards: Vec<(D2D_RECT_F, String)>,
     pub caret_pos: (f32, f32),
     pub btn_toggle_other: D2D_RECT_F,
-    pub archetype_btns: Vec<(D2D_RECT_F, Archetype)>,
+    pub archetype_btns: Vec<(D2D_RECT_F, String)>,
+    pub switch_hint_accept_rect: Option<D2D_RECT_F>,
+    pub switch_hint_dismiss_rect: Option<D2D_RECT_F>,
     pub other_cat_btns: Vec<(D2D_RECT_F, OtherCategory)>,
     pub item_hits: Vec<MidwayItemHit>,
     pub scroll_viewport: D2D_RECT_F,
@@ -336,9 +338,24 @@ fn render_midway_expanded(
             gfx,
             &format!("{} 金", st.session.gold),
             &f_gold,
-            rect(244.0, 42.0, 200.0, 30.0),
+            rect(244.0, 42.0, 120.0, 30.0),
             BRONZE_GOLD,
         );
+        if st.session.overlay.is_final_shop || st.session.round >= 14 {
+            let badge_r = rect(368.0, 46.0, 76.0, 22.0);
+            ui_chrome::draw_chip(
+                dc,
+                gfx,
+                badge_r,
+                "末关 · 清仓",
+                true,
+                BRONZE_GOLD,
+                BRONZE_WELL,
+                alpha,
+                None,
+                9.2,
+            );
+        }
     } else if !st.session.hero_pick_recs.is_empty() && st.session.manual_hero_preview {
         let back_r = rect(356.0, 46.0, 88.0, 22.0);
         hits.btn_back_to_picks = back_r;
@@ -356,25 +373,25 @@ fn render_midway_expanded(
         );
     }
 
-    // 3. Archetype Strip (`y = 78..100`, `h = 22.0`) — ZERO `[过渡]` button, ZERO `单英雄最高胜率` subtitle!
+    // 3. Archetype Strip (`y = 78..100`, `h = 22.0`) — `<流派短名> <XX.X%>` capsules (zero unowned neutral pills)
     draw_text_simple(dc, gfx, "流派", &f_sm, rect(PAD, 78.0, 26.0, 22.0), TEXT_ASH);
-    let avail = &st.session.archetype_rec.available;
-    let arch_labels: Vec<String> = avail
+    let caps = &st.session.visible_archetypes;
+    let arch_labels: Vec<String> = caps
         .iter()
-        .map(|&a| {
-            if a == st.session.archetype_rec.recommended {
-                format!("★{}", a.zh())
+        .map(|c| {
+            if c.win_rate > 0.0 {
+                format!("{} {:.1}%", c.name_zh, c.win_rate)
             } else {
-                a.zh().to_string()
+                c.name_zh.clone()
             }
         })
         .collect();
     let arch_label_refs: Vec<&str> = arch_labels.iter().map(|s| s.as_str()).collect();
-    let active_arch_idx = avail
+    let active_arch_idx = caps
         .iter()
-        .position(|&a| a == st.session.selected_archetype)
+        .position(|c| c.id == st.session.selected_archetype_id)
         .unwrap_or(0);
-    let seg_w = ((avail.len() as f32) * 62.0).clamp(62.0, 404.0);
+    let seg_w = ((caps.len().max(1) as f32) * 102.0).clamp(102.0, 404.0);
     let arch_rects = ui_chrome::draw_segmented_bar(
         dc,
         gfx,
@@ -383,14 +400,51 @@ fn render_midway_expanded(
         active_arch_idx,
         alpha,
         st.hover_pos,
-        9.6,
+        9.2,
     );
-    for (r, &a) in arch_rects.into_iter().zip(avail.iter()) {
-        hits.archetype_btns.push((r, a));
+    for (r, c) in arch_rects.into_iter().zip(caps.iter()) {
+        hits.archetype_btns.push((r, c.id.clone()));
     }
 
-    // 4. Scrollable Viewport (`y = 106..574`)
-    let viewport = rect(PAD, 106.0, CONTENT_W, FOOTER_Y - 108.0);
+    // 3b. Compact mid-run switch hint bar (`可转 <流派短名> <XX.X%>` + `×`) right below archetype strip
+    let mut viewport_top = 106.0f32;
+    if let Some(ref hint) = st.session.switch_hint {
+        let bar_r = rect(PAD, 104.0, CONTENT_W, 20.0);
+        let dismiss_r = rect(bar_r.right - 22.0, bar_r.top, 22.0, 20.0);
+        let accept_r = rect(bar_r.left, bar_r.top, CONTENT_W - 22.0, 20.0);
+        let acc_hov = !st.hero_picker_open && !st.settings_open && hovered(accept_r, st.hover_pos);
+        let dis_hov = !st.hero_picker_open && !st.settings_open && hovered(dismiss_r, st.hover_pos);
+        fill_chamfer_rect(
+            dc,
+            gfx,
+            bar_r,
+            3.0,
+            if acc_hov { bronze_well } else { bg_slate_1 },
+        );
+        stroke_chamfer_rect(dc, gfx, bar_r, 3.0, BRONZE_GOLD, 0.9);
+        draw_text_simple(
+            dc,
+            gfx,
+            &format!("可转 {} {:.1}%", hint.name_zh, hint.win_rate),
+            &f_sm_bold,
+            rect(accept_r.left + 8.0, accept_r.top, accept_r.right - accept_r.left - 12.0, 20.0),
+            BRONZE_GOLD,
+        );
+        draw_text_simple(
+            dc,
+            gfx,
+            "×",
+            &f_sm_bold,
+            dismiss_r,
+            if dis_hov { TEXT_IVORY } else { TEXT_ASH },
+        );
+        hits.switch_hint_accept_rect = Some(accept_r);
+        hits.switch_hint_dismiss_rect = Some(dismiss_r);
+        viewport_top = 128.0;
+    }
+
+    // 4. Scrollable Viewport
+    let viewport = rect(PAD, viewport_top, CONTENT_W, FOOTER_Y - viewport_top - 2.0);
     hits.scroll_viewport = viewport;
 
     let shop_ids = st.session.stabilizer.visible_shop_item_ids();

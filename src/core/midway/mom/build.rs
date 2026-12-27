@@ -10,7 +10,8 @@ pub struct Ctx { pub hero: String, /// 1 = Clown ... 5 = Puppet King, 6+ = Insan
     pub round: i32, pub bag: Vec<String>, pub gold: i32, pub factor: f64, /// items on offer or pinned now
     pub offered: HashSet<String>, /// limited offers that can be paid now
     pub deals: HashMap<String, i32>, pub team: Vec<String>, pub mate_items: Vec<String>, /// collecting new antiques / souvenirs
-    pub coll: HashSet<String>, pub scepter: bool, pub shard: bool, pub souvs: Vec<String>, pub augs: Vec<OwnAug>, pub cap: usize }
+    pub coll: HashSet<String>, pub scepter: bool, pub shard: bool, pub souvs: Vec<String>, pub augs: Vec<OwnAug>, pub cap: usize, /// remaining team lives (None -> default 2)
+    pub lives: Option<i32> }
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OwnAug { pub id: String, pub tier: usize, pub on: Option<String> }
 

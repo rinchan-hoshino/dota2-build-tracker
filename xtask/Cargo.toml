@@ -1,11 +1,12 @@
 [package]
 name = "xtask"
-version = "0.2.6"
+version = "0.2.7"
 edition = "2021"
 publish = false
 
 [dependencies]
 ed25519-dalek = { version = "2", default-features = false, features = ["fast"] }
+flate2 = "1"
 fontdue = "0.9"
 fulcrum = { path = ".." }
 getrandom = "0.2"

@@ -970,9 +970,25 @@ impl AppState {
             }
         }
 
-        for &(r, arch) in &h.archetype_btns {
-            if point_in_rect(dx, dy, r) {
-                self.midway_session.select_archetype(&self.midway_db, arch);
+        for (r, arch_id) in &h.archetype_btns {
+            if point_in_rect(dx, dy, *r) {
+                self.midway_session.select_archetype_id(&self.midway_db, arch_id);
+                self.midway_scroll_y = 0.0;
+                self.sync_midway_overlay();
+                self.render();
+                return false;
+            }
+        }
+        if let Some(dr) = h.switch_hint_dismiss_rect {
+            if point_in_rect(dx, dy, dr) {
+                self.midway_session.dismiss_switch_hint();
+                self.render();
+                return false;
+            }
+        }
+        if let Some(ar) = h.switch_hint_accept_rect {
+            if point_in_rect(dx, dy, ar) {
+                self.midway_session.accept_switch_hint(&self.midway_db);
                 self.midway_scroll_y = 0.0;
                 self.sync_midway_overlay();
                 self.render();

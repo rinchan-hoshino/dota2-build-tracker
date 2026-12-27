@@ -127,6 +127,8 @@ pub struct RecommendedItem {
 pub struct RecommendationBoard {
     pub hero_npc: String,
     pub archetype: Archetype,
+    /// Active data-mined build archetype ID (e.g. `"kunkka_magic_ship"` or `"neutral:deploy_turrets"`).
+    pub archetype_id: String,
     /// Primary Core items (`in_native_pool && win_points >= +2.0% && arch ∈ core_archetypes`, or starred).
     pub core: Vec<RecommendedItem>,
     /// Primary Utility items (`in_native_pool && win_points >= +2.0% && arch ∈ utility_archetypes`, or starred).
@@ -168,9 +170,50 @@ pub fn build_recommendation_board(
     teammate_auras: &HashSet<String>,
     forced_variants: &std::collections::HashMap<String, usize>,
 ) -> RecommendationBoard {
+    let arch_id = db
+        .hero_build_archetypes(hero_npc)
+        .iter()
+        .find(|a| a.role_archetype == arch)
+        .or_else(|| db.default_build_archetype(hero_npc))
+        .map(|a| a.id.as_str())
+        .unwrap_or("");
+    build_recommendation_board_for_archetype(
+        db,
+        hero_npc,
+        arch,
+        arch_id,
+        bag,
+        starred_ids,
+        teammate_auras,
+        forced_variants,
+    )
+}
+
+/// Build the archetype-conditioned natural single-list recommendation board for `(hero_npc, arch_id)`.
+/// Supports both hero build archetypes and cross-hero `neutral:<souvenir_short>` archetypes.
+/// Natural score: `EB(kappa=80) * min(pick_rate / 15%, 1.0)` — zero artificial Core/Antique split.
+#[allow(clippy::too_many_arguments)]
+pub fn build_recommendation_board_for_archetype(
+    db: &MidwayDb,
+    hero_npc: &str,
+    arch: Archetype,
+    arch_id: &str,
+    bag: &[String],
+    starred_ids: &HashSet<String>,
+    teammate_auras: &HashSet<String>,
+    forced_variants: &std::collections::HashMap<String, usize>,
+) -> RecommendationBoard {
     let mut core = Vec::new();
     let mut utility = Vec::new();
     let mut other = Vec::new();
+
+    let has_conditioned = !arch_id.is_empty()
+        && (db.neutral_archetype(arch_id).is_some()
+            || db
+                .hero_build_archetypes(hero_npc)
+                .iter()
+                .any(|a| a.id == arch_id));
+    let is_neutral = arch_id.starts_with("neutral:");
 
     for it in &db.raw.items {
         if !it.is_recommendable() {
@@ -178,7 +221,12 @@ pub fn build_recommendation_board(
         }
         let starred = starred_ids.contains(&it.id);
         let has_owned_parts = has_any_owned_component(db, &it.id, bag);
-        let (pts, runs) = db.item_win_points(hero_npc, &it.id);
+        let (pts, runs) = if has_conditioned {
+            let (nat_score, _eq_delta, sample_n) = db.arch_item_score(hero_npc, arch_id, &it.id);
+            (nat_score, sample_n)
+        } else {
+            db.item_win_points(hero_npc, &it.id)
+        };
         let in_native_pool = db.is_native_to_hero(&it.id, hero_npc);
         let aura_note = db.aura_group_of(&it.id).and_then(|g| {
             if teammate_auras.contains(&g.key) {
@@ -188,7 +236,11 @@ pub fn build_recommendation_board(
             }
         });
 
-        let is_core_for_arch = it.core_archetypes.contains(&arch);
+        let is_core_for_arch = if is_neutral {
+            !it.utility_archetypes.contains(&arch) || it.core_archetypes.contains(&arch)
+        } else {
+            it.core_archetypes.contains(&arch)
+        };
         let is_utility_for_arch = !is_core_for_arch && it.utility_archetypes.contains(&arch);
 
         let Some(craft) = resolve_craft_tree(
@@ -209,7 +261,7 @@ pub fn build_recommendation_board(
             } else {
                 ItemBucket::Core
             }
-        } else if passes_threshold && is_core_for_arch {
+        } else if passes_threshold && (is_core_for_arch || has_conditioned && !is_utility_for_arch) {
             ItemBucket::Core
         } else if passes_threshold && is_utility_for_arch {
             ItemBucket::Utility
@@ -241,7 +293,7 @@ pub fn build_recommendation_board(
         }
     }
 
-    // Strict transparent sort: (starred DESC, win_points DESC, item_id ASC)
+    // Strict transparent sort: (starred DESC, natural_score/win_points DESC, item_id ASC)
     let cmp_rec = |a: &RecommendedItem, b: &RecommendedItem| {
         b.starred
             .cmp(&a.starred)
@@ -256,6 +308,7 @@ pub fn build_recommendation_board(
     RecommendationBoard {
         hero_npc: hero_npc.to_string(),
         archetype: arch,
+        archetype_id: arch_id.to_string(),
         core,
         utility,
         other,
@@ -423,7 +476,7 @@ mod tests {
                     format_win_points(item.win_points),
                     item.win_points
                 );
-                if item.bucket == ItemBucket::Core {
+                if item.bucket == ItemBucket::Core && hero.build_archetypes.is_empty() {
                     assert!(
                         raw.core_archetypes.contains(&default_arch),
                         "hero {} item {} in Core does not have {:?} in core_archetypes ({:?})",

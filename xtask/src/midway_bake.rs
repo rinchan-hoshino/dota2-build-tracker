@@ -923,6 +923,7 @@ pub fn cmd_build_midway(repo_root: &Path, args: &[String]) -> Result<(), String>
             en,
             role,
             archetypes: hero_archetypes(short),
+            build_archetypes: Vec::new(),
             eco,
             team_base,
             item_stats,
@@ -1143,8 +1144,17 @@ pub fn cmd_build_midway(repo_root: &Path, args: &[String]) -> Result<(), String>
         }
     }
 
+    let lean_path = Path::new(crate::midway_archetypes::DEFAULT_HIGH_DIFF_LEAN_PATH);
+    let neutral_archetypes = crate::midway_archetypes::mine_all_hero_archetypes(
+        lean_path,
+        &mut heroes,
+        &items,
+        &affixes,
+        &souvenirs,
+    )?;
+
     let midway_data = MidwayData {
-        schema_version: 1,
+        schema_version: 2,
         client_build: "7052".to_string(),
         heroes,
         items,
@@ -1154,6 +1164,7 @@ pub fn cmd_build_midway(repo_root: &Path, args: &[String]) -> Result<(), String>
         team_pairs,
         team_auras,
         overlaps,
+        neutral_archetypes,
     };
 
     let assets_dir = repo_root.join("assets");

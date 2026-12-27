@@ -38,14 +38,14 @@ src/
 │       ├── models_sync.rs     # COS allowlist + SHA-256 verification & atomic extraction for `midway-models-v1.zip`
 │       ├── mom_place.rs       # 16:9 / 16:10 / ultrawide `Place` coordinate mapping (`shop_norm_to_screen` / `mid_norm_to_screen`) & `ShopSignWatch`
 │       ├── mom_icons.rs       # Shop icon backup, bottom-right souvenir row, teammates, lives & 6+3 inventory scanner
-│       ├── mom_engine.rs      # `MomVisionEngine`: unified frame analysis (LTO dimmed sold-out check, souvenir-before-reward ordering, 4-skill filter + dual-state `SkillUpHint`, `CombatDebounce`, `OverlayScene`)
-│       └── mom/               # Ported `mom-core` (`read` w/ HUD gold fallback, `tongue`, `advise` w/ `ability_points`, `augs`, `build`, `data`, `engine`, `game`) + embedded JSON tables
+│       ├── mom_engine.rs      # `MomVisionEngine`: unified frame analysis (LTO dimmed sold-out check, souvenir-before-reward ordering, 4-skill filter + dual-state `SkillUpHint`, `CombatDebounce`, `OverlayScene` w/ R14/R15 final-shop 0-Pin liquidation, `craft_at`, 4-way offers & dynamic `LIFE_POINTS` life-buy)
+│       └── mom/               # Ported `mom-core` (`read` w/ HUD gold fallback & dynamic `Part.end`, `tongue` w/ EN+ZH R14/R15 & `LEVELS` labels, `plan` w/ dynamic `LIFE_POINTS` & R14/R15 all-in liquidation, `advise` w/ `ability_points`, `augs`, `build`, `data`, `engine`, `game`) + embedded JSON tables
 └── platform/                  # Windows-native Win32 + Direct2D/DirectComposition layer
     ├── d2d.rs                 # D3D11/DXGI/DComp/D2D/DWrite/WIC engine + 128 hero / 199 item caches + 1/2-button `ClickThroughBtnRenderer`
     ├── ui_chrome.rs           # Shared theme tokens, window shell, pixel-identical top bar (with `[⚙]`), `184×32` collapsed strip, `[⚙]` Settings Popover, interactive scrollbar, footer
     ├── ui.rs                  # Mode 1 Forged-Iron HUD renderer (relocated `[AP | CM]` + `[重置]` in subheader)
-    ├── midway_ui.rs           # Mode 2 `460×600` panel (`36×26` 11:8 item icons, `22×16` craft icons, 31-hero picker with official Bex portrait, Window 2 `推荐英雄`, collapsible `其他`)
-    ├── midway_overlay.rs      # Mode 2 Window 1 overlay (`Place::shop_norm_to_screen` zero-compression mapping, in-box bottom-right `sub_label_zh`, independent top-center `reward.skip` banner, dual-state pure-GSI `SkillUpHint`; zero hero-pick bar, zero `1-2-3`)
+    ├── midway_ui.rs           # Mode 2 `460×600` panel (`<流派短名> <XX.X%>` capsules, mid-run `可转` + `×` bar, `末关 · 清仓` pill, `36×26` 11:8 item icons, `22×16` craft icons, 31-hero picker with official Bex portrait, Window 2 `推荐英雄`, collapsible `其他`)
+    ├── midway_overlay.rs      # Mode 2 Window 1 overlay (`Place::shop_norm_to_screen` zero-compression mapping, `末关 · 清仓` pill, 0 `SuggestPin` in R14/R15, `craft_at` / life-buy / 4-way right offers, in-box bottom-right `sub_label_zh`, independent top-center `reward.skip` banner, dual-state pure-GSI `SkillUpHint`)
     ├── capture.rs             # Single-path WGC scanner: Mode 1 draft header + Mode 2 `MomVisionEngine` (`rten` + `PP-OCRv6`) + background `models_sync` auto-downloader
     ├── app.rs                 # Unified Win32 message loop (0 tray icons, `×` -> `PostQuitMessage(0)`, `CombatCollapseController`, `184×32` 2-button click-through, `[⚙]` popover, draggable scrollbar, `WM_APP_ACTIVATE` clamp)
     ├── gsi_server.rs          # Local 127.0.0.1:43895 HTTP GSI receiver
@@ -95,7 +95,7 @@ src/
 ## 5. Pure-Rust Offline Asset, 4K Gate & Release Pipeline (`xtask`)
 
 - `assets/meta_matrix.json` & `assets/hero_portraits.bin` (`FPA1`, **128 Valve heroes** including `id=150` `贝克斯` / Bex & Bogg official portrait).
-- `assets/midway_data.json` & `assets/midway_items.bin` (`FPA1`, 199 item icons, per-archetype `core_archetypes` / `utility_archetypes`).
+- `assets/midway_data.json` & `assets/midway_items.bin` (`FPA1`, 199 item icons, 31 heroes with data-mined `build_archetypes` + double-gated `opening_souvenirs`, 6 cross-hero `neutral_archetypes`, natural single-list scores `EB(κ=80) × min(rate/15%, 1.0)`).
 - `xtask build-models-pack`: builds deterministic `dist/midway-models-v1.zip` (4 files) and prints exact SHA-256.
 - `xtask verify-real-4k`: runs `MomVisionEngine` + `PP-OCRv6` end-to-end against 5 real 4K Chinese Dota 2 screenshots (v0.2.5 Shop & Crumpy + v0.2.6 Shop w/ purchased greyed-out LTO & `1,197g`, Rubick Visitor `893g`, Crumpy w/ bottom-right souvenir `1,827g`), asserting 100% recognition (`unread == 0`, souvenirs-before-reward, no false `金钱不足`/`skip`, LTO sold-out filtering) and `in_combat == false`.
 - `xtask render-v026-3x4k`: renders `/Users/rin/.rin/work/fulcrum/v026-verify/verify-3x4k.png` (`<= 1800px` wide) plus 3 standalone `1920×1080` DIP-exact real 4K overlay verification images mirroring `midway_overlay.rs`.

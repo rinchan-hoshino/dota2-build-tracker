@@ -20,7 +20,8 @@ pub struct IconHit { pub i: usize, pub id: String }
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Aug { pub id: String, pub tier: usize, pub pen: Option<String> }
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Part { pub id: String, pub price: i32, pub owned: bool, pub aug: Option<Aug>, pub y: f64, /// the card was seen, not only worked out from the total
+pub struct Part { pub id: String, pub price: i32, pub owned: bool, pub aug: Option<Aug>, pub y: f64, /// bottom Y of the card (including attached augment strip if present)
+    #[serde(default)] pub end: f64, /// the card was seen, not only worked out from the total
     pub seen: bool }
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Column { pub id: String, pub total: i32, pub parts: Vec<Part>, pub recipe: i32, pub recipe_y: f64, pub pinned: Option<bool>, /// the TOTAL as read
@@ -75,8 +76,7 @@ fn augment(d: &Data, hero: &str, ls: &[L], l: &L) -> Option<(Aug, f64)> {
     for a in d.affixes.iter().filter(|a| a.pool != "EventNPC" && (a.hero.is_empty() || a.hero == hero)) {
         let Some(e) = close(&l.n, &a.key) else { continue };
         let hit = a.stats.iter().filter(|x| st.iter().any(|(k, _)| k.len() >= 3 && (close(k, &x.label).is_some() || (k.len() >= 5 && x.label.starts_with(k.as_str()))))).count();
-        // without the label, a number only this augment can have will do
-        let hit = if hit == 0 && t == 0 { a.stats.iter().filter(|x| (1..5).any(|t| { let v = x.tiers[t].abs(); v > 0.0 && st.iter().any(|(_, s)| numbers_in(s).contains(&v)) })).count() } else { hit };
+        // Zero silent fallback / zero numeric guessing: deterministic label match required.
         if hit == 0 && (a.pool != "Item" || t == 0) { continue; }
         let t = if t > 0 { t } else { let has = |t: usize| a.stats.iter().filter(|x| { let v = x.tiers[t].abs(); v > 0.0 && st.iter().any(|(_, s)| numbers_in(s).iter().any(|n| (n - v).abs() < 0.001)) }).count(); (1..5).rev().max_by_key(|t| has(*t)).unwrap_or(1) };
         // the shown numbers tell two augments with the same labels apart
@@ -195,7 +195,7 @@ pub fn read(d: &Data, sc: &Screen, hero: &str, have: &[String], last_factor: f64
                         _ => { o.push((e, if card.is_some() { 1 } else { 2 })); if aug.is_none() { for m in &tune::AUG_PREMIUM[1..] { o.push((ex(d.cost(p) + m), 3)); } } } }
                     if card.and_then(|k| k.price).is_none() { o.push((0, if mine.is_some() { 0 } else { 3 })); }
                 }
-                parts.push(Part { id: p.clone(), price: 0, owned, y: card.map(|k| k.l.y).unwrap_or(0.0), aug, seen: card.is_some() }); opts.push(o);
+                parts.push(Part { id: p.clone(), price: 0, owned, y: card.map(|k| k.l.y).unwrap_or(0.0), end: card.map(|k| k.end).unwrap_or(0.0), aug, seen: card.is_some() }); opts.push(o);
             }
             let rc = d.items[id].recipe; let e = ex(rc);
             opts.push(if rc == 0 { vec![(0, 0)] } else { match bare { Some((p, _)) if (p - e).abs() <= 1 => vec![(p, 0)], Some((p, _)) if p < e * 12 / 10 && p > e / 3 => vec![(p, 1), (e, 1)], _ => vec![(e, 1)] } });

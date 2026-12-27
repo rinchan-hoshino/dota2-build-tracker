@@ -98,8 +98,58 @@ impl Tongue {
             }
         }
         if lang == "zh" {
-            for (zh_lbl, en) in [("生命", "Health"), ("魔法", "Mana"), ("攻击力", "Attack Damage"), ("全属性", "All Attributes")] {
-                t.labels.entry(key(zh_lbl)).or_insert_with(|| en.into());
+            // Deterministic CN real-client UI label mappings (covers all 54 non-native / English-leak /
+            // Eldritch stat labels audited from affixes.json — zero silent numeric fallback needed).
+            for (local_lbl, en) in [
+                // P0: custom synthesized labels & English labels rendered directly in CN client
+                ("LEVELS", "Additional Levels"),
+                ("额外等级", "Additional Levels"),
+                ("COOLDOWN", "Cooldown"),
+                ("冷却时间", "Cooldown"),
+                ("冷却时间减少", "Cooldown Reduction"),
+                ("冷却时间增加", "Cooldown Penalty"),
+                ("MANA COST", "Mana Cost"),
+                ("魔法消耗", "Mana Cost"),
+                ("CAST RANGE", "Cast Range"),
+                ("施法距离", "Cast Range"),
+                ("CHARGE RESTORE TIME", "Charge Restore Time"),
+                ("充能时间", "Charge Restore Time"),
+                ("DAMAGE", "Damage"),
+                ("伤害", "Damage"),
+                ("CHARGES", "Charges"),
+                ("能量点数", "Charges"),
+                // P0: base attributes & Eldritch penalty short labels
+                ("力量加成", "Strength"),
+                ("敏捷加成", "Agility"),
+                ("智力加成", "Intelligence"),
+                ("力量降低", "Strength"),
+                ("敏捷降低", "Agility"),
+                ("智力降低", "Intelligence"),
+                ("生命", "Health"),
+                ("最大生命值", "Max Health"),
+                ("魔法", "Mana"),
+                ("最大魔法值", "Max Mana"),
+                ("攻击力", "Attack Damage"),
+                ("全属性", "All Attributes"),
+                ("移动速度", "Movement Speed"),
+                ("MOVEMENT SPEED", "Movement Speed"),
+                ("作用范围", "AoE Bonus"),
+                ("造成伤害", "Outgoing Damage"),
+                ("受到伤害", "Incoming Damage"),
+                ("商店折扣", "Shop Discount"),
+                ("技能增强", "Spell Amp"),
+                ("魔法抗性", "Magic Resistance"),
+                ("强化加成", "Affix Bonus"),
+                // P1: untranslated English labels in CN affixes.json
+                ("DURATION", "DURATION"),
+                ("持续时间", "DURATION"),
+                ("TIDEBRINGER CHARGES", "TIDEBRINGER CHARGES"),
+                ("潮汐使者能量点数", "TIDEBRINGER CHARGES"),
+                ("DAMAGE MULTIPLIER", "DAMAGE MULTIPLIER"),
+                ("STRENGTH AS DAMAGE", "STRENGTH AS DAMAGE"),
+                ("BASH LIFESTEAL", "BASH LIFESTEAL"),
+            ] {
+                t.labels.entry(key(local_lbl)).or_insert_with(|| en.into());
             }
         }
         t
@@ -253,7 +303,15 @@ impl Tongue {
     fn round(&self, s: &str) -> Option<String> {
         let (k, at) = keyed(s); /* nothing else is ever written in front of the round, so worn letters there mean the same */ let up = if inside(&k, self.w("next")).is_some() || inside(&k, self.w("stage")).is_some_and(|x| x.0 >= 4) { "UP NEXT: " } else { "" }; let digits = |t: &str| t.chars().filter_map(|c| match c { '1'..='3' => c.to_digit(10), 'З' | 'з' => Some(3), 'I' | 'l' | '|' | 'І' => Some(1), _ => None }).collect::<Vec<_>>();
         let tail = |e: usize| s[at.get(e).copied().unwrap_or(s.len())..].to_string();
-        let what = if inside(&k, self.w("grand")).is_some() { "GRAND FINALE".to_string() } else if inside(&k, self.w("encore")).is_some_and(|(i, e)| e - i > 3 || cjk(&k[i..e]) || e == k.len() && (i == 0 || !up.is_empty())) { "ENCORE".into() } // "Bis" is also in "Pedra do Abismo"
+        let zh_compact: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+        let zh_grand = ["盛大终场", "压轴大戏", "最终舞台", "第14关", "阶段3终幕", "关卡3终章", "阶段3终章", "大结局"]
+            .iter()
+            .any(|p| zh_compact.contains(p));
+        let zh_encore = ["安可", "加演", "返场", "第15关"]
+            .iter()
+            .any(|p| zh_compact.contains(p));
+        let what = if zh_grand || inside(&k, self.w("grand")).is_some() { "GRAND FINALE".to_string() }
+            else if zh_encore || inside(&k, self.w("encore")).is_some_and(|(i, e)| e - i > 3 || cjk(&k[i..e]) || e == k.len() && (i == 0 || !up.is_empty())) { "ENCORE".into() } // "Bis" is also in "Pedra do Abismo"
             else if let Some((_, e)) = inside(&k, self.w("side")) { format!("SIDESHOW {}", digits(&tail(e)).last().unwrap_or(&1)) }
             else { let st = inside(&k, self.w("stage")); let fin = inside(&k, self.w("finale")); // a finale has one number, and a real one counts before an I: "CONTINUACIÓN" has one too
                 let all = match st { Some((_, e)) if fin.is_none() => digits(&tail(e)), _ => { let n: String = s.chars().filter(|c| matches!(c, '1'..='3' | 'З')).collect(); digits(if n.is_empty() { s } else { &n }) } }; match (st, fin, all.as_slice()) { (_, Some(_), [a, ..]) => format!("STAGE {a}: FINALE"), (Some(_), _, [a, b, ..]) => format!("STAGE {a}-{b}"), _ => return None } };

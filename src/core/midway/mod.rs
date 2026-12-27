@@ -19,15 +19,35 @@ use crate::core::midway::archetype::{
 use crate::core::midway::augment::AugmentCtx;
 use crate::core::midway::data::{Archetype, MidwayDb, MidwayHero};
 use crate::core::midway::mom_engine::{
-    build_mom_overlay_scene, embedded_mom_data_zh, recommend_skill_up_gsi, CombatDebounce,
+    build_mom_overlay_scene_full, embedded_mom_data_zh, recommend_skill_up_gsi, CombatDebounce,
     MidwayCaptureCtx, MomFrameAnalysis, RewardOverlayState, SkillUpHint,
 };
 use crate::core::midway::recommend::{
-    build_recommendation_board, recommend_hero_picks_with_ids, HeroPickRec, OtherCategory,
-    RecommendationBoard,
+    build_recommendation_board_for_archetype, recommend_hero_picks_with_ids, HeroPickRec,
+    OtherCategory, RecommendationBoard,
 };
 use crate::core::midway::shop::{OverlayScene, RawShopFrame, ShopStabilizer, StabilityState};
 use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// One visible build-archetype capsule in the top bar (hero-native or owned high-WR neutral).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ArchetypeCapsule {
+    pub id: String,
+    pub name_zh: String,
+    pub win_rate: f32,
+    pub role_archetype: Archetype,
+    pub is_neutral: bool,
+}
+
+/// Non-intrusive mid-run suggestion banner (`可转 <流派短名> <XX.X%>` + `×`).
+/// NEVER mutates `selected_archetype_id` automatically after R0 / manual lock.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SwitchHint {
+    pub archetype_id: String,
+    pub name_zh: String,
+    pub win_rate: f32,
+    pub trigger_souvenir: String,
+}
 
 /// Unified runtime session for Mode 2 (Midway of Madness).
 /// Drives both the unified side panel (Fulcrum main window) and the full-screen transparent overlay.
@@ -58,6 +78,20 @@ pub struct MidwaySession {
     pub selected_archetype: Archetype,
     pub archetype_manually_pinned: bool,
     pub archetype_rec: ArchetypeRecommendation,
+    /// Active data-mined build archetype ID (hero-native or `"neutral:<short>"`).
+    pub selected_archetype_id: String,
+    /// True once R0 opening DoorPrize souvenir has triggered its one-time automatic switch.
+    pub opening_auto_switched: bool,
+    /// True once the user manually clicked an archetype capsule or accepted a switch hint.
+    pub manual_archetype_locked: bool,
+    /// Mid-run switch suggestion (`可转 <流派短名> <XX.X%>` + `×`), never auto-switches.
+    pub switch_hint: Option<SwitchHint>,
+    /// Archetype IDs whose switch hint was dismissed via `×` during this match.
+    pub dismissed_switch_hints: HashSet<String>,
+    /// Visible top-bar archetype capsules (hero archetypes + ONLY owned neutral archetypes).
+    pub visible_archetypes: Vec<ArchetypeCapsule>,
+    /// Observed remaining team lives (forwarded into `mom::build::Ctx.lives`).
+    pub lives: Option<i32>,
     /// Multi-recipe variant override per item_id.
     pub forced_variants: HashMap<String, usize>,
     /// Expanded craft-tree item IDs in the side panel.
@@ -105,6 +139,10 @@ impl MidwaySession {
             .unwrap_or_else(|| "npc_dota_hero_sniper".to_string());
         let rec = recommend_archetype(db, &default_hero, &[], &[]);
         let arch = rec.recommended;
+        let default_arch_id = db
+            .default_build_archetype(&default_hero)
+            .map(|a| a.id.clone())
+            .unwrap_or_default();
         let mut s = Self {
             hero_npc: default_hero.clone(),
             round: 1,
@@ -124,6 +162,13 @@ impl MidwaySession {
             selected_archetype: arch,
             archetype_manually_pinned: false,
             archetype_rec: rec,
+            selected_archetype_id: default_arch_id.clone(),
+            opening_auto_switched: false,
+            manual_archetype_locked: false,
+            switch_hint: None,
+            dismissed_switch_hints: HashSet::new(),
+            visible_archetypes: Vec::new(),
+            lives: None,
             forced_variants: HashMap::new(),
             expanded_items: HashSet::new(),
             show_other: false,
@@ -142,6 +187,7 @@ impl MidwaySession {
             board: RecommendationBoard {
                 hero_npc: default_hero,
                 archetype: arch,
+                archetype_id: default_arch_id,
                 core: Vec::new(),
                 utility: Vec::new(),
                 other: Vec::new(),
@@ -173,10 +219,58 @@ impl MidwaySession {
     }
 
     pub fn select_archetype(&mut self, db: &MidwayDb, arch: Archetype) {
-        if self.archetype_rec.available.contains(&arch) {
+        if let Some(cap) = self
+            .visible_archetypes
+            .iter()
+            .find(|c| c.role_archetype == arch)
+            .cloned()
+        {
+            self.selected_archetype_id = cap.id;
+            self.selected_archetype = cap.role_archetype;
+            self.archetype_manually_pinned = true;
+            self.manual_archetype_locked = true;
+            self.switch_hint = None;
+            self.recompute(db, 0);
+        } else if self.archetype_rec.available.contains(&arch) {
             self.selected_archetype = arch;
             self.archetype_manually_pinned = true;
+            self.manual_archetype_locked = true;
+            self.switch_hint = None;
             self.recompute(db, 0);
+        }
+    }
+
+    pub fn select_archetype_id(&mut self, db: &MidwayDb, arch_id: &str) {
+        if let Some(cap) = self
+            .visible_archetypes
+            .iter()
+            .find(|c| c.id == arch_id)
+            .cloned()
+        {
+            self.selected_archetype_id = cap.id.clone();
+            self.selected_archetype = cap.role_archetype;
+            self.archetype_manually_pinned = true;
+            self.manual_archetype_locked = true;
+            if self
+                .switch_hint
+                .as_ref()
+                .is_some_and(|h| h.archetype_id == cap.id)
+            {
+                self.switch_hint = None;
+            }
+            self.recompute(db, 0);
+        }
+    }
+
+    pub fn accept_switch_hint(&mut self, db: &MidwayDb) {
+        if let Some(hint) = self.switch_hint.take() {
+            self.select_archetype_id(db, &hint.archetype_id);
+        }
+    }
+
+    pub fn dismiss_switch_hint(&mut self) {
+        if let Some(hint) = self.switch_hint.take() {
+            self.dismissed_switch_hints.insert(hint.archetype_id);
         }
     }
 
@@ -188,7 +282,15 @@ impl MidwaySession {
         if let Some(h) = db.hero(hero_npc) {
             if self.hero_npc != h.npc {
                 self.hero_npc = h.npc.clone();
+                self.selected_archetype_id = db
+                    .default_build_archetype(&h.npc)
+                    .map(|a| a.id.clone())
+                    .unwrap_or_default();
                 self.archetype_manually_pinned = false;
+                self.manual_archetype_locked = false;
+                self.opening_auto_switched = false;
+                self.switch_hint = None;
+                self.dismissed_switch_hints.clear();
                 self.expanded_items.clear();
                 self.recompute(db, 0);
                 self.other_category = OtherCategory::from_archetype(self.selected_archetype);
@@ -286,6 +388,15 @@ impl MidwaySession {
         self.expanded_items.clear();
         self.forced_variants.clear();
         self.archetype_manually_pinned = false;
+        self.manual_archetype_locked = false;
+        self.opening_auto_switched = false;
+        self.switch_hint = None;
+        self.dismissed_switch_hints.clear();
+        self.selected_archetype_id = db
+            .default_build_archetype(&self.hero_npc)
+            .map(|a| a.id.clone())
+            .unwrap_or_default();
+        self.lives = None;
         self.manual_hero_preview = false;
         self.in_combat = false;
         self.skill_hint = None;
@@ -335,7 +446,15 @@ impl MidwaySession {
             if let Some(h) = db.hero(hero_npc) {
                 if self.hero_npc != h.npc {
                     self.hero_npc = h.npc.clone();
+                    self.selected_archetype_id = db
+                        .default_build_archetype(&h.npc)
+                        .map(|a| a.id.clone())
+                        .unwrap_or_default();
                     self.archetype_manually_pinned = false;
+                    self.manual_archetype_locked = false;
+                    self.opening_auto_switched = false;
+                    self.switch_hint = None;
+                    self.dismissed_switch_hints.clear();
                     self.expanded_items.clear();
                 }
             }
@@ -420,6 +539,7 @@ impl MidwaySession {
         dst.shard = self.has_shard;
         dst.souvs = self.souvenirs.clone();
         dst.team = self.teammates.clone();
+        dst.lives = self.lives;
         dst.mate_items = self
             .teammate_auras
             .iter()
@@ -447,6 +567,9 @@ impl MidwaySession {
     ) {
         if let Some((r, _)) = analysis.round {
             self.apply_detected_round(db, r, now_ms);
+        }
+        if let Some(lv) = analysis.lives {
+            self.lives = Some(lv);
         }
         if !analysis.souvenirs.is_empty() {
             for s in &analysis.souvenirs {
@@ -494,20 +617,130 @@ impl MidwaySession {
         self.recompute(db, ts);
     }
 
+    /// Rebuild visible top-bar capsules & evaluate souvenir-driven archetype transitions:
+    /// - R0 (`round <= 1`) + `!opening_auto_switched && !manual_archetype_locked`:
+    ///   ONE-TIME auto-switch on double-gated hero opening souvenir or high-WR neutral souvenir.
+    /// - R1+ (`round > 1`) OR already switched / manually locked:
+    ///   NEVER mutate `selected_archetype_id`; dynamically append owned neutral capsule and emit `switch_hint`.
+    fn refresh_archetypes_and_transitions(&mut self, db: &MidwayDb) {
+        let mut capsules: Vec<ArchetypeCapsule> = Vec::new();
+        let hero_archs = db.hero_build_archetypes(&self.hero_npc);
+        if !hero_archs.is_empty() {
+            for a in hero_archs {
+                capsules.push(ArchetypeCapsule {
+                    id: a.id.clone(),
+                    name_zh: a.name_zh.clone(),
+                    win_rate: a.win_rate,
+                    role_archetype: a.role_archetype,
+                    is_neutral: false,
+                });
+            }
+        } else {
+            for &a in &self.archetype_rec.available {
+                capsules.push(ArchetypeCapsule {
+                    id: format!("legacy:{}", a.key()),
+                    name_zh: a.zh().to_string(),
+                    win_rate: 0.0,
+                    role_archetype: a,
+                    is_neutral: false,
+                });
+            }
+        }
+
+        // Only attach neutral souvenir capsules when the player ACTUALLY owns that neutral souvenir
+        // (strictly zero neutral capsules in idle state or when unowned).
+        for s in &self.souvenirs {
+            if let Some(n) = db.match_neutral_souvenir_archetype(s) {
+                if !capsules.iter().any(|c| c.id == n.id) {
+                    capsules.push(ArchetypeCapsule {
+                        id: n.id.clone(),
+                        name_zh: n.name_zh.clone(),
+                        win_rate: db.neutral_hero_win_rate(n, &self.hero_npc),
+                        role_archetype: n.role_archetype,
+                        is_neutral: true,
+                    });
+                }
+            }
+        }
+        self.visible_archetypes = capsules;
+
+        // Ensure `selected_archetype_id` is valid for current hero/capsules
+        if !self
+            .visible_archetypes
+            .iter()
+            .any(|c| c.id == self.selected_archetype_id)
+        {
+            if let Some(first) = self.visible_archetypes.first() {
+                self.selected_archetype_id = first.id.clone();
+                self.selected_archetype = first.role_archetype;
+            }
+        }
+
+        // Collect all souvenir-triggered archetype candidates from currently owned souvenirs
+        let mut candidates: Vec<(String, String, f32, String)> = Vec::new();
+        for s in &self.souvenirs {
+            if let Some(n) = db.match_neutral_souvenir_archetype(s) {
+                let wr = db.neutral_hero_win_rate(n, &self.hero_npc);
+                candidates.push((n.id.clone(), n.name_zh.clone(), wr, n.souvenir_short.clone()));
+            }
+            if let Some(arch_id) = db.match_opening_souvenir_archetype(&self.hero_npc, s) {
+                if let Some(a) = db.build_archetype(&self.hero_npc, arch_id) {
+                    candidates.push((a.id.clone(), a.name_zh.clone(), a.win_rate, s.clone()));
+                }
+            }
+        }
+        candidates.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+
+        let can_auto_switch =
+            self.round <= 1 && !self.opening_auto_switched && !self.manual_archetype_locked;
+        if let Some((cand_id, cand_name, cand_wr, trigger_souv)) = candidates.first().cloned() {
+            if cand_id != self.selected_archetype_id {
+                if can_auto_switch {
+                    self.selected_archetype_id = cand_id;
+                    self.opening_auto_switched = true;
+                    self.switch_hint = None;
+                } else if !self.dismissed_switch_hints.contains(&cand_id) {
+                    self.switch_hint = Some(SwitchHint {
+                        archetype_id: cand_id,
+                        name_zh: cand_name,
+                        win_rate: cand_wr,
+                        trigger_souvenir: trigger_souv,
+                    });
+                }
+            } else {
+                self.switch_hint = None;
+            }
+        } else {
+            self.switch_hint = None;
+        }
+
+        if let Some(cap) = self
+            .visible_archetypes
+            .iter()
+            .find(|c| c.id == self.selected_archetype_id)
+        {
+            self.selected_archetype = cap.role_archetype;
+        }
+    }
+
     pub fn recompute(&mut self, db: &MidwayDb, now_ms: u64) {
         self.archetype_rec =
             recommend_archetype(db, &self.hero_npc, &self.teammates, &self.souvenirs);
-        if !self.archetype_manually_pinned
-            || !self.archetype_rec.available.contains(&self.selected_archetype)
-        {
-            self.selected_archetype = self.archetype_rec.recommended;
+        if db.hero_build_archetypes(&self.hero_npc).is_empty() {
+            if !self.archetype_manually_pinned
+                || !self.archetype_rec.available.contains(&self.selected_archetype)
+            {
+                self.selected_archetype = self.archetype_rec.recommended;
+            }
         }
+        self.refresh_archetypes_and_transitions(db);
 
         let stars = self.current_stars();
-        self.board = build_recommendation_board(
+        self.board = build_recommendation_board_for_archetype(
             db,
             &self.hero_npc,
             self.selected_archetype,
+            &self.selected_archetype_id,
             &self.bag,
             &stars,
             &self.teammate_auras,
@@ -519,7 +752,7 @@ impl MidwaySession {
                 .unread_since_ms
                 .map(|t0| now_ms.saturating_sub(t0))
                 .unwrap_or(0);
-            self.overlay = build_mom_overlay_scene(
+            self.overlay = build_mom_overlay_scene_full(
                 analysis,
                 db,
                 &self.board,
@@ -528,6 +761,10 @@ impl MidwaySession {
                 self.live_match_active,
                 unread_elapsed,
                 self.skill_hint.clone(),
+                self.round,
+                self.difficulty,
+                &self.estimated_used_sockets,
+                self.lives,
             );
         } else {
             let aug_ctx = AugmentCtx {
@@ -611,6 +848,7 @@ mod tests {
                     en: "Sniper".into(),
                     role: "rphys".into(),
                     archetypes: vec![Archetype::Physical, Archetype::Magic],
+                    build_archetypes: vec![],
                     eco: 1.06,
                     team_base: 1.2,
                     item_stats: sniper_items,
@@ -625,6 +863,7 @@ mod tests {
                     en: "Axe".into(),
                     role: "front".into(),
                     archetypes: vec![Archetype::Frontline],
+                    build_archetypes: vec![],
                     eco: 1.0,
                     team_base: 1.5,
                     item_stats: BTreeMap::new(),
@@ -917,6 +1156,7 @@ mod tests {
                 ids: vec!["item_vladmir".into()],
             }],
             overlaps: vec![],
+            neutral_archetypes: vec![],
         };
         MidwayDb::from_data(data)
     }
@@ -1742,5 +1982,90 @@ mod tests {
         );
         assert!(!sess.live_match_active);
         assert!(!sess.hero_pick_recs.is_empty());
+    }
+
+    #[test]
+    fn v027_archetype_state_machine_r0_auto_switch_and_midrun_hint_only() {
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("midway_data.json");
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
+
+        // 1. Select Kunkka in idle state: ZERO neutral capsules visible
+        sess.select_hero(&db, "npc_dota_hero_kunkka");
+        assert!(
+            sess.visible_archetypes.iter().all(|c| !c.is_neutral),
+            "idle state must show ZERO neutral capsules"
+        );
+        let default_id = sess.selected_archetype_id.clone();
+        assert!(!default_id.is_empty());
+
+        // 2. Kunkka R0 gets Iron Sail Cutlass (admirals_cutlass) -> MUST NOT auto-switch!
+        sess.round = 1;
+        sess.toggle_souvenir(&db, "admirals_cutlass");
+        assert_eq!(
+            sess.selected_archetype_id, default_id,
+            "Kunkka admirals_cutlass must NEVER trigger auto-switch"
+        );
+        assert!(!sess.opening_auto_switched);
+
+        // 3. Kunkka R0 gets Keen Beacon (deploy_turrets) -> ONE-TIME auto-switch to neutral:deploy_turrets
+        sess.toggle_souvenir(&db, "deploy_turrets");
+        assert_eq!(
+            sess.selected_archetype_id, "neutral:deploy_turrets",
+            "R0 deploy_turrets must auto-switch once"
+        );
+        assert!(sess.opening_auto_switched);
+        assert!(
+            sess.visible_archetypes
+                .iter()
+                .any(|c| c.id == "neutral:deploy_turrets" && c.is_neutral),
+            "owned neutral capsule must appear in visible_archetypes"
+        );
+        assert!(sess.switch_hint.is_none());
+
+        // 4. Mid-run (R3) gets Side Gunner (side_gunner) -> MUST NOT auto-switch; emits switch_hint only!
+        sess.round = 3;
+        sess.toggle_souvenir(&db, "side_gunner");
+        assert_eq!(
+            sess.selected_archetype_id, "neutral:deploy_turrets",
+            "R1+ / after opening switch must NEVER mutate selected_archetype_id"
+        );
+        assert!(
+            sess.visible_archetypes
+                .iter()
+                .any(|c| c.id == "neutral:side_gunner" && c.is_neutral),
+            "newly owned neutral souvenir must append its capsule"
+        );
+        let hint = sess
+            .switch_hint
+            .as_ref()
+            .expect("mid-run high-WR neutral souvenir must emit switch_hint");
+        assert_eq!(hint.archetype_id, "neutral:side_gunner");
+
+        // 5. Clicking × dismisses hint without switching
+        sess.dismiss_switch_hint();
+        assert!(sess.switch_hint.is_none());
+        assert_eq!(sess.selected_archetype_id, "neutral:deploy_turrets");
+
+        // 6. Fresh match on Sniper at R4 (mid-run, never auto-switched) gets deploy_turrets -> hint only, no auto-switch
+        sess.select_hero(&db, "npc_dota_hero_sniper");
+        sess.reset_match_overrides(&db, 100);
+        let sniper_def = sess.selected_archetype_id.clone();
+        sess.round = 4;
+        sess.toggle_souvenir(&db, "deploy_turrets");
+        assert_eq!(
+            sess.selected_archetype_id, sniper_def,
+            "R4 mid-run must NEVER auto-switch even if opening_auto_switched is false"
+        );
+        assert_eq!(
+            sess.switch_hint.as_ref().map(|h| h.archetype_id.as_str()),
+            Some("neutral:deploy_turrets")
+        );
+
+        // 7. Clicking switch hint switches archetype and locks manual
+        sess.accept_switch_hint(&db);
+        assert_eq!(sess.selected_archetype_id, "neutral:deploy_turrets");
+        assert!(sess.manual_archetype_locked);
+        assert!(sess.switch_hint.is_none());
     }
 }

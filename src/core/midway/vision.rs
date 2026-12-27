@@ -631,6 +631,48 @@ pub fn parse_round_from_ocr(ocr_text: &str) -> Option<i32> {
         return None;
     }
     let up = s.to_ascii_uppercase();
+    let compact: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+    let compact_up: String = up.chars().filter(|c| !c.is_whitespace()).collect();
+
+    // 0. Explicit final-stage titles (EN + ZH) — zero miss on R14 / R15
+    if compact_up.contains("ENCORE")
+        || compact_up.contains("ENC0RE")
+        || ["安可", "加演", "返场", "第15关"].iter().any(|p| compact.contains(p))
+    {
+        return Some(15);
+    }
+    if compact_up.contains("GRANDFINALE")
+        || compact_up.contains("STAGE3:FINALE")
+        || compact_up.contains("STAGE3FINALE")
+        || [
+            "盛大终场",
+            "压轴大戏",
+            "最终舞台",
+            "第14关",
+            "阶段3终幕",
+            "关卡3终章",
+            "阶段3终章",
+            "大结局",
+        ]
+        .iter()
+        .any(|p| compact.contains(p))
+    {
+        return Some(14);
+    }
+    if compact_up.contains("STAGE2:FINALE")
+        || compact_up.contains("STAGE2FINALE")
+        || compact.contains("关卡2终章")
+        || compact.contains("阶段2终幕")
+    {
+        return Some(9);
+    }
+    if compact_up.contains("STAGE1:FINALE")
+        || compact_up.contains("STAGE1FINALE")
+        || compact.contains("关卡1终章")
+        || compact.contains("阶段1终幕")
+    {
+        return Some(4);
+    }
 
     // 1. Act-Sub format: "STAGE 1-2", "2-3", "关卡 3-1" -> (act - 1) * 5 + sub
     let bytes = up.as_bytes();
@@ -905,6 +947,7 @@ mod tests {
             team_pairs: BTreeMap::new(),
             team_auras: vec![],
             overlaps: vec![],
+            neutral_archetypes: vec![],
         });
 
         assert_eq!(
@@ -950,6 +993,16 @@ mod tests {
         assert_eq!(parse_round_from_ocr("第 13 回合"), Some(13));
         assert_eq!(parse_round_from_ocr("12/15"), Some(12));
         assert_eq!(parse_round_from_ocr("R9"), Some(9));
+        assert_eq!(parse_round_from_ocr("GRAND FINALE"), Some(14));
+        assert_eq!(parse_round_from_ocr("盛大终场"), Some(14));
+        assert_eq!(parse_round_from_ocr("压轴大戏"), Some(14));
+        assert_eq!(parse_round_from_ocr("最终舞台"), Some(14));
+        assert_eq!(parse_round_from_ocr("第14关"), Some(14));
+        assert_eq!(parse_round_from_ocr("阶段3终幕"), Some(14));
+        assert_eq!(parse_round_from_ocr("ENCORE"), Some(15));
+        assert_eq!(parse_round_from_ocr("安可"), Some(15));
+        assert_eq!(parse_round_from_ocr("加演"), Some(15));
+        assert_eq!(parse_round_from_ocr("第15关"), Some(15));
         assert_eq!(parse_round_from_ocr("SHOP"), None);
     }
 }

@@ -627,6 +627,32 @@ pub fn render_midway_overlay(
         draw_text_simple(dc, gfx, "部分栏目未识别，移开遮挡", &f_sub, tip, TEXT_MUTED);
     }
 
+    // 5b. Final-shop minimal pill (`末关 · 清仓`) at top-center of shop
+    if scene.is_final_shop {
+        let anchor = shop_norm_to_dip_rect(
+            &place,
+            NormRect {
+                x: 0.455,
+                y: 0.088,
+                w: 0.09,
+                h: 0.024,
+            },
+            w_dip,
+            h_dip,
+        );
+        let pill_w = 96.0f32;
+        let cx = (anchor.left + anchor.right) * 0.5;
+        let tip = D2D_RECT_F {
+            left: (cx - pill_w * 0.5).max(8.0),
+            top: anchor.top.max(8.0),
+            right: (cx + pill_w * 0.5).max(8.0 + pill_w),
+            bottom: anchor.top.max(8.0) + 22.0,
+        };
+        fill_chamfer_rect(dc, gfx, tip, 3.0, PILL_BG);
+        stroke_rect(dc, tip, GOLD_FRAME, 1.1);
+        draw_text_simple(dc, gfx, "末关 · 清仓", &f_bold, tip, GOLD_FRAME);
+    }
+
     // 6. Keep pure-GSI Skill-Up Pill visible beside bottom-center hero portrait even while shop is open!
     if let Some(ref hint) = scene.skill_hint {
         render_skill_up_pill(dc, gfx, hint, client_w, client_h, scale, &f_bold, &f_lead);
