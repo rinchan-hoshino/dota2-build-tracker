@@ -71,9 +71,9 @@ src/
 1. **Combat-Only Auto-Collapse (`CombatCollapseController` in `src/core/ui_nav.rs`)**:
    - **Never** modeled as "only show when shop is open". Auto-collapses strictly on entering genuine combat and auto-expands on leaving combat (unless manually collapsed via `[—]`). Clicking `[展开]` during combat sets `combat_override_expanded = true` so the panel stays expanded for the rest of that fight without fighting the user.
    - **Mode 1 (`DraftBp`)**: Combat = `GsiSnapshot::is_game_in_progress()` (`DOTA_GAMERULES_STATE_GAME_IN_PROGRESS`); non-combat = Menu / Hero Selection / Strategy Time / Pre-Game / Post-Game.
-   - **Mode 2 (`Midway`)**: Combat = `detect_in_combat(screen, round, shop_open, reward_present)` in `mom_engine.rs`:
-     - Always `false` when `shop_open`, `reward_present`, `round_of` reports `up_next == true`, or top-center banner contains safe-room cues (`后台`, `介绍`, `接下来`, `站到按钮`, `完成`, `准备`, `UP NEXT`, `BACKSTAGE`, `INTRO`, `COMPLETED`).
-     - Returns `true` ONLY on positive active stage encounter (`round_of` yields `Some((1..=15, false))` without safe-room cues). Uncertain frames default to `false`.
+   - **Mode 2 (`Midway`)**: Combat = `classify_combat_signal(screen, round, shop_open, reward_present)` + `CombatDebounce` in `mom_engine.rs`:
+     - Classifies each frame into `ExplicitSafe` (`shop_open`, `reward_present`, `up_next == true`, or top-center banner safe-room cues `后台`/`介绍`/`接下来`/`站到按钮`/`完成`/`准备`/`UP NEXT`/`BACKSTAGE`/`INTRO`/`COMPLETED`), `ActiveCombat` (active stage `1..=15` with `up_next == false` and no safe-room cues), or `Ambiguous` (occluded/blank banner).
+     - **Anti-jitter debouncing (`CombatDebounce`)**: Entering combat requires `>= 2` consecutive `ActiveCombat` frames (zero single-frame false collapse); `ExplicitSafe` or GSI `!is_game_in_progress()` exits combat immediately with 0 delay; `Ambiguous` frames during combat hold `in_combat == true` until `>= 3` consecutive ambiguous frames or `>= 2500ms` elapsed so mid-fight VFX occlusions never flash the 460px panel or clear `combat_override_expanded`.
      - Verified on both real 4K Chinese screenshots (Intro/Crumpy and Backstage/Shop both evaluate `in_combat == false`).
 2. **Ultra-Minimal `184×32` Collapsed Strip & Two-Button Click-Through Following**:
    - Anchored right-aligned to the expanded window's top-right corner (`apply_window_size_anchored`). Contains ONLY brand icon + `FULCRUM` (left drag handle) and TWO buttons (`[穿透]` at `x=98, w=36` + `[展开]` at `x=138, w=38`), zero `×` and zero extra controls.

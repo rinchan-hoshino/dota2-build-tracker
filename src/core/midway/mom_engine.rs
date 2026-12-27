@@ -64,6 +64,80 @@ pub struct SkillUpHint {
     pub ability_zh: String,
 }
 
+/// Three-way classification of a single Midway frame for combat-state debouncing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CombatSignal {
+    /// Positive active-combat encounter banner (stage 1..=15, `up_next == false`, no safe-room cues).
+    ActiveCombat,
+    /// Explicit non-combat signal (shop open, reward popup, `up_next == true`, backstage/intro/
+    /// completed/stand-on-button banner, or GSI not in active match). Exits combat immediately.
+    ExplicitSafe,
+    /// Ambiguous / occluded / blank OCR frame (e.g. spell VFX hid the top-center banner).
+    Ambiguous,
+}
+
+/// Anti-jitter combat-state debouncer for Mode 2 (`Midway`).
+///
+/// - Entering combat requires `>= 2` consecutive `ActiveCombat` frames (never collapses on 1-frame noise).
+/// - Explicit safe signals (`ExplicitSafe`) exit combat immediately with 0 delay.
+/// - Ambiguous frames during combat hold `in_combat = true` until `>= 3` consecutive ambiguous frames
+///   OR `>= 2500ms` elapsed without a combat banner, preventing panel flash & protecting
+///   `CombatCollapseController::combat_override_expanded`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CombatDebounce {
+    pub in_combat: bool,
+    enter_streak: u8,
+    ambiguous_streak: u8,
+    ambiguous_since_ms: Option<u64>,
+}
+
+impl CombatDebounce {
+    pub const ENTER_CONFIRM_FRAMES: u8 = 2;
+    pub const AMBIGUOUS_EXIT_FRAMES: u8 = 3;
+    pub const AMBIGUOUS_EXIT_MS: u64 = 2500;
+
+    pub fn update(&mut self, signal: CombatSignal, now_ms: u64) -> bool {
+        match signal {
+            CombatSignal::ExplicitSafe => {
+                self.force_safe();
+            }
+            CombatSignal::ActiveCombat => {
+                self.ambiguous_streak = 0;
+                self.ambiguous_since_ms = None;
+                if !self.in_combat {
+                    self.enter_streak = self.enter_streak.saturating_add(1);
+                    if self.enter_streak >= Self::ENTER_CONFIRM_FRAMES {
+                        self.in_combat = true;
+                    }
+                }
+            }
+            CombatSignal::Ambiguous => {
+                self.enter_streak = 0;
+                if self.in_combat {
+                    self.ambiguous_streak = self.ambiguous_streak.saturating_add(1);
+                    let since = *self.ambiguous_since_ms.get_or_insert(now_ms);
+                    if self.ambiguous_streak >= Self::AMBIGUOUS_EXIT_FRAMES
+                        || now_ms.saturating_sub(since) >= Self::AMBIGUOUS_EXIT_MS
+                    {
+                        self.in_combat = false;
+                        self.ambiguous_streak = 0;
+                        self.ambiguous_since_ms = None;
+                    }
+                }
+            }
+        }
+        self.in_combat
+    }
+
+    /// Immediately exit combat (e.g. GSI transitioned to HeroSelection / Idle / PostGame).
+    pub fn force_safe(&mut self) {
+        self.in_combat = false;
+        self.enter_streak = 0;
+        self.ambiguous_streak = 0;
+        self.ambiguous_since_ms = None;
+    }
+}
+
 /// Full structured output from analyzing a single Dota 2 Midway frame.
 #[derive(Debug, Clone)]
 pub struct MomFrameAnalysis {
@@ -76,6 +150,7 @@ pub struct MomFrameAnalysis {
     pub teammate_inv: Vec<String>,
     pub round: Option<(i32, bool)>,
     pub in_combat: bool,
+    pub combat_signal: CombatSignal,
     pub hero_from_screen: Option<String>,
     pub screen_lines: Vec<Line>,
 }
@@ -101,27 +176,27 @@ pub fn build_zh_tongue(data: &MomData) -> Option<Arc<Tongue>> {
     data.tongue.clone()
 }
 
-/// Determine whether a Midway frame represents active combat (`in_combat == true`) vs safe room /
-/// prep / intro / backstage / shop / souvenir / visitor (`in_combat == false`).
+/// Classify a single Midway frame into `ActiveCombat`, `ExplicitSafe`, or `Ambiguous`.
 ///
 /// Safety invariant (spec §7.1):
-/// - If `shop_open` or `reward_present`, ALWAYS `false`.
-/// - If `round_of(screen)` reports `up_next == true`, ALWAYS `false`.
+/// - If `shop_open` or `reward_present`, ALWAYS `ExplicitSafe`.
+/// - If `round_of(screen)` reports `up_next == true`, ALWAYS `ExplicitSafe`.
 /// - If top-center banner contains safe-room cues (`后台`, `介绍`, `接下来`, `站到按钮上`,
-///   `UP NEXT`, `BACKSTAGE`, `INTRO`, `COMPLETED`, `完成`, `准备`), ALWAYS `false`.
-/// - If uncertain / no positive combat encounter banner detected, DEFAULT `false`!
-pub fn detect_in_combat(
+///   `UP NEXT`, `BACKSTAGE`, `INTRO`, `COMPLETED`, `完成`, `准备`), ALWAYS `ExplicitSafe`.
+/// - Positive active stage (`1..=15`, `up_next == false`) without safe-room cues -> `ActiveCombat`.
+/// - Otherwise (occluded/blank banner) -> `Ambiguous` (defaults to non-combat when not already in combat).
+pub fn classify_combat_signal(
     screen: &Screen,
     round: Option<(i32, bool)>,
     shop_open: bool,
     reward_present: bool,
-) -> bool {
+) -> CombatSignal {
     if shop_open || reward_present {
-        return false;
+        return CombatSignal::ExplicitSafe;
     }
     if let Some((_, up_next)) = round {
         if up_next {
-            return false;
+            return CombatSignal::ExplicitSafe;
         }
     }
 
@@ -153,13 +228,30 @@ pub fn detect_in_combat(
             || compact.contains("STANDBY")
             || compact.contains("STANDON")
         {
-            return false;
+            return CombatSignal::ExplicitSafe;
         }
     }
 
     // Positive combat signal: `round_of` detected an active stage/sideshow/finale with `up_next == false`
     // AND no safe-room / completed cue appeared in the top banner.
-    matches!(round, Some((r, false)) if (1..=15).contains(&r))
+    if matches!(round, Some((r, false)) if (1..=15).contains(&r)) {
+        CombatSignal::ActiveCombat
+    } else {
+        CombatSignal::Ambiguous
+    }
+}
+
+/// Single-frame boolean helper: `true` iff `classify_combat_signal` returns `ActiveCombat`.
+pub fn detect_in_combat(
+    screen: &Screen,
+    round: Option<(i32, bool)>,
+    shop_open: bool,
+    reward_present: bool,
+) -> bool {
+    matches!(
+        classify_combat_signal(screen, round, shop_open, reward_present),
+        CombatSignal::ActiveCombat
+    )
 }
 
 fn npc_zh_label(npc: &str) -> &'static str {
@@ -313,7 +405,8 @@ impl MomVisionEngine {
             vec![]
         };
 
-        let in_combat = detect_in_combat(&screen, round, shop.open, reward.is_some());
+        let combat_signal = classify_combat_signal(&screen, round, shop.open, reward.is_some());
+        let in_combat = matches!(combat_signal, CombatSignal::ActiveCombat);
 
         Ok(MomFrameAnalysis {
             shop,
@@ -325,6 +418,7 @@ impl MomVisionEngine {
             teammate_inv,
             round,
             in_combat,
+            combat_signal,
             hero_from_screen,
             screen_lines: lines,
         })
@@ -465,12 +559,16 @@ pub fn build_mom_overlay_scene(
                 w: col_w,
                 h: header_h,
             };
+            // At most ONE `SuggestPin` (`锁定此列`) box per shop column (and skip part pin when header already
+            // emits `TargetFinished` or `SuggestPin`) so labels never stack/overlap on the same column.
+            let mut col_pin_emitted = false;
 
             if let Some((zh, is_antique)) = targets.finished.get(&col.id) {
                 if !bag_set.contains(col.id.as_str()) {
                     any_hit = true;
                     let can_buy = eff_gold >= col.total || col.total <= 0;
                     if can_buy {
+                        col_pin_emitted = true;
                         boxes.push(OverlayBox {
                             rect: header_rect,
                             kind: HighlightKind::TargetFinished,
@@ -483,6 +581,7 @@ pub fn build_mom_overlay_scene(
                             sub_label_zh: Some(zh.clone()),
                         });
                     } else if col.pinned != Some(true) {
+                        col_pin_emitted = true;
                         boxes.push(OverlayBox {
                             rect: header_rect,
                             kind: HighlightKind::SuggestPin,
@@ -515,7 +614,8 @@ pub fn build_mom_overlay_scene(
                                 label_zh: format!("→ {parent_hint}"),
                                 sub_label_zh: None,
                             });
-                        } else if col.pinned != Some(true) {
+                        } else if col.pinned != Some(true) && !col_pin_emitted {
+                            col_pin_emitted = true;
                             boxes.push(OverlayBox {
                                 rect: part_rect,
                                 kind: HighlightKind::SuggestPin,
@@ -722,5 +822,144 @@ mod tests {
             icons: vec![],
         };
         assert!(detect_in_combat(&active_combat, Some((6, false)), false, false));
+    }
+
+    #[test]
+    fn combat_debounce_anti_jitter_preserves_override_and_exits_immediately_on_explicit_safe() {
+        use crate::core::ui_nav::CombatCollapseController;
+
+        let mut deb = CombatDebounce::default();
+        let mut ctrl = CombatCollapseController::default();
+
+        // Single ActiveCombat frame does NOT enter combat (prevents 1-frame OCR noise collapse)
+        assert!(!deb.update(CombatSignal::ActiveCombat, 1000));
+        ctrl.on_combat_state(deb.in_combat);
+        assert!(!ctrl.is_collapsed());
+
+        // Second consecutive ActiveCombat frame confirms combat -> auto-collapse
+        assert!(deb.update(CombatSignal::ActiveCombat, 1400));
+        ctrl.on_combat_state(deb.in_combat);
+        assert!(ctrl.is_collapsed());
+
+        // User manually expands during combat -> sets combat_override_expanded
+        ctrl.on_manual_expand();
+        assert!(!ctrl.is_collapsed());
+        assert!(ctrl.combat_override_expanded);
+
+        // 1-2 ambiguous / VFX-occluded OCR frames during combat MUST keep in_combat == true,
+        // NEVER flash expanded, and NEVER clear combat_override_expanded!
+        assert!(deb.update(CombatSignal::Ambiguous, 1800));
+        ctrl.on_combat_state(deb.in_combat);
+        assert!(!ctrl.is_collapsed());
+        assert!(ctrl.combat_override_expanded);
+
+        assert!(deb.update(CombatSignal::Ambiguous, 2200));
+        ctrl.on_combat_state(deb.in_combat);
+        assert!(!ctrl.is_collapsed());
+        assert!(ctrl.combat_override_expanded);
+
+        // Recovery combat banner resets ambiguous streak
+        assert!(deb.update(CombatSignal::ActiveCombat, 2600));
+        ctrl.on_combat_state(deb.in_combat);
+        assert!(ctrl.combat_override_expanded);
+
+        // Explicit safe signal (shop open / reward / up_next / safe-room) exits combat IMMEDIATELY (0 delay)
+        assert!(!deb.update(CombatSignal::ExplicitSafe, 3000));
+        ctrl.on_combat_state(deb.in_combat);
+        assert!(!ctrl.is_collapsed());
+        assert!(!ctrl.combat_override_expanded);
+
+        // Re-enter combat (2 frames) and verify >= 3 consecutive Ambiguous frames exit combat
+        assert!(!deb.update(CombatSignal::ActiveCombat, 4000));
+        assert!(deb.update(CombatSignal::ActiveCombat, 4400));
+        ctrl.on_combat_state(deb.in_combat);
+        assert!(ctrl.is_collapsed());
+        assert!(deb.update(CombatSignal::Ambiguous, 4800));
+        assert!(deb.update(CombatSignal::Ambiguous, 5200));
+        assert!(!deb.update(CombatSignal::Ambiguous, 5600)); // 3rd ambiguous frame exits
+        ctrl.on_combat_state(deb.in_combat);
+        assert!(!ctrl.is_collapsed()); // auto-expands cleanly
+
+        // Also verify >= 2500ms of Ambiguous exits even in 2 slow frames
+        assert!(!deb.update(CombatSignal::ActiveCombat, 7000));
+        assert!(deb.update(CombatSignal::ActiveCombat, 7400));
+        assert!(deb.update(CombatSignal::Ambiguous, 8000));
+        assert!(!deb.update(CombatSignal::Ambiguous, 10500)); // 2500ms elapsed
+    }
+
+    #[test]
+    fn shop_overlay_emits_at_most_one_suggest_pin_per_column() {
+        use crate::core::midway::data::Archetype;
+        use crate::core::midway::mom::read::{Column, Part as ShopPart};
+        use crate::core::midway::recommend::build_recommendation_board;
+        use std::collections::HashMap;
+
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("embedded midway db");
+        let stars: HashSet<String> = ["item_desolator".to_string()].into_iter().collect();
+        let board = build_recommendation_board(
+            &db,
+            "npc_dota_hero_kunkka",
+            Archetype::Physical,
+            &[],
+            &stars,
+            &HashSet::new(),
+            &HashMap::new(),
+        );
+
+        let analysis = MomFrameAnalysis {
+            shop: ShopRead {
+                open: true,
+                unread: 0,
+                gold: Some(947),
+                cols: vec![Column {
+                    id: "item_desolator".to_string(),
+                    total: 3500,
+                    x: 0.56,
+                    pinned: Some(false),
+                    parts: vec![
+                        ShopPart {
+                            id: "item_mithril_hammer".to_string(),
+                            price: 1600,
+                            owned: false,
+                            y: 0.30,
+                            aug: None,
+                            seen: true,
+                        },
+                        ShopPart {
+                            id: "item_mithril_hammer".to_string(),
+                            price: 1600,
+                            owned: false,
+                            y: 0.42,
+                            aug: None,
+                            seen: true,
+                        },
+                    ],
+                    ..Default::default()
+                }],
+                offers: vec![],
+                reroll: Some((100, 0)),
+                ..Default::default()
+            },
+            raw_reward: None,
+            reward: None,
+            souvenirs: vec![],
+            mates: vec![],
+            lives: None,
+            teammate_inv: vec![],
+            round: Some((2, true)),
+            in_combat: false,
+            combat_signal: CombatSignal::ExplicitSafe,
+            hero_from_screen: None,
+            screen_lines: vec![],
+        };
+
+        let scene = build_mom_overlay_scene(&analysis, &db, &board, &[], 947, 0, None);
+        let pin_count = scene
+            .boxes
+            .iter()
+            .filter(|b| b.kind == HighlightKind::SuggestPin)
+            .count();
+        assert_eq!(pin_count, 1, "column must emit at most 1 SuggestPin box");
     }
 }

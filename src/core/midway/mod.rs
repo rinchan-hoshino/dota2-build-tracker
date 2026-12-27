@@ -19,8 +19,8 @@ use crate::core::midway::archetype::{
 use crate::core::midway::augment::AugmentCtx;
 use crate::core::midway::data::{Archetype, MidwayDb, MidwayHero};
 use crate::core::midway::mom_engine::{
-    build_mom_overlay_scene, embedded_mom_data_zh, recommend_skill_up_gsi, MomFrameAnalysis,
-    RewardOverlayState, SkillUpHint,
+    build_mom_overlay_scene, embedded_mom_data_zh, recommend_skill_up_gsi, CombatDebounce,
+    MomFrameAnalysis, RewardOverlayState, SkillUpHint,
 };
 use crate::core::midway::recommend::{
     build_recommendation_board, recommend_hero_picks_with_ids, HeroPickRec, OtherCategory,
@@ -72,8 +72,11 @@ pub struct MidwaySession {
     pub hero_pick_recs: Vec<HeroPickRec>,
     /// True when the user clicked a hero card or picker during HeroSelection to preview builds.
     pub manual_hero_preview: bool,
-    /// True strictly when `MomVisionEngine` confirms active combat (false in safe room / shop / reward / intro).
+    /// True strictly when `MomVisionEngine` + `CombatDebounce` confirm active combat
+    /// (false in safe room / shop / reward / intro / hero selection).
     pub in_combat: bool,
+    /// Anti-jitter combat-state debouncer (2-frame enter, instant explicit-safe exit, 3-frame / 2.5s ambiguous hold).
+    pub combat_debounce: CombatDebounce,
     /// Latest pure-GSI skill-up hint (`[Q] 学习 · 技能名`).
     pub skill_hint: Option<SkillUpHint>,
     /// Latest Crumpy / Door Prize / 17-visitor reward overlay state.
@@ -130,6 +133,7 @@ impl MidwaySession {
             hero_pick_recs: Vec::new(),
             manual_hero_preview: false,
             in_combat: false,
+            combat_debounce: CombatDebounce::default(),
             skill_hint: None,
             reward: None,
             unread_since_ms: None,
@@ -360,13 +364,17 @@ impl MidwaySession {
             }
             self.hero_pick_recs =
                 recommend_hero_picks_with_ids(db, &self.teammates, &[], &hero_id_of);
+            self.combat_debounce.force_safe();
             self.in_combat = false;
             self.skill_hint = None;
         } else {
             self.hero_pick_recs.clear();
             self.manual_hero_preview = false;
-            if snap.phase == GamePhase::Idle || snap.phase == GamePhase::PostGame {
+            if !snap.is_game_in_progress() {
+                self.combat_debounce.force_safe();
                 self.in_combat = false;
+            }
+            if snap.phase == GamePhase::Idle || snap.phase == GamePhase::PostGame {
                 self.skill_hint = None;
             } else if snap.mom_game.live() {
                 self.skill_hint =
@@ -402,7 +410,7 @@ impl MidwaySession {
             self.gold = g;
             self.live_match_active = true;
         }
-        self.in_combat = analysis.in_combat;
+        self.in_combat = self.combat_debounce.update(analysis.combat_signal, now_ms);
         self.reward = analysis.reward.clone();
 
         if analysis.shop.open && analysis.shop.unread > 0 {

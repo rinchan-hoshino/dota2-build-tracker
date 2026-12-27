@@ -272,10 +272,24 @@ fn render_reward_overlay(
         draw_text_simple(dc, gfx, &reward.npc_zh, f_sub, line2, TEXT_MUTED);
     }
 
+    // Compute minimum horizontal center-to-center spacing so adjacent cards NEVER collide.
+    let mut xs_dip: Vec<f32> = reward.cards.iter().map(|c| c.x * w_dip).collect();
+    xs_dip.sort_by(|a, b| a.total_cmp(b));
+    let min_spacing_dip = xs_dip
+        .windows(2)
+        .map(|w| w[1] - w[0])
+        .fold(f32::INFINITY, f32::min);
+    let max_slot_w = if min_spacing_dip.is_finite() {
+        (min_spacing_dip - 10.0).max(80.0)
+    } else {
+        (w_dip * 0.22).max(120.0)
+    };
+
     for (idx, card) in reward.cards.iter().enumerate() {
         let is_winner = reward.pick_idx == Some(idx);
         let cx = card.x * w_dip;
         let anchor_y = card.y * h_dip;
+        let col_cap = (card.card_w * w_dip - 8.0).max(80.0).min(max_slot_w);
 
         if is_winner {
             let line2_txt = if card.why_zh.is_empty() {
@@ -283,10 +297,12 @@ fn render_reward_overlay(
             } else {
                 format!("{} · {}", card.name_zh, card.why_zh)
             };
-            let est_w = (line2_txt.chars().count() as f32 * 9.5 + 28.0).clamp(168.0, 260.0);
+            let max_win_w = col_cap.clamp(112.0, 240.0);
+            let est_w = (line2_txt.chars().count() as f32 * 9.5 + 24.0).clamp(112.0, max_win_w);
             let ch = 46.0f32;
             let left = (cx - est_w * 0.5).clamp(8.0, (w_dip - est_w - 8.0).max(8.0));
-            let top = (anchor_y - 12.0 - ch).max(8.0);
+            // Elevate winning card 10 DIP above normal pills to guarantee clean separation.
+            let top = (anchor_y - 22.0 - ch).max(8.0);
             let card_r = D2D_RECT_F {
                 left,
                 top,
@@ -330,7 +346,8 @@ fn render_reward_overlay(
             } else {
                 format!("{delta_txt} · {}", card.why_zh)
             };
-            let pw = (pill_txt.chars().count() as f32 * 8.2 + 22.0).clamp(96.0, 210.0);
+            let max_pill_w = col_cap.clamp(76.0, 180.0);
+            let pw = (pill_txt.chars().count() as f32 * 8.0 + 18.0).clamp(76.0, max_pill_w);
             let ph = 24.0f32;
             let left = (cx - pw * 0.5).clamp(8.0, (w_dip - pw - 8.0).max(8.0));
             let top = if reward.skip && idx == reward.cards.len() / 2 {

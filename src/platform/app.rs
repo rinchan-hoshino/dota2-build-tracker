@@ -863,6 +863,8 @@ impl AppState {
             }
             if self.app_mode == AppMode::DraftBp {
                 self.apply_combat_state(snap.is_game_in_progress());
+            } else if !snap.is_game_in_progress() {
+                self.apply_combat_state(self.midway_session.in_combat);
             }
             self.recompute();
             self.render();

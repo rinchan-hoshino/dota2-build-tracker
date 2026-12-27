@@ -281,22 +281,26 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
         .to_rgba8();
     let shop_shot = Shot::from_rgba_scaled(shop_rgba.width(), shop_rgba.height(), shop_rgba.as_raw(), 0);
     let shop_ctx = Ctx {
-        hero: "npc_dota_hero_hoodwink".to_string(),
-        diff: 6,
-        round: 1,
+        hero: "npc_dota_hero_kunkka".to_string(),
+        diff: 1,
+        round: 2,
+        bag: vec![],
+        gold: 947,
+        factor: 1.0,
+        cap: 9,
         ..Ctx::default()
     };
     let shop_analysis = engine.analyze_shot(&shop_shot, &shop_ctx, 1.0)?;
     let shop_board = fulcrum::core::midway::recommend::build_recommendation_board(
         &db,
-        "npc_dota_hero_hoodwink",
+        "npc_dota_hero_kunkka",
         fulcrum::core::midway::data::Archetype::Physical,
         &[],
         &HashSet::new(),
         &HashSet::new(),
         &HashMap::new(),
     );
-    let shop_scene = build_mom_overlay_scene(&shop_analysis, &db, &shop_board, &[], 5000, 0, None);
+    let shop_scene = build_mom_overlay_scene(&shop_analysis, &db, &shop_board, &[], 947, 0, None);
 
     let crumpy_rgba = image::open(crumpy_4k_path)
         .map_err(|e| format!("open crumpy 4k: {e}"))?
@@ -304,9 +308,13 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
     let crumpy_shot =
         Shot::from_rgba_scaled(crumpy_rgba.width(), crumpy_rgba.height(), crumpy_rgba.as_raw(), 0);
     let crumpy_ctx = Ctx {
-        hero: "npc_dota_hero_hoodwink".to_string(),
-        diff: 6,
+        hero: "npc_dota_hero_kunkka".to_string(),
+        diff: 1,
         round: 1,
+        bag: vec![],
+        gold: 0,
+        factor: 1.0,
+        cap: 9,
         ..Ctx::default()
     };
     let crumpy_analysis = engine.analyze_shot(&crumpy_shot, &crumpy_ctx, 1.0)?;
@@ -443,6 +451,20 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
     canvas.blit_rgba(&crumpy_rgba, p3x, p3b_y, p3w as u32, p3h as u32);
     canvas.stroke_rect(p3x, p3b_y, p3w, p3h, 1, C_BRONZE_DIM);
     if let Some(ref reward) = crumpy_analysis.reward {
+        let mut xs_px: Vec<i32> = reward
+            .cards
+            .iter()
+            .map(|c| p3x + (c.x * p3w as f32).round() as i32)
+            .collect();
+        xs_px.sort_unstable();
+        let min_gap = xs_px
+            .windows(2)
+            .map(|w| w[1] - w[0])
+            .min()
+            .unwrap_or(120);
+        let max_pill_w = (min_gap - 10).clamp(76, 92);
+        let max_win_w = (min_gap + 10).clamp(106, 118);
+
         for (idx, card) in reward.cards.iter().enumerate() {
             let cx = p3x + (card.x * p3w as f32).round() as i32;
             let ay = p3b_y + (card.y * p3h as f32).round() as i32;
@@ -452,43 +474,45 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
             } else {
                 format!("{:.1}%", card.win_delta)
             };
+            let short_why = card.why_zh.replace(" 局数据", "局").replace("局数据", "局");
             if is_win {
-                let cw = 152;
-                let ch = 34;
+                let cw = max_win_w;
+                let ch = 32;
                 let lx = (cx - cw / 2).clamp(p3x + 4, p3x + p3w - cw - 4);
-                let ty = (ay - ch - 6).max(p3b_y + 4);
+                // Elevate winner card above normal pills so adjacent labels have clean horizontal & vertical separation.
+                let ty = (ay - ch - 26).max(p3b_y + 4);
                 canvas.fill_rect(lx, ty, cw, ch, Rgba([18, 22, 30, 242]));
                 canvas.stroke_rect(lx, ty, cw, ch, 2, Rgba([62, 142, 99, 255]));
                 canvas.draw_text_clipped(
-                    &format!("选这个  {delta}"),
-                    lx + 8,
-                    ty + 4,
-                    cw - 16,
-                    10.0,
+                    &format!("选这个 {delta}"),
+                    lx + 6,
+                    ty + 3,
+                    cw - 12,
+                    9.5,
                     Rgba([74, 222, 128, 255]),
                 );
                 canvas.draw_text_clipped(
-                    &format!("{} · {}", card.name_zh, card.why_zh),
-                    lx + 8,
-                    ty + 18,
-                    cw - 16,
-                    9.0,
+                    &format!("{} · {short_why}", card.name_zh),
+                    lx + 6,
+                    ty + 17,
+                    cw - 12,
+                    8.2,
                     C_IVORY,
                 );
             } else {
-                let pw = 104;
+                let pw = max_pill_w;
                 let ph = 18;
                 let lx = (cx - pw / 2).clamp(p3x + 4, p3x + p3w - pw - 4);
-                let ty = (ay - ph - 6).max(p3b_y + 4);
+                let ty = (ay - ph - 4).max(p3b_y + 4);
                 canvas.fill_rect(lx, ty, pw, ph, Rgba([18, 22, 30, 232]));
                 canvas.stroke_rect(lx, ty, pw, ph, 1, C_BRONZE_DIM);
                 canvas.draw_text_centered(
-                    &format!("{delta} · {}", card.why_zh),
+                    &format!("{delta} · {short_why}"),
                     lx,
                     ty,
                     pw,
                     ph,
-                    8.5,
+                    8.0,
                     if card.win_delta < 0.0 { C_WIN_NEG } else { C_ASH },
                 );
             }
