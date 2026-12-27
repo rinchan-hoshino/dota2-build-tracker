@@ -27,7 +27,9 @@ use crate::core::midway::recommend::{
     build_recommendation_board_for_archetype, recommend_hero_picks_with_ids, HeroPickRec,
     OtherCategory, RecommendationBoard,
 };
-use crate::core::midway::shop::{OverlayScene, RawShopFrame, ShopStabilizer, StabilityState};
+use crate::core::midway::shop::{
+    NormRect, OverlayScene, RawShopFrame, ShopStabilizer, StabilityState,
+};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// One visible build-archetype capsule in the top bar (hero-native or owned high-WR neutral).
@@ -64,6 +66,8 @@ pub struct MidwaySession {
     pub live_match_active: bool,
     pub gold: i32,
     pub bag: Vec<String>,
+    /// Exact 9-slot GSI inventory/backpack mapping (`slot0..slot8`) matching the 3×3 socket-picker modal 1:1.
+    pub item_slots: [Option<String>; 9],
     pub has_shard: bool,
     pub has_scepter: bool,
     pub teammates: Vec<String>,
@@ -115,6 +119,10 @@ pub struct MidwaySession {
     pub combat_debounce: CombatDebounce,
     /// Latest pure-GSI skill-up hint (`[Q] 学习 · 技能名`).
     pub skill_hint: Option<SkillUpHint>,
+    /// Lightweight 2-frame anti-flicker hold for live bottom-HUD gold `+` buttons
+    /// (immediately cleared on shop_open / reward / non-InGame / ability_points == 0).
+    last_hud_plus_buttons: Vec<NormRect>,
+    hud_plus_miss_streak: u8,
     /// Latest Crumpy / Door Prize / 17-visitor reward overlay state.
     pub reward: Option<RewardOverlayState>,
     /// Unread shop duration tracking (ms) for non-blocking 1500ms occlusion pill.
@@ -153,6 +161,7 @@ impl MidwaySession {
             live_match_active: false,
             gold: 600,
             bag: Vec::new(),
+            item_slots: Default::default(),
             has_shard: false,
             has_scepter: false,
             teammates: Vec::new(),
@@ -182,6 +191,8 @@ impl MidwaySession {
             in_combat: false,
             combat_debounce: CombatDebounce::default(),
             skill_hint: None,
+            last_hud_plus_buttons: Vec::new(),
+            hud_plus_miss_streak: 0,
             reward: None,
             unread_since_ms: None,
             last_mom_analysis: None,
@@ -424,6 +435,11 @@ impl MidwaySession {
         self.round = 1;
         self.round_manually_pinned = false;
         self.live_match_active = false;
+        self.gold = 600;
+        self.bag.clear();
+        self.item_slots = Default::default();
+        self.has_shard = false;
+        self.has_scepter = false;
         self.teammates.clear();
         self.teammate_auras.clear();
         self.manually_excluded_auras.clear();
@@ -441,9 +457,13 @@ impl MidwaySession {
             .map(|a| a.id.clone())
             .unwrap_or_default();
         self.lives = None;
+        self.hero_pick_recs.clear();
         self.manual_hero_preview = false;
         self.in_combat = false;
+        self.combat_debounce.force_safe();
         self.skill_hint = None;
+        self.last_hud_plus_buttons.clear();
+        self.hud_plus_miss_streak = 0;
         self.reward = None;
         self.unread_since_ms = None;
         self.last_mom_analysis = None;
@@ -512,6 +532,7 @@ impl MidwaySession {
                 self.gold = g;
             }
             self.bag = snap.items.clone();
+            self.item_slots = snap.mom_game.item_slots.clone();
         } else {
             self.live_match_active = false;
             if matches!(
@@ -519,6 +540,7 @@ impl MidwaySession {
                 GamePhase::Idle | GamePhase::HeroSelection | GamePhase::PostGame
             ) {
                 self.bag.clear();
+                self.item_slots = Default::default();
             }
         }
         self.has_shard = snap.has_shard;
@@ -543,6 +565,8 @@ impl MidwaySession {
             self.combat_debounce.force_safe();
             self.in_combat = false;
             self.skill_hint = None;
+            self.last_hud_plus_buttons.clear();
+            self.hud_plus_miss_streak = 0;
         } else {
             self.hero_pick_recs.clear();
             self.manual_hero_preview = false;
@@ -550,13 +574,26 @@ impl MidwaySession {
                 self.combat_debounce.force_safe();
                 self.in_combat = false;
             }
-            if snap.phase == GamePhase::Idle || snap.phase == GamePhase::PostGame {
-                self.skill_hint = None;
-            } else if snap.mom_game.live() {
+            // Strict InGame + valid 31-hero + ability_points > 0 gate:
+            // StrategyTime / HeroSelection / Idle / PostGame / unpicked / placeholder hero MUST yield None!
+            let valid_midway_hero = snap
+                .my_hero_npc
+                .as_deref()
+                .is_some_and(|npc| db.hero(npc).is_some());
+            if snap.phase == GamePhase::InGame
+                && snap.mom_game.live()
+                && valid_midway_hero
+                && snap.mom_game.level >= 1
+                && snap.mom_game.ability_points.unwrap_or(0) > 0
+            {
                 self.skill_hint =
                     recommend_skill_up_gsi(embedded_mom_data_zh(), &snap.mom_game, &self.souvenirs);
             } else {
                 self.skill_hint = None;
+            }
+            if self.skill_hint.is_none() {
+                self.last_hud_plus_buttons.clear();
+                self.hud_plus_miss_streak = 0;
             }
         }
         self.recompute(db, now_ms);
@@ -579,6 +616,7 @@ impl MidwaySession {
             dst.bag = self.bag.clone();
             dst.bag_updated_at = std::time::Instant::now();
         }
+        dst.item_slots = self.item_slots.clone();
         dst.scepter = self.has_scepter;
         dst.shard = self.has_shard;
         dst.souvs = self.souvenirs.clone();
@@ -611,9 +649,31 @@ impl MidwaySession {
     pub fn apply_mom_analysis(
         &mut self,
         db: &MidwayDb,
-        analysis: MomFrameAnalysis,
+        mut analysis: MomFrameAnalysis,
         now_ms: u64,
     ) {
+        if !self.live_match_active
+            || self.skill_hint.is_none()
+            || analysis.shop.open
+            || analysis.reward.is_some()
+            || analysis.hero_pick_scan.is_some()
+            || analysis.perk_modal_scan.is_some()
+            || analysis.socket_picker_scan.is_some()
+        {
+            self.last_hud_plus_buttons.clear();
+            self.hud_plus_miss_streak = 0;
+            analysis.hud_plus_buttons.clear();
+        } else if !analysis.hud_plus_buttons.is_empty() {
+            self.last_hud_plus_buttons = analysis.hud_plus_buttons.clone();
+            self.hud_plus_miss_streak = 0;
+        } else if analysis.has_live_frame {
+            self.hud_plus_miss_streak = self.hud_plus_miss_streak.saturating_add(1);
+            if self.hud_plus_miss_streak <= 2 && !self.last_hud_plus_buttons.is_empty() {
+                analysis.hud_plus_buttons = self.last_hud_plus_buttons.clone();
+            } else {
+                self.last_hud_plus_buttons.clear();
+            }
+        }
         if let Some((r, _)) = analysis.round {
             self.apply_detected_round(db, r, now_ms);
         }
@@ -846,7 +906,12 @@ impl MidwaySession {
             &self.forced_variants,
         );
 
-        if let Some(ref analysis) = self.last_mom_analysis {
+        if let Some(ref mut analysis) = self.last_mom_analysis {
+            if self.item_slots.iter().any(|s| s.is_some()) {
+                analysis.item_slots = self.item_slots.clone();
+            }
+            analysis.has_shard = self.has_shard;
+            analysis.has_scepter = self.has_scepter;
             let unread_elapsed = self
                 .unread_since_ms
                 .map(|t0| now_ms.saturating_sub(t0))
@@ -887,8 +952,9 @@ impl MidwaySession {
             );
             if !self.overlay.shop_open {
                 self.overlay.reward = self.reward.clone();
-                if self.reward.is_none() {
+                if self.live_match_active && self.reward.is_none() && !self.last_hud_plus_buttons.is_empty() {
                     self.overlay.skill_hint = self.skill_hint.clone();
+                    self.overlay.hud_plus_buttons = self.last_hud_plus_buttons.clone();
                 }
             }
         }
@@ -1314,6 +1380,8 @@ mod tests {
         let db = sample_db();
         let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
         sess.gold = 3000;
+        // Star a target NOT on the 3-column shelf so `no_starred_targets == false` and `!any_hit`
+        sess.toggle_star(&db, "item_dc_ballista");
 
         let mk_col = |idx: usize, id: Option<&str>| ObservedColumn {
             slot_index: idx,
@@ -2337,5 +2405,248 @@ mod tests {
             db.arch_item_score("npc_dota_hero_kunkka", "neutral:deploy_turrets", "item_nonexistent_test"),
             (0.0, 0.0, 0.0)
         );
+    }
+
+    #[test]
+    fn v0211_skill_hint_ghost_guards_and_reset_cleanup() {
+        use crate::core::midway::mom::game::{Game, Skill};
+        use crate::core::midway::mom::read::ShopRead;
+        use crate::core::midway::mom_engine::CombatSignal;
+
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("midway_data.json");
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
+
+        let mk_mom_game = |hero: &str, level: i32, ability_points: Option<i32>| -> Game {
+            let mut item_slots: [Option<String>; 9] = Default::default();
+            item_slots[5] = Some("item_dc_ballista".to_string());
+            Game {
+                event: true,
+                id: "99901".into(),
+                state: "game_in_progress".into(),
+                alive: true,
+                hero: hero.to_string(),
+                level,
+                gold: 1200,
+                ability_points,
+                skills: vec![
+                    Skill {
+                        name: "sniper_shrapnel".into(),
+                        level: 0,
+                        ult: false,
+                        passive: false,
+                    },
+                    Skill {
+                        name: "sniper_headshot".into(),
+                        level: 0,
+                        ult: false,
+                        passive: false,
+                    },
+                    Skill {
+                        name: "sniper_take_aim".into(),
+                        level: 0,
+                        ult: false,
+                        passive: false,
+                    },
+                    Skill {
+                        name: "sniper_assassinate".into(),
+                        level: 0,
+                        ult: true,
+                        passive: false,
+                    },
+                ],
+                items: vec!["item_dc_ballista".into()],
+                item_slots,
+                shard: true,
+                scepter: false,
+                souvs: vec![],
+                ..Default::default()
+            }
+        };
+
+        let mk_snap = |phase: GamePhase, hero_npc: Option<&str>, mom_game: Game| -> GsiSnapshot {
+            GsiSnapshot {
+                phase,
+                my_side: None,
+                my_hero_id: hero_npc.map(|_| 35),
+                my_hero_npc: hero_npc.map(String::from),
+                custom_game_name: Some("dark_carnival".to_string()),
+                match_id: Some("99901".to_string()),
+                gold: Some(1200),
+                items: mom_game.items.clone(),
+                has_shard: mom_game.shard,
+                has_scepter: mom_game.scepter,
+                is_spectator: false,
+                draft: None,
+                spectator_radiant_heroes: [None; 5],
+                spectator_dire_heroes: [None; 5],
+                mom_game,
+                raw_state: match phase {
+                    GamePhase::InGame => "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string(),
+                    GamePhase::HeroSelection => "DOTA_GAMERULES_STATE_HERO_SELECTION".to_string(),
+                    GamePhase::StrategyTime => "DOTA_GAMERULES_STATE_STRATEGY_TIME".to_string(),
+                    _ => "DOTA_GAMERULES_STATE_INIT".to_string(),
+                },
+            }
+        };
+
+        // 1. HeroSelection with ability_points=1 -> MUST NOT emit ghost skill_hint!
+        sess.apply_gsi(
+            &db,
+            &mk_snap(
+                GamePhase::HeroSelection,
+                Some("npc_dota_hero_sniper"),
+                mk_mom_game("npc_dota_hero_sniper", 1, Some(1)),
+            ),
+            1000,
+        );
+        assert!(sess.skill_hint.is_none(), "HeroSelection must never emit skill_hint");
+        assert!(sess.overlay.skill_hint.is_none());
+
+        // 2. StrategyTime with ability_points=1 -> MUST NOT emit ghost skill_hint!
+        sess.apply_gsi(
+            &db,
+            &mk_snap(
+                GamePhase::StrategyTime,
+                Some("npc_dota_hero_sniper"),
+                mk_mom_game("npc_dota_hero_sniper", 1, Some(1)),
+            ),
+            1100,
+        );
+        assert!(sess.skill_hint.is_none(), "StrategyTime must never emit skill_hint");
+        assert!(sess.overlay.skill_hint.is_none());
+
+        // 3. InGame with placeholder / non-Midway hero -> MUST NOT emit ghost skill_hint!
+        sess.apply_gsi(
+            &db,
+            &mk_snap(
+                GamePhase::InGame,
+                Some("npc_dota_hero_wisp"),
+                mk_mom_game("npc_dota_hero_wisp", 1, Some(1)),
+            ),
+            1200,
+        );
+        assert!(sess.skill_hint.is_none(), "non-Midway placeholder hero must never emit skill_hint");
+
+        // 4. InGame with valid Midway hero + ability_points=1 -> session computes skill_hint,
+        //    but a real live frame with ZERO detected `+` buttons MUST suppress overlay.skill_hint!
+        sess.apply_gsi(
+            &db,
+            &mk_snap(
+                GamePhase::InGame,
+                Some("npc_dota_hero_sniper"),
+                mk_mom_game("npc_dota_hero_sniper", 1, Some(1)),
+            ),
+            1300,
+        );
+        assert!(sess.skill_hint.is_some(), "InGame valid hero with ability_points=1 should compute skill_hint");
+        assert_eq!(sess.item_slots[5].as_deref(), Some("item_dc_ballista"));
+
+        let mk_live_analysis = |shop_open: bool, plus: Vec<NormRect>| MomFrameAnalysis {
+            shop: ShopRead {
+                open: shop_open,
+                ..Default::default()
+            },
+            round: Some((1, false)),
+            raw_reward: None,
+            reward: None,
+            hero_pick_scan: None,
+            perk_modal_scan: None,
+            socket_picker_scan: None,
+            item_slots: Default::default(),
+            has_shard: false,
+            has_scepter: false,
+            has_live_frame: true,
+            souvenirs: vec![],
+            mates: vec![],
+            lives: Some(3),
+            teammate_inv: vec![],
+            combat_signal: CombatSignal::ExplicitSafe,
+            in_combat: false,
+            hud_plus_buttons: plus,
+            hero_from_screen: None,
+            screen_lines: vec![],
+        };
+
+        // 4a. Live frame with 0 `+` buttons -> overlay MUST refuse to show skill_hint
+        sess.apply_mom_analysis(&db, mk_live_analysis(false, vec![]), 1400);
+        assert!(
+            sess.overlay.skill_hint.is_none(),
+            "live frame without visible gold + buttons must suppress overlay.skill_hint"
+        );
+
+        // 4b. Live frame WITH visible `+` buttons -> overlay shows skill_hint + buttons
+        let plus_rect = NormRect {
+            x: 0.440,
+            y: 0.875,
+            w: 0.028,
+            h: 0.015,
+        };
+        sess.apply_mom_analysis(&db, mk_live_analysis(false, vec![plus_rect]), 1500);
+        assert!(sess.overlay.skill_hint.is_some());
+        assert_eq!(sess.overlay.hud_plus_buttons.len(), 1);
+
+        // 5. Shop opens -> MUST immediately clear cached `+` buttons and suppress overlay.skill_hint
+        sess.apply_mom_analysis(&db, mk_live_analysis(true, vec![plus_rect]), 1600);
+        assert!(sess.overlay.skill_hint.is_none(), "shop open must suppress overlay.skill_hint");
+        assert!(sess.last_hud_plus_buttons.is_empty(), "shop open must clear last_hud_plus_buttons");
+        assert_eq!(sess.hud_plus_miss_streak, 0);
+
+        // Re-populate `+` buttons & match state, then test match reset cleanup
+        sess.apply_mom_analysis(&db, mk_live_analysis(false, vec![plus_rect]), 1700);
+        assert!(!sess.last_hud_plus_buttons.is_empty());
+        assert!(sess.last_mom_analysis.is_some());
+
+        // 6. reset_match_overrides -> MUST wipe all cross-match state cleanly
+        sess.reset_match_overrides(&db, 2000);
+        assert!(!sess.live_match_active);
+        assert!(sess.bag.is_empty());
+        assert!(sess.item_slots.iter().all(|s| s.is_none()));
+        assert!(!sess.has_shard);
+        assert!(!sess.has_scepter);
+        assert!(sess.skill_hint.is_none());
+        assert!(sess.last_hud_plus_buttons.is_empty());
+        assert_eq!(sess.hud_plus_miss_streak, 0);
+        assert!(sess.last_mom_analysis.is_none());
+        assert!(sess.reward.is_none());
+        assert!(sess.unread_since_ms.is_none());
+        assert!(sess.overlay.skill_hint.is_none());
+        assert!(sess.overlay.hud_plus_buttons.is_empty());
+    }
+
+    #[test]
+    fn v0211_should_prompt_reroll_star_and_economy_gates() {
+        use crate::core::midway::shop::should_prompt_reroll;
+
+        // 1. no_starred_targets == true MUST NEVER prompt reroll (even with 5000g or free rerolls!)
+        assert!(!should_prompt_reroll(true, false, true, false, 5, 5000, Some((100, 0))));
+        assert!(!should_prompt_reroll(true, false, true, false, 5, 5000, Some((0, 2))));
+        assert!(!should_prompt_reroll(true, false, true, true, 14, 5000, Some((100, 0))));
+
+        // 2. Normal shop: 700g vs 125g reroll -> 700-125=575 < 600 AND 125 > 0.16*700=112 -> FALSE!
+        assert!(!should_prompt_reroll(true, false, false, false, 5, 700, Some((125, 0))));
+        // Also 750g vs 125g -> 750-125=625 >= 600, but 125 > 0.16*750=120 -> FALSE!
+        assert!(!should_prompt_reroll(true, false, false, false, 5, 750, Some((125, 0))));
+
+        // 3. Normal shop: 1200g vs 125g reroll -> 1200-125=1075 >= 600 AND 125 <= 0.16*1200=192 -> TRUE!
+        assert!(should_prompt_reroll(true, false, false, false, 5, 1200, Some((125, 0))));
+        // Any hit or unread > 0 still suppresses reroll
+        assert!(!should_prompt_reroll(true, true, false, false, 5, 1200, Some((125, 0))));
+        assert!(!should_prompt_reroll(false, false, false, false, 5, 1200, Some((125, 0))));
+
+        // 4. Free reroll: >= 450g -> TRUE; < 450g -> FALSE
+        assert!(should_prompt_reroll(true, false, false, false, 3, 450, Some((0, 1))));
+        assert!(!should_prompt_reroll(true, false, false, false, 3, 449, Some((0, 1))));
+
+        // 5. Final shop (R14/R15) aligns strictly with mom::plan.rs
+        // Free reroll >= 250g -> TRUE; < 250g -> FALSE
+        assert!(should_prompt_reroll(true, false, false, true, 14, 250, Some((0, 1))));
+        assert!(!should_prompt_reroll(true, false, false, true, 14, 249, Some((0, 1))));
+        // Paid final shop: 500g vs 125g -> 500-125=375 >= 300 AND 125 <= 0.32*500=160 -> TRUE
+        assert!(should_prompt_reroll(true, false, false, true, 14, 500, Some((125, 0))));
+        // Paid final shop: 400g vs 125g -> 400-125=275 < 300 -> FALSE
+        assert!(!should_prompt_reroll(true, false, false, true, 14, 400, Some((125, 0))));
+        // Paid final shop: 1000g vs 350g -> 1000-350=650 >= 600 (REROLL_KEEP) -> TRUE even if 350 > 320
+        assert!(should_prompt_reroll(true, false, false, true, 15, 1000, Some((350, 0))));
     }
 }

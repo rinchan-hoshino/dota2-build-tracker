@@ -987,18 +987,114 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         ));
     }
 
-    let total_8_ms = shop_ms
+    // 11. Real 4K 3×3 Augment Socket-Picker Modal (`1586733606103941122`: `选择槽孔应用这个强化至`,
+    //     `物品额外充能` Legendary -> must highlight `slot5` `item_dc_ballista` `推荐镶嵌 · 必选充能`)
+    let socket_4k_path = Path::new(
+        "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586733606103941122/input/0-image.png",
+    );
+    let socket_rgba = image::open(socket_4k_path)
+        .map_err(|e| format!("open socket 4k: {e}"))?
+        .to_rgba8();
+    let socket_shot =
+        Shot::from_rgba_scaled(socket_rgba.width(), socket_rgba.height(), socket_rgba.as_raw(), 0);
+    let socket_slots: [Option<String>; 9] = [
+        Some("item_dc_boots_of_amok".to_string()),
+        Some("item_dc_eye_of_the_guardian".to_string()),
+        Some("item_satanic".to_string()),
+        Some("item_yasha".to_string()),
+        None,
+        Some("item_dc_ballista".to_string()),
+        None,
+        None,
+        None,
+    ];
+    let socket_bag: Vec<String> = socket_slots.iter().flatten().cloned().collect();
+    let socket_ctx = Ctx {
+        hero: "npc_dota_hero_windrunner".to_string(),
+        diff: 6,
+        round: 14,
+        bag: socket_bag.clone(),
+        gold: 3520,
+        factor: 1.0,
+        cap: 9,
+        ..Default::default()
+    };
+    let t_socket = Instant::now();
+    let mut socket_res = engine.analyze_shot(&socket_shot, &socket_ctx, 1.0)?;
+    socket_res.item_slots = socket_slots.clone();
+    let socket_ms = t_socket.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "\n[11/11] Real 4K 3x3 Augment Socket-Picker Modal ({:.0}ms): shop_open={} scan={:?} in_combat={}",
+        socket_ms, socket_res.shop.open, socket_res.socket_picker_scan, socket_res.in_combat
+    );
+    if socket_res.shop.open || socket_res.in_combat {
+        return Err(format!(
+            "FAIL: Socket-picker modal must have shop_open=false, in_combat=false; got shop_open={} in_combat={}",
+            socket_res.shop.open, socket_res.in_combat
+        ));
+    }
+    let Some(ref scan) = socket_res.socket_picker_scan else {
+        return Err("FAIL: Socket-picker modal was not detected on 1586733606103941122".into());
+    };
+    if scan.affix_id != "item_dark_carnival_affix_item_extra_charge" {
+        return Err(format!(
+            "FAIL: expected item_dark_carnival_affix_item_extra_charge, got {}",
+            scan.affix_id
+        ));
+    }
+    let socket_stars: HashSet<String> = [
+        "item_dc_ballista".to_string(),
+        "item_dc_eye_of_the_guardian".to_string(),
+        "item_satanic".to_string(),
+        "item_dc_boots_of_amok".to_string(),
+    ]
+    .into_iter()
+    .collect();
+    let socket_board = build_recommendation_board(
+        &db,
+        "npc_dota_hero_windrunner",
+        Archetype::Physical,
+        &socket_bag,
+        &socket_stars,
+        &HashSet::new(),
+        &HashMap::new(),
+    );
+    let socket_scene = engine.build_overlay_scene(
+        &socket_res,
+        &db,
+        &socket_board,
+        &socket_bag,
+        3520,
+        true,
+        0,
+        None,
+    );
+    let Some(ref picker) = socket_scene.socket_picker else {
+        return Err("FAIL: socket_scene.socket_picker is None".into());
+    };
+    if picker.kind != fulcrum::core::midway::pregame::SocketPickerKind::BestItem
+        || picker.target_slot != Some(5)
+        || picker.target_item_id.as_deref() != Some("item_dc_ballista")
+        || picker.label_zh != "推荐镶嵌 · 必选充能"
+    {
+        return Err(format!(
+            "FAIL: expected BestItem slot5 item_dc_ballista '推荐镶嵌 · 必选充能', got {picker:?}"
+        ));
+    }
+
+    let total_9_ms = shop_ms
         + crumpy_ms
         + v026_shop_ms
         + rubick_ms
         + crumpy2_ms
         + timber1_ms
         + timber2_ms
-        + wr_craft_ms;
+        + wr_craft_ms
+        + socket_ms;
     println!(
-        "\n8x 4K OCR Timing Summary: total={:.0}ms, avg={:.0}ms/frame [shop1={:.0}ms, crumpy1={:.0}ms, shop2={:.0}ms, rubick={:.0}ms, crumpy2={:.0}ms, timber_owned={:.0}ms, timber_eul={:.0}ms, wr_craft={:.0}ms]",
-        total_8_ms,
-        total_8_ms / 8.0,
+        "\n9x 4K OCR Timing Summary: total={:.0}ms, avg={:.0}ms/frame [shop1={:.0}ms, crumpy1={:.0}ms, shop2={:.0}ms, rubick={:.0}ms, crumpy2={:.0}ms, timber_owned={:.0}ms, timber_eul={:.0}ms, wr_craft={:.0}ms, socket_picker={:.0}ms]",
+        total_9_ms,
+        total_9_ms / 9.0,
         shop_ms,
         crumpy_ms,
         v026_shop_ms,
@@ -1006,8 +1102,9 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         crumpy2_ms,
         timber1_ms,
         timber2_ms,
-        wr_craft_ms
+        wr_craft_ms,
+        socket_ms
     );
-    println!("\nALL 10 REAL-4K & PREGAME HARD GATES PASSED!");
+    println!("\nALL 11 REAL-4K & PREGAME HARD GATES PASSED!");
     Ok(())
 }

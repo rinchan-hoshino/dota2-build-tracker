@@ -1,10 +1,49 @@
 use crate::core::midway::augment::{evaluate_augment, AugmentCtx, AugmentEval};
 use crate::core::midway::data::{ItemCategory, MidwayDb};
+use crate::core::midway::mom::tune;
 use crate::core::midway::mom_engine::{RewardOverlayState, SkillUpHint};
-use crate::core::midway::pregame::{HeroPickGridOverlay, PerkTreeOverlay};
+use crate::core::midway::pregame::{HeroPickGridOverlay, PerkTreeOverlay, SocketPickerOverlay};
 use crate::core::midway::recipe::CraftNode;
 use crate::core::midway::recommend::{HeroPickRec, RecommendationBoard};
 use std::collections::{HashMap, HashSet};
+
+/// Single-source-of-truth reroll prompt gate shared by `MomVisionEngine` and `ShopStabilizer`.
+/// Strictly enforces:
+/// 1. Clean read (`unread == 0` / `StabilityState::Locked`), `!any_hit`, and `!no_starred_targets`
+///    (0 starred targets NEVER prompts reroll — avoids burning gold without a target list).
+/// 2. Original `mom::plan.rs:123-138` & `mom::tune` economy gates (`FREE_REROLL_KEEP=450`,
+///    `REROLL_KEEP=600`, `REROLL_SHARE=0.16`).
+pub fn should_prompt_reroll(
+    is_clean_read: bool,
+    any_hit: bool,
+    no_starred_targets: bool,
+    is_final_shop: bool,
+    round: i32,
+    eff_gold: i32,
+    reroll: Option<(i32, i32)>,
+) -> bool {
+    if !is_clean_read || any_hit || no_starred_targets {
+        return false;
+    }
+    let Some((cost, free)) = reroll else {
+        return false;
+    };
+    if free > 0 {
+        eff_gold >= if is_final_shop {
+            250
+        } else {
+            tune::FREE_REROLL_KEEP
+        }
+    } else if is_final_shop {
+        eff_gold - cost >= 300
+            && ((cost as f64) <= tune::REROLL_SHARE * 2.0 * (eff_gold as f64)
+                || eff_gold - cost >= tune::REROLL_KEEP)
+    } else {
+        let share_mult = if round >= 13 { 2.0 } else { 1.0 };
+        eff_gold - cost >= tune::REROLL_KEEP
+            && (cost as f64) <= tune::REROLL_SHARE * share_mult * (eff_gold as f64)
+    }
+}
 
 /// Normalized rectangle (0.0..=1.0 in 16:9 game client coordinates) for transparent overlay drawing.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -120,6 +159,8 @@ pub struct OverlayScene {
     pub perk_tree: Option<PerkTreeOverlay>,
     /// Crumpy / Door Prize / 17-visitor reward popup overlay state.
     pub reward: Option<RewardOverlayState>,
+    /// Direct 3×3 socket-picker modal overlay (`选择槽孔应用这个强化至`, `!shop_open && reward.is_none()` only).
+    pub socket_picker: Option<SocketPickerOverlay>,
     /// Pure-GSI skill-up recommendation directly on bottom HUD Q/W/E/R skill icon (`ability_points > 0` only).
     pub skill_hint: Option<SkillUpHint>,
     /// Live-detected Dota 2 bottom-HUD gold `+` skill-upgrade buttons in screen-normalized `[0, 1]` coords
@@ -742,25 +783,35 @@ impl ShopStabilizer {
             }
         }
 
-        // 4. Reroll hint: strictly gated on `self.state == StabilityState::Locked` + 0 primary hits + enough gold.
-        // Never emitted during hover grace (`Unstable`) or `Scanning`!
+        // 4. Reroll hint: strictly gated by shared `should_prompt_reroll` (`StabilityState::Locked`
+        //    + 0 primary hits + `!no_starred_targets` + `mom::plan` economy thresholds).
         let is_strictly_locked = self.state == StabilityState::Locked;
-        let (show_reroll_hint, reroll_label_zh) = if is_strictly_locked && !any_primary_hit {
-            if frame.reroll_free_left > 0 && gold >= if is_final_shop { 250 } else { 450 } {
-                (true, format!("免费刷新 ({})", frame.reroll_free_left))
-            } else if let Some(cost) = frame.reroll_cost {
-                let share_ok = (cost as f32) <= 0.16 * (gold as f32) * if round >= 13 { 2.0 } else { 1.0 };
-                let keep_ok = if is_final_shop { gold - cost >= 300 } else { gold - cost >= 600 && share_ok };
-                if keep_ok {
-                    (true, format!("可刷新 ({cost}金)"))
-                } else {
-                    (false, String::new())
-                }
+        let reroll_tuple = if frame.reroll_free_left > 0 {
+            Some((0, frame.reroll_free_left))
+        } else {
+            frame.reroll_cost.map(|c| (c, 0))
+        };
+        let show_reroll_hint = should_prompt_reroll(
+            is_strictly_locked,
+            any_primary_hit,
+            no_starred_targets,
+            is_final_shop,
+            round,
+            gold,
+            reroll_tuple,
+        );
+        let reroll_label_zh = if !show_reroll_hint {
+            String::new()
+        } else if frame.reroll_free_left > 0 {
+            format!("免费刷新 ({})", frame.reroll_free_left)
+        } else if let Some(cost) = frame.reroll_cost {
+            if is_final_shop {
+                format!("清仓刷新 {cost}g")
             } else {
-                (false, String::new())
+                format!("刷新商店 {cost}g")
             }
         } else {
-            (false, String::new())
+            String::new()
         };
 
         OverlayScene {
@@ -778,6 +829,7 @@ impl ShopStabilizer {
             hero_pick_grid: None,
             perk_tree: None,
             reward: None,
+            socket_picker: None,
             skill_hint: None,
             hud_plus_buttons: Vec::new(),
         }

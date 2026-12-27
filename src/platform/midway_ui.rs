@@ -649,20 +649,20 @@ fn render_midway_expanded(
         }
     }
 
-    // 0-Star empty-state light guidance strip (ONLY when 0 stars in active archetype; vanishes immediately on >= 1 star)
+    // 0-Star empty-state bright-gold guidance strip (ONLY when 0 stars in active archetype; vanishes immediately on >= 1 star)
     if starred_core_cnt + starred_util_cnt == 0 {
-        let guide_r = rect(LEFT_COL_X, cy, CONTENT_W, 20.0);
+        let guide_r = rect(LEFT_COL_X, cy, CONTENT_W, 24.0);
         fill_chamfer_rect(dc, gfx, guide_r, 3.0, bronze_well);
-        stroke_chamfer_rect(dc, gfx, guide_r, 3.0, BRONZE_DIM, 0.8);
+        stroke_chamfer_rect(dc, gfx, guide_r, 3.0, rgba(232, 197, 116, 0.85), 1.1);
         draw_text_simple(
             dc,
             gfx,
-            "☆ 点星标收藏目标装，进店自动追踪",
+            "点 ☆ 收藏要追踪的目标装",
             &f_sm,
-            rect(guide_r.left + 8.0, guide_r.top, CONTENT_W - 16.0, 20.0),
-            BRONZE_GOLD,
+            rect(guide_r.left + 8.0, guide_r.top, CONTENT_W - 16.0, 24.0),
+            rgba(232, 197, 116, 0.98),
         );
-        cy += 24.0;
+        cy += 28.0;
     }
 
     // Dual Column Headers (`核心装` left | `功能装` right)

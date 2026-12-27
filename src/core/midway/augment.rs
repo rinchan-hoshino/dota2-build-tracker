@@ -149,13 +149,24 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
         }
     };
 
+    let item_active_cd = |id: &str, it: &crate::core::midway::data::MidwayItem| -> (bool, f32) {
+        if it.active || it.cooldown > 0.0 {
+            (it.active, it.cooldown)
+        } else if let Some(mi) = crate::core::midway::mom_engine::embedded_mom_data_zh().item(id) {
+            (mi.active, mi.cooldown as f32)
+        } else {
+            (false, 0.0)
+        }
+    };
+
     match a.short.as_str() {
         "item_stat_bonus" => pick_best(
             socket_items
                 .iter()
                 .filter_map(|&id| {
                     let it = db.item(id)?;
-                    Some((id, it.cost as f32 * if it.active { 0.7 } else { 1.0 }))
+                    let (active, _) = item_active_cd(id, it);
+                    Some((id, it.cost as f32 * if active { 0.7 } else { 1.0 }))
                 })
                 .collect(),
             "属性收益最高",
@@ -166,7 +177,8 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
                 .iter()
                 .filter_map(|&id| {
                     let it = db.item(id)?;
-                    Some((id, if it.active && it.cooldown > 0.0 { it.cost as f32 } else { 0.0 }))
+                    let (active, cooldown) = item_active_cd(id, it);
+                    Some((id, if active && cooldown > 0.0 { it.cost as f32 } else { 0.0 }))
                 })
                 .collect(),
             "强化主动效果",
@@ -198,8 +210,9 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
                     .iter()
                     .filter_map(|&id| {
                         let it = db.item(id)?;
-                        let s = if it.active && it.cooldown > 0.0 {
-                            it.cost as f32 * it.cooldown.min(60.0) / 30.0
+                        let (active, cooldown) = item_active_cd(id, it);
+                        let s = if active && cooldown > 0.0 {
+                            it.cost as f32 * cooldown.min(60.0) / 30.0
                         } else {
                             0.0
                         };

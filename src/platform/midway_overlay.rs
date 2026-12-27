@@ -10,7 +10,10 @@
 
 use crate::core::midway::mom_engine::{RewardOverlayState, SkillUpHint};
 use crate::core::midway::mom_place::{PixelRect, Place};
-use crate::core::midway::pregame::{resolve_hud_skill_rects, HeroPickGridOverlay, PerkTreeOverlay};
+use crate::core::midway::pregame::{
+    resolve_hud_skill_rects, HeroPickGridOverlay, PerkTreeOverlay, SocketPickerKind,
+    SocketPickerOverlay,
+};
 use crate::core::midway::shop::{HighlightKind, NormRect, OverlayScene};
 use crate::platform::d2d::{
     draw_text_simple, fill_chamfer_rect, fill_rect, rgba, stroke_circle, stroke_dashed_rect,
@@ -162,6 +165,7 @@ impl MidwayOverlayWindow {
     ) {
         let has_content = scene.shop_open
             || scene.reward.is_some()
+            || scene.socket_picker.is_some()
             || scene.skill_hint.is_some()
             || scene.hero_pick_grid.is_some()
             || scene.perk_tree.is_some();
@@ -492,6 +496,75 @@ fn render_perk_tree_overlay(
     }
 }
 
+/// Direct 3×3 augment socket-picker modal overlay (`选择槽孔应用这个强化至`):
+/// - `BestItem`: bright gold frame (`BRIGHT_GOLD` 2.4px + `GOLD_FILL`) + compact outside top-left pill `推荐镶嵌 · {why_zh}`
+/// - `AnySocket`: teal frame (`TEAL_FRAME` 2.0px + `TEAL_FILL`) + compact outside top-left pill `任意空槽 · 优先成品`
+/// - `Unusable`: zero cell frame, soft pill on right side of title bar `暂不建议 · {reason}`
+fn render_socket_picker_overlay(
+    dc: &ID2D1DeviceContext,
+    gfx: &GraphicsEngine,
+    picker: &SocketPickerOverlay,
+    w_dip: f32,
+    h_dip: f32,
+    f_sub: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+) {
+    let r = D2D_RECT_F {
+        left: picker.rect.x * w_dip,
+        top: picker.rect.y * h_dip,
+        right: (picker.rect.x + picker.rect.w) * w_dip,
+        bottom: (picker.rect.y + picker.rect.h) * h_dip,
+    };
+
+    let pill_w = (picker.label_zh.chars().count() as f32 * 10.2 + 16.0).clamp(86.0, 210.0);
+    let pill_h = 19.0f32;
+
+    match picker.kind {
+        SocketPickerKind::BestItem => {
+            fill_rect(dc, r, GOLD_FILL);
+            stroke_rect(dc, r, BRIGHT_GOLD, 2.4);
+            let left = r.left.clamp(4.0, (w_dip - pill_w - 4.0).max(4.0));
+            let top = (r.top - pill_h - 2.0).max(4.0);
+            let pill = D2D_RECT_F {
+                left,
+                top,
+                right: left + pill_w,
+                bottom: top + pill_h,
+            };
+            fill_chamfer_rect(dc, gfx, pill, 2.5, REWARD_CARD_BG);
+            stroke_rect(dc, pill, BRIGHT_GOLD, 1.2);
+            draw_text_simple(dc, gfx, &picker.label_zh, f_sub, pill, BRIGHT_GOLD);
+        }
+        SocketPickerKind::AnySocket => {
+            fill_rect(dc, r, TEAL_FILL);
+            stroke_rect(dc, r, TEAL_FRAME, 2.0);
+            let left = r.left.clamp(4.0, (w_dip - pill_w - 4.0).max(4.0));
+            let top = (r.top - pill_h - 2.0).max(4.0);
+            let pill = D2D_RECT_F {
+                left,
+                top,
+                right: left + pill_w,
+                bottom: top + pill_h,
+            };
+            fill_chamfer_rect(dc, gfx, pill, 2.5, REWARD_CARD_BG);
+            stroke_rect(dc, pill, TEAL_FRAME, 1.1);
+            draw_text_simple(dc, gfx, &picker.label_zh, f_sub, pill, TEAL_FRAME);
+        }
+        SocketPickerKind::Unusable => {
+            let left = r.left.clamp(4.0, (w_dip - pill_w - 4.0).max(4.0));
+            let top = ((r.top + r.bottom - pill_h) * 0.5).clamp(4.0, (h_dip - pill_h - 4.0).max(4.0));
+            let pill = D2D_RECT_F {
+                left,
+                top,
+                right: left + pill_w,
+                bottom: top + pill_h,
+            };
+            fill_chamfer_rect(dc, gfx, pill, 2.5, PILL_BG);
+            stroke_rect(dc, pill, BRONZE_MUTED_BORDER, 1.0);
+            draw_text_simple(dc, gfx, &picker.label_zh, f_sub, pill, TEXT_MUTED);
+        }
+    }
+}
+
 /// Direct bottom-HUD Q/W/E/R skill icon highlight (`ability_points > 0` ONLY; 0 points = zero drawing).
 /// Anchors to live-detected Dota 2 gold `+` buttons when available, highlights both the target skill
 /// icon and its `+` button, and places `↑ 加点` cleanly ABOVE the `+` button (zero occlusion).
@@ -508,13 +581,15 @@ fn render_skill_up_direct(
     if !hint.ready_now {
         return;
     }
-    let (icon_nr, plus_nr) = resolve_hud_skill_rects(
+    let Some((icon_nr, plus_nr)) = resolve_hud_skill_rects(
         place,
         hint.slot_index,
         hint.total_slots,
         hint.key_label == "R",
         hud_plus_buttons,
-    );
+    ) else {
+        return;
+    };
     let r = D2D_RECT_F {
         left: icon_nr.x * w_dip,
         top: icon_nr.y * h_dip,
@@ -601,6 +676,10 @@ pub fn render_midway_overlay(
         }
         if let Some(ref tree) = scene.perk_tree {
             render_perk_tree_overlay(dc, gfx, tree, w_dip, h_dip, &f_bold, &f_sub);
+            return;
+        }
+        if let Some(ref picker) = scene.socket_picker {
+            render_socket_picker_overlay(dc, gfx, picker, w_dip, h_dip, &f_sub);
             return;
         }
         // Pure-GSI Skill-Up direct highlight on bottom HUD Q/W/E/R icon (`ability_points > 0` only)
@@ -766,41 +845,40 @@ pub fn render_midway_overlay(
         draw_text_simple(dc, gfx, "末关清仓", &f_bold, tip, GOLD_FRAME);
     }
 
-    // 5c. 0-Star empty-state light guidance pill at top of shop (vanishes immediately on >= 1 star)
+    // 5c. 0-Star empty-state bright-gold chamfered banner centered cleanly above main shop columns
+    //     (vanishes immediately on >= 1 star; reroll hint is force-disabled while no_starred_targets).
     if scene.no_starred_targets {
-        let (ax0, ax1) = if scene.is_final_shop {
-            (0.16, 0.42)
-        } else {
-            (0.35, 0.65)
-        };
         let anchor = shop_norm_to_dip_rect(
             &place,
             NormRect {
-                x: ax0,
-                y: 0.088,
-                w: ax1 - ax0,
-                h: 0.024,
+                x: 0.25,
+                y: 0.118,
+                w: 0.50,
+                h: 0.028,
             },
             w_dip,
             h_dip,
         );
-        let pill_w = 228.0f32;
+        let pill_w = 330.0f32;
+        let pill_h = 30.0f32;
         let cx = (anchor.left + anchor.right) * 0.5;
+        let left = (cx - pill_w * 0.5).clamp(8.0, (w_dip - pill_w - 8.0).max(8.0));
+        let top = anchor.top.max(8.0);
         let tip = D2D_RECT_F {
-            left: (cx - pill_w * 0.5).max(8.0),
-            top: anchor.top.max(8.0),
-            right: (cx + pill_w * 0.5).max(8.0 + pill_w),
-            bottom: anchor.top.max(8.0) + 22.0,
+            left,
+            top,
+            right: left + pill_w,
+            bottom: top + pill_h,
         };
-        fill_chamfer_rect(dc, gfx, tip, 3.0, PILL_BG);
-        stroke_rect(dc, tip, BRONZE_MUTED_BORDER, 1.0);
+        fill_chamfer_rect(dc, gfx, tip, 4.0, REWARD_CARD_BG);
+        stroke_rect(dc, tip, BRIGHT_GOLD, 1.6);
         draw_text_simple(
             dc,
             gfx,
-            "☆ 未收藏目标装，可在侧栏点星追踪",
-            &f_sub,
+            "☆ 先在侧栏点星收藏目标装",
+            &f_bold,
             tip,
-            GOLD_FRAME,
+            BRIGHT_GOLD,
         );
     }
 }

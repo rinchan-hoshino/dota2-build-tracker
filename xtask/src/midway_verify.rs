@@ -1284,13 +1284,15 @@ fn render_midway_overlay_exact(
         if !hint.ready_now {
             return;
         }
-        let (icon_nr, plus_nr) = fulcrum::core::midway::pregame::resolve_hud_skill_rects(
+        let Some((icon_nr, plus_nr)) = fulcrum::core::midway::pregame::resolve_hud_skill_rects(
             &place,
             hint.slot_index,
             hint.total_slots,
             hint.key_label == "R",
             &scene.hud_plus_buttons,
-        );
+        ) else {
+            return;
+        };
         let rl = (icon_nr.x * w_dip).round() as i32;
         let rt = (icon_nr.y * h_dip).round() as i32;
         let rw = (icon_nr.w * w_dip).round().max(12.0) as i32;
@@ -1511,6 +1513,46 @@ fn render_midway_overlay_exact(
             }
             return;
         }
+        if let Some(ref picker) = scene.socket_picker {
+            use fulcrum::core::midway::pregame::SocketPickerKind;
+            let rl = (picker.rect.x * w_dip).round() as i32;
+            let rt = (picker.rect.y * h_dip).round() as i32;
+            let rw = (picker.rect.w * w_dip).round().max(16.0) as i32;
+            let rh = (picker.rect.h * h_dip).round().max(14.0) as i32;
+            let pill_w =
+                ((picker.label_zh.chars().count() as f32 * 10.2 + 16.0).clamp(86.0, 210.0)).round()
+                    as i32;
+            let pill_h = 19i32;
+
+            match picker.kind {
+                SocketPickerKind::BestItem => {
+                    c.fill_rect(rl, rt, rw, rh, gold_fill);
+                    c.stroke_rect(rl, rt, rw, rh, 2, bright_gold);
+                    let pl = rl.clamp(4, (w_dip as i32 - pill_w - 4).max(4));
+                    let pt = (rt - pill_h - 2).max(4);
+                    c.fill_rect(pl, pt, pill_w, pill_h, reward_card_bg);
+                    c.stroke_rect(pl, pt, pill_w, pill_h, 1, bright_gold);
+                    c.draw_text_centered(&picker.label_zh, pl, pt, pill_w, pill_h, 10.2, bright_gold);
+                }
+                SocketPickerKind::AnySocket => {
+                    c.fill_rect(rl, rt, rw, rh, teal_fill);
+                    c.stroke_rect(rl, rt, rw, rh, 2, teal_frame);
+                    let pl = rl.clamp(4, (w_dip as i32 - pill_w - 4).max(4));
+                    let pt = (rt - pill_h - 2).max(4);
+                    c.fill_rect(pl, pt, pill_w, pill_h, reward_card_bg);
+                    c.stroke_rect(pl, pt, pill_w, pill_h, 1, teal_frame);
+                    c.draw_text_centered(&picker.label_zh, pl, pt, pill_w, pill_h, 10.2, teal_frame);
+                }
+                SocketPickerKind::Unusable => {
+                    let pl = rl.clamp(4, (w_dip as i32 - pill_w - 4).max(4));
+                    let pt = (rt + (rh - pill_h) / 2).clamp(4, (h_dip as i32 - pill_h - 4).max(4));
+                    c.fill_rect(pl, pt, pill_w, pill_h, pill_bg);
+                    c.stroke_rect(pl, pt, pill_w, pill_h, 1, bronze_muted_border);
+                    c.draw_text_centered(&picker.label_zh, pl, pt, pill_w, pill_h, 10.0, text_muted);
+                }
+            }
+            return;
+        }
         if let Some(ref hint) = scene.skill_hint {
             draw_skill_hint(c, hint);
         }
@@ -1644,29 +1686,25 @@ fn render_midway_overlay_exact(
         c.draw_text_centered("末关清仓", lx, ty, pill_w, 22, 11.0, gold_frame);
     }
 
-    // 4c. 0-Star empty-state light guidance pill at top of shop (mirrors `midway_overlay.rs`)
+    // 4c. 0-Star empty-state bright-gold banner centered above main shop columns (mirrors `midway_overlay.rs`)
     if scene.no_starred_targets {
-        let (ax0, ax1) = if scene.is_final_shop {
-            (0.16, 0.42)
-        } else {
-            (0.35, 0.65)
-        };
-        let (x0, y0) = place.shop_norm_to_screen(ax0, 0.088);
-        let (x1, _) = place.shop_norm_to_screen(ax1, 0.088);
-        let pill_w = 228;
+        let (x0, y0) = place.shop_norm_to_screen(0.25, 0.118);
+        let (x1, _) = place.shop_norm_to_screen(0.75, 0.118);
+        let pill_w = 330;
+        let pill_h = 30;
         let cx = ((x0 + x1) * 0.5 * w_dip).round() as i32;
-        let lx = (cx - pill_w / 2).max(8);
+        let lx = (cx - pill_w / 2).clamp(8, (w_dip as i32 - pill_w - 8).max(8));
         let ty = (y0 * h_dip).max(8.0).round() as i32;
-        c.fill_rect(lx, ty, pill_w, 22, pill_bg);
-        c.stroke_rect(lx, ty, pill_w, 22, 1, bronze_muted_border);
+        c.fill_rect(lx, ty, pill_w, pill_h, reward_card_bg);
+        c.stroke_rect(lx, ty, pill_w, pill_h, 2, bright_gold);
         c.draw_text_centered(
-            "☆ 未收藏目标装，可在侧栏点星追踪",
+            "☆ 先在侧栏点星收藏目标装",
             lx,
             ty,
             pill_w,
-            22,
-            10.2,
-            gold_frame,
+            pill_h,
+            11.5,
+            bright_gold,
         );
     }
 }
@@ -2472,7 +2510,7 @@ fn draw_v028_window2_panel(
         c.fill_rect(ox + pad, cy, 432, 20, C_BRONZE_WELL);
         c.stroke_rect(ox + pad, cy, 432, 20, 1, C_BRONZE_DIM);
         c.draw_text_clipped(
-            "☆ 点星标收藏目标装，进店自动追踪",
+            "点 ☆ 收藏要追踪的目标装",
             ox + pad + 8,
             cy + 4,
             416,
@@ -4213,6 +4251,320 @@ pub fn cmd_render_v0210_verify(root: &Path, args: &[String]) -> Result<(), Strin
         .map_err(|e| format!("save {}: {e}", out.display()))?;
     println!(
         "Rendered v0.2.10 verification sheet: {} ({}x{})",
+        out.display(),
+        sheet_w,
+        sheet_h
+    );
+
+    Ok(())
+}
+
+/// Render v0.2.11 high-resolution 4-panel verification sheet (`<= 1800px` wide) under
+/// `/Users/rin/.rin/work/fulcrum/v0211-verify/verify-v0211-socket-picker.png`:
+/// (1) Real 4K `1586733606103941122` end-to-end OCR + `BestItem` (`slot5` 弩炮 `推荐镶嵌 · 必选充能`);
+/// (2) `AnySocket` (skill/souvenir augment on same 4K modal -> Teal frame `任意空槽 · 优先成品`);
+/// (3) `Unusable` (Shard augment without Shard -> zero cell frame, title-bar right `暂不建议 · 需要先买魔晶`);
+/// (4) Normal non-modal 4K in-game frame -> zero socket-picker drawing (zero false positive).
+pub fn cmd_render_v0211_verify(root: &Path, args: &[String]) -> Result<(), String> {
+    use fulcrum::core::midway::data::Archetype;
+    use fulcrum::core::midway::mom::build::Ctx;
+    use fulcrum::core::midway::mom_engine::MomVisionEngine;
+    use fulcrum::core::midway::mom_place::{PixelRect, Place, Shot};
+    use fulcrum::core::midway::pregame::resolve_socket_picker_overlay;
+    use fulcrum::core::midway::recommend::build_recommendation_board;
+    use std::collections::{HashMap, HashSet};
+
+    let out_dir = args
+        .first()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/Users/rin/.rin/work/fulcrum/v0211-verify"));
+    std::fs::create_dir_all(&out_dir).map_err(|e| format!("mkdir {}: {e}", out_dir.display()))?;
+
+    let db = MidwayDb::from_json(
+        &std::fs::read(root.join("assets/midway_data.json")).map_err(|e| e.to_string())?,
+    )?;
+    let models_dir = std::env::var("FULCRUM_MODELS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            PathBuf::from("/Users/rin/.rin/Projects/midway-of-madness-cn/src/app/res/linux")
+        });
+    let engine = MomVisionEngine::load_from_dir(&models_dir)?;
+
+    let render_overlay_1080 = |bg: &RgbaImage,
+                               scene: &fulcrum::core::midway::shop::OverlayScene|
+     -> Result<RgbaImage, String> {
+        let dip_w = 1920u32;
+        let dip_h = 1080u32;
+        let scale = bg.width() as f32 / dip_w as f32;
+        let mut c = Canvas::new(dip_w, dip_h, C_BG_OUTER)?;
+        c.img = DynamicImage::ImageRgba8(bg.clone())
+            .resize_exact(dip_w, dip_h, FilterType::Lanczos3)
+            .to_rgba8();
+        render_midway_overlay_exact(&mut c, scene, bg.width(), bg.height(), scale);
+        Ok(c.img)
+    };
+
+    let crop_modal = |img: &RgbaImage| -> RgbaImage {
+        let cx0 = (img.width() as f32 * 0.455) as u32;
+        let cy0 = (img.height() as f32 * 0.525) as u32;
+        let cw = (img.width() as f32 * 0.525) as u32;
+        let ch = (img.height() as f32 * 0.345) as u32;
+        image::imageops::crop_imm(img, cx0, cy0, cw, ch).to_image()
+    };
+
+    let socket_4k_rgba = image::open(
+        "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586733606103941122/input/0-image.png",
+    )
+    .map_err(|e| format!("open socket 4k: {e}"))?
+    .to_rgba8();
+    let non_modal_rgba = image::open(
+        "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586726196027195402/input/0-image.png",
+    )
+    .map_err(|e| format!("open non_modal 4k: {e}"))?
+    .to_rgba8();
+
+    let socket_slots: [Option<String>; 9] = [
+        Some("item_dc_boots_of_amok".to_string()),
+        Some("item_dc_eye_of_the_guardian".to_string()),
+        Some("item_satanic".to_string()),
+        Some("item_yasha".to_string()),
+        None,
+        Some("item_dc_ballista".to_string()),
+        None,
+        None,
+        None,
+    ];
+    let socket_bag: Vec<String> = socket_slots.iter().flatten().cloned().collect();
+    let socket_stars: HashSet<String> = [
+        "item_dc_ballista".to_string(),
+        "item_dc_eye_of_the_guardian".to_string(),
+        "item_satanic".to_string(),
+        "item_dc_boots_of_amok".to_string(),
+    ]
+    .into_iter()
+    .collect();
+    let socket_board = build_recommendation_board(
+        &db,
+        "npc_dota_hero_windrunner",
+        Archetype::Physical,
+        &socket_bag,
+        &socket_stars,
+        &HashSet::new(),
+        &HashMap::new(),
+    );
+
+    // Panel (1): Real 4K end-to-end OCR -> BestItem `slot5` Ballista (`推荐镶嵌 · 必选充能`)
+    let socket_shot = Shot::from_rgba_scaled(
+        socket_4k_rgba.width(),
+        socket_4k_rgba.height(),
+        socket_4k_rgba.as_raw(),
+        0,
+    );
+    let socket_ctx = Ctx {
+        hero: "npc_dota_hero_windrunner".to_string(),
+        diff: 6,
+        round: 14,
+        bag: socket_bag.clone(),
+        gold: 3520,
+        factor: 1.0,
+        cap: 9,
+        ..Default::default()
+    };
+    let mut socket_res = engine.analyze_shot(&socket_shot, &socket_ctx, 1.0)?;
+    socket_res.item_slots = socket_slots.clone();
+    let p1_scene = engine.build_overlay_scene(
+        &socket_res,
+        &db,
+        &socket_board,
+        &socket_bag,
+        3520,
+        true,
+        0,
+        None,
+    );
+    let p1_crop = crop_modal(&render_overlay_1080(&socket_4k_rgba, &p1_scene)?);
+
+    // Panel (2): `AnySocket` (Windranger skill augment) -> Teal frame `任意空槽 · 优先成品`
+    let place = Place::of(PixelRect::new(
+        0,
+        0,
+        socket_4k_rgba.width() as i32,
+        socket_4k_rgba.height() as i32,
+    ));
+    let skill_affix = db
+        .raw
+        .affixes
+        .iter()
+        .find(|a| a.hero == "npc_dota_hero_windrunner" && a.pool != "Shard" && a.pool != "Scepter")
+        .ok_or("no windrunner skill affix")?;
+    let any_picker = resolve_socket_picker_overlay(
+        &place,
+        &db,
+        &socket_board,
+        "npc_dota_hero_windrunner",
+        14,
+        &socket_slots,
+        &socket_bag,
+        false,
+        false,
+        &[],
+        &[],
+        &skill_affix.id,
+        &skill_affix.zh,
+    );
+    let p2_crop = crop_modal(&render_overlay_1080(
+        &socket_4k_rgba,
+        &fulcrum::core::midway::shop::OverlayScene {
+            shop_open: false,
+            socket_picker: Some(any_picker),
+            ..Default::default()
+        },
+    )?);
+
+    // Panel (3): `Unusable` (Shard augment without Shard) -> zero cell frame, title-bar right `暂不建议 · 需要先买魔晶`
+    let shard_affix = db
+        .raw
+        .affixes
+        .iter()
+        .find(|a| a.pool == "Shard")
+        .ok_or("no shard affix")?;
+    let unusable_picker = resolve_socket_picker_overlay(
+        &place,
+        &db,
+        &socket_board,
+        "npc_dota_hero_windrunner",
+        14,
+        &socket_slots,
+        &socket_bag,
+        false,
+        false,
+        &[],
+        &[],
+        &shard_affix.id,
+        &shard_affix.zh,
+    );
+    let p3_crop = crop_modal(&render_overlay_1080(
+        &socket_4k_rgba,
+        &fulcrum::core::midway::shop::OverlayScene {
+            shop_open: false,
+            socket_picker: Some(unusable_picker),
+            ..Default::default()
+        },
+    )?);
+
+    // Panel (4): Real non-modal 4K frame -> end-to-end OCR confirms `socket_picker.is_none()` (zero false draw)
+    let non_modal_shot = Shot::from_rgba_scaled(
+        non_modal_rgba.width(),
+        non_modal_rgba.height(),
+        non_modal_rgba.as_raw(),
+        0,
+    );
+    let non_modal_res = engine.analyze_shot(&non_modal_shot, &socket_ctx, 1.0)?;
+    if non_modal_res.socket_picker_scan.is_some() {
+        return Err(format!(
+            "FAIL: non-modal 4K frame falsely triggered socket_picker_scan: {:?}",
+            non_modal_res.socket_picker_scan
+        ));
+    }
+    let p4_scene = engine.build_overlay_scene(
+        &non_modal_res,
+        &db,
+        &socket_board,
+        &socket_bag,
+        3520,
+        true,
+        0,
+        None,
+    );
+    let p4_crop = crop_modal(&render_overlay_1080(&non_modal_rgba, &p4_scene)?);
+
+    // Compose 2×2 High-Res Sheet (1720 × 940, <= 1800px wide)
+    let pad = 20i32;
+    let gap = 20i32;
+    let cell_w = 830u32;
+    let cell_h = 370u32;
+    let sheet_w = (pad as u32) * 2 + cell_w * 2 + gap as u32;
+    let sheet_h = (46 + 28 + cell_h as i32 + 18 + 28 + cell_h as i32 + pad) as u32;
+    let mut sheet = Canvas::new(sheet_w, sheet_h, C_BG_OUTER)?;
+
+    sheet.draw_text_clipped(
+        "Fulcrum v0.2.11 强化镶嵌 3×3 弹窗验收 · (1) 真实 4K 端到端 OCR 弩炮必选充能 (2) AnySocket 优先成品 (3) Unusable 标题栏右提示 (4) 无弹窗零绘制",
+        pad,
+        14,
+        sheet_w as i32 - pad * 2,
+        12.6,
+        C_BRONZE,
+    );
+
+    let blit_img = |sheet: &mut Canvas, cx: i32, cy: i32, cw: u32, ch: u32, img: &RgbaImage| {
+        let scaled = DynamicImage::ImageRgba8(img.clone())
+            .resize_exact(cw, ch, FilterType::Lanczos3)
+            .to_rgba8();
+        for py_i in 0..ch {
+            for px_i in 0..cw {
+                sheet.img.put_pixel(
+                    cx as u32 + px_i,
+                    cy as u32 + py_i,
+                    *scaled.get_pixel(px_i, py_i),
+                );
+            }
+        }
+        sheet.stroke_rect(cx, cy, cw as i32, ch as i32, 1, C_BRONZE_DIM);
+    };
+    let draw_header = |sheet: &mut Canvas, cx: i32, cy: i32, cw: u32, title: &str| {
+        sheet.fill_rect(cx, cy, cw as i32, 28, C_SLATE_1);
+        sheet.stroke_rect(cx, cy, cw as i32, 28, 1, C_BRONZE_DIM);
+        sheet.draw_text_clipped(title, cx + 8, cy + 7, cw as i32 - 16, 11.0, C_WIN_POS);
+    };
+
+    let y_r1 = 46i32;
+    let y_r2 = y_r1 + 28 + cell_h as i32 + 18;
+    let x_c1 = pad;
+    let x_c2 = pad + cell_w as i32 + gap;
+
+    draw_header(
+        &mut sheet,
+        x_c1,
+        y_r1,
+        cell_w,
+        "(1) BestItem 实拍 4K 端到端：读出「物品额外充能」→ 亮金框锁定 slot5 弩炮（推荐镶嵌 · 必选充能）",
+    );
+    blit_img(&mut sheet, x_c1, y_r1 + 28, cell_w, cell_h, &p1_crop);
+
+    draw_header(
+        &mut sheet,
+        x_c2,
+        y_r1,
+        cell_w,
+        "(2) AnySocket（技能/纪念品强化）：青色框锁定最值钱收藏成品格（任意空槽 · 优先成品）",
+    );
+    blit_img(&mut sheet, x_c2, y_r1 + 28, cell_w, cell_h, &p2_crop);
+
+    draw_header(
+        &mut sheet,
+        x_c1,
+        y_r2,
+        cell_w,
+        "(3) Unusable（未持有魔晶）：不框任何装备格，仅在标题条右侧柔和提示（暂不建议 · 需要先买魔晶）",
+    );
+    blit_img(&mut sheet, x_c1, y_r2 + 28, cell_w, cell_h, &p3_crop);
+
+    draw_header(
+        &mut sheet,
+        x_c2,
+        y_r2,
+        cell_w,
+        "(4) 正常对局无弹窗实拍 4K 端到端对照：socket_picker_scan = None，零误触零绘制",
+    );
+    blit_img(&mut sheet, x_c2, y_r2 + 28, cell_w, cell_h, &p4_crop);
+
+    let out = out_dir.join("verify-v0211-socket-picker.png");
+    sheet
+        .img
+        .save(&out)
+        .map_err(|e| format!("save {}: {e}", out.display()))?;
+    println!(
+        "Rendered v0.2.11 verification sheet: {} ({}x{})",
         out.display(),
         sheet_w,
         sheet_h

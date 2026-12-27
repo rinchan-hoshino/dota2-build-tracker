@@ -91,6 +91,8 @@ pub struct MidwayCaptureCtx {
     pub gsi_gold_active: bool,
     pub factor: f64,
     pub bag: Vec<String>,
+    /// Exact 9-slot GSI inventory/backpack mapping (`slot0..slot8`) matching the 3×3 socket-picker modal 1:1.
+    pub item_slots: [Option<String>; 9],
     pub bag_updated_at: std::time::Instant,
     pub scepter: bool,
     pub shard: bool,
@@ -113,6 +115,7 @@ impl Default for MidwayCaptureCtx {
             gsi_gold_active: false,
             factor: 1.0,
             bag: Vec::new(),
+            item_slots: Default::default(),
             bag_updated_at: std::time::Instant::now(),
             scepter: false,
             shard: false,
@@ -240,6 +243,15 @@ pub struct RawPerkModalScan {
     pub frame_rect: PixelRect,
 }
 
+/// Raw detected 3×3 augment socket-picker modal (`选择槽孔应用这个强化至`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawSocketPickerScan {
+    pub affix_id: String,
+    pub affix_zh: String,
+    pub tier: u8,
+    pub frame_rect: PixelRect,
+}
+
 /// Full structured output from analyzing a single Dota 2 Midway frame.
 #[derive(Debug, Clone)]
 pub struct MomFrameAnalysis {
@@ -248,6 +260,14 @@ pub struct MomFrameAnalysis {
     pub reward: Option<RewardOverlayState>,
     pub hero_pick_scan: Option<RawHeroPickScan>,
     pub perk_modal_scan: Option<RawPerkModalScan>,
+    pub socket_picker_scan: Option<RawSocketPickerScan>,
+    /// Exact 9-slot GSI mapping (`slot0..slot8`) synced from live session / capture ctx.
+    pub item_slots: [Option<String>; 9],
+    pub has_shard: bool,
+    pub has_scepter: bool,
+    /// True when produced from a real WGC screenshot (enforces bottom-HUD gold `+` presence gate
+    /// for `OverlayScene.skill_hint`); false for synthetic unit-test structs without a screenshot.
+    pub has_live_frame: bool,
     pub souvenirs: Vec<String>,
     pub mates: Vec<String>,
     pub lives: Option<i32>,
@@ -550,11 +570,13 @@ impl MomVisionEngine {
         let combat_signal = classify_combat_signal(&screen, round, shop.open, reward.is_some());
         let in_combat = matches!(combat_signal, CombatSignal::ActiveCombat);
 
-        // Pre-game screens (only when shop & reward are closed):
+        // Pre-game & modal screens (only when shop & reward are closed):
         // 1) 31-Hero Pick Grid (auto-skipping locked & picked slots)
         // 2) 8×8 Strange Exchange upgrade tree modal
+        // 3) 3×3 Augment Socket-Picker modal (`选择槽孔应用这个强化至`)
         let mut hero_pick_scan = None;
         let mut perk_modal_scan = None;
+        let mut socket_picker_scan = None;
         if !shop.open && reward.is_none() {
             if pregame::is_hero_pick_screen_by_lines(&lines) {
                 let mut available_slots = Vec::new();
@@ -594,14 +616,25 @@ impl MomVisionEngine {
                     total_points,
                     frame_rect: PixelRect::new(0, 0, full_shot.w, full_shot.h),
                 });
+            } else if pregame::is_socket_picker_modal_by_lines(&lines) {
+                if let Some(aug) = read::read_socket_picker_augment(self.data, &screen, &ctx.hero) {
+                    let affix_zh = self.data.name(&aug.id);
+                    socket_picker_scan = Some(RawSocketPickerScan {
+                        affix_id: aug.id,
+                        affix_zh,
+                        tier: aug.tier as u8,
+                        frame_rect: PixelRect::new(0, 0, full_shot.w, full_shot.h),
+                    });
+                }
             }
         }
 
-        let hud_plus_buttons = if scan_skill_plus && !shop.open && reward.is_none() {
-            pregame::scan_hud_plus_buttons(full_shot, &place)
-        } else {
-            Vec::new()
-        };
+        let hud_plus_buttons =
+            if scan_skill_plus && !shop.open && reward.is_none() && socket_picker_scan.is_none() {
+                pregame::scan_hud_plus_buttons(full_shot, &place)
+            } else {
+                Vec::new()
+            };
 
         Ok(MomFrameAnalysis {
             shop,
@@ -609,6 +642,11 @@ impl MomVisionEngine {
             reward,
             hero_pick_scan,
             perk_modal_scan,
+            socket_picker_scan,
+            item_slots: Default::default(),
+            has_shard: eff_ctx.shard,
+            has_scepter: eff_ctx.scepter,
+            has_live_frame: true,
             souvenirs,
             mates,
             lives,
@@ -787,16 +825,9 @@ pub fn recommend_skill_up_gsi(
             base.push(u.name.clone());
         }
     }
-    // If hero has no traditional `ult` flag (e.g. Invoker), pad to 4 from remaining skills if available.
+    // Reject placeholder / unpicked heroes that do not have 4 genuine skills in GSI.
     if base.len() < 4 {
-        for s in &game.skills {
-            if !base.contains(&s.name) {
-                base.push(s.name.clone());
-                if base.len() == 4 {
-                    break;
-                }
-            }
-        }
+        return None;
     }
 
     let early_ult = owned_souvenirs
@@ -997,6 +1028,35 @@ pub fn build_mom_overlay_scene_full(
                 )
             });
 
+            let socket_picker = analysis.socket_picker_scan.as_ref().map(|scan| {
+                let place = Place::of(scan.frame_rect);
+                pregame::resolve_socket_picker_overlay(
+                    &place,
+                    db,
+                    board,
+                    &board.hero_npc,
+                    analysis.round.map(|(r, _)| r).unwrap_or(session_round),
+                    &analysis.item_slots,
+                    bag,
+                    analysis.has_shard,
+                    analysis.has_scepter,
+                    &analysis.souvenirs,
+                    used_sockets,
+                    &scan.affix_id,
+                    &scan.affix_zh,
+                )
+            });
+
+            // First-principles presence gate:
+            // - Never show skill-up over reward / hero pick grid / 8×8 perk tree / 3×3 socket picker.
+            // - When driven by a real WGC screenshot (`has_live_frame == true`), ONLY show skill-up
+            //   when live bottom-HUD gold `+` buttons are visibly present (`!hud_plus_buttons.is_empty()`),
+            //   eliminating any ghost `↑ 加点` on lobby / loading / hero-pick / pre-pick screens!
+            let show_skill = analysis.reward.is_none()
+                && hero_pick_grid.is_none()
+                && perk_tree.is_none()
+                && socket_picker.is_none()
+                && (!analysis.has_live_frame || !analysis.hud_plus_buttons.is_empty());
             return OverlayScene {
                 shop_open: false,
                 is_final_shop: false,
@@ -1012,12 +1072,9 @@ pub fn build_mom_overlay_scene_full(
                 hero_pick_grid,
                 perk_tree,
                 reward: analysis.reward.clone(),
-                skill_hint: if analysis.reward.is_none() {
-                    skill_hint
-                } else {
-                    None
-                },
-                hud_plus_buttons: if analysis.reward.is_none() {
+                socket_picker,
+                skill_hint: if show_skill { skill_hint } else { None },
+                hud_plus_buttons: if show_skill {
                     analysis.hud_plus_buttons.clone()
                 } else {
                     Vec::new()
@@ -1478,17 +1535,15 @@ pub fn build_mom_overlay_scene_full(
         let reroll_rect = shop
             .reroll
             .map(|_| norm_rect_from_center(0.535, 0.824, 0.102, 0.040));
-        let show_reroll_hint = shop.unread == 0
-            && !any_hit
-            && shop.reroll.is_some_and(|(cost, free)| {
-                if free > 0 {
-                    eff_gold >= if is_final_shop { 250 } else { 450 }
-                } else if is_final_shop {
-                    eff_gold - cost >= 300
-                } else {
-                    eff_gold >= cost
-                }
-            });
+        let show_reroll_hint = crate::core::midway::shop::should_prompt_reroll(
+            shop.unread == 0,
+            any_hit,
+            no_starred_targets,
+            is_final_shop,
+            eff_round,
+            eff_gold,
+            shop.reroll,
+        );
         let reroll_label_zh = match shop.reroll {
             Some((_, free)) if free > 0 => format!("免费刷新 ({free})"),
             Some((cost, _)) if is_final_shop => format!("清仓刷新 {cost}g"),
@@ -1515,6 +1570,7 @@ pub fn build_mom_overlay_scene_full(
             hero_pick_grid: None,
             perk_tree: None,
             reward: None,
+            socket_picker: None,
             // Suppress bottom HUD Q/W/E/R skill-up highlight while shop is open so it never occludes
             // the shop's bottom gold bar or `刷新商店` button.
             skill_hint: None,
@@ -1702,6 +1758,11 @@ mod tests {
             reward: None,
             hero_pick_scan: None,
             perk_modal_scan: None,
+            socket_picker_scan: None,
+            item_slots: Default::default(),
+            has_shard: false,
+            has_scepter: false,
+            has_live_frame: false,
             souvenirs: vec![],
             mates: vec![],
             lives: None,
@@ -1733,6 +1794,7 @@ mod tests {
             gsi_gold_active: true,
             factor: 1.04,
             bag: vec!["item_power_treads".to_string()],
+            item_slots: Default::default(),
             bag_updated_at: std::time::Instant::now(),
             scepter: true,
             shard: true,
@@ -1900,6 +1962,11 @@ mod tests {
             reward: None,
             hero_pick_scan: None,
             perk_modal_scan: None,
+            socket_picker_scan: None,
+            item_slots: Default::default(),
+            has_shard: false,
+            has_scepter: false,
+            has_live_frame: false,
             souvenirs: vec![],
             mates: vec![],
             lives: None,
@@ -2248,6 +2315,11 @@ mod tests {
                 reward: None,
                 hero_pick_scan: None,
                 perk_modal_scan: None,
+                socket_picker_scan: None,
+                item_slots: Default::default(),
+                has_shard: false,
+                has_scepter: false,
+                has_live_frame: false,
                 souvenirs: vec![],
                 mates: vec![],
                 lives: Some(1),
@@ -2392,6 +2464,11 @@ mod tests {
             reward: None,
             hero_pick_scan: None,
             perk_modal_scan: None,
+            socket_picker_scan: None,
+            item_slots: Default::default(),
+            has_shard: false,
+            has_scepter: false,
+            has_live_frame: false,
             souvenirs: vec![],
             mates: vec![],
             lives: Some(2),
@@ -2508,6 +2585,11 @@ mod tests {
             reward: None,
             hero_pick_scan: None,
             perk_modal_scan: None,
+            socket_picker_scan: None,
+            item_slots: Default::default(),
+            has_shard: false,
+            has_scepter: false,
+            has_live_frame: false,
             souvenirs: vec![],
             mates: vec![],
             lives: Some(2),
@@ -2723,6 +2805,11 @@ mod tests {
             reward: None,
             hero_pick_scan: None,
             perk_modal_scan: None,
+            socket_picker_scan: None,
+            item_slots: Default::default(),
+            has_shard: false,
+            has_scepter: false,
+            has_live_frame: false,
             souvenirs: vec![],
             mates: vec![],
             lives: Some(2),
@@ -2823,6 +2910,11 @@ mod tests {
             reward: None,
             hero_pick_scan: None,
             perk_modal_scan: None,
+            socket_picker_scan: None,
+            item_slots: Default::default(),
+            has_shard: false,
+            has_scepter: false,
+            has_live_frame: false,
             souvenirs: vec![],
             mates: vec![],
             lives: Some(2),
@@ -2923,6 +3015,11 @@ mod tests {
             reward: None,
             hero_pick_scan: None,
             perk_modal_scan: None,
+            socket_picker_scan: None,
+            item_slots: Default::default(),
+            has_shard: false,
+            has_scepter: false,
+            has_live_frame: false,
             souvenirs: vec![],
             mates: vec![],
             lives: Some(2),
@@ -3021,6 +3118,11 @@ mod tests {
             reward: None,
             hero_pick_scan: None,
             perk_modal_scan: None,
+            socket_picker_scan: None,
+            item_slots: Default::default(),
+            has_shard: false,
+            has_scepter: false,
+            has_live_frame: false,
             souvenirs: vec![],
             mates: vec![],
             lives: Some(2),
@@ -3177,6 +3279,7 @@ mod tests {
                         h.key_label == "R",
                         &[],
                     )
+                    .expect("offline fallback returns Some")
                     .0
                     .x
                 })
@@ -3237,6 +3340,11 @@ mod tests {
             reward: None,
             hero_pick_scan: None,
             perk_modal_scan: None,
+            socket_picker_scan: None,
+            item_slots: Default::default(),
+            has_shard: false,
+            has_scepter: false,
+            has_live_frame: false,
             souvenirs: vec![],
             mates: vec![],
             lives: Some(3),
@@ -3331,6 +3439,11 @@ mod tests {
             reward: None,
             hero_pick_scan: None,
             perk_modal_scan: None,
+            socket_picker_scan: None,
+            item_slots: Default::default(),
+            has_shard: false,
+            has_scepter: false,
+            has_live_frame: false,
             souvenirs: vec![],
             mates: vec![],
             lives: Some(3),

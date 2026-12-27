@@ -1082,12 +1082,13 @@ pub fn spawn_midway_vision_scanner(
                             };
                             let ctx = snap_ctx.to_mom_ctx();
 
-                            if let Ok(analysis) = eng.analyze_shot_with_skill_points(
+                            if let Ok(mut analysis) = eng.analyze_shot_with_skill_points(
                                 &shot,
                                 &ctx,
                                 eff_factor,
                                 snap_ctx.ability_points > 0,
                             ) {
+                                analysis.item_slots = snap_ctx.item_slots.clone();
                                 last_shop_open = analysis.shop.open;
                                 if last_shop_open {
                                     sign_close_streak = 0;

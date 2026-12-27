@@ -90,6 +90,60 @@ fn augment(d: &Data, hero: &str, ls: &[L], l: &L) -> Option<(Aug, f64)> {
     Some((Aug { id: a.id.clone(), tier: t, pen }, tl.0))
 }
 
+/// Read the augment preview card displayed above Dota 2's 3×3 socket-picker modal
+/// (`选择槽孔应用这个强化至` / `SELECT A SOCKET TO APPLY THIS AUGMENT TO`).
+/// Reuses the exact `lines(sc)` + `augment(d, hero, ...)` parser from shop reading.
+pub fn read_socket_picker_augment(d: &Data, sc: &Screen, hero: &str) -> Option<Aug> {
+    let ls = lines(sc);
+    // Preview card sits strictly above the 3×3 modal title bar (`x in 0.56..=0.86, y in 0.50..=0.65` in 16:9 norm).
+    let card_ls: Vec<L<'_>> = ls
+        .into_iter()
+        .filter(|l| l.x >= 0.55 && l.x <= 0.88 && l.y >= 0.49 && l.y <= 0.65)
+        .collect();
+    if card_ls.is_empty() {
+        return None;
+    }
+
+    // 1. Primary path: exact reuse of `augment(d, hero, &card_ls, l)` (title + stat lines + rarity tier).
+    for l in &card_ls {
+        if let Some((aug, _)) = augment(d, hero, &card_ls, l) {
+            return Some(aug);
+        }
+    }
+
+    // 2. Clean deterministic name-only fallback inside the preview card ROI (e.g. if OCR split the stat line
+    //    or tier banner centered further right than shop cards). Still uses exact `close(&l.n, &a.key)`.
+    let card_tier = card_ls
+        .iter()
+        .find_map(|l| {
+            let t = tier(&l.n);
+            if t > 0 { Some(t) } else { None }
+        })
+        .unwrap_or(0);
+    let mut best: Option<(usize, &Affix)> = None;
+    for l in &card_ls {
+        if l.n.len() < 4 || tier(&l.n) > 0 {
+            continue;
+        }
+        for a in d
+            .affixes
+            .iter()
+            .filter(|a| a.pool != "EventNPC" && (a.hero.is_empty() || a.hero == hero))
+        {
+            if let Some(dist) = close(&l.n, &a.key) {
+                if best.is_none_or(|(bd, _)| dist < bd) {
+                    best = Some((dist, a));
+                }
+            }
+        }
+    }
+    best.map(|(_, a)| Aug {
+        id: a.id.clone(),
+        tier: card_tier,
+        pen: None,
+    })
+}
+
 /// the shop's price factor: the one most plain prices agree on. `last` breaks ties (it hardly moves within a run).
 fn factor(v: &[(i32, i32)], last: f64) -> f64 {
     let mut best = (0.0, last);
