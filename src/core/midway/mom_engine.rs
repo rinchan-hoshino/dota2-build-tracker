@@ -15,7 +15,7 @@ use crate::core::midway::mom::{
     tongue::Tongue,
 };
 use crate::core::midway::mom_icons::{
-    read_souvenir_row, scan_inventory, scan_lives, scan_mates, scan_shop_icons,
+    read_souvenir_row, scan_craft_icons, scan_inventory, scan_lives, scan_mates, scan_shop_icons,
 };
 use crate::core::midway::mom_place::{Part, PixelRect, Place, Shot};
 use crate::core::midway::ocr_nn::OcrReader;
@@ -532,6 +532,9 @@ impl MomVisionEngine {
         // on the full-resolution shot (unpurchased LTO: mean_lum ~43, max_lum ~246;
         // purchased greyed-out LTO: mean_lum ~20, max_lum ~99).
         if shop.open {
+            if !shop.craft_at.is_empty() {
+                shop.craft_ids = scan_craft_icons(&norm_shot, &shop.craft_at);
+            }
             shop.offers.retain(|offer| {
                 if !offer.lto {
                     return true;
@@ -1328,21 +1331,42 @@ pub fn build_mom_overlay_scene_full(
                 if craft_price > eff_gold {
                     continue;
                 }
-                let hit = candidate_ids.iter().find_map(|&tid| {
-                    if matched_craft_ids.contains(tid) {
-                        return None;
+                // Path A: Direct visual icon match from `scan_craft_icons` (immune to recipe_cost patches
+                // or souvenir discounts such as Watcher's Gaze 216g vs baked 1500g!), still gated by
+                // `bag_satisfies_any_recipe` + `match_shop_item_target`.
+                let icon_id_opt = shop.craft_ids.get(idx).and_then(|o| o.as_deref());
+                let hit = if let Some(icon_id) = icon_id_opt {
+                    if !matched_craft_ids.contains(icon_id)
+                        && candidate_ids.iter().any(|&c| c == icon_id)
+                    {
+                        db.item(icon_id).and_then(|it| {
+                            if !bag_satisfies_any_recipe(bag, &it.recipes) {
+                                return None;
+                            }
+                            match_shop_item_target(&targets, db, icon_id, &bag_set, &[], false)
+                                .map(|m| (it.id.as_str(), m))
+                        })
+                    } else {
+                        None
                     }
-                    let it = db.item(tid)?;
-                    let expected = (it.recipe_cost as f64 * factor).round() as i32;
-                    if expected <= 0 || (expected - craft_price).abs() > 3 {
-                        return None;
-                    }
-                    if !bag_satisfies_any_recipe(bag, &it.recipes) {
-                        return None;
-                    }
-                    match_shop_item_target(&targets, db, tid, &bag_set, &[], false)
-                        .map(|m| (tid, m))
-                });
+                } else {
+                    // Path B: Recipe-cost + bag fallback when icon was not matched (e.g. synthetic tests).
+                    candidate_ids.iter().find_map(|&tid| {
+                        if matched_craft_ids.contains(tid) {
+                            return None;
+                        }
+                        let it = db.item(tid)?;
+                        let expected = (it.recipe_cost as f64 * factor).round() as i32;
+                        if expected <= 0 || (expected - craft_price).abs() > 3 {
+                            return None;
+                        }
+                        if !bag_satisfies_any_recipe(bag, &it.recipes) {
+                            return None;
+                        }
+                        match_shop_item_target(&targets, db, tid, &bag_set, &[], false)
+                            .map(|m| (tid, m))
+                    })
+                };
                 if let Some((tid, m)) = hit {
                     matched_craft_ids.insert(tid);
                     any_hit = true;

@@ -4570,5 +4570,75 @@ pub fn cmd_render_v0211_verify(root: &Path, args: &[String]) -> Result<(), Strin
         sheet_h
     );
 
+    // Also render real 4K Snapfire craftable-strip (`护腕 合→艾莫克之鞋 · 216g`) overlay verification image
+    let wg_4k_path = Path::new(
+        "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586741359551975504/input/0-image.png",
+    );
+    if wg_4k_path.exists() {
+        let wg_rgba = image::open(wg_4k_path)
+            .map_err(|e| format!("open snapfire craft 4k: {e}"))?
+            .to_rgba8();
+        let wg_shot = Shot::from_rgba_scaled(wg_rgba.width(), wg_rgba.height(), wg_rgba.as_raw(), 0);
+        let wg_bag = vec![
+            "item_power_treads".to_string(),
+            "item_desolator".to_string(),
+            "item_dragon_lance".to_string(),
+            "item_cyclone".to_string(),
+            "item_gauntlets".to_string(),
+            "item_circlet".to_string(),
+        ];
+        let wg_ctx = Ctx {
+            hero: "npc_dota_hero_snapfire".to_string(),
+            diff: 6,
+            round: 7,
+            bag: wg_bag.clone(),
+            gold: 2583,
+            factor: 1.03,
+            cap: 9,
+            ..Default::default()
+        };
+        let wg_res = engine.analyze_shot(&wg_shot, &wg_ctx, 1.03)?;
+        let wg_stars: HashSet<String> = [
+            "item_dc_ballista".to_string(),
+            "item_greater_crit".to_string(),
+            "item_treads_of_ermacor".to_string(),
+            "item_watchers_gaze".to_string(),
+            "item_satanic".to_string(),
+            "item_wind_waker".to_string(),
+        ]
+        .into_iter()
+        .collect();
+        let wg_board = build_recommendation_board(
+            &db,
+            "npc_dota_hero_snapfire",
+            Archetype::Physical,
+            &wg_bag,
+            &wg_stars,
+            &HashSet::new(),
+            &HashMap::new(),
+        );
+        let wg_scene = engine.build_overlay_scene(
+            &wg_res,
+            &db,
+            &wg_board,
+            &wg_bag,
+            2583,
+            true,
+            0,
+            None,
+        );
+        let wg_img = render_overlay_1080(&wg_rgba, &wg_scene)?;
+        let wg_out = out_dir.join("verify-v0211-craft-strip.png");
+        wg_img
+            .save(&wg_out)
+            .map_err(|e| format!("save {}: {e}", wg_out.display()))?;
+        println!(
+            "Rendered v0.2.11 craft-strip verification: {} ({}x{})",
+            wg_out.display(),
+            wg_img.width(),
+            wg_img.height()
+        );
+    }
+
     Ok(())
 }

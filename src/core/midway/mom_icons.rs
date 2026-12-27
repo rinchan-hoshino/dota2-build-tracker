@@ -248,6 +248,58 @@ fn name_like(s: &str) -> bool {
         && s.chars().filter(|c| c.is_ascii_lowercase()).count() * 3 < letters
 }
 
+/// Match item icons inside the bottom "Craftable from inventory" (`可从物品栏合成`) strip.
+/// Each `(cx, cy)` in `craft_at` is the normalized center of a `0.086 × 0.050` craftable card
+/// in the `Place::shop()` crop; the item icon sits in the left half of that card.
+pub fn scan_craft_icons(shot: &Shot, craft_at: &[(f64, f64)]) -> Vec<Option<String>> {
+    let fps = item_fps();
+    if fps.is_empty() || craft_at.is_empty() || shot.w <= 0 || shot.h <= 0 {
+        return vec![None; craft_at.len()];
+    }
+    let (w, h) = (shot.w as f64, shot.h as f64);
+    let iw = 0.034 * w;
+    let ih = 0.043 * h;
+    let mut out = Vec::with_capacity(craft_at.len());
+    for &(cx, cy) in craft_at {
+        let mut best_overall = (f32::MAX, f32::MAX, "");
+        for dy in [-0.004, -0.002, 0.0, 0.002, 0.004] {
+            for dx in [-0.006, -0.003, 0.0, 0.003, 0.006] {
+                let x0 = (cx - 0.039 + dx) * w;
+                let y0 = (cy - 0.0215 + dy) * h;
+                if x0 < 0.0 || y0 < 0.0 || x0 + iw >= w || y0 + ih >= h {
+                    continue;
+                }
+                let fp = item_grid(|u, v| shot.px((x0 + u * iw) as i32, (y0 + v * ih) as i32));
+                if fp.iter().map(|x| x.abs()).sum::<f32>() / fp.len() as f32 <= 6.0 {
+                    continue;
+                }
+                let mut best = (f32::MAX, "");
+                let mut second = f32::MAX;
+                for (id, f) in fps.iter() {
+                    let d = l1_dist(&fp, f);
+                    if d < best.0 {
+                        if id != best.1 {
+                            second = best.0;
+                        }
+                        best = (d, id);
+                    } else if d < second && id != best.1 {
+                        second = d;
+                    }
+                }
+                if best.0 < best_overall.0 {
+                    best_overall = (best.0, second, best.1);
+                }
+            }
+        }
+        if best_overall.0 < 18.0 && best_overall.1 - best_overall.0 > 1.0 && !best_overall.2.is_empty() {
+            out.push(Some(best_overall.2.to_string()));
+        } else {
+            out.push(None);
+        }
+    }
+    out
+}
+
 /// Match item icons left of shop card titles (backup when OCR text is ambiguous).
 pub fn scan_shop_icons(shot: &Shot, lines: &[Line]) -> Vec<IconHit> {
     let fps = item_fps();

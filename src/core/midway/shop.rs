@@ -3,7 +3,6 @@ use crate::core::midway::data::{ItemCategory, MidwayDb};
 use crate::core::midway::mom::tune;
 use crate::core::midway::mom_engine::{RewardOverlayState, SkillUpHint};
 use crate::core::midway::pregame::{HeroPickGridOverlay, PerkTreeOverlay, SocketPickerOverlay};
-use crate::core::midway::recipe::CraftNode;
 use crate::core::midway::recommend::{HeroPickRec, RecommendationBoard};
 use std::collections::{HashMap, HashSet};
 
@@ -11,8 +10,14 @@ use std::collections::{HashMap, HashSet};
 /// Strictly enforces:
 /// 1. Clean read (`unread == 0` / `StabilityState::Locked`), `!any_hit`, and `!no_starred_targets`
 ///    (0 starred targets NEVER prompts reroll — avoids burning gold without a target list).
-/// 2. Original `mom::plan.rs:123-138` & `mom::tune` economy gates (`FREE_REROLL_KEEP=450`,
-///    `REROLL_KEEP=600`, `REROLL_SHARE=0.16`).
+/// 2. Free reroll (`free > 0`): `eff_gold >= 250` (final shop R14/R15) or `eff_gold >= tune::FREE_REROLL_KEEP` (`450`).
+/// 3. Paid reroll (`cost > 0`) accounts for next-round automatic free shop refresh:
+///    - Final shop (`is_final_shop`, R14/R15, no next-round auto refresh):
+///      `eff_gold - cost >= 300 && (cost <= 2 * REROLL_SHARE * eff_gold || eff_gold - cost >= REROLL_KEEP)`.
+///    - Boss key rounds (`round == 5 || round == 10 || round >= 13`):
+///      `eff_gold >= 1200 && eff_gold - cost >= REROLL_KEEP && cost <= REROLL_SHARE * (if round >= 13 { 2.0 } else { 1.0 }) * eff_gold`.
+///    - Normal non-final rounds: conservative idle-gold overflow only
+///      (`eff_gold >= 2000 && eff_gold - cost >= 1200 && cost <= 0.10 * eff_gold`).
 pub fn should_prompt_reroll(
     is_clean_read: bool,
     any_hit: bool,
@@ -38,10 +43,15 @@ pub fn should_prompt_reroll(
         eff_gold - cost >= 300
             && ((cost as f64) <= tune::REROLL_SHARE * 2.0 * (eff_gold as f64)
                 || eff_gold - cost >= tune::REROLL_KEEP)
-    } else {
+    } else if round == 5 || round == 10 || round >= 13 {
         let share_mult = if round >= 13 { 2.0 } else { 1.0 };
-        eff_gold - cost >= tune::REROLL_KEEP
+        eff_gold >= 1200
+            && eff_gold - cost >= tune::REROLL_KEEP
             && (cost as f64) <= tune::REROLL_SHARE * share_mult * (eff_gold as f64)
+    } else {
+        eff_gold >= 2000
+            && eff_gold - cost >= 1200
+            && (cost as f64) <= 0.10 * (eff_gold as f64)
     }
 }
 
@@ -185,23 +195,6 @@ pub struct ActiveTargets {
     pub antique_ready_to_roll: Vec<String>,
 }
 
-fn collect_intermediate_nodes(
-    node: &CraftNode,
-    parent_zh: &str,
-    out: &mut HashMap<String, Vec<String>>,
-) {
-    if node.owned || node.is_recipe_scroll || node.children.is_empty() {
-        return;
-    }
-    let entry = out.entry(node.item_id.clone()).or_default();
-    if !entry.iter().any(|p| p == parent_zh) {
-        entry.push(parent_zh.to_string());
-    }
-    for child in &node.children {
-        collect_intermediate_nodes(child, parent_zh, out);
-    }
-}
-
 /// True if the active recommendation board has zero starred items across all buckets.
 #[inline]
 pub fn board_has_no_stars(board: &RecommendationBoard) -> bool {
@@ -326,8 +319,11 @@ pub fn derive_active_targets(board: &RecommendationBoard, _auto_core_top_k: usiz
         if item.craft.antique_wait_shop_roll {
             out.antique_ready_to_roll.push(item.zh.clone());
         }
-        for child in &item.craft.root.children {
-            collect_intermediate_nodes(child, &item.zh, &mut out.intermediate_finished);
+        for inter_id in &item.craft.intermediate_ids {
+            let entry = out.intermediate_finished.entry(inter_id.clone()).or_default();
+            if !entry.iter().any(|p| p == &item.zh) {
+                entry.push(item.zh.clone());
+            }
         }
         for part_id in &item.craft.missing_any_ids {
             out.missing_parts

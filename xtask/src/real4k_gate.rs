@@ -1082,7 +1082,99 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         ));
     }
 
-    let total_9_ms = shop_ms
+    // 12. Real 4K Snapfire Craftable Strip (`1586741359551975504`: `可从物品栏合成:` shows
+    //     `护腕` (`item_bracer`) icon + `216g` as a level-2 intermediate of starred `艾莫克之鞋`
+    //     (`艾莫克之鞋 -> 臂甲 -> 护腕 -> 圆环+力量手套`) -> visual icon match MUST identify `item_bracer`
+    //     and highlight `可合成` / `护腕 合→艾莫克之鞋 · 216g`!)
+    let wg_4k_path = Path::new(
+        "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586741359551975504/input/0-image.png",
+    );
+    let wg_shot = load_png_as_shot(wg_4k_path)?;
+    let wg_bag = vec![
+        "item_power_treads".to_string(),
+        "item_desolator".to_string(),
+        "item_dragon_lance".to_string(),
+        "item_cyclone".to_string(),
+        "item_gauntlets".to_string(),
+        "item_circlet".to_string(),
+    ];
+    let wg_ctx = Ctx {
+        hero: "npc_dota_hero_snapfire".to_string(),
+        diff: 6,
+        round: 7,
+        bag: wg_bag.clone(),
+        gold: 2583,
+        factor: 1.03,
+        cap: 9,
+        ..Default::default()
+    };
+    let t_wg = Instant::now();
+    let wg_res = engine.analyze_shot(&wg_shot, &wg_ctx, 1.03)?;
+    let wg_ms = t_wg.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "\n[12/12] Real 4K Snapfire Craftable Bracer->Ermacor ({:.0}ms): open={} unread={} craft={:?} craft_at={:?} craft_ids={:?} in_combat={}",
+        wg_ms,
+        wg_res.shop.open,
+        wg_res.shop.unread,
+        wg_res.shop.craft,
+        wg_res.shop.craft_at,
+        wg_res.shop.craft_ids,
+        wg_res.in_combat
+    );
+    if !wg_res.shop.open || wg_res.in_combat {
+        return Err(format!(
+            "FAIL: Snapfire 4K craftable must have shop_open=true, in_combat=false; got open={} in_combat={}",
+            wg_res.shop.open, wg_res.in_combat
+        ));
+    }
+    if wg_res.shop.craft_ids.first().and_then(|o| o.as_deref()) != Some("item_bracer") {
+        return Err(format!(
+            "FAIL: Snapfire craft_ids must identify item_bracer by icon; got {:?}",
+            wg_res.shop.craft_ids
+        ));
+    }
+    let wg_stars: HashSet<String> = [
+        "item_dc_ballista".to_string(),
+        "item_greater_crit".to_string(),
+        "item_treads_of_ermacor".to_string(),
+        "item_watchers_gaze".to_string(),
+        "item_satanic".to_string(),
+        "item_wind_waker".to_string(),
+    ]
+    .into_iter()
+    .collect();
+    let wg_board = build_recommendation_board(
+        &db,
+        "npc_dota_hero_snapfire",
+        Archetype::Physical,
+        &wg_bag,
+        &wg_stars,
+        &HashSet::new(),
+        &HashMap::new(),
+    );
+    let wg_scene = engine.build_overlay_scene(
+        &wg_res,
+        &db,
+        &wg_board,
+        &wg_bag,
+        2583,
+        true,
+        0,
+        None,
+    );
+    let has_bracer_craft = wg_scene.boxes.iter().any(|b| {
+        b.kind == fulcrum::core::midway::shop::HighlightKind::TargetFinished
+            && b.label_zh == "可合成"
+            && b.sub_label_zh.as_deref() == Some("护腕 合→艾莫克之鞋 · 216g")
+    });
+    if !has_bracer_craft {
+        return Err(format!(
+            "FAIL: Snapfire 4K craftable strip must highlight '可合成' / '护腕 合→艾莫克之鞋 · 216g'; got: {:?}",
+            wg_scene.boxes
+        ));
+    }
+
+    let total_10_ms = shop_ms
         + crumpy_ms
         + v026_shop_ms
         + rubick_ms
@@ -1090,11 +1182,12 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         + timber1_ms
         + timber2_ms
         + wr_craft_ms
-        + socket_ms;
+        + socket_ms
+        + wg_ms;
     println!(
-        "\n9x 4K OCR Timing Summary: total={:.0}ms, avg={:.0}ms/frame [shop1={:.0}ms, crumpy1={:.0}ms, shop2={:.0}ms, rubick={:.0}ms, crumpy2={:.0}ms, timber_owned={:.0}ms, timber_eul={:.0}ms, wr_craft={:.0}ms, socket_picker={:.0}ms]",
-        total_9_ms,
-        total_9_ms / 9.0,
+        "\n10x 4K OCR Timing Summary: total={:.0}ms, avg={:.0}ms/frame [shop1={:.0}ms, crumpy1={:.0}ms, shop2={:.0}ms, rubick={:.0}ms, crumpy2={:.0}ms, timber_owned={:.0}ms, timber_eul={:.0}ms, wr_craft={:.0}ms, socket_picker={:.0}ms, watchers_gaze={:.0}ms]",
+        total_10_ms,
+        total_10_ms / 10.0,
         shop_ms,
         crumpy_ms,
         v026_shop_ms,
@@ -1103,8 +1196,9 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         timber1_ms,
         timber2_ms,
         wr_craft_ms,
-        socket_ms
+        socket_ms,
+        wg_ms
     );
-    println!("\nALL 11 REAL-4K & PREGAME HARD GATES PASSED!");
+    println!("\nALL 12 REAL-4K & PREGAME HARD GATES PASSED!");
     Ok(())
 }

@@ -2623,30 +2623,32 @@ mod tests {
         assert!(!should_prompt_reroll(true, false, true, false, 5, 5000, Some((0, 2))));
         assert!(!should_prompt_reroll(true, false, true, true, 14, 5000, Some((100, 0))));
 
-        // 2. Normal shop: 700g vs 125g reroll -> 700-125=575 < 600 AND 125 > 0.16*700=112 -> FALSE!
-        assert!(!should_prompt_reroll(true, false, false, false, 5, 700, Some((125, 0))));
-        // Also 750g vs 125g -> 750-125=625 >= 600, but 125 > 0.16*750=120 -> FALSE!
-        assert!(!should_prompt_reroll(true, false, false, false, 5, 750, Some((125, 0))));
-
-        // 3. Normal shop: 1200g vs 125g reroll -> 1200-125=1075 >= 600 AND 125 <= 0.16*1200=192 -> TRUE!
-        assert!(should_prompt_reroll(true, false, false, false, 5, 1200, Some((125, 0))));
+        // 2. Normal non-boss round (R3): accounts for next-round auto free refresh!
+        //    Requires eff_gold >= 2000 && eff_gold - cost >= 1200 && cost <= 0.10 * eff_gold.
+        assert!(!should_prompt_reroll(true, false, false, false, 3, 1500, Some((125, 0))));
+        assert!(!should_prompt_reroll(true, false, false, false, 3, 2000, Some((250, 0))));
+        assert!(should_prompt_reroll(true, false, false, false, 3, 2000, Some((175, 0))));
         // Any hit or unread > 0 still suppresses reroll
-        assert!(!should_prompt_reroll(true, true, false, false, 5, 1200, Some((125, 0))));
-        assert!(!should_prompt_reroll(false, false, false, false, 5, 1200, Some((125, 0))));
+        assert!(!should_prompt_reroll(true, true, false, false, 3, 2500, Some((125, 0))));
+        assert!(!should_prompt_reroll(false, false, false, false, 3, 2500, Some((125, 0))));
+
+        // 3. Boss key rounds (R5, R10, R13): relaxed to eff_gold >= 1200 && eff_gold - cost >= 600
+        //    && cost <= REROLL_SHARE * (round >= 13 ? 2.0 : 1.0) * eff_gold
+        assert!(!should_prompt_reroll(true, false, false, false, 5, 700, Some((125, 0))));
+        assert!(!should_prompt_reroll(true, false, false, false, 5, 1100, Some((125, 0))));
+        assert!(should_prompt_reroll(true, false, false, false, 5, 1200, Some((125, 0))));
+        assert!(should_prompt_reroll(true, false, false, false, 10, 1200, Some((150, 0))));
+        assert!(should_prompt_reroll(true, false, false, false, 13, 1200, Some((350, 0))));
 
         // 4. Free reroll: >= 450g -> TRUE; < 450g -> FALSE
         assert!(should_prompt_reroll(true, false, false, false, 3, 450, Some((0, 1))));
         assert!(!should_prompt_reroll(true, false, false, false, 3, 449, Some((0, 1))));
 
-        // 5. Final shop (R14/R15) aligns strictly with mom::plan.rs
-        // Free reroll >= 250g -> TRUE; < 250g -> FALSE
+        // 5. Final shop (R14/R15, no next-round free refresh) aligns strictly with mom::plan.rs
         assert!(should_prompt_reroll(true, false, false, true, 14, 250, Some((0, 1))));
         assert!(!should_prompt_reroll(true, false, false, true, 14, 249, Some((0, 1))));
-        // Paid final shop: 500g vs 125g -> 500-125=375 >= 300 AND 125 <= 0.32*500=160 -> TRUE
         assert!(should_prompt_reroll(true, false, false, true, 14, 500, Some((125, 0))));
-        // Paid final shop: 400g vs 125g -> 400-125=275 < 300 -> FALSE
         assert!(!should_prompt_reroll(true, false, false, true, 14, 400, Some((125, 0))));
-        // Paid final shop: 1000g vs 350g -> 1000-350=650 >= 600 (REROLL_KEEP) -> TRUE even if 350 > 320
         assert!(should_prompt_reroll(true, false, false, true, 15, 1000, Some((350, 0))));
     }
 }
