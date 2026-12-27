@@ -1288,6 +1288,7 @@ fn render_midway_overlay_exact(
             &place,
             hint.slot_index,
             hint.total_slots,
+            hint.key_label == "R",
             &scene.hud_plus_buttons,
         );
         let rl = (icon_nr.x * w_dip).round() as i32;
@@ -1667,11 +1668,6 @@ fn render_midway_overlay_exact(
             10.2,
             gold_frame,
         );
-    }
-
-    // 5. Skill-up pill stays visible even while shop is open
-    if let Some(ref hint) = scene.skill_hint {
-        draw_skill_hint(c, hint);
     }
 }
 
@@ -4022,14 +4018,39 @@ pub fn cmd_render_v0210_verify(root: &Path, args: &[String]) -> Result<(), Strin
         &HashSet::new(),
         &HashMap::new(),
     );
-    let wr5_scene = engine.build_overlay_scene(&wr5_res, &db, &wr5_board, &wr5_bag, 719, true, 0, None);
+    // Pass an active `wr5_q` skill hint while shop is open to prove end-to-end that shop-open
+    // completely suppresses bottom-HUD skill-up highlight (never occluding gold or `刷新商店 125`).
+    let wr5_scene = engine.build_overlay_scene(
+        &wr5_res,
+        &db,
+        &wr5_board,
+        &wr5_bag,
+        719,
+        true,
+        0,
+        Some(
+            fulcrum::core::midway::mom_engine::recommend_skill_up_gsi(
+                mom_data,
+                &mk_wr_game(0, 4, 4, 1, 10, true),
+                &[],
+            )
+            .ok_or("wr5_q for shop suppression check None")?,
+        ),
+    );
+    if wr5_scene.skill_hint.is_some() || !wr5_scene.hud_plus_buttons.is_empty() {
+        return Err(format!(
+            "FAIL: shop_open must suppress skill_hint & hud_plus_buttons, got hint={:?} btns={}",
+            wr5_scene.skill_hint,
+            wr5_scene.hud_plus_buttons.len()
+        ));
+    }
     let wr5_shop_ov = render_overlay_1080(&wr_5skill_rgba, &wr5_scene)?;
     let wr5_craft_crop = image::imageops::crop_imm(
         &wr5_shop_ov,
         (wr5_shop_ov.width() as f32 * 0.25) as u32,
         (wr5_shop_ov.height() as f32 * 0.67) as u32,
-        (wr5_shop_ov.width() as f32 * 0.36) as u32,
-        (wr5_shop_ov.height() as f32 * 0.16) as u32,
+        (wr5_shop_ov.width() as f32 * 0.37) as u32,
+        (wr5_shop_ov.height() as f32 * 0.23) as u32,
     )
     .to_image();
 
@@ -4092,11 +4113,11 @@ pub fn cmd_render_v0210_verify(root: &Path, args: &[String]) -> Result<(), Strin
     let mut sheet = Canvas::new(sheet_w, sheet_h, C_BG_OUTER)?;
 
     sheet.draw_text_clipped(
-        "Fulcrum v0.2.10 全链路验收 · (1) 真实+按钮双检出与避让 (2) 4技能风行W/R动态切换 (3) 5技能风行Q/R跳过D + 伐木机零回归 (4) 魔龙枪可合成+风之杖锁定+0点零绘制",
+        "Fulcrum v0.2.10 全链路验收 · (1) 真实+按钮双检出与避让 (2) 4技能风行W/R动态切换 (3) 5技能风行Q/R跳过D + 伐木机零回归 (4) 商店开启零加点压字+魔龙枪可合成+风之杖锁定+0点零绘制",
         pad,
         14,
         sheet_w as i32 - pad * 2,
-        12.8,
+        12.4,
         C_BRONZE,
     );
 
@@ -4169,13 +4190,13 @@ pub fn cmd_render_v0210_verify(root: &Path, args: &[String]) -> Result<(), Strin
         &timber_w_crop,
     );
 
-    // Cell (4): Top-left Craftable `魔龙枪 合→弩炮 · 550g`, Top-right Eul's `锁定此列 · 合→风之杖`, Bottom 0-pt zero draw
+    // Cell (4): Top-left Craftable `魔龙枪 合→弩炮 · 550g` + shop-open zero skill-up overlay over gold/`刷新商店 125`, Top-right Eul's `锁定此列 · 合→风之杖`, Bottom 0-pt zero draw
     draw_header(
         &mut sheet,
         x_c2,
         y_r2,
         cell_w,
-        "(4) 商店「魔龙枪 合→弩炮·550g」与「锁定此列·合→风之杖」（上）+ 0技能点零绘制（下）",
+        "(4) 商店开启零加点压字（魔龙枪合→弩炮·刷新商店125无遮挡 + 风之杖锁定）+ 0技能点零绘制（下）",
     );
     let top_h = 250u32;
     let bot_h = row2_h - top_h - 6;

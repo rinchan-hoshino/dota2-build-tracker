@@ -1515,9 +1515,10 @@ pub fn build_mom_overlay_scene_full(
             hero_pick_grid: None,
             perk_tree: None,
             reward: None,
-            // Keep bottom HUD Q/W/E/R skill-up highlight visible while shop is open.
-            skill_hint,
-            hud_plus_buttons: analysis.hud_plus_buttons.clone(),
+            // Suppress bottom HUD Q/W/E/R skill-up highlight while shop is open so it never occludes
+            // the shop's bottom gold bar or `刷新商店` button.
+            skill_hint: None,
+            hud_plus_buttons: Vec::new(),
         }
 }
 
@@ -1951,8 +1952,9 @@ mod tests {
             .filter(|b| b.kind == HighlightKind::TargetPart)
             .count();
         assert_eq!(part_hits, 2, "both affordable parts must be highlighted");
-        // Skill-up hint MUST stay visible while shop is open!
-        assert_eq!(scene.skill_hint, hint);
+        // Skill-up hint MUST be suppressed while shop is open so it never occludes gold or `刷新商店`!
+        assert_eq!(scene.skill_hint, None);
+        assert!(scene.hud_plus_buttons.is_empty());
     }
 
     #[test]
@@ -3167,7 +3169,17 @@ mod tests {
 
             let xs: Vec<f32> = [&h_q, &h_w, &h_e, &h_r]
                 .iter()
-                .map(|h| resolve_hud_skill_rects(&place, h.slot_index, h.total_slots, &[]).0.x)
+                .map(|h| {
+                    resolve_hud_skill_rects(
+                        &place,
+                        h.slot_index,
+                        h.total_slots,
+                        h.key_label == "R",
+                        &[],
+                    )
+                    .0
+                    .x
+                })
                 .collect();
             for pair in xs.windows(2) {
                 assert!(

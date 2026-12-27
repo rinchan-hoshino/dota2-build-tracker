@@ -508,8 +508,13 @@ fn render_skill_up_direct(
     if !hint.ready_now {
         return;
     }
-    let (icon_nr, plus_nr) =
-        resolve_hud_skill_rects(place, hint.slot_index, hint.total_slots, hud_plus_buttons);
+    let (icon_nr, plus_nr) = resolve_hud_skill_rects(
+        place,
+        hint.slot_index,
+        hint.total_slots,
+        hint.key_label == "R",
+        hud_plus_buttons,
+    );
     let r = D2D_RECT_F {
         left: icon_nr.x * w_dip,
         top: icon_nr.y * h_dip,
@@ -796,20 +801,6 @@ pub fn render_midway_overlay(
             &f_sub,
             tip,
             GOLD_FRAME,
-        );
-    }
-
-    // 6. Keep pure-GSI Skill-Up direct highlight on bottom HUD icon visible even while shop is open
-    if let Some(ref hint) = scene.skill_hint {
-        render_skill_up_direct(
-            dc,
-            gfx,
-            hint,
-            &scene.hud_plus_buttons,
-            &place,
-            w_dip,
-            h_dip,
-            &f_sub,
         );
     }
 }

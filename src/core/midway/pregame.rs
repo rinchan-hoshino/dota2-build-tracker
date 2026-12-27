@@ -890,13 +890,16 @@ pub fn scan_hud_plus_buttons(shot: &Shot, place: &Place) -> Vec<NormRect> {
 
 /// Resolve the exact `(icon_rect, plus_button_rect)` in screen-normalized `[0, 1]` coords
 /// for the recommended skill slot:
-/// - When `plus_buttons` are detected from the live HUD frame, snaps directly to the real gold `+`
-///   button grid (100% invariant to innate orbs, 4/5/6 skill counts, or aspect-ratio shifts).
-/// - Otherwise falls back cleanly to calibrated `hud_skill_slot_rect` geometry.
+/// - When `plus_buttons` are detected from the live HUD frame, infers true visible slot count (4/5/6)
+///   directly from detected gold `+` button spacing/width and snaps to the real `+` button grid
+///   (100% invariant to innate orbs, GSI slot misreports, 4/5/6 skill counts, or aspect-ratio shifts).
+/// - Only falls back to GSI `total_slots` and calibrated `hud_skill_slot_rect` geometry when
+///   `plus_buttons` is empty.
 pub fn resolve_hud_skill_rects(
     place: &Place,
     slot_index: u8,
     total_slots: u8,
+    is_ultimate: bool,
     plus_buttons: &[NormRect],
 ) -> (NormRect, NormRect) {
     let screen_w = place.w().max(1.0) as f32;
@@ -904,26 +907,59 @@ pub fn resolve_hud_skill_rects(
     let aspect = screen_w / screen_h;
 
     if !plus_buttons.is_empty() {
-        // 1. Infer true visible slot count (4/5/6) from median detected gold `+` button width in 16:9 norm
-        //    (4-slot ≈ 0.0313, 5-slot ≈ 0.0295, 6-slot ≈ 0.0256), while respecting explicit `total_slots`.
+        // 1. Infer true visible slot count (4/5/6) directly from detected gold `+` pixels in 16:9 norm:
+        //    - Prefer adjacent center-to-center pitch `min_gap_16_9` when >= 2 buttons are detected
+        //      and the minimum adjacent gap falls in `0.024..=0.038`
+        //      (4-slot ≈ 0.0339, 5-slot ≈ 0.0302, 6-slot ≈ 0.0274).
+        //    - Otherwise fall back to median button width `med_bw_16_9`
+        //      (4-slot ≈ 0.0313, 5-slot ≈ 0.0295, 6-slot ≈ 0.0256).
         let eff_16_9_w = place.full.min(place.w()).max(1.0) as f32;
-        let mut ws: Vec<f32> = plus_buttons.iter().map(|b| b.w * screen_w / eff_16_9_w).collect();
-        ws.sort_by(f32::total_cmp);
-        let med_bw_16_9 = ws[ws.len() / 2];
+        let inferred_from_gap = if plus_buttons.len() >= 2 {
+            let mut cxs: Vec<f32> = plus_buttons
+                .iter()
+                .map(|b| (b.x + b.w * 0.5) * screen_w / eff_16_9_w)
+                .collect();
+            cxs.sort_by(f32::total_cmp);
+            let min_gap_16_9 = cxs
+                .windows(2)
+                .map(|w| w[1] - w[0])
+                .fold(f32::INFINITY, f32::min);
+            if (0.024..=0.038).contains(&min_gap_16_9) {
+                Some(if min_gap_16_9 >= 0.0320 {
+                    4
+                } else if min_gap_16_9 >= 0.0288 {
+                    5
+                } else {
+                    6
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
 
-        let inferred_slots: u8 = if med_bw_16_9 >= 0.0304 {
-            4
-        } else if med_bw_16_9 >= 0.0275 {
-            5
+        let inferred_slots: u8 = inferred_from_gap.unwrap_or_else(|| {
+            let mut ws: Vec<f32> = plus_buttons
+                .iter()
+                .map(|b| b.w * screen_w / eff_16_9_w)
+                .collect();
+            ws.sort_by(f32::total_cmp);
+            let med_bw_16_9 = ws[ws.len() / 2];
+            if med_bw_16_9 >= 0.0304 {
+                4
+            } else if med_bw_16_9 >= 0.0275 {
+                5
+            } else {
+                6
+            }
+        });
+        let eff_slots = inferred_slots.clamp(4, 6);
+        let idx = if is_ultimate {
+            eff_slots as usize - 1
         } else {
-            6
+            (slot_index as usize).min(eff_slots as usize - 1)
         };
-        let eff_slots = if (4..=6).contains(&total_slots) {
-            total_slots.max(slot_index + 1).clamp(4, 6)
-        } else {
-            inferred_slots.max(slot_index + 1).clamp(4, 6)
-        };
-        let idx = (slot_index as usize).min(eff_slots as usize - 1);
 
         // Nominal centers for `eff_slots` in screen-normalized coords
         let nom_rects: Vec<NormRect> = (0..eff_slots)
@@ -1004,7 +1040,13 @@ pub fn resolve_hud_skill_rects(
     }
 
     // Fallback: calibrated pure-GSI geometry
-    let icon_rect = hud_skill_slot_rect(place, slot_index, total_slots);
+    let eff_slots = total_slots.clamp(4, 6);
+    let idx = if is_ultimate {
+        eff_slots - 1
+    } else {
+        slot_index.min(eff_slots - 1)
+    };
+    let icon_rect = hud_skill_slot_rect(place, idx, eff_slots);
     let plus_w = icon_rect.w * 1.132;
     let plus_h = icon_rect.h * 0.604;
     let gap_y = plus_h * 0.39;
@@ -1090,5 +1132,42 @@ mod tests {
                 prev_x = r.x;
             }
         }
+    }
+
+    #[test]
+    fn resolve_hud_skill_rects_prefers_pixel_inferred_4_slots_over_misreported_gsi_6_slots() {
+        let place = Place::of(PixelRect::new(0, 0, 3840, 2160));
+        // Real 4-slot gold `+` buttons on Q (0.4258) & W (0.4597): pitch = 0.0339, width = 0.0313
+        let bw = 0.0313f32;
+        let bh = 0.0297f32;
+        let by = 0.8358f32;
+        let plus_buttons = vec![
+            NormRect { x: 0.4258 - bw * 0.5, y: by, w: bw, h: bh },
+            NormRect { x: 0.4597 - bw * 0.5, y: by, w: bw, h: bh },
+        ];
+
+        // Even when GSI falsely reports `total_slots = 6` and ultimate `slot_index = 5`,
+        // pixel-inferred `eff_slots = 4` locks W (`slot 1`) -> 0.4597 and R (`is_ultimate = true`) -> 0.5275.
+        let (w_icon, _) = resolve_hud_skill_rects(&place, 1, 6, false, &plus_buttons);
+        let w_cx = w_icon.x + w_icon.w * 0.5;
+        assert!(
+            (w_cx - 0.4597).abs() < 0.001,
+            "W center should lock to 4-slot 0.4597 even with GSI total_slots=6, got {w_cx:.4}"
+        );
+
+        let (r_icon, _) = resolve_hud_skill_rects(&place, 5, 6, true, &plus_buttons);
+        let r_cx = r_icon.x + r_icon.w * 0.5;
+        assert!(
+            (r_cx - 0.5275).abs() < 0.001,
+            "R center should lock to 4-slot 0.5275 even with GSI total_slots=6/slot=5, got {r_cx:.4}"
+        );
+
+        // Single-button width inference (when only 1 `+` button is visible on W) must also lock 4 slots!
+        let (r_single, _) = resolve_hud_skill_rects(&place, 5, 6, true, &plus_buttons[1..2]);
+        let r_single_cx = r_single.x + r_single.w * 0.5;
+        assert!(
+            (r_single_cx - 0.5275).abs() < 0.001,
+            "R center should lock to 4-slot 0.5275 from single-button width, got {r_single_cx:.4}"
+        );
     }
 }
