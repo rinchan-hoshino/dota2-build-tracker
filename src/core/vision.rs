@@ -398,113 +398,88 @@ pub fn scan_draft_header(
     res
 }
 
-/// Detect whether a captured BGRA32 window buffer is a black frame inside its client region.
-/// Samples a uniform 6×4 grid (24 points) across the client area; returns `true` only if
-/// all 24 samples have `max(R, G, B) < 4` (or if the region/buffer is invalid).
-pub fn is_bgra_client_black_frame(
+/// Copy a `D3D11_MAPPED_SUBRESOURCE` BGRA32 buffer with arbitrary `row_pitch >= width * 4`
+/// into a tightly packed `width * height * 4` BGRA32 destination buffer.
+pub fn copy_padded_bgra_rows(
+    src: &[u8],
+    row_pitch: usize,
+    width: u32,
+    height: u32,
+    dst: &mut Vec<u8>,
+) -> bool {
+    if width == 0 || height == 0 {
+        return false;
+    }
+    let row_bytes = match (width as usize).checked_mul(4) {
+        Some(v) if v > 0 => v,
+        _ => return false,
+    };
+    if row_pitch < row_bytes {
+        return false;
+    }
+    let h = height as usize;
+    let needed_src = match (h - 1).checked_mul(row_pitch).and_then(|v| v.checked_add(row_bytes)) {
+        Some(v) => v,
+        None => return false,
+    };
+    if src.len() < needed_src {
+        return false;
+    }
+    let total_dst = match h.checked_mul(row_bytes) {
+        Some(v) => v,
+        None => return false,
+    };
+    dst.resize(total_dst, 0);
+    for y in 0..h {
+        let s0 = y * row_pitch;
+        let d0 = y * row_bytes;
+        dst[d0..d0 + row_bytes].copy_from_slice(&src[s0..s0 + row_bytes]);
+    }
+    true
+}
+
+/// Slice a client-area ROI `(cx, cy, w, h)` from a tightly packed BGRA32 window buffer
+/// `(buf_w, buf_h)` with client origin offset `(client_dx, client_dy)` into tightly packed RGB24.
+pub fn slice_bgra_client_rgb24(
     bgra: &[u8],
     buf_w: u32,
     buf_h: u32,
     client_dx: i32,
     client_dy: i32,
-    client_w: u32,
-    client_h: u32,
-) -> bool {
-    if buf_w == 0 || buf_h == 0 || client_w == 0 || client_h == 0 {
-        return true;
+    cx: i32,
+    cy: i32,
+    w: u32,
+    h: u32,
+) -> Option<Vec<u8>> {
+    if w == 0 || h == 0 || buf_w == 0 || buf_h == 0 {
+        return None;
     }
-    let expected = (buf_w as usize).saturating_mul(buf_h as usize).saturating_mul(4);
+    let expected = (buf_w as usize).checked_mul(buf_h as usize)?.checked_mul(4)?;
     if bgra.len() < expected {
-        return true;
+        return None;
     }
-    let x0 = client_dx.max(0) as u32;
-    let y0 = client_dy.max(0) as u32;
-    if x0 >= buf_w || y0 >= buf_h {
-        return true;
+    let wx = cx.checked_add(client_dx)?;
+    let wy = cy.checked_add(client_dy)?;
+    if wx < 0 || wy < 0 {
+        return None;
     }
-    let cw = client_w.min(buf_w - x0);
-    let ch = client_h.min(buf_h - y0);
-    if cw == 0 || ch == 0 {
-        return true;
+    let x0 = wx as u32;
+    let y0 = wy as u32;
+    if x0.checked_add(w)? > buf_w || y0.checked_add(h)? > buf_h {
+        return None;
     }
-
     let stride = (buf_w as usize) * 4;
-    for row in 0..4u32 {
-        let py = (y0 + ((row * 2 + 1) * ch) / 8).min(buf_h - 1) as usize;
-        for col in 0..6u32 {
-            let px = (x0 + ((col * 2 + 1) * cw) / 12).min(buf_w - 1) as usize;
-            let off = py * stride + px * 4;
-            let b = bgra[off];
-            let g = bgra[off + 1];
-            let r = bgra[off + 2];
-            if r.max(g).max(b) >= 4 {
-                return false;
-            }
+    let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
+    for row in 0..(h as usize) {
+        let row_off = ((y0 as usize) + row) * stride + (x0 as usize) * 4;
+        let row_slice = &bgra[row_off..row_off + (w as usize) * 4];
+        for px in row_slice.chunks_exact(4) {
+            rgb.push(px[2]); // R
+            rgb.push(px[1]); // G
+            rgb.push(px[0]); // B
         }
     }
-    true
-}
-
-/// Pure state machine governing `PrintWindow` black-frame detection and `BitBlt` cooldown fallback.
-/// After 2 consecutive black/failed `PrintWindow` frames on the same HWND, skips `PrintWindow`
-/// for 20 ticks (using single-frame client `BitBlt` directly) before re-probing `PrintWindow`.
-/// Changing the target HWND immediately resets state and probes `PrintWindow` fresh.
-#[derive(Debug, Clone, Default)]
-pub struct CaptureFallbackState {
-    last_hwnd_key: usize,
-    consecutive_black: u8,
-    cooldown_remaining: u8,
-    in_fallback_mode: bool,
-}
-
-impl CaptureFallbackState {
-    pub const BLACK_STREAK_THRESHOLD: u8 = 2;
-    pub const BITBLT_COOLDOWN_FRAMES: u8 = 20;
-
-    /// Call at the start of each capture tick. Returns `true` if `PrintWindow` should be attempted,
-    /// or `false` if we are in `BitBlt` cooldown and should skip straight to `BitBlt`.
-    pub fn begin_tick(&mut self, hwnd_key: usize) -> bool {
-        if hwnd_key != self.last_hwnd_key {
-            self.last_hwnd_key = hwnd_key;
-            self.consecutive_black = 0;
-            self.cooldown_remaining = 0;
-            self.in_fallback_mode = false;
-        }
-        if self.cooldown_remaining > 0 {
-            self.cooldown_remaining -= 1;
-            return false;
-        }
-        true
-    }
-
-    /// Record the outcome of a `PrintWindow` attempt (`true` = succeeded and non-black).
-    /// Returns `Some(true)` on transition into `BitBlt` fallback mode, `Some(false)` on recovery
-    /// back to `PrintWindow`, or `None` when the steady mode did not change.
-    pub fn record_print_window_result(&mut self, valid_non_black: bool) -> Option<bool> {
-        if valid_non_black {
-            self.consecutive_black = 0;
-            self.cooldown_remaining = 0;
-            if self.in_fallback_mode {
-                self.in_fallback_mode = false;
-                return Some(false);
-            }
-            None
-        } else {
-            self.consecutive_black = self.consecutive_black.saturating_add(1);
-            if self.consecutive_black >= Self::BLACK_STREAK_THRESHOLD {
-                self.cooldown_remaining = Self::BITBLT_COOLDOWN_FRAMES;
-                if !self.in_fallback_mode {
-                    self.in_fallback_mode = true;
-                    return Some(true);
-                }
-            }
-            None
-        }
-    }
-
-    pub fn is_in_fallback_mode(&self) -> bool {
-        self.in_fallback_mode
-    }
+    Some(rgb)
 }
 
 /// Lightweight Valve VPK v1/v2 directory header verifier & hero-portrait path scanner.
@@ -731,74 +706,43 @@ mod tests {
     }
 
     #[test]
-    fn bgra_black_frame_detector_samples_client_grid_accurately() {
-        let (w, h) = (120u32, 80u32);
-        // All-zero frame -> black
-        let mut bgra = vec![0u8; (w * h * 4) as usize];
-        assert!(is_bgra_client_black_frame(&bgra, w, h, 10, 10, 100, 60));
+    fn copy_padded_bgra_rows_strips_stride_padding_cleanly() {
+        let w = 3u32;
+        let h = 2u32;
+        let row_pitch = 256usize;
+        let mut src = vec![0xEEu8; row_pitch * (h as usize)];
+        // Row 0: 3 pixels (B, G, R, A)
+        src[0..12].copy_from_slice(&[10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255]);
+        // Row 1 at offset 256
+        src[256..268].copy_from_slice(&[1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255]);
 
-        // Near-black noise (max channel 3 < 4) -> still black
-        for px in bgra.chunks_exact_mut(4) {
-            px[0] = 2;
-            px[1] = 3;
-            px[2] = 1;
-            px[3] = 255;
-        }
-        assert!(is_bgra_client_black_frame(&bgra, w, h, 10, 10, 100, 60));
+        let mut dst = Vec::new();
+        assert!(copy_padded_bgra_rows(&src, row_pitch, w, h, &mut dst));
+        assert_eq!(dst.len(), 24);
+        assert_eq!(&dst[0..12], &[10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255]);
+        assert_eq!(&dst[12..24], &[1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255]);
 
-        // Bright pixel outside client area (in title bar y=2) -> still black inside client
-        let title_off = (2 * w as usize + 50) * 4;
-        bgra[title_off + 2] = 220;
-        assert!(is_bgra_client_black_frame(&bgra, w, h, 10, 10, 100, 60));
-
-        // Non-black pixel at one of the 6×4 grid sample points inside client -> non-black
-        let sample_x = 10 + ((2 * 2 + 1) * 100) / 12;
-        let sample_y = 10 + ((1 * 2 + 1) * 60) / 8;
-        let off = (sample_y as usize * w as usize + sample_x as usize) * 4;
-        bgra[off + 1] = 4;
-        assert!(!is_bgra_client_black_frame(&bgra, w, h, 10, 10, 100, 60));
+        // Reject pitch smaller than row_bytes or truncated src
+        assert!(!copy_padded_bgra_rows(&src, 8, w, h, &mut dst));
+        assert!(!copy_padded_bgra_rows(&src[..100], row_pitch, w, h, &mut dst));
     }
 
     #[test]
-    fn capture_fallback_state_enters_cooldown_after_two_blacks_and_reprobes() {
-        let mut st = CaptureFallbackState::default();
-        let hwnd_a = 0x1001usize;
-        let hwnd_b = 0x2002usize;
+    fn slice_bgra_client_rgb24_handles_client_offset_and_channel_order() {
+        let (bw, bh) = (6u32, 5u32);
+        let mut bgra = vec![0u8; (bw * bh * 4) as usize];
+        // Windowed client origin at (dx=2, dy=1); write distinct BGRA at client (1, 2) => buf (3, 3)
+        let off = (3 * bw as usize + 3) * 4;
+        bgra[off] = 11; // B
+        bgra[off + 1] = 22; // G
+        bgra[off + 2] = 33; // R
+        bgra[off + 3] = 255; // A
 
-        // Tick 1: probe PW -> black (streak 1, no cooldown yet)
-        assert!(st.begin_tick(hwnd_a));
-        assert_eq!(st.record_print_window_result(false), None);
-        assert!(!st.is_in_fallback_mode());
+        let rgb = slice_bgra_client_rgb24(&bgra, bw, bh, 2, 1, 1, 2, 1, 1).expect("slice");
+        assert_eq!(rgb, vec![33, 22, 11]);
 
-        // Tick 2: probe PW -> black (streak 2 -> enters fallback + 20-frame cooldown)
-        assert!(st.begin_tick(hwnd_a));
-        assert_eq!(st.record_print_window_result(false), Some(true));
-        assert!(st.is_in_fallback_mode());
-
-        // Next 20 ticks skip PW straight to BitBlt
-        for _ in 0..CaptureFallbackState::BITBLT_COOLDOWN_FRAMES {
-            assert!(!st.begin_tick(hwnd_a));
-        }
-
-        // Tick 23: cooldown expired -> re-probe PW; if still black, re-enters 20-frame cooldown silently
-        assert!(st.begin_tick(hwnd_a));
-        assert_eq!(st.record_print_window_result(false), None);
-        assert!(!st.begin_tick(hwnd_a));
-
-        // Switching to a new HWND resets immediately and probes PW fresh
-        assert!(st.begin_tick(hwnd_b));
-        assert!(!st.is_in_fallback_mode());
-
-        // Recovery path on hwnd_b
-        assert_eq!(st.record_print_window_result(false), None);
-        assert!(st.begin_tick(hwnd_b));
-        assert_eq!(st.record_print_window_result(false), Some(true));
-        for _ in 0..CaptureFallbackState::BITBLT_COOLDOWN_FRAMES {
-            assert!(!st.begin_tick(hwnd_b));
-        }
-        assert!(st.begin_tick(hwnd_b));
-        assert_eq!(st.record_print_window_result(true), Some(false));
-        assert!(!st.is_in_fallback_mode());
-        assert!(st.begin_tick(hwnd_b));
+        // Out-of-bounds rejected cleanly
+        assert!(slice_bgra_client_rgb24(&bgra, bw, bh, 2, 1, 4, 2, 1, 1).is_none());
+        assert!(slice_bgra_client_rgb24(&bgra, bw, bh, 0, 0, -1, 0, 1, 1).is_none());
     }
 }

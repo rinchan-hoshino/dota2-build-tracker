@@ -8,7 +8,7 @@ use crate::core::midway::vision::{
     ItemIconTemplate, ShopGeometry, ShopSignWatch,
 };
 use crate::core::vision::{
-    is_bgra_client_black_frame, scan_draft_header, top_bar_ban_rects, CaptureFallbackState,
+    copy_padded_bgra_rows, scan_draft_header, slice_bgra_client_rgb24, top_bar_ban_rects,
     HeroTemplate,
 };
 use crate::platform::to_wide_null;
@@ -17,22 +17,37 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use windows::core::{HSTRING, PCWSTR};
+use windows::core::{Interface, HSTRING, PCWSTR};
 use windows::Globalization::Language;
+use windows::Graphics::Capture::{
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem,
+    GraphicsCaptureSession,
+};
+use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
+use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+use windows::Graphics::SizeInt32;
 use windows::Media::Ocr::OcrEngine;
 use windows::Security::Cryptography::CryptographicBuffer;
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
-    GetDC, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    DIB_RGB_COLORS, HBITMAP, HDC, SRCCOPY,
+use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE,
+    D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
-use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::System::WinRT::Direct3D11::{
+    CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
+};
+use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetClientRect, GetForegroundWindow, GetWindowRect, IsIconic, PostMessageW,
-    PW_RENDERFULLCONTENT, WM_APP,
+    WM_APP,
 };
 
 pub const WM_APP_VISION_UPDATE: u32 = WM_APP + 111;
@@ -56,254 +71,371 @@ pub struct MidwayVisionUpdate {
     pub detected_round: Option<i32>,
 }
 
-/// Reusable per-thread GDI surface for single-capture-per-tick vision scanning.
-/// Prefers window-scoped `PrintWindow(dota_hwnd, hdc_mem, PW_RENDERFULLCONTENT)` with 24-point
-/// black-frame detection, automatically falling back to a single client-area `BitBlt` (with a
-/// 20-frame cooldown after 2 consecutive black frames) when Flip Model D3D/Vulkan returns black.
-/// Always slices all ROIs in-memory and strictly unselects `hbm` from `hdc_mem` before `GetDIBits`.
+struct WgcDevice {
+    d3d_device: ID3D11Device,
+    d3d_context: ID3D11DeviceContext,
+    winrt_device: IDirect3DDevice,
+}
+
+impl WgcDevice {
+    fn create() -> Option<Self> {
+        unsafe {
+            let mut d3d_device: Option<ID3D11Device> = None;
+            let mut d3d_context: Option<ID3D11DeviceContext> = None;
+            let mut hr = D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut d3d_device),
+                None,
+                Some(&mut d3d_context),
+            );
+            if hr.is_err() {
+                hr = D3D11CreateDevice(
+                    None,
+                    D3D_DRIVER_TYPE_WARP,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut d3d_device),
+                    None,
+                    Some(&mut d3d_context),
+                );
+            }
+            if hr.is_err() {
+                return None;
+            }
+            let d3d_device = d3d_device?;
+            let d3d_context = d3d_context?;
+            let dxgi_device: IDXGIDevice = d3d_device.cast().ok()?;
+            let inspectable = CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device).ok()?;
+            let winrt_device: IDirect3DDevice = inspectable.cast().ok()?;
+            Some(Self {
+                d3d_device,
+                d3d_context,
+                winrt_device,
+            })
+        }
+    }
+}
+
+struct WgcSession {
+    hwnd: HWND,
+    _item: GraphicsCaptureItem,
+    pool: Direct3D11CaptureFramePool,
+    session: GraphicsCaptureSession,
+    pool_size: SizeInt32,
+    staging: Option<ID3D11Texture2D>,
+    staging_size: (u32, u32),
+    has_frame: bool,
+}
+
+impl Drop for WgcSession {
+    fn drop(&mut self) {
+        let _ = self.session.Close();
+        let _ = self.pool.Close();
+    }
+}
+
+/// Single-path `Windows.Graphics.Capture` (WGC) window-scoped capture surface.
+/// Captures `dota_hwnd` directly via DWM/Direct3D11 (`IGraphicsCaptureItemInterop::CreateForWindow`)
+/// so Fulcrum windows remain normally capturable by screen recorders without occluding vision.
+/// Auto-closes its capture session immediately via `stop()` whenever idle/unfocused/minimized.
+#[derive(Default)]
 pub struct WindowCaptureSurface {
-    hdc_mem: HDC,
-    hbm: HBITMAP,
+    device: Option<WgcDevice>,
+    session: Option<WgcSession>,
     win_w: u32,
     win_h: u32,
     client_dx: i32,
     client_dy: i32,
     bgra: Vec<u8>,
-    fallback: CaptureFallbackState,
-}
-
-impl Default for WindowCaptureSurface {
-    fn default() -> Self {
-        Self {
-            hdc_mem: HDC::default(),
-            hbm: HBITMAP::default(),
-            win_w: 0,
-            win_h: 0,
-            client_dx: 0,
-            client_dy: 0,
-            bgra: Vec::new(),
-            fallback: CaptureFallbackState::default(),
-        }
-    }
 }
 
 impl Drop for WindowCaptureSurface {
     fn drop(&mut self) {
-        self.release();
+        self.stop();
     }
 }
 
 impl WindowCaptureSurface {
-    fn release(&mut self) {
-        unsafe {
-            if !self.hbm.is_invalid() {
-                let _ = DeleteObject(self.hbm);
-                self.hbm = HBITMAP::default();
-            }
-            if !self.hdc_mem.is_invalid() {
-                let _ = DeleteDC(self.hdc_mem);
-                self.hdc_mem = HDC::default();
-            }
-        }
+    /// Immediately close and release any active WGC session & frame pool (0 GPU/CPU overhead when idle).
+    pub fn stop(&mut self) {
+        self.session = None;
         self.win_w = 0;
         self.win_h = 0;
+        self.client_dx = 0;
+        self.client_dy = 0;
+        self.bgra.clear();
     }
 
-    fn ensure_size(&mut self, w: u32, h: u32) -> bool {
-        if w == 0 || h == 0 {
+    fn ensure_device(&mut self) -> Option<&WgcDevice> {
+        if self.device.is_none() {
+            self.device = WgcDevice::create();
+        }
+        self.device.as_ref()
+    }
+
+    fn start_session(&mut self, hwnd: HWND) -> bool {
+        self.stop();
+        let Some(winrt_device) = self.ensure_device().map(|d| d.winrt_device.clone()) else {
             return false;
-        }
-        if self.win_w == w
-            && self.win_h == h
-            && !self.hdc_mem.is_invalid()
-            && !self.hbm.is_invalid()
-        {
-            return true;
-        }
-        self.release();
+        };
         unsafe {
-            let hdc_screen = GetDC(HWND::default());
-            if hdc_screen.is_invalid() {
+            let Ok(interop) =
+                windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
+            else {
+                return false;
+            };
+            let Ok(item): windows::core::Result<GraphicsCaptureItem> =
+                interop.CreateForWindow(hwnd)
+            else {
+                return false;
+            };
+            let Ok(item_size) = item.Size() else {
+                return false;
+            };
+            if item_size.Width <= 0 || item_size.Height <= 0 {
                 return false;
             }
-            let hdc_mem = CreateCompatibleDC(hdc_screen);
-            if hdc_mem.is_invalid() {
-                let _ = ReleaseDC(HWND::default(), hdc_screen);
+            let Ok(pool) = Direct3D11CaptureFramePool::CreateFreeThreaded(
+                &winrt_device,
+                DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                2,
+                item_size,
+            ) else {
+                return false;
+            };
+            let Ok(session) = pool.CreateCaptureSession(&item) else {
+                let _ = pool.Close();
+                return false;
+            };
+            // Disable cursor and yellow capture border when supported by the OS (ignore E_NOINTERFACE on older builds)
+            let _ = session.SetIsCursorCaptureEnabled(false);
+            let _ = session.SetIsBorderRequired(false);
+            if session.StartCapture().is_err() {
+                let _ = session.Close();
+                let _ = pool.Close();
                 return false;
             }
-            let hbm = CreateCompatibleBitmap(hdc_screen, w as i32, h as i32);
-            let _ = ReleaseDC(HWND::default(), hdc_screen);
-            if hbm.is_invalid() {
-                let _ = DeleteDC(hdc_mem);
-                return false;
-            }
-            self.hdc_mem = hdc_mem;
-            self.hbm = hbm;
-            self.win_w = w;
-            self.win_h = h;
-            self.bgra.resize((w as usize) * (h as usize) * 4, 0);
+            self.session = Some(WgcSession {
+                hwnd,
+                _item: item,
+                pool,
+                session,
+                pool_size: item_size,
+                staging: None,
+                staging_size: (0, 0),
+                has_frame: false,
+            });
             true
         }
     }
 
-    /// Read top-down BGRA32 pixels from `self.hbm` into `self.bgra`.
-    /// Caller MUST ensure `self.hbm` is NOT currently selected into `self.hdc_mem` (MSDN requirement).
-    unsafe fn read_dibits(&mut self, w: u32, h: u32) -> bool {
-        let mut bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w as i32,
-                biHeight: -(h as i32), // top-down DIB
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let lines = GetDIBits(
-            self.hdc_mem,
-            self.hbm,
-            0,
-            h,
-            Some(self.bgra.as_mut_ptr() as *mut _),
-            &mut bmi,
-            DIB_RGB_COLORS,
-        );
-        lines > 0
-    }
-
-    /// Fallback: capture `dota_hwnd`'s client rect once from desktop screen DC via `BitBlt`.
-    unsafe fn capture_client_bitblt(
-        &mut self,
-        client_screen_origin: POINT,
-        client_w: u32,
-        client_h: u32,
-    ) -> bool {
-        if !self.ensure_size(client_w, client_h) {
-            return false;
-        }
-        self.client_dx = 0;
-        self.client_dy = 0;
-
-        let hdc_screen = GetDC(HWND::default());
-        if hdc_screen.is_invalid() {
-            return false;
-        }
-        let old = SelectObject(self.hdc_mem, self.hbm);
-        let blt_ok = BitBlt(
-            self.hdc_mem,
-            0,
-            0,
-            client_w as i32,
-            client_h as i32,
-            hdc_screen,
-            client_screen_origin.x,
-            client_screen_origin.y,
-            SRCCOPY,
+    /// Compute `(client_dx, client_dy)` relative to the DWM extended frame bounds captured by WGC.
+    /// In borderless fullscreen this is naturally `(0, 0)`; in windowed mode it skips the title bar/frame.
+    unsafe fn update_client_offset(&mut self, hwnd: HWND, client_screen_origin: POINT) {
+        let mut frame_rect = RECT::default();
+        let got_dwm = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut frame_rect as *mut RECT as *mut _,
+            std::mem::size_of::<RECT>() as u32,
         )
         .is_ok();
-        SelectObject(self.hdc_mem, old);
-        let _ = ReleaseDC(HWND::default(), hdc_screen);
-
-        blt_ok && self.read_dibits(client_w, client_h)
+        if !got_dwm && GetWindowRect(hwnd, &mut frame_rect).is_err() {
+            self.client_dx = 0;
+            self.client_dy = 0;
+            return;
+        }
+        self.client_dx = (client_screen_origin.x - frame_rect.left).max(0);
+        self.client_dy = (client_screen_origin.y - frame_rect.top).max(0);
     }
 
-    /// Capture `hwnd`'s surface once per scan tick into the reusable BGRA scratch buffer.
-    /// Tries `PrintWindow(PW_RENDERFULLCONTENT)` first (with 24-point black-frame detection) and
-    /// falls back to single-frame client-area `BitBlt` if `PrintWindow` fails or returns black.
+    /// Capture the latest WGC frame for `hwnd` into the reusable tightly packed BGRA buffer.
+    /// Drains the frame pool to keep only the newest frame, reuses the cached frame when stationary,
+    /// and strictly copies rows using `mapped.RowPitch`.
     pub fn capture_window(&mut self, hwnd: HWND, client_screen_origin: POINT) -> bool {
+        let newly_started = if self.session.as_ref().map(|s| s.hwnd) != Some(hwnd) {
+            if !self.start_session(hwnd) {
+                return false;
+            }
+            true
+        } else {
+            false
+        };
+
+        // Drain the pool to obtain only the latest frame (briefly wait up to 250ms on fresh session)
+        let mut latest_frame: Option<Direct3D11CaptureFrame> = None;
+        let max_polls = if newly_started { 25 } else { 1 };
+        for attempt in 0..max_polls {
+            if let Some(sess) = self.session.as_ref() {
+                while let Ok(frame) = sess.pool.TryGetNextFrame() {
+                    if let Some(prev) = latest_frame.replace(frame) {
+                        let _ = prev.Close();
+                    }
+                }
+            }
+            if latest_frame.is_some() || attempt + 1 >= max_polls {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
         unsafe {
-            let mut win_rect = RECT::default();
-            let mut client_rect = RECT::default();
-            if GetWindowRect(hwnd, &mut win_rect).is_err()
-                || GetClientRect(hwnd, &mut client_rect).is_err()
-            {
+            self.update_client_offset(hwnd, client_screen_origin);
+        }
+
+        let Some(frame) = latest_frame else {
+            // Static scene with no new WGC frame yet: reuse cached latest frame for same HWND
+            return self.session.as_ref().is_some_and(|s| s.has_frame)
+                && self.win_w > 0
+                && self.win_h > 0;
+        };
+
+        let result = (|| -> bool {
+            let Ok(content_size) = frame.ContentSize() else {
+                return false;
+            };
+            if content_size.Width <= 0 || content_size.Height <= 0 {
                 return false;
             }
-            let win_w = (win_rect.right - win_rect.left).max(0) as u32;
-            let win_h = (win_rect.bottom - win_rect.top).max(0) as u32;
-            let client_w = (client_rect.right - client_rect.left).max(0) as u32;
-            let client_h = (client_rect.bottom - client_rect.top).max(0) as u32;
-            if win_w == 0 || win_h == 0 || client_w == 0 || client_h == 0 {
+
+            let Some(dev) = self.device.as_ref() else {
                 return false;
-            }
+            };
+            let Some(sess) = self.session.as_mut() else {
+                return false;
+            };
 
-            if self.fallback.begin_tick(hwnd.0 as usize) {
-                if self.ensure_size(win_w, win_h) {
-                    self.client_dx = client_screen_origin.x - win_rect.left;
-                    self.client_dy = client_screen_origin.y - win_rect.top;
-
-                    let old = SelectObject(self.hdc_mem, self.hbm);
-                    let pw_ok =
-                        PrintWindow(hwnd, self.hdc_mem, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT))
-                            .as_bool();
-                    // Unselect bitmap from DC before GetDIBits (MSDN requirement)
-                    SelectObject(self.hdc_mem, old);
-
-                    let valid_non_black = pw_ok
-                        && self.read_dibits(win_w, win_h)
-                        && !is_bgra_client_black_frame(
-                            &self.bgra,
-                            win_w,
-                            win_h,
-                            self.client_dx,
-                            self.client_dy,
-                            client_w,
-                            client_h,
-                        );
-                    if let Some(entered_fallback) =
-                        self.fallback.record_print_window_result(valid_non_black)
-                    {
-                        if entered_fallback {
-                            eprintln!(
-                                "[fulcrum::capture] PrintWindow returned consecutive black frames; switching to single-frame client BitBlt fallback (20-frame cooldown)"
-                            );
-                        } else {
-                            eprintln!(
-                                "[fulcrum::capture] PrintWindow recovered non-black frame; resuming window-scoped capture"
-                            );
-                        }
-                    }
-                    if valid_non_black {
-                        return true;
-                    }
-                } else {
-                    let _ = self.fallback.record_print_window_result(false);
+            if content_size != sess.pool_size {
+                if sess
+                    .pool
+                    .Recreate(
+                        &dev.winrt_device,
+                        DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                        2,
+                        content_size,
+                    )
+                    .is_ok()
+                {
+                    sess.pool_size = content_size;
+                    sess.staging = None;
+                    sess.staging_size = (0, 0);
                 }
             }
 
-            self.capture_client_bitblt(client_screen_origin, client_w, client_h)
-        }
+            let Ok(surface) = frame.Surface() else {
+                return false;
+            };
+            let Ok(access): windows::core::Result<IDirect3DDxgiInterfaceAccess> = surface.cast()
+            else {
+                return false;
+            };
+            let Ok(tex): windows::core::Result<ID3D11Texture2D> =
+                (unsafe { access.GetInterface() })
+            else {
+                return false;
+            };
+
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            unsafe {
+                tex.GetDesc(&mut desc);
+            }
+            let tw = desc.Width;
+            let th = desc.Height;
+            if tw == 0 || th == 0 {
+                return false;
+            }
+
+            if sess.staging.is_none() || sess.staging_size != (tw, th) {
+                let staging_desc = D3D11_TEXTURE2D_DESC {
+                    Width: tw,
+                    Height: th,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: desc.Format,
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Usage: D3D11_USAGE_STAGING,
+                    BindFlags: 0,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                    MiscFlags: 0,
+                };
+                let mut created: Option<ID3D11Texture2D> = None;
+                if unsafe {
+                    dev.d3d_device
+                        .CreateTexture2D(&staging_desc, None, Some(&mut created))
+                }
+                .is_err()
+                {
+                    return false;
+                }
+                sess.staging = created;
+                sess.staging_size = (tw, th);
+            }
+
+            let Some(staging) = sess.staging.as_ref() else {
+                return false;
+            };
+
+            let copy_w = (content_size.Width as u32).min(tw);
+            let copy_h = (content_size.Height as u32).min(th);
+            if copy_w == 0 || copy_h == 0 {
+                return false;
+            }
+
+            unsafe {
+                dev.d3d_context.CopyResource(staging, &tex);
+                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                if dev
+                    .d3d_context
+                    .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                    .is_err()
+                {
+                    return false;
+                }
+                let ok = if !mapped.pData.is_null() && mapped.RowPitch >= copy_w * 4 {
+                    let row_pitch = mapped.RowPitch as usize;
+                    let src_len = (copy_h as usize - 1) * row_pitch + (copy_w as usize) * 4;
+                    let src = std::slice::from_raw_parts(mapped.pData as *const u8, src_len);
+                    copy_padded_bgra_rows(src, row_pitch, copy_w, copy_h, &mut self.bgra)
+                } else {
+                    false
+                };
+                dev.d3d_context.Unmap(staging, 0);
+                if ok {
+                    self.win_w = copy_w;
+                    self.win_h = copy_h;
+                    sess.has_frame = true;
+                }
+                ok
+            }
+        })();
+
+        let _ = frame.Close();
+        result
     }
 
     /// Slice a client-area ROI `(cx, cy, w, h)` from the last captured frame into tightly packed RGB24.
     pub fn slice_client_rgb24(&self, cx: i32, cy: i32, w: u32, h: u32) -> Option<Vec<u8>> {
-        if w == 0 || h == 0 || self.win_w == 0 || self.win_h == 0 {
-            return None;
-        }
-        let wx = cx + self.client_dx;
-        let wy = cy + self.client_dy;
-        if wx < 0 || wy < 0 {
-            return None;
-        }
-        let x0 = wx as u32;
-        let y0 = wy as u32;
-        if x0.checked_add(w)? > self.win_w || y0.checked_add(h)? > self.win_h {
-            return None;
-        }
-        let stride = (self.win_w as usize) * 4;
-        let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
-        for row in 0..(h as usize) {
-            let row_off = ((y0 as usize) + row) * stride + (x0 as usize) * 4;
-            let row_slice = &self.bgra[row_off..row_off + (w as usize) * 4];
-            for px in row_slice.chunks_exact(4) {
-                rgb.push(px[2]); // R
-                rgb.push(px[1]); // G
-                rgb.push(px[0]); // B
-            }
-        }
-        Some(rgb)
+        slice_bgra_client_rgb24(
+            &self.bgra,
+            self.win_w,
+            self.win_h,
+            self.client_dx,
+            self.client_dy,
+            cx,
+            cy,
+            w,
+            h,
+        )
     }
 }
 
@@ -452,13 +584,17 @@ pub fn spawn_vision_scanner(
     tx: Sender<VisionUpdate>,
 ) {
     std::thread::spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
         let title_w = to_wide_null("Dota 2");
         let mut surface = WindowCaptureSurface::default();
         let mut last_found = false;
         let mut last_picks = [None; 10];
         let mut last_bans: Vec<u16> = Vec::new();
         loop {
-            let interval_ms = if hero_selection_active.load(Ordering::Relaxed) {
+            let in_hero_sel = hero_selection_active.load(Ordering::Relaxed);
+            let interval_ms = if in_hero_sel {
                 500 // ~2 Hz during active hero selection
             } else {
                 1500
@@ -467,6 +603,7 @@ pub fn spawn_vision_scanner(
 
             let dota_hwnd = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title_w.as_ptr())).ok() };
             let Some(dh) = dota_hwnd.filter(|h| !h.0.is_null()) else {
+                surface.stop();
                 if last_found {
                     last_found = false;
                     last_picks = [None; 10];
@@ -487,16 +624,22 @@ pub fn spawn_vision_scanner(
                 }
                 continue;
             };
-            if unsafe { IsIconic(dh).as_bool() } {
+            let iconic = unsafe { IsIconic(dh).as_bool() };
+            let fg = unsafe { GetForegroundWindow() };
+            let is_fg = !iconic && (fg == dh || fg == HWND(hwnd_raw as *mut _));
+            if !is_fg {
+                surface.stop();
                 continue;
             }
             let mut cr = RECT::default();
             if unsafe { GetClientRect(dh, &mut cr) }.is_err() {
+                surface.stop();
                 continue;
             }
             let cw = (cr.right - cr.left).max(0) as u32;
             let ch = (cr.bottom - cr.top).max(0) as u32;
             if cw < 800 || ch < 450 {
+                surface.stop();
                 continue;
             }
             let mut origin = POINT { x: 0, y: 0 };
@@ -508,7 +651,7 @@ pub fn spawn_vision_scanner(
             let mut detected_bans = Vec::new();
 
             if !templates.is_empty() && surface.capture_window(dh, origin) {
-                // Slice only the top draft header strip (y = 0..ban_bottom) from the single PrintWindow frame
+                // Slice only the top draft header strip (y = 0..ban_bottom) from the latest WGC frame
                 let ban_rects = top_bar_ban_rects(cw, ch);
                 let header_h = (ban_rects[0].y + ban_rects[0].h + 4).min(ch);
                 if let Some(header_rgb) = surface.slice_client_rgb24(0, 0, cw, header_h) {
@@ -585,6 +728,7 @@ pub fn spawn_midway_vision_scanner(
 
         loop {
             if !midway_active.load(Ordering::Relaxed) {
+                surface.stop();
                 if was_shop_open || last_fg {
                     was_shop_open = false;
                     last_fg = false;
@@ -618,6 +762,7 @@ pub fn spawn_midway_vision_scanner(
 
             let dota_hwnd = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title_w.as_ptr())).ok() };
             let Some(dh) = dota_hwnd.filter(|h| !h.0.is_null()) else {
+                surface.stop();
                 if last_fg || was_shop_open || last_rect.is_some() {
                     last_fg = false;
                     was_shop_open = false;
@@ -652,6 +797,7 @@ pub fn spawn_midway_vision_scanner(
             let is_fg = !iconic && (fg == dh || fg == HWND(hwnd_raw as *mut _));
 
             if !is_fg {
+                surface.stop();
                 if last_fg || was_shop_open {
                     last_fg = false;
                     was_shop_open = false;
@@ -685,12 +831,14 @@ pub fn spawn_midway_vision_scanner(
 
             let mut cr = RECT::default();
             if unsafe { GetClientRect(dh, &mut cr) }.is_err() {
+                surface.stop();
                 std::thread::sleep(Duration::from_millis(250));
                 continue;
             }
             let cw = (cr.right - cr.left).max(0) as u32;
             let ch = (cr.bottom - cr.top).max(0) as u32;
             if cw < 800 || ch < 450 {
+                surface.stop();
                 std::thread::sleep(Duration::from_millis(250));
                 continue;
             }
