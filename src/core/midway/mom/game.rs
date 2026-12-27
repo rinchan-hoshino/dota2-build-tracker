@@ -10,7 +10,11 @@ pub struct Game { /// a game of the event is running
     pub event: bool, pub id: String, /// hero_selection, strategy_time, game_in_progress, post_game ...
     pub state: String, pub won: Option<bool>, pub paused: bool, pub clock: i32, pub hero: String, pub level: i32, pub gold: i32, pub alive: bool,
     /// everything carried or in the stash
-    pub items: Vec<String>, pub skills: Vec<Skill>, pub attr: i32, pub scepter: bool, pub shard: bool, /// souvenir ids from the hero's buffs
+    pub items: Vec<String>, pub skills: Vec<Skill>, pub attr: i32,
+    /// Valve GSI `hero.ability_points` (authoritative unspent skill points when present)
+    #[serde(default)]
+    pub ability_points: Option<i32>,
+    pub scepter: bool, pub shard: bool, /// souvenir ids from the hero's buffs
     pub souvs: Vec<String>, pub me: String }
 
 pub fn parse(v: &Value) -> Game {
@@ -26,8 +30,9 @@ pub fn parse(v: &Value) -> Game {
     let mut buffs = |b: &Value| { let mut add = |n: &str| if let Some(k) = n.find("dark_carnival_relic_") { souvs.push(format!("item_{}", &n[k..])); };
         match b { Value::Object(o) => o.keys().for_each(|k| add(k)), Value::Array(a) => a.iter().for_each(|x| add(x["name"].as_str().or(x.as_str()).unwrap_or(""))), _ => {} } };
     buffs(&h["permanent_buffs"]);
+    let ability_points = h.get("ability_points").and_then(|x| x.as_i64()).map(|x| x as i32);
     Game { event: v["map"]["customgamename"].as_str().unwrap_or("").contains("dark_carnival"), id: v["map"]["matchid"].as_str().filter(|m| *m != "0").unwrap_or("").into(), won: if win == "none" || win.is_empty() { None } else { Some(win == team) },
-        paused: v["map"]["paused"] == true, clock: i(&v["map"]["clock_time"]), hero: name, level: i(&h["level"]), gold: i(&p["gold"]), alive: h["alive"] != false, items, skills, attr: i(&h["attributes_level"]),
+        paused: v["map"]["paused"] == true, clock: i(&v["map"]["clock_time"]), hero: name, level: i(&h["level"]), gold: i(&p["gold"]), alive: h["alive"] != false, items, skills, attr: i(&h["attributes_level"]), ability_points,
         scepter: h["aghanims_scepter"] == true, shard: h["aghanims_shard"] == true, souvs, me: p["name"].as_str().unwrap_or("").into(), state: st }
 }
 impl Game { pub fn live(&self) -> bool { self.event && !self.id.is_empty() && !self.hero.is_empty() && self.state == "game_in_progress" }

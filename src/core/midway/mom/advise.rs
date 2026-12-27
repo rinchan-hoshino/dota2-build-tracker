@@ -57,7 +57,7 @@ fn learnable(ult: bool, rank: i32, lvl: i32, early: Option<i32>) -> bool { if ul
 pub fn skills(d: &Data, g: &Game, base: &[String], gift: i32, early_ult: Option<i32>) -> Skills {
     let own: Vec<&Skill> = g.skills.iter().filter(|s| base.contains(&s.name)).collect(); if own.len() < base.len() || own.len() < 4 { return Skills { list: g.skills.clone(), ..Default::default() }; }
     let order: Vec<String> = d.skills[&g.hero]["o"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(|s| bare(s).to_string())).collect();
-    let mut rank: HashMap<&str, i32> = own.iter().map(|s| (s.name.as_str(), s.level)).collect(); let spent: i32 = own.iter().map(|s| s.level).sum(); let free = (g.level - spent - g.attr + gift).max(0);
+    let mut rank: HashMap<&str, i32> = own.iter().map(|s| (s.name.as_str(), s.level)).collect(); let spent: i32 = own.iter().map(|s| s.level).sum(); let free = g.ability_points.map(|ap| ap.max(0)).unwrap_or_else(|| (g.level - spent - g.attr + gift).max(0));
     let next = |rank: &HashMap<&str, i32>, lvl: i32| -> Option<String> {
         let ok = |s: &&&Skill| learnable(s.ult, rank[s.name.as_str()], lvl, early_ult);
         // with such a souvenir the ultimate comes first: the order below is from runs without it

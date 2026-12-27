@@ -36,16 +36,16 @@ src/
 │       ├── shop.rs            # OverlayScene, HighlightKind, ActiveTargets (Star lock-in rules)
 │       ├── ocr_nn.rs          # Cross-platform `rten 0.28` + `PP-OCRv6` offline Chinese/English OCR engine
 │       ├── models_sync.rs     # COS allowlist + SHA-256 verification & atomic extraction for `midway-models-v1.zip`
-│       ├── mom_place.rs       # 16:9 / 16:10 / ultrawide `Place` coordinate mapping & `ShopSignWatch`
+│       ├── mom_place.rs       # 16:9 / 16:10 / ultrawide `Place` coordinate mapping (`shop_norm_to_screen` / `mid_norm_to_screen`) & `ShopSignWatch`
 │       ├── mom_icons.rs       # Shop icon backup, bottom-right souvenir row, teammates, lives & 6+3 inventory scanner
-│       ├── mom_engine.rs      # `MomVisionEngine`: unified frame analysis (shop/reward/souvenirs/mates/in_combat/skill-up)
-│       └── mom/               # Ported `mom-core` (`read`, `tongue`, `advise`, `augs`, `build`, `data`, `engine`, `game`) + embedded JSON tables
+│       ├── mom_engine.rs      # `MomVisionEngine`: unified frame analysis (LTO dimmed sold-out check, souvenir-before-reward ordering, 4-skill filter + dual-state `SkillUpHint`, `CombatDebounce`, `OverlayScene`)
+│       └── mom/               # Ported `mom-core` (`read` w/ HUD gold fallback, `tongue`, `advise` w/ `ability_points`, `augs`, `build`, `data`, `engine`, `game`) + embedded JSON tables
 └── platform/                  # Windows-native Win32 + Direct2D/DirectComposition layer
     ├── d2d.rs                 # D3D11/DXGI/DComp/D2D/DWrite/WIC engine + 128 hero / 199 item caches + 1/2-button `ClickThroughBtnRenderer`
     ├── ui_chrome.rs           # Shared theme tokens, window shell, pixel-identical top bar (with `[⚙]`), `184×32` collapsed strip, `[⚙]` Settings Popover, interactive scrollbar, footer
     ├── ui.rs                  # Mode 1 Forged-Iron HUD renderer (relocated `[AP | CM]` + `[重置]` in subheader)
     ├── midway_ui.rs           # Mode 2 `460×600` panel (`36×26` 11:8 item icons, `22×16` craft icons, 31-hero picker with official Bex portrait, Window 2 `推荐英雄`, collapsible `其他`)
-    ├── midway_overlay.rs      # Mode 2 Window 1 overlay (Shop highlights, Crumpy/Door Prize/17-visitor reward cards, pure-GSI skill-up pill; zero hero-pick bar, zero `1-2-3`)
+    ├── midway_overlay.rs      # Mode 2 Window 1 overlay (`Place::shop_norm_to_screen` zero-compression mapping, in-box bottom-right `sub_label_zh`, independent top-center `reward.skip` banner, dual-state pure-GSI `SkillUpHint`; zero hero-pick bar, zero `1-2-3`)
     ├── capture.rs             # Single-path WGC scanner: Mode 1 draft header + Mode 2 `MomVisionEngine` (`rten` + `PP-OCRv6`) + background `models_sync` auto-downloader
     ├── app.rs                 # Unified Win32 message loop (0 tray icons, `×` -> `PostQuitMessage(0)`, `CombatCollapseController`, `184×32` 2-button click-through, `[⚙]` popover, draggable scrollbar, `WM_APP_ACTIVATE` clamp)
     ├── gsi_server.rs          # Local 127.0.0.1:43895 HTTP GSI receiver
@@ -59,11 +59,16 @@ src/
 
 - **Authoritative from Valve GSI (`127.0.0.1:43895`)**:
   - Game phase (`HeroSelection`, `StrategyTime`, `InGame`, `PostGame`), `raw_state` (`is_game_in_progress()`), `map.customgamename`, `map.matchid`. `live_match_active` is strictly `true` ONLY in `GamePhase::InGame` (preventing default `600g` from leaking into `HeroSelection`/`StrategyTime`), and Window 2 `推荐英雄` collapses immediately once GSI reports `my_hero_npc.is_some()`.
-  - Player hero (`hero.name`, `hero.id`), total gold (`player.gold`), Aghanim's Shard/Scepter ownership, complete 6+3+6 owned inventory, and `mom::game::Game` abilities for pure-GSI `SkillUpHint` (`[Q] 学习 · 技能名`).
-  - Live `MidwayCaptureCtx` forwards real `hero`, `gold`, `round`, `diff`, `bag`, `scepter`, `shard`, `souvs`, `augs`, `team`, `mate_items`, and `factor` between `app.rs` and `capture.rs` so visitor evaluations (e.g. Rubick) and shop planning never see hardcoded defaults.
+  - Player hero (`hero.name`, `hero.id`), total gold (`player.gold`), Aghanim's Shard/Scepter ownership, complete 6+3+6 owned inventory, and `mom::game::Game` abilities + authoritative `hero.ability_points` for pure-GSI dual-state `SkillUpHint` (filtering out sub/innate abilities to the hero's 4 genuine Q/W/E/R skills: `立即加 · 技能名` in gold when `free > 0`, `下级 LvN · 技能名` in muted bronze when `free == 0`, kept visible beside the hero portrait even while the shop is open).
+  - Live `MidwayCaptureCtx` forwards real `hero`, `gold`, `gsi_gold_active`, `round`, `diff`, `bag`, `scepter`, `shard`, `souvs`, `augs`, `team`, `mate_items`, and `factor` between `app.rs` and `capture.rs` so visitor evaluations (e.g. Rubick) and shop planning never see hardcoded defaults. When `gsi_gold_active == true` (`live_match_active`), authoritative Valve GSI gold strictly takes precedence over OCR `shop.gold` (never overwritten by truncated OCR values); when OCR gold is used, `mom::read` falls back to the unobstructed bottom-right HUD gold box if the shop coin icon clips a leading digit.
   - `HeroDb::load_with_embedded_baseline` & `MetaMatrix::merge_missing_heroes_from` always preserve embedded Valve/Midway-only heroes (`id=150 贝克斯`) even over stale local caches or OpenDota refreshes.
 - **Single-Path WGC + Offline `rten 0.28` + `PP-OCRv6` (`capture.rs` & `mom_engine.rs`)**:
   - Legacy WinRT `Windows.Media.Ocr` is completely removed from Mode 2. Mode 2 runs ONE unified cross-platform offline OCR engine (`PP-OCRv6_det_small.onnx` + `PP-OCRv6_rec_small.onnx` + `letters.txt` via `rten 0.28`) feeding the ported `mom-core` pipeline (`read.rs`, `tongue.rs`, `advise.rs`, `mom_place.rs`, `mom_icons.rs`).
+  - **Exact 4K/Ultrawide Overlay Geometry & Vision Accuracy**:
+    - `midway_overlay.rs` maps normalized shop rectangles directly via `Place::shop_norm_to_screen` (zero secondary compression), and embeds optional `sub_label_zh` inside the box's bottom-right corner so adjacent shop cards never collide.
+    - `is_lto_card_dimmed` samples luminance on Limited-Time Offer cards and filters out already-purchased greyed-out offers (e.g. bought Bracer).
+    - `MomVisionEngine::analyze_shot` runs `read_souvenir_row` *before* `advise::reward` and merges owned souvenirs into `effective_ctx.souvs`, ensuring Crumpy's Souvenir Augment cards evaluate against real owned souvenirs.
+    - Mandatory 3-pick popups (`Crumpy`, `Door Prize`, etc.) never trigger `reward.skip = true`; when an optional visitor genuinely favors walking away, `midway_overlay.rs` renders an independent dark-iron & gold banner cleanly centered above all three cards rather than covering the middle card.
   - **Zero-Break Model Auto-Sync (`models_sync.rs`)**: `fulcrum.exe` stays single-binary (`< 64 MB`) for Ed25519-signed in-place COS updates. Portable ZIPs bundle `models/` (4 files). When auto-updating from an older release where `models/` is absent locally, `capture.rs` spawns a single background WinHTTP thread to fetch `MIDWAY_MODELS_URL` (strictly under `COS_BASE_URL`), verifies exact `SHA-256` (`MIDWAY_MODELS_SHA256`), atomically extracts into `<exe_dir>/models/` (falling back to `%LOCALAPPDATA%\Fulcrum\models\`), and hot-initializes `MomVisionEngine` (showing `• 同步模型` in the top bar during sync).
   - **Zero False Occlusion**: `unread == 0` never triggers any occlusion warning. Partial `unread > 0` still renders all clearly readable columns and only suppresses `刷新商店`; the subtle top-right pill `部分栏目未识别，移开遮挡` appears only after `unread > 0` persists `>= 1500ms`.
   - **0-CPU Sleep Discipline**: Mode 1 and Mode 2 WGC sessions are mutually exclusive (`midway_active`). Capture stops immediately whenever Dota 2 is unfocused, minimized, closed, or inactive; static frames are skipped via `shot_sample_hash_bgra`.
@@ -92,6 +97,7 @@ src/
 - `assets/meta_matrix.json` & `assets/hero_portraits.bin` (`FPA1`, **128 Valve heroes** including `id=150` `贝克斯` / Bex & Bogg official portrait).
 - `assets/midway_data.json` & `assets/midway_items.bin` (`FPA1`, 199 item icons, per-archetype `core_archetypes` / `utility_archetypes`).
 - `xtask build-models-pack`: builds deterministic `dist/midway-models-v1.zip` (4 files) and prints exact SHA-256.
-- `xtask verify-real-4k`: runs `MomVisionEngine` + `PP-OCRv6` end-to-end against the owner's two real 4K Chinese Dota 2 screenshots (Shop & Crumpy), asserting 100% recognition (`unread == 0`, souvenirs, Crumpy top pick) and `in_combat == false` on both.
+- `xtask verify-real-4k`: runs `MomVisionEngine` + `PP-OCRv6` end-to-end against 5 real 4K Chinese Dota 2 screenshots (v0.2.5 Shop & Crumpy + v0.2.6 Shop w/ purchased greyed-out LTO & `1,197g`, Rubick Visitor `893g`, Crumpy w/ bottom-right souvenir `1,827g`), asserting 100% recognition (`unread == 0`, souvenirs-before-reward, no false `金钱不足`/`skip`, LTO sold-out filtering) and `in_combat == false`.
+- `xtask render-v026-3x4k`: renders `/Users/rin/.rin/work/fulcrum/v026-verify/verify-3x4k.png` (`<= 1800px` wide) plus 3 standalone `1920×1080` DIP-exact real 4K overlay verification images mirroring `midway_overlay.rs`.
 - `xtask render-midway-verify`: renders `/Users/rin/.rin/work/fulcrum-v025-verify.png` (`<= 1800px` wide) 3-panel verification sheet.
 - `xtask package` & `xtask publish-cos`: bundles `Fulcrum-v0.2.5-win64-portable.zip` (`fulcrum.exe < 64 MB` + `models/` 4 files) and publishes `fulcrum.exe`, portable zip, `midway-models-v1.zip` (SHA-256 verified), and Ed25519-signed `latest.json` to personal COS.

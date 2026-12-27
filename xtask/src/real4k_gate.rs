@@ -16,6 +16,9 @@ use zip::{CompressionMethod, DateTime};
 const DEFAULT_MODELS_SRC: &str = "/Users/rin/.rin/Projects/midway-of-madness-cn/src/app/res/linux";
 const SHOP_4K_PNG: &str = "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586639284524290170/input/0-image.png";
 const CRUMPY_4K_PNG: &str = "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586638717731479665/input/0-image.png";
+const V026_SHOP_4K_PNG: &str = "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586663733692727296/input/0-image.png";
+const V026_RUBICK_4K_PNG: &str = "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586662338721747035/input/0-image.png";
+const V026_CRUMPY_4K_PNG: &str = "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586664469906587728/input/0-image.png";
 
 /// Deterministically pack `dist/midway-models-v1.zip` (fixed timestamp 2026-01-01 00:00:00,
 /// sorted file order, deflate compression) and print its exact SHA-256.
@@ -241,7 +244,7 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         &HashSet::new(),
         &HashMap::new(),
     );
-    let overlay = engine.build_overlay_scene(&shop_res, &db, &board, &[], 947, 0, None);
+    let overlay = engine.build_overlay_scene(&shop_res, &db, &board, &[], 947, true, 0, None);
     if overlay.occluded_hint {
         return Err("FAIL: 4K shop OverlayScene falsely set occluded_hint == true".into());
     }
@@ -327,6 +330,145 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         }
     }
 
-    println!("\nALL REAL-4K HARD GATES PASSED!");
+    // ---- 3. Real 4K v0.2.6 Shop PNG (Kunkka Lv6, 1,197g, purchased greyed-out LTO Bracer) ----
+    println!("\n[3/5] Verifying v0.2.6 4K Shop PNG: {V026_SHOP_4K_PNG}");
+    let v026_shop_shot = load_png_as_shot(Path::new(V026_SHOP_4K_PNG))?;
+    let v026_bag = vec![
+        "item_phase_boots".to_string(),
+        "item_void_stone".to_string(),
+        "item_ring_of_health".to_string(),
+        "item_bracer".to_string(),
+        "item_magic_wand".to_string(),
+    ];
+    let v026_shop_ctx = Ctx {
+        hero: "npc_dota_hero_kunkka".to_string(),
+        diff: 6,
+        round: 4,
+        bag: v026_bag.clone(),
+        gold: 1197,
+        factor: 1.0,
+        cap: 9,
+        ..Default::default()
+    };
+    let v026_shop_res = engine.analyze_shot(&v026_shop_shot, &v026_shop_ctx, 1.0)?;
+    println!(
+        "  v0.2.6 Shop: open={}, unread={}, gold={:?}, offers={:?}, souvs={:?}",
+        v026_shop_res.shop.open,
+        v026_shop_res.shop.unread,
+        v026_shop_res.shop.gold,
+        v026_shop_res.shop.offers.iter().map(|o| (&o.id, o.lto)).collect::<Vec<_>>(),
+        v026_shop_res.souvenirs
+    );
+    if !v026_shop_res.shop.open || v026_shop_res.shop.unread != 0 {
+        return Err("FAIL: v0.2.6 4K Shop PNG must open with unread == 0".into());
+    }
+    if v026_shop_res.shop.gold != Some(1197) {
+        return Err(format!(
+            "FAIL: v0.2.6 4K Shop OCR gold={:?} (expected Some(1197))",
+            v026_shop_res.shop.gold
+        ));
+    }
+    if v026_shop_res.shop.offers.iter().any(|o| o.lto && o.id == "item_bracer") {
+        return Err("FAIL: purchased greyed-out LTO item_bracer must be filtered out".into());
+    }
+    let v026_board = build_recommendation_board(
+        &db,
+        "npc_dota_hero_kunkka",
+        Archetype::Physical,
+        &v026_bag,
+        &HashSet::new(),
+        &HashSet::new(),
+        &HashMap::new(),
+    );
+    let v026_overlay =
+        engine.build_overlay_scene(&v026_shop_res, &db, &v026_board, &v026_bag, 1197, true, 0, None);
+    let part_green_count = v026_overlay
+        .boxes
+        .iter()
+        .filter(|b| b.kind == fulcrum::core::midway::shop::HighlightKind::TargetPart)
+        .count();
+    if part_green_count < 2 {
+        return Err(format!(
+            "FAIL: v0.2.6 4K Shop with 1197g should highlight >=2 affordable parts (got {part_green_count})"
+        ));
+    }
+
+    // ---- 4. Real 4K v0.2.6 Rubick Visitor PNG (Kunkka Lv3, 893g) ----
+    println!("\n[4/5] Verifying v0.2.6 4K Rubick PNG: {V026_RUBICK_4K_PNG}");
+    let v026_rubick_shot = load_png_as_shot(Path::new(V026_RUBICK_4K_PNG))?;
+    let v026_rubick_ctx = Ctx {
+        hero: "npc_dota_hero_kunkka".to_string(),
+        diff: 6,
+        round: 2,
+        bag: vec![],
+        gold: 893,
+        factor: 1.0,
+        cap: 9,
+        ..Default::default()
+    };
+    let v026_rubick_res = engine.analyze_shot(&v026_rubick_shot, &v026_rubick_ctx, 1.0)?;
+    let rubick_rw = v026_rubick_res
+        .reward
+        .as_ref()
+        .ok_or_else(|| "FAIL: v0.2.6 Rubick PNG returned reward == None".to_string())?;
+    println!(
+        "  v0.2.6 Rubick: npc={}, pick_idx={:?}, skip={}, cards={:?}",
+        rubick_rw.npc_en,
+        rubick_rw.pick_idx,
+        rubick_rw.skip,
+        rubick_rw
+            .cards
+            .iter()
+            .map(|c| (&c.name_zh, c.win_delta, &c.why_zh))
+            .collect::<Vec<_>>()
+    );
+    if rubick_rw.npc_en != "Rubick" {
+        return Err(format!("FAIL: expected Rubick, got {}", rubick_rw.npc_en));
+    }
+    for c in &rubick_rw.cards {
+        if c.why_zh.contains("金钱不足") {
+            return Err(format!("FAIL: Rubick 893g reported 金钱不足 on {}", c.name_zh));
+        }
+    }
+
+    // ---- 5. Real 4K v0.2.6 Crumpy PNG (Kunkka Lv7, 1,827g, owned bottom-right souvenir) ----
+    println!("\n[5/5] Verifying v0.2.6 4K Crumpy PNG: {V026_CRUMPY_4K_PNG}");
+    let v026_crumpy_shot = load_png_as_shot(Path::new(V026_CRUMPY_4K_PNG))?;
+    let v026_crumpy_ctx = Ctx {
+        hero: "npc_dota_hero_kunkka".to_string(),
+        diff: 6,
+        round: 5,
+        bag: vec![],
+        gold: 1827,
+        factor: 1.0,
+        cap: 9,
+        ..Default::default()
+    };
+    let v026_crumpy_res = engine.analyze_shot(&v026_crumpy_shot, &v026_crumpy_ctx, 1.0)?;
+    let crumpy2_rw = v026_crumpy_res
+        .reward
+        .as_ref()
+        .ok_or_else(|| "FAIL: v0.2.6 Crumpy PNG returned reward == None".to_string())?;
+    println!(
+        "  v0.2.6 Crumpy: npc={}, souvs={:?}, pick_idx={:?}, skip={}",
+        crumpy2_rw.npc_en, v026_crumpy_res.souvenirs, crumpy2_rw.pick_idx, crumpy2_rw.skip
+    );
+    for (idx, c) in crumpy2_rw.cards.iter().enumerate() {
+        println!(
+            "    card[{idx}]: {} ({}) @ ({:.3}, {:.3}) delta={:+.2}% why={}",
+            c.name_zh, c.id, c.x, c.y, c.win_delta, c.why_zh
+        );
+    }
+    if v026_crumpy_res.souvenirs.is_empty() {
+        return Err("FAIL: v0.2.6 Crumpy PNG failed to recognize bottom-right souvenir".into());
+    }
+    if crumpy2_rw.skip {
+        return Err("FAIL: v0.2.6 Crumpy mandatory pick must NOT set skip=true".into());
+    }
+    if crumpy2_rw.cards.iter().any(|c| c.why_zh.contains("没有对应的纪念品")) {
+        return Err("FAIL: v0.2.6 Crumpy Souvenir Augment still falsely says 没有对应的纪念品".into());
+    }
+
+    println!("\nALL 5 REAL-4K HARD GATES PASSED!");
     Ok(())
 }

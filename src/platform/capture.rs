@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use windows::core::{IInspectable, Interface, PCWSTR};
 use windows::Foundation::{EventRegistrationToken, TypedEventHandler};
 use windows::Graphics::Capture::{
@@ -980,8 +980,11 @@ pub fn spawn_midway_vision_scanner(
                                 last_factor = analysis.shop.factor;
                             }
                             if let Ok(mut g) = shared_ctx.lock() {
-                                if let Some(gold) = analysis.shop.gold {
-                                    g.gold = gold;
+                                // Never overwrite authoritative Valve GSI gold with OCR shop.gold.
+                                if !g.gsi_gold_active {
+                                    if let Some(gold) = analysis.shop.gold {
+                                        g.gold = gold;
+                                    }
                                 }
                                 if analysis.shop.factor > 0.5 {
                                     g.factor = analysis.shop.factor;

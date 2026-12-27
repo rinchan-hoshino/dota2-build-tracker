@@ -411,6 +411,7 @@ impl MidwaySession {
         } else {
             0
         };
+        dst.gsi_gold_active = self.live_match_active;
         if dst.bag != self.bag {
             dst.bag = self.bag.clone();
             dst.bag_updated_at = std::time::Instant::now();
@@ -457,9 +458,11 @@ impl MidwaySession {
         if !analysis.mates.is_empty() && self.teammates != analysis.mates {
             self.teammates = analysis.mates.clone();
         }
-        if let Some(g) = analysis.shop.gold {
-            self.gold = g;
-            self.live_match_active = true;
+        // Never let OCR shop.gold overwrite authoritative Valve GSI gold when live_match_active == true.
+        if !self.live_match_active {
+            if let Some(g) = analysis.shop.gold {
+                self.gold = g;
+            }
         }
         self.in_combat = self.combat_debounce.update(analysis.combat_signal, now_ms);
         self.reward = analysis.reward.clone();
@@ -522,6 +525,7 @@ impl MidwaySession {
                 &self.board,
                 &self.bag,
                 self.gold,
+                self.live_match_active,
                 unread_elapsed,
                 self.skill_hint.clone(),
             );

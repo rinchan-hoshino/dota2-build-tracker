@@ -60,6 +60,7 @@ fn main() {
         "build-models-pack" => real4k_gate::cmd_build_models_pack(&repo_root(), &args[1..]),
         "verify-real-4k" => real4k_gate::cmd_verify_real_4k(&repo_root(), &args[1..]),
         "render-midway-verify" => midway_verify::cmd_render_midway_verify(&repo_root(), &args[1..]),
+        "render-v026-3x4k" => midway_verify::cmd_render_v026_3x4k(&repo_root(), &args[1..]),
         "render-fix-verify" => midway_verify::cmd_render_fix_verify(&repo_root(), &args[1..]),
         "stitch-verify" => cmd_stitch_verify(&args[1..]),
         _ => {

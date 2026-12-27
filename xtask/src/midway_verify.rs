@@ -90,6 +90,34 @@ impl Canvas {
         self.fill_rect(x + w - t, y, t, h, col);
     }
 
+    fn stroke_dashed_rect(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        t: i32,
+        dash: i32,
+        gap: i32,
+        col: Rgba<u8>,
+    ) {
+        let step = (dash + gap).max(2);
+        let mut cx = x;
+        while cx < x + w {
+            let dw = dash.min(x + w - cx);
+            self.fill_rect(cx, y, dw, t, col);
+            self.fill_rect(cx, y + h - t, dw, t, col);
+            cx += step;
+        }
+        let mut cy = y;
+        while cy < y + h {
+            let dh = dash.min(y + h - cy);
+            self.fill_rect(x, cy, t, dh, col);
+            self.fill_rect(x + w - t, cy, t, dh, col);
+            cy += step;
+        }
+    }
+
     fn blit_rgba(&mut self, src: &RgbaImage, dst_x: i32, dst_y: i32, dst_w: u32, dst_h: u32) {
         let resized =
             DynamicImage::ImageRgba8(src.clone()).resize_exact(dst_w, dst_h, FilterType::Triangle);
@@ -300,7 +328,7 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
         &HashSet::new(),
         &HashMap::new(),
     );
-    let shop_scene = build_mom_overlay_scene(&shop_analysis, &db, &shop_board, &[], 947, 0, None);
+    let shop_scene = build_mom_overlay_scene(&shop_analysis, &db, &shop_board, &[], 947, true, 0, None);
 
     let crumpy_rgba = image::open(crumpy_4k_path)
         .map_err(|e| format!("open crumpy 4k: {e}"))?
@@ -1128,4 +1156,653 @@ fn draw_collapsed_capsule(
     c.fill_rect(ox + 138, oy + 6, 38, 20, C_SLATE_2);
     c.stroke_rect(ox + 138, oy + 6, 38, 20, 1, C_BRONZE_DIM);
     c.draw_text_centered("展开", ox + 138, oy + 6, 38, 20, 9.5, C_IVORY);
+}
+
+/// Faithfully mirror `src/platform/midway_overlay.rs::render_midway_overlay` onto a `Canvas`
+/// in exact DIP space (`w_dip = client_w / scale`, `h_dip = client_h / scale`).
+fn render_midway_overlay_exact(
+    c: &mut Canvas,
+    scene: &fulcrum::core::midway::shop::OverlayScene,
+    client_w: u32,
+    client_h: u32,
+    scale: f32,
+) {
+    use fulcrum::core::midway::mom_place::{PixelRect, Place};
+    use fulcrum::core::midway::shop::HighlightKind;
+
+    let place = Place::of(PixelRect::new(0, 0, client_w as i32, client_h as i32));
+    let w_dip = client_w as f32 / scale;
+    let h_dip = client_h as f32 / scale;
+
+    let gold_frame = Rgba([216, 183, 114, 245]);
+    let gold_fill = Rgba([216, 183, 114, 28]);
+    let antique_frame = Rgba([196, 134, 245, 245]);
+    let antique_badge_bg = Rgba([46, 22, 68, 240]);
+    let teal_frame = Rgba([56, 178, 172, 245]);
+    let teal_fill = Rgba([56, 178, 172, 26]);
+    let violet_frame = Rgba([167, 139, 250, 245]);
+    let violet_fill = Rgba([167, 139, 250, 33]);
+    let pin_dash_frame = Rgba([196, 162, 98, 220]);
+    let pin_fill = Rgba([24, 22, 18, 56]);
+    let amber_filler_frame = Rgba([216, 168, 86, 200]);
+    let amber_filler_fill = Rgba([216, 168, 86, 20]);
+    let reroll_halo = Rgba([184, 151, 88, 235]);
+    let reroll_wash = Rgba([184, 151, 88, 41]);
+    let reward_card_bg = Rgba([18, 22, 30, 240]);
+    let reward_pill_bg = Rgba([18, 22, 30, 225]);
+    let emerald_border = Rgba([62, 142, 99, 245]);
+    let emerald_text = Rgba([74, 222, 128, 255]);
+    let bronze_muted_border = Rgba([91, 75, 48, 235]);
+    let skill_border = Rgba([184, 151, 88, 245]);
+    let pill_bg = Rgba([14, 17, 23, 238]);
+    let text_ivory = Rgba([238, 232, 218, 255]);
+    let text_muted = Rgba([203, 210, 220, 245]);
+    let text_crimson = Rgba([235, 118, 118, 245]);
+
+    let format_delta = |v: f32| -> String {
+        if v >= 0.0 {
+            format!("+{v:.1}%")
+        } else {
+            format!("{v:.1}%")
+        }
+    };
+
+    let draw_skill_hint = |c: &mut Canvas, hint: &fulcrum::core::midway::mom_engine::SkillUpHint| {
+        let (nx, ny) = place.mid_norm_to_screen(0.285, 0.895);
+        let label = if hint.ready_now {
+            format!("立即加 · {}", hint.ability_zh)
+        } else {
+            format!("下级 Lv{} · {}", hint.next_level, hint.ability_zh)
+        };
+        let key_box_w = 24.0f32;
+        let text_w = (label.chars().count() as f32 * 10.5 + 18.0).clamp(96.0, 230.0);
+        let pill_w = key_box_w + text_w + 14.0;
+        let pill_h = 34.0f32;
+
+        let right = (nx * w_dip).clamp(pill_w + 8.0, (w_dip - 8.0).max(pill_w + 8.0));
+        let left = right - pill_w;
+        let top = (ny * h_dip - pill_h * 0.5).clamp(8.0, (h_dip - pill_h - 8.0).max(8.0));
+
+        let border_col = if hint.ready_now {
+            skill_border
+        } else {
+            bronze_muted_border
+        };
+        let key_col = if hint.ready_now {
+            gold_frame
+        } else {
+            text_muted
+        };
+        let txt_col = if hint.ready_now {
+            text_ivory
+        } else {
+            text_muted
+        };
+
+        let lx = left.round() as i32;
+        let ty = top.round() as i32;
+        let pw = pill_w.round() as i32;
+        let ph = pill_h.round() as i32;
+        c.fill_rect(lx, ty, pw, ph, reward_card_bg);
+        c.stroke_rect(lx, ty, pw, ph, if hint.ready_now { 2 } else { 1 }, border_col);
+
+        let kx = lx + 6;
+        let ky = ty + 6;
+        let kw = key_box_w.round() as i32;
+        let kh = ph - 12;
+        c.fill_rect(kx, ky, kw, kh, Rgba([48, 38, 22, 245]));
+        c.stroke_rect(kx, ky, kw, kh, 1, key_col);
+        c.draw_text_centered(&hint.key_label, kx, ky, kw, kh, 11.5, key_col);
+
+        c.draw_text_clipped(
+            &label,
+            kx + kw + 8,
+            ty + 10,
+            pw - kw - 20,
+            11.5,
+            txt_col,
+        );
+    };
+
+    // 1. Reward / Visitor Overlay when shop is closed
+    if !scene.shop_open {
+        if let Some(ref reward) = scene.reward {
+            if !reward.cards.is_empty() {
+                if reward.skip {
+                    let min_x = reward
+                        .cards
+                        .iter()
+                        .map(|card| card.x * w_dip)
+                        .fold(f32::INFINITY, f32::min);
+                    let max_x = reward
+                        .cards
+                        .iter()
+                        .map(|card| card.x * w_dip)
+                        .fold(f32::NEG_INFINITY, f32::max);
+                    let min_y = reward
+                        .cards
+                        .iter()
+                        .map(|card| card.y * h_dip)
+                        .fold(f32::INFINITY, f32::min);
+                    let cx = (min_x + max_x) * 0.5;
+                    let skip_lbl = reward
+                        .skip_reason_zh
+                        .as_deref()
+                        .unwrap_or("本轮均为负收益 · 建议直接跳过");
+                    let cw = (skip_lbl.chars().count() as f32 * 11.5 + 36.0).clamp(220.0, 360.0);
+                    let ch = 34.0f32;
+                    let top_y = (min_y - 96.0 - ch).max(12.0);
+                    let left = (cx - cw * 0.5).clamp(8.0, (w_dip - cw - 8.0).max(8.0));
+                    let lx = left.round() as i32;
+                    let ty = top_y.round() as i32;
+                    let bw = cw.round() as i32;
+                    let bh = ch.round() as i32;
+                    c.fill_rect(lx, ty, bw, bh, reward_card_bg);
+                    c.stroke_rect(lx, ty, bw, bh, 2, gold_frame);
+                    c.draw_text_centered(skip_lbl, lx, ty, bw, bh, 11.5, gold_frame);
+                }
+
+                let mut xs_dip: Vec<f32> = reward.cards.iter().map(|card| card.x * w_dip).collect();
+                xs_dip.sort_by(|a, b| a.total_cmp(b));
+                let min_spacing_dip = xs_dip
+                    .windows(2)
+                    .map(|w| w[1] - w[0])
+                    .fold(f32::INFINITY, f32::min);
+                let max_slot_w = if min_spacing_dip.is_finite() {
+                    (min_spacing_dip - 10.0).max(80.0)
+                } else {
+                    (w_dip * 0.22).max(120.0)
+                };
+
+                for (idx, card) in reward.cards.iter().enumerate() {
+                    let is_winner = reward.pick_idx == Some(idx);
+                    let cx = card.x * w_dip;
+                    let anchor_y = card.y * h_dip;
+                    let col_cap = (card.card_w * w_dip - 8.0).max(80.0).min(max_slot_w);
+
+                    if is_winner {
+                        let line2_txt = if card.why_zh.is_empty() {
+                            card.name_zh.clone()
+                        } else {
+                            format!("{} · {}", card.name_zh, card.why_zh)
+                        };
+                        let max_win_w = col_cap.clamp(112.0, 240.0);
+                        let est_w =
+                            (line2_txt.chars().count() as f32 * 9.5 + 24.0).clamp(112.0, max_win_w);
+                        let ch = 46.0f32;
+                        let left = (cx - est_w * 0.5).clamp(8.0, (w_dip - est_w - 8.0).max(8.0));
+                        let top = (anchor_y - 22.0 - ch).max(8.0);
+                        let lx = left.round() as i32;
+                        let ty = top.round() as i32;
+                        let cw = est_w.round() as i32;
+                        let ch_i = ch.round() as i32;
+
+                        c.fill_rect(lx, ty, cw, ch_i, reward_card_bg);
+                        c.stroke_rect(lx, ty, cw, ch_i, 2, emerald_border);
+
+                        let delta_txt = format_delta(card.win_delta);
+                        c.draw_text_centered("选这个", lx + 10, ty + 4, (cw / 2) - 8, 19, 11.5, emerald_text);
+                        c.draw_text_centered(
+                            &delta_txt,
+                            lx + (cw / 2) - 2,
+                            ty + 4,
+                            (cw / 2) - 8,
+                            19,
+                            11.5,
+                            gold_frame,
+                        );
+                        c.draw_text_centered(
+                            &line2_txt,
+                            lx + 8,
+                            ty + 23,
+                            cw - 16,
+                            19,
+                            10.0,
+                            text_muted,
+                        );
+                    } else {
+                        let delta_txt = format_delta(card.win_delta);
+                        let pill_txt = if card.why_zh.is_empty() {
+                            delta_txt
+                        } else {
+                            format!("{delta_txt} · {}", card.why_zh)
+                        };
+                        let max_pill_w = col_cap.clamp(76.0, 180.0);
+                        let pw =
+                            (pill_txt.chars().count() as f32 * 8.0 + 18.0).clamp(76.0, max_pill_w);
+                        let ph = 24.0f32;
+                        let left = (cx - pw * 0.5).clamp(8.0, (w_dip - pw - 8.0).max(8.0));
+                        let top = (anchor_y - 12.0 - ph).max(8.0);
+                        let lx = left.round() as i32;
+                        let ty = top.round() as i32;
+                        let pw_i = pw.round() as i32;
+                        let ph_i = ph.round() as i32;
+                        c.fill_rect(lx, ty, pw_i, ph_i, reward_pill_bg);
+                        c.stroke_rect(lx, ty, pw_i, ph_i, 1, bronze_muted_border);
+                        let txt_col = if card.win_delta < 0.0 {
+                            text_crimson
+                        } else {
+                            text_muted
+                        };
+                        c.draw_text_centered(&pill_txt, lx, ty, pw_i, ph_i, 10.0, txt_col);
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(ref hint) = scene.skill_hint {
+            draw_skill_hint(c, hint);
+        }
+        return;
+    }
+
+    // 2. Shop highlight boxes via `Place::shop_norm_to_screen` (ZERO secondary compression!)
+    for b in &scene.boxes {
+        let (x0, y0) = place.shop_norm_to_screen(b.rect.x as f64, b.rect.y as f64);
+        let (x1, y1) =
+            place.shop_norm_to_screen((b.rect.x + b.rect.w) as f64, (b.rect.y + b.rect.h) as f64);
+        let rl = x0 * w_dip;
+        let rt = y0 * h_dip;
+        let rr = x1 * w_dip;
+        let rb = y1 * h_dip;
+
+        let bx = rl.round() as i32;
+        let by = rt.round() as i32;
+        let bw = (rr - rl).round().max(16.0) as i32;
+        let bh = (rb - rt).round().max(14.0) as i32;
+
+        let (frame_col, fill_col, dashed, stroke_w) = match b.kind {
+            HighlightKind::TargetFinished => (
+                if b.is_antique { antique_frame } else { gold_frame },
+                gold_fill,
+                false,
+                2,
+            ),
+            HighlightKind::TargetPart => (teal_frame, teal_fill, false, 2),
+            HighlightKind::HighValueAugment => (violet_frame, violet_fill, false, 2),
+            HighlightKind::SuggestPin => (pin_dash_frame, pin_fill, true, 2),
+            HighlightKind::EarlyFiller => (amber_filler_frame, amber_filler_fill, true, 2),
+        };
+
+        c.fill_rect(bx, by, bw, bh, fill_col);
+        if dashed {
+            c.stroke_dashed_rect(bx, by, bw, bh, stroke_w, 6, 4, frame_col);
+        } else {
+            c.stroke_rect(bx, by, bw, bh, stroke_w, frame_col);
+        }
+
+        // Top tag pill aligned above top edge of box
+        let pill_w = (b.label_zh.chars().count() as f32 * 10.5 + 16.0).clamp(56.0, 180.0);
+        let pill_h = 19.0f32;
+        let px = rl.round() as i32;
+        let py = (rt - pill_h - 2.0).max(4.0).round() as i32;
+        let pw = pill_w.round() as i32;
+        let ph = pill_h.round() as i32;
+        let bg = if b.is_antique { antique_badge_bg } else { pill_bg };
+        c.fill_rect(px, py, pw, ph, bg);
+        c.stroke_rect(px, py, pw, ph, 1, frame_col);
+        c.draw_text_centered(&b.label_zh, px, py, pw, ph, 11.0, frame_col);
+
+        // Optional secondary pill: strictly INSIDE bottom-right corner of the box
+        if let Some(ref raw_sub) = b.sub_label_zh {
+            let clean_sub = if raw_sub.contains('_') {
+                fulcrum::core::midway::augment::sanitize_affix_label(raw_sub)
+            } else {
+                raw_sub.clone()
+            };
+            let sub = clean_sub.as_str();
+            let box_w = (rr - rl).max(40.0);
+            let sub_w =
+                (sub.chars().count() as f32 * 9.0 + 12.0).clamp(48.0, (box_w - 6.0).max(48.0));
+            let sub_h = 17.0f32;
+            let sl = (rr - sub_w - 3.0).max(rl + 3.0).round() as i32;
+            let st = (rb - sub_h - 3.0).max(rt + 3.0).round() as i32;
+            let sw = ((rr - 3.0) - sl as f32).round().max(32.0) as i32;
+            let sh = sub_h.round() as i32;
+            let sub_col = if sub.contains("强化") {
+                violet_frame
+            } else {
+                text_muted
+            };
+            c.fill_rect(sl, st, sw, sh, pill_bg);
+            c.stroke_rect(sl, st, sw, sh, 1, sub_col);
+            c.draw_text_centered(sub, sl, st, sw, sh, 9.8, sub_col);
+        }
+    }
+
+    // 3. Reroll bronze halo
+    if scene.show_reroll_hint {
+        if let Some(rr_norm) = scene.reroll_rect {
+            let (x0, y0) = place.shop_norm_to_screen(rr_norm.x as f64, rr_norm.y as f64);
+            let (x1, y1) = place.shop_norm_to_screen(
+                (rr_norm.x + rr_norm.w) as f64,
+                (rr_norm.y + rr_norm.h) as f64,
+            );
+            let ox = (x0 * w_dip - 3.0).round() as i32;
+            let oy = (y0 * h_dip - 3.0).round() as i32;
+            let ow = ((x1 - x0) * w_dip + 6.0).round() as i32;
+            let oh = ((y1 - y0) * h_dip + 6.0).round() as i32;
+            c.fill_rect(ox, oy, ow, oh, reroll_wash);
+            c.stroke_rect(ox, oy, ow, oh, 2, reroll_halo);
+            let lbl = if scene.reroll_label_zh.is_empty() {
+                "刷新商店"
+            } else {
+                &scene.reroll_label_zh
+            };
+            let bx = ox + ow + 8;
+            let by = oy + 4;
+            let bw = 96;
+            let bh = (oh - 8).max(20);
+            c.fill_rect(bx, by, bw, bh, pill_bg);
+            c.stroke_rect(bx, by, bw, bh, 1, reroll_halo);
+            c.draw_text_centered(lbl, bx, by, bw, bh, 11.0, gold_frame);
+        }
+    }
+
+    // 4. Non-blocking partial unread pill
+    if scene.occluded_hint {
+        let (ax, ay) = place.shop_norm_to_screen(0.78, 0.085);
+        let tip_w = 186;
+        let lx = ((ax * w_dip) - tip_w as f32).max(8.0).round() as i32;
+        let ty = (ay * h_dip).max(8.0).round() as i32;
+        c.fill_rect(lx, ty, tip_w, 22, pill_bg);
+        c.stroke_rect(lx, ty, tip_w, 22, 1, pin_dash_frame);
+        c.draw_text_centered("部分栏目未识别，移开遮挡", lx, ty, tip_w, 22, 10.0, text_muted);
+    }
+
+    // 5. Skill-up pill stays visible even while shop is open
+    if let Some(ref hint) = scene.skill_hint {
+        draw_skill_hint(c, hint);
+    }
+}
+
+/// Render the 3-panel v0.2.6 real 4K overlay verification sheet + 3 standalone full-DIP images.
+pub fn cmd_render_v026_3x4k(repo_root: &Path, args: &[String]) -> Result<(), String> {
+    use fulcrum::core::midway::data::Archetype;
+    use fulcrum::core::midway::mom::build::Ctx;
+    use fulcrum::core::midway::mom::game::{Game as MomGame, Skill as MomSkill};
+    use fulcrum::core::midway::mom_engine::{build_mom_overlay_scene, MomVisionEngine};
+    use fulcrum::core::midway::mom_place::Shot;
+    use fulcrum::core::midway::recommend::build_recommendation_board;
+
+    let out_path = args
+        .first()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/Users/rin/.rin/work/fulcrum/v026-verify/verify-3x4k.png"));
+    let out_dir = out_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("/Users/rin/.rin/work/fulcrum/v026-verify"));
+    std::fs::create_dir_all(&out_dir)
+        .map_err(|e| format!("create {}: {e}", out_dir.display()))?;
+
+    let models_dir = std::env::var("FULCRUM_MODELS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            PathBuf::from("/Users/rin/.rin/Projects/midway-of-madness-cn/src/app/res/linux")
+        });
+    let engine = MomVisionEngine::load_from_dir(&models_dir)?;
+
+    let db_bytes = std::fs::read(repo_root.join("assets").join("midway_data.json"))
+        .map_err(|e| format!("read midway_data.json: {e}"))?;
+    let db = MidwayDb::from_json(&db_bytes)?;
+
+    const SHOP_PNG: &str = "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586663733692727296/input/0-image.png";
+    const RUBICK_PNG: &str = "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586662338721747035/input/0-image.png";
+    const CRUMPY_PNG: &str = "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1586664469906587728/input/0-image.png";
+
+    let render_single = |src_rgba: &RgbaImage,
+                         scene: &fulcrum::core::midway::shop::OverlayScene,
+                         save_name: &str|
+     -> Result<RgbaImage, String> {
+        // 3840x2160 @ 200% Windows DPI => 1920x1080 exact 1:1 DIP canvas
+        let dip_w = 1920u32;
+        let dip_h = 1080u32;
+        let scale = src_rgba.width() as f32 / dip_w as f32;
+        let mut c = Canvas::new(dip_w, dip_h, C_BG_OUTER)?;
+        let resized_bg = DynamicImage::ImageRgba8(src_rgba.clone())
+            .resize_exact(dip_w, dip_h, FilterType::Lanczos3)
+            .to_rgba8();
+        c.img = resized_bg;
+        render_midway_overlay_exact(&mut c, scene, src_rgba.width(), src_rgba.height(), scale);
+        let single_path = out_dir.join(save_name);
+        c.img
+            .save(&single_path)
+            .map_err(|e| format!("save {}: {e}", single_path.display()))?;
+        println!("Saved standalone 4K overlay: {}", single_path.display());
+        Ok(c.img)
+    };
+
+    // ---- 1. Shop 4K (Kunkka Lv6, 1,197g, gsi_gold_authoritative=true, with skill_hint) ----
+    let shop_rgba = image::open(SHOP_PNG)
+        .map_err(|e| format!("open shop 4k: {e}"))?
+        .to_rgba8();
+    let shop_shot =
+        Shot::from_rgba_scaled(shop_rgba.width(), shop_rgba.height(), shop_rgba.as_raw(), 0);
+    let shop_bag = vec![
+        "item_phase_boots".to_string(),
+        "item_void_stone".to_string(),
+        "item_ring_of_health".to_string(),
+        "item_bracer".to_string(),
+        "item_magic_wand".to_string(),
+    ];
+    let shop_ctx = Ctx {
+        hero: "npc_dota_hero_kunkka".to_string(),
+        diff: 6,
+        round: 4,
+        bag: shop_bag.clone(),
+        gold: 1197,
+        factor: 1.0,
+        cap: 9,
+        ..Ctx::default()
+    };
+    let shop_analysis = engine.analyze_shot(&shop_shot, &shop_ctx, 1.0)?;
+    let shop_board = build_recommendation_board(
+        &db,
+        "npc_dota_hero_kunkka",
+        Archetype::Physical,
+        &shop_bag,
+        &HashSet::new(),
+        &HashSet::new(),
+        &HashMap::new(),
+    );
+    // Construct realistic Kunkka Lv6 GSI snapshot (including innate + sub-ability to verify 4-skill filter!)
+    let kunkka_lv6_game = MomGame {
+        event: true,
+        id: "v026_verify".into(),
+        state: "game_in_progress".into(),
+        hero: "npc_dota_hero_kunkka".into(),
+        level: 6,
+        gold: 1197,
+        alive: true,
+        ability_points: Some(0),
+        skills: vec![
+            MomSkill { name: "kunkka_torrent".into(), level: 1, ult: false },
+            MomSkill { name: "kunkka_tidebringer".into(), level: 3, ult: false },
+            MomSkill { name: "kunkka_x_marks_the_spot".into(), level: 1, ult: false },
+            MomSkill { name: "kunkka_return".into(), level: 1, ult: false },
+            MomSkill { name: "kunkka_admirals_rum".into(), level: 1, ult: false },
+            MomSkill { name: "kunkka_ghostship".into(), level: 1, ult: true },
+        ],
+        ..MomGame::default()
+    };
+    let shop_skill_hint =
+        engine.recommend_skill_up(&kunkka_lv6_game, &shop_analysis.souvenirs);
+    let shop_scene = build_mom_overlay_scene(
+        &shop_analysis,
+        &db,
+        &shop_board,
+        &shop_bag,
+        1197,
+        true,
+        0,
+        shop_skill_hint.clone(),
+    );
+    let img1 = render_single(&shop_rgba, &shop_scene, "1-shop-4k.png")?;
+
+    // ---- 2. Rubick Visitor 4K (Kunkka Lv3, 893g) ----
+    let rubick_rgba = image::open(RUBICK_PNG)
+        .map_err(|e| format!("open rubick 4k: {e}"))?
+        .to_rgba8();
+    let rubick_shot =
+        Shot::from_rgba_scaled(rubick_rgba.width(), rubick_rgba.height(), rubick_rgba.as_raw(), 0);
+    let rubick_ctx = Ctx {
+        hero: "npc_dota_hero_kunkka".to_string(),
+        diff: 6,
+        round: 2,
+        bag: vec![],
+        gold: 893,
+        factor: 1.0,
+        cap: 9,
+        ..Ctx::default()
+    };
+    let rubick_analysis = engine.analyze_shot(&rubick_shot, &rubick_ctx, 1.0)?;
+    let rubick_board = build_recommendation_board(
+        &db,
+        "npc_dota_hero_kunkka",
+        Archetype::Physical,
+        &[],
+        &HashSet::new(),
+        &HashSet::new(),
+        &HashMap::new(),
+    );
+    let rubick_scene = build_mom_overlay_scene(
+        &rubick_analysis,
+        &db,
+        &rubick_board,
+        &[],
+        893,
+        true,
+        0,
+        None,
+    );
+    let img2 = render_single(&rubick_rgba, &rubick_scene, "2-rubick-4k.png")?;
+
+    // ---- 3. Crumpy 4K (Kunkka Lv7, 1,827g, recognizes bottom-right souvenir & gives card 3 +1.50%) ----
+    let crumpy_rgba = image::open(CRUMPY_PNG)
+        .map_err(|e| format!("open crumpy 4k: {e}"))?
+        .to_rgba8();
+    let crumpy_shot =
+        Shot::from_rgba_scaled(crumpy_rgba.width(), crumpy_rgba.height(), crumpy_rgba.as_raw(), 0);
+    let crumpy_ctx = Ctx {
+        hero: "npc_dota_hero_kunkka".to_string(),
+        diff: 6,
+        round: 5,
+        bag: vec![],
+        gold: 1827,
+        factor: 1.0,
+        cap: 9,
+        ..Ctx::default()
+    };
+    let crumpy_analysis = engine.analyze_shot(&crumpy_shot, &crumpy_ctx, 1.0)?;
+    let crumpy_board = build_recommendation_board(
+        &db,
+        "npc_dota_hero_kunkka",
+        Archetype::Physical,
+        &[],
+        &HashSet::new(),
+        &HashSet::new(),
+        &HashMap::new(),
+    );
+    let crumpy_scene = build_mom_overlay_scene(
+        &crumpy_analysis,
+        &db,
+        &crumpy_board,
+        &[],
+        1827,
+        true,
+        0,
+        None,
+    );
+    let img3 = render_single(&crumpy_rgba, &crumpy_scene, "3-crumpy-4k.png")?;
+
+    // ---- Stitch crisp 3-panel vertical sheet (width = 1640 <= 1800px, each panel 1600x900) ----
+    let pad = 20i32;
+    let pw = 1600u32;
+    let ph = 900u32;
+    let header_h = 42i32;
+    let bar_h = 26i32;
+    let gap = 16i32;
+    let sheet_w = pw + (pad as u32) * 2;
+    let sheet_h = (header_h + 3 * (bar_h + ph as i32) + 2 * gap + pad) as u32;
+    let mut sheet = Canvas::new(sheet_w, sheet_h, C_BG_OUTER)?;
+
+    sheet.draw_text_clipped(
+        "Fulcrum v0.2.6 Real 4K Overlay Verification (3x 4K · Exact Place::shop_norm_to_screen · Sub-label Inside Box · Skill-Up Pill · Independent Skip Banner)",
+        pad,
+        12,
+        pw as i32,
+        15.0,
+        C_BRONZE,
+    );
+
+    let s1 = format!(
+        "[1/3] 商店 4K (昆卡 Lv6 · 1,197g 权威GSI) | boxes={} unread={} offers={} skill_hint={:?}",
+        shop_scene.boxes.len(),
+        shop_analysis.shop.unread,
+        shop_analysis.shop.offers.len(),
+        shop_skill_hint
+            .as_ref()
+            .map(|h| format!("[{}] {}", h.key_label, h.ability_zh))
+    );
+    let s2 = format!(
+        "[2/3] 拉比克访客 4K (昆卡 Lv3 · 893g) | npc={} pick={:?} skip={} cards={}",
+        rubick_analysis
+            .reward
+            .as_ref()
+            .map(|r| r.npc_en.as_str())
+            .unwrap_or("none"),
+        rubick_analysis
+            .reward
+            .as_ref()
+            .and_then(|r| r.pick_idx.and_then(|i| r.cards.get(i)))
+            .map(|c| format!("{} ({:+.1}%)", c.name_zh, c.win_delta)),
+        rubick_analysis.reward.as_ref().is_some_and(|r| r.skip),
+        rubick_analysis.reward.as_ref().map(|r| r.cards.len()).unwrap_or(0),
+    );
+    let s3 = format!(
+        "[3/3] 炸毛怪 4K (昆卡 Lv7 · 1,827g) | souvs={:?} pick={:?} skip={}",
+        crumpy_analysis.souvenirs,
+        crumpy_analysis
+            .reward
+            .as_ref()
+            .and_then(|r| r.pick_idx.and_then(|i| r.cards.get(i)))
+            .map(|c| format!("{} ({:+.2}%)", c.name_zh, c.win_delta)),
+        crumpy_analysis.reward.as_ref().is_some_and(|r| r.skip),
+    );
+
+    let panels = [(&s1, &img1), (&s2, &img2), (&s3, &img3)];
+    let mut y = header_h;
+    for (title, img) in panels {
+        sheet.fill_rect(pad, y, pw as i32, bar_h, C_SLATE_1);
+        sheet.stroke_rect(pad, y, pw as i32, bar_h, 1, C_BRONZE_DIM);
+        sheet.draw_text_clipped(title, pad + 10, y + 6, pw as i32 - 20, 12.0, C_WIN_POS);
+        y += bar_h;
+        let scaled = DynamicImage::ImageRgba8(img.clone())
+            .resize_exact(pw, ph, FilterType::Lanczos3)
+            .to_rgba8();
+        for py_i in 0..ph {
+            for px_i in 0..pw {
+                sheet.img.put_pixel(
+                    pad as u32 + px_i,
+                    y as u32 + py_i,
+                    *scaled.get_pixel(px_i, py_i),
+                );
+            }
+        }
+        sheet.stroke_rect(pad, y, pw as i32, ph as i32, 1, C_BRONZE_DIM);
+        y += ph as i32 + gap;
+    }
+
+    sheet
+        .img
+        .save(&out_path)
+        .map_err(|e| format!("save {}: {e}", out_path.display()))?;
+    println!(
+        "Rendered v0.2.6 3x4K verification sheet: {} ({}x{})",
+        out_path.display(),
+        sheet_w,
+        sheet_h
+    );
+    Ok(())
 }

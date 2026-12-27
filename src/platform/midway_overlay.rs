@@ -11,7 +11,6 @@
 use crate::core::midway::mom_engine::{RewardOverlayState, SkillUpHint};
 use crate::core::midway::mom_place::{PixelRect, Place};
 use crate::core::midway::shop::{HighlightKind, NormRect, OverlayScene};
-use crate::core::midway::vision::ShopGeometry;
 use crate::platform::d2d::{
     draw_text_simple, fill_chamfer_rect, fill_rect, rgba, stroke_dashed_rect, stroke_rect,
     DCompTarget, GraphicsEngine,
@@ -205,14 +204,20 @@ impl Drop for MidwayOverlayWindow {
     }
 }
 
-fn norm_to_dip_rect(geom: &ShopGeometry, r: NormRect, scale: f32, is_shop: bool) -> D2D_RECT_F {
-    let (px, py, pw, ph) = geom.to_client_px(r, is_shop);
-    let inv = 1.0 / scale.max(0.5);
+/// Map full-screen 16:9 normalized shop coordinates directly to DIP using `Place` (ZERO secondary compression!).
+fn shop_norm_to_dip_rect(
+    place: &Place,
+    r: NormRect,
+    w_dip: f32,
+    h_dip: f32,
+) -> D2D_RECT_F {
+    let (x0, y0) = place.shop_norm_to_screen(r.x as f64, r.y as f64);
+    let (x1, y1) = place.shop_norm_to_screen((r.x + r.w) as f64, (r.y + r.h) as f64);
     D2D_RECT_F {
-        left: px as f32 * inv,
-        top: py as f32 * inv,
-        right: (px as f32 + pw as f32) * inv,
-        bottom: (py as f32 + ph as f32) * inv,
+        left: x0 * w_dip,
+        top: y0 * h_dip,
+        right: x1 * w_dip,
+        bottom: y1 * h_dip,
     }
 }
 
@@ -237,39 +242,42 @@ fn render_reward_overlay(
         return;
     }
 
-    // If walking away / skipping is optimal, render a crisp skip card centered above the middle card.
+    // If walking away / skipping is optimal, render an independent dark-iron & gold banner
+    // centered cleanly ABOVE all three reward cards (NEVER pasted onto the middle card's portrait!).
     if reward.skip {
-        let mid = &reward.cards[reward.cards.len() / 2];
-        let cx = mid.x * w_dip;
-        let top_y = (mid.y * h_dip - 12.0 - 48.0).max(8.0);
-        let cw = 186.0f32;
-        let ch = 46.0f32;
-        let card_r = D2D_RECT_F {
-            left: (cx - cw * 0.5).clamp(8.0, (w_dip - cw - 8.0).max(8.0)),
-            top: top_y,
-            right: (cx + cw * 0.5).clamp(8.0 + cw, (w_dip - 8.0).max(8.0 + cw)),
-            bottom: top_y + ch,
-        };
-        fill_chamfer_rect(dc, gfx, card_r, 4.0, REWARD_CARD_BG);
-        stroke_rect(dc, card_r, GOLD_FRAME, 1.5);
-        let line1 = D2D_RECT_F {
-            left: card_r.left + 8.0,
-            top: card_r.top + 4.0,
-            right: card_r.right - 8.0,
-            bottom: card_r.top + 23.0,
-        };
-        let line2 = D2D_RECT_F {
-            left: card_r.left + 8.0,
-            top: card_r.top + 23.0,
-            right: card_r.right - 8.0,
-            bottom: card_r.bottom - 4.0,
-        };
+        let min_x = reward
+            .cards
+            .iter()
+            .map(|c| c.x * w_dip)
+            .fold(f32::INFINITY, f32::min);
+        let max_x = reward
+            .cards
+            .iter()
+            .map(|c| c.x * w_dip)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let min_y = reward
+            .cards
+            .iter()
+            .map(|c| c.y * h_dip)
+            .fold(f32::INFINITY, f32::min);
+        let cx = (min_x + max_x) * 0.5;
         let skip_lbl = reward
             .skip_reason_zh
             .as_deref()
-            .unwrap_or("建议跳过");
-        draw_text_simple(dc, gfx, skip_lbl, f_bold, line1, GOLD_FRAME);
-        draw_text_simple(dc, gfx, &reward.npc_zh, f_sub, line2, TEXT_MUTED);
+            .unwrap_or("本轮均为负收益 · 建议直接跳过");
+        let cw = (skip_lbl.chars().count() as f32 * 11.5 + 36.0).clamp(220.0, 360.0);
+        let ch = 34.0f32;
+        let top_y = (min_y - 96.0 - ch).max(12.0);
+        let left = (cx - cw * 0.5).clamp(8.0, (w_dip - cw - 8.0).max(8.0));
+        let card_r = D2D_RECT_F {
+            left,
+            top: top_y,
+            right: left + cw,
+            bottom: top_y + ch,
+        };
+        fill_chamfer_rect(dc, gfx, card_r, 4.0, REWARD_CARD_BG);
+        stroke_rect(dc, card_r, GOLD_FRAME, 1.6);
+        draw_text_simple(dc, gfx, skip_lbl, f_bold, card_r, GOLD_FRAME);
     }
 
     // Compute minimum horizontal center-to-center spacing so adjacent cards NEVER collide.
@@ -350,11 +358,7 @@ fn render_reward_overlay(
             let pw = (pill_txt.chars().count() as f32 * 8.0 + 18.0).clamp(76.0, max_pill_w);
             let ph = 24.0f32;
             let left = (cx - pw * 0.5).clamp(8.0, (w_dip - pw - 8.0).max(8.0));
-            let top = if reward.skip && idx == reward.cards.len() / 2 {
-                (anchor_y - 12.0 - ph).max(60.0)
-            } else {
-                (anchor_y - 12.0 - ph).max(8.0)
-            };
+            let top = (anchor_y - 12.0 - ph).max(8.0);
             let pill_r = D2D_RECT_F {
                 left,
                 top,
@@ -389,9 +393,13 @@ fn render_skill_up_pill(
     let w_dip = client_w as f32 / scale;
     let h_dip = client_h as f32 / scale;
 
-    let label = format!("学习 · {}", hint.ability_zh);
+    let label = if hint.ready_now {
+        format!("立即加 · {}", hint.ability_zh)
+    } else {
+        format!("下级 Lv{} · {}", hint.next_level, hint.ability_zh)
+    };
     let key_box_w = 24.0f32;
-    let text_w = (label.chars().count() as f32 * 10.5 + 18.0).clamp(92.0, 210.0);
+    let text_w = (label.chars().count() as f32 * 10.5 + 18.0).clamp(96.0, 230.0);
     let pill_w = key_box_w + text_w + 14.0;
     let pill_h = 34.0f32;
 
@@ -405,8 +413,24 @@ fn render_skill_up_pill(
         bottom: top + pill_h,
     };
 
+    let border_col = if hint.ready_now {
+        SKILL_BORDER
+    } else {
+        BRONZE_MUTED_BORDER
+    };
+    let key_col = if hint.ready_now {
+        GOLD_FRAME
+    } else {
+        TEXT_MUTED
+    };
+    let txt_col = if hint.ready_now {
+        TEXT_IVORY
+    } else {
+        TEXT_MUTED
+    };
+
     fill_chamfer_rect(dc, gfx, pill_r, 4.0, REWARD_CARD_BG);
-    stroke_rect(dc, pill_r, SKILL_BORDER, 1.4);
+    stroke_rect(dc, pill_r, border_col, if hint.ready_now { 1.5 } else { 1.1 });
 
     let key_r = D2D_RECT_F {
         left: pill_r.left + 6.0,
@@ -415,8 +439,8 @@ fn render_skill_up_pill(
         bottom: pill_r.bottom - 6.0,
     };
     fill_chamfer_rect(dc, gfx, key_r, 2.5, rgba(48, 38, 22, 0.96));
-    stroke_rect(dc, key_r, GOLD_FRAME, 1.0);
-    draw_text_simple(dc, gfx, &hint.key_label, f_bold, key_r, GOLD_FRAME);
+    stroke_rect(dc, key_r, key_col, 1.0);
+    draw_text_simple(dc, gfx, &hint.key_label, f_bold, key_r, key_col);
 
     let lbl_r = D2D_RECT_F {
         left: key_r.right + 8.0,
@@ -424,7 +448,7 @@ fn render_skill_up_pill(
         right: pill_r.right - 6.0,
         bottom: pill_r.bottom,
     };
-    draw_text_simple(dc, gfx, &label, f_lead, lbl_r, TEXT_IVORY);
+    draw_text_simple(dc, gfx, &label, f_lead, lbl_r, txt_col);
 }
 
 /// Pure Direct2D rendering routine for `OverlayScene` (also usable offscreen for verification captures).
@@ -437,7 +461,7 @@ pub fn render_midway_overlay(
     dpi: f32,
 ) {
     let scale = (dpi / 96.0).max(0.5);
-    let geom = ShopGeometry::from_client(client_w, client_h);
+    let place = Place::of(PixelRect::new(0, 0, client_w as i32, client_h as i32));
     let w_dip = client_w as f32 / scale;
     let h_dip = client_h as f32 / scale;
 
@@ -475,16 +499,17 @@ pub fn render_midway_overlay(
             render_reward_overlay(dc, gfx, reward, w_dip, h_dip, &f_bold, &f_sub);
             return;
         }
-        // 2. Pure-GSI Skill-Up Pill beside bottom-center hero portrait (only when !shop_open && reward.is_none())
+        // 2. Pure-GSI Skill-Up Pill beside bottom-center hero portrait
         if let Some(ref hint) = scene.skill_hint {
             render_skill_up_pill(dc, gfx, hint, client_w, client_h, scale, &f_bold, &f_lead);
         }
         return;
     }
 
-    // 3. Shop phase highlight boxes (STRICTLY NO `1-2-3` purchase order numbers!)
+    // 3. Shop phase highlight boxes (full-screen 16:9 Place mapping, ZERO secondary compression,
+    //    and STRICTLY NO `1-2-3` purchase order numbers!)
     for b in &scene.boxes {
-        let r = norm_to_dip_rect(&geom, b.rect, scale, true);
+        let r = shop_norm_to_dip_rect(&place, b.rect, w_dip, h_dip);
         let (frame_col, fill_col, dashed, stroke_w) = match b.kind {
             HighlightKind::TargetFinished => (
                 if b.is_antique { ANTIQUE_FRAME } else { GOLD_FRAME },
@@ -505,21 +530,22 @@ pub fn render_midway_overlay(
             stroke_rect(dc, r, frame_col, stroke_w);
         }
 
-        // Top tag pill above the box
+        // Top tag pill aligned inside/above the top edge of the box
         let pill_w = (b.label_zh.chars().count() as f32 * 10.5 + 16.0).clamp(56.0, 180.0);
-        let pill_h = 20.0f32;
+        let pill_h = 19.0f32;
         let pill = D2D_RECT_F {
             left: r.left,
-            top: (r.top - pill_h - 3.0).max(4.0),
+            top: (r.top - pill_h - 2.0).max(4.0),
             right: r.left + pill_w,
-            bottom: (r.top - 3.0).max(4.0 + pill_h),
+            bottom: (r.top - 2.0).max(4.0 + pill_h),
         };
         let pill_bg = if b.is_antique { ANTIQUE_BADGE_BG } else { PILL_BG };
         fill_chamfer_rect(dc, gfx, pill, 3.0, pill_bg);
         stroke_rect(dc, pill, frame_col, 1.0);
         draw_text_simple(dc, gfx, &b.label_zh, &f_bold, pill, frame_col);
 
-        // Optional secondary pill at bottom (e.g. affix name or missing gold)
+        // Optional secondary pill: placed INSIDE bottom-right corner of the box (never overflows
+        // below `r.bottom` onto the next card's top border!).
         if let Some(ref raw_sub) = b.sub_label_zh {
             let clean_sub = if raw_sub.contains('_') {
                 crate::core::midway::augment::sanitize_affix_label(raw_sub)
@@ -527,12 +553,14 @@ pub fn render_midway_overlay(
                 raw_sub.clone()
             };
             let sub = clean_sub.as_str();
-            let sub_w = (sub.chars().count() as f32 * 9.5 + 14.0).clamp(52.0, 176.0);
+            let box_w = (r.right - r.left).max(40.0);
+            let sub_w = (sub.chars().count() as f32 * 9.0 + 12.0).clamp(48.0, (box_w - 6.0).max(48.0));
+            let sub_h = 17.0f32;
             let sub_r = D2D_RECT_F {
-                left: r.left,
-                top: r.bottom + 2.0,
-                right: r.left + sub_w,
-                bottom: r.bottom + 20.0,
+                left: (r.right - sub_w - 3.0).max(r.left + 3.0),
+                top: (r.bottom - sub_h - 3.0).max(r.top + 3.0),
+                right: r.right - 3.0,
+                bottom: r.bottom - 3.0,
             };
             let sub_col = if sub.contains("强化") {
                 VIOLET_FRAME
@@ -548,7 +576,7 @@ pub fn render_midway_overlay(
     // 4. Reroll bronze halo (STRICTLY gated by unread == 0 and 0 buyable/pinnable hits)
     if scene.show_reroll_hint {
         if let Some(rr) = scene.reroll_rect {
-            let r = norm_to_dip_rect(&geom, rr, scale, true);
+            let r = shop_norm_to_dip_rect(&place, rr, w_dip, h_dip);
             let outer = D2D_RECT_F {
                 left: r.left - 3.0,
                 top: r.top - 3.0,
@@ -576,16 +604,16 @@ pub fn render_midway_overlay(
 
     // 5. Non-blocking partial unread pill in top-right of shop ONLY when unread > 0 for >= 1500ms
     if scene.occluded_hint {
-        let anchor = norm_to_dip_rect(
-            &geom,
+        let anchor = shop_norm_to_dip_rect(
+            &place,
             NormRect {
-                x: 0.72,
-                y: 0.04,
+                x: 0.78,
+                y: 0.085,
                 w: 0.01,
                 h: 0.01,
             },
-            scale,
-            true,
+            w_dip,
+            h_dip,
         );
         let tip_w = 186.0f32;
         let tip = D2D_RECT_F {
@@ -597,5 +625,10 @@ pub fn render_midway_overlay(
         fill_chamfer_rect(dc, gfx, tip, 3.0, PILL_BG);
         stroke_rect(dc, tip, PIN_DASH_FRAME, 0.9);
         draw_text_simple(dc, gfx, "部分栏目未识别，移开遮挡", &f_sub, tip, TEXT_MUTED);
+    }
+
+    // 6. Keep pure-GSI Skill-Up Pill visible beside bottom-center hero portrait even while shop is open!
+    if let Some(ref hint) = scene.skill_hint {
+        render_skill_up_pill(dc, gfx, hint, client_w, client_h, scale, &f_bold, &f_lead);
     }
 }

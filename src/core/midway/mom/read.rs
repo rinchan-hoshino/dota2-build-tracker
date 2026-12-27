@@ -107,7 +107,21 @@ pub fn read(d: &Data, sc: &Screen, hero: &str, have: &[String], last_factor: f64
         let near = ls.iter().find(|x| (x.y - l.y).abs() < 0.015 && x.x > l.x + l.w * 0.6 && x.x < l.x + l.w + 0.06 && price_like(x.s)).map(|x| x.s).unwrap_or("");
         if after.contains("free") { r.reroll = Some((0, numbers(&after).first().copied().unwrap_or(1).clamp(1, 9))); }
         else if let Some(c) = numbers(&after).into_iter().chain(numbers(near)).find(|c| (10..3000).contains(c)) { r.reroll = Some((c, 0)); }
-        r.gold = ls.iter().filter(|x| (x.y - l.y).abs() < 0.02 && x.x < l.x && price_like(x.s)).filter_map(|x| numbers(x.s).last().copied()).next_back();
+        let shop_gold_line = ls.iter().filter(|x| (x.y - l.y).abs() < 0.02 && x.x < l.x && price_like(x.s)).next_back();
+        let shop_gold_truncated = shop_gold_line.is_some_and(|x| x.s.trim_start().starts_with([',', '.']));
+        let shop_gold = shop_gold_line.and_then(|x| numbers(x.s).last().copied());
+        // Bottom-right HUD gold box (unobstructed by the shop coin icon that can clip leading "1" into ",197")
+        let hud_gold = ls.iter()
+            .filter(|x| x.x > 0.88 && x.y > 0.92 && price_like(x.s) && !x.s.trim_start().starts_with([',', '.']))
+            .filter_map(|x| numbers(x.s).last().copied())
+            .next_back();
+        r.gold = match (shop_gold, hud_gold) {
+            (Some(sg), Some(hg)) if shop_gold_truncated || (hg >= 1000 && sg < 1000 && hg % 1000 == sg) => Some(hg),
+            (Some(sg), _) if !shop_gold_truncated => Some(sg),
+            (_, Some(hg)) => Some(hg),
+            (Some(sg), None) => Some(sg),
+            (None, None) => None,
+        };
     }
     let aug_h = ls.iter().find(|l| l.y < 0.135 && l.y > 0.085 && l.n.starts_with("augment"));
     let lto_h = ls.iter().find(|l| l.n.contains("limitedtimeoffer")); let lives = ls.iter().find(|l| l.n == "lives" && l.y > 0.55);
