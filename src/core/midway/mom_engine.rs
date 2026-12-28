@@ -45,7 +45,9 @@ pub struct RewardCardOverlay {
     pub y: f32,
     /// Estimated normalized card width (`0.0..=1.0`).
     pub card_w: f32,
-    /// Real win-rate delta in percentage points (e.g. `+1.2`, `-0.6`).
+    /// Immutable baseline raw win-rate delta from `advise::reward` before relative centering.
+    pub raw_win_delta: f32,
+    /// Real win-rate delta in percentage points (e.g. `+1.2`, `-0.6`), post-finalization.
     pub win_delta: f32,
     /// Concise Chinese reason / sample count (e.g. `10,837 局`).
     pub why_zh: String,
@@ -528,6 +530,7 @@ pub fn reward_to_overlay(r: &Reward, place: &Place) -> RewardOverlayState {
             x: nx,
             y: ny,
             card_w: 0.145,
+            raw_win_delta: opt.score as f32,
             win_delta: opt.score as f32,
             why_zh: clean_why,
         });
@@ -565,6 +568,40 @@ fn dialog_npc_key(npc_en: &str) -> &str {
     }
 }
 
+/// Canonicalize a `RewardCardOverlay::id` into the short option key used by `visitor_stats`
+/// across all 17 visitors (stripping `item_dark_carnival_affix_event_npc_*` clown prefixes and
+/// mapping `LifeBroker` / `Doozy` aliases).
+fn visitor_option_key<'a>(dialog_npc: &str, card_id: &'a str) -> Option<&'a str> {
+    if let Some(rest) = card_id.strip_prefix("item_dark_carnival_affix_event_npc_") {
+        if let Some(opt) = rest.strip_prefix("tiny_") {
+            return Some(opt);
+        }
+        if let Some(opt) = rest.strip_prefix("tonko_") {
+            return Some(opt);
+        }
+        if let Some(opt) = rest.strip_prefix("zappy_") {
+            return Some(opt);
+        }
+        if let Some(opt) = rest.strip_prefix("splashy_") {
+            return Some(opt);
+        }
+        if rest == "life_broker_shop_discount" {
+            return Some("trade_shop_discount");
+        }
+        if let Some(opt) = rest.strip_prefix("life_broker_") {
+            return Some(opt);
+        }
+        return Some(rest);
+    }
+    match (dialog_npc, card_id) {
+        ("LifeBroker", "gold") => Some("trade_gold"),
+        ("LifeBroker", "hexed") => Some("trade_shop_discount"),
+        ("Doozy", "charge") => Some("item_extra_charge"),
+        ("Doozy", "amplifier") => Some("universal_amplifier"),
+        _ => None,
+    }
+}
+
 /// Apply active `(hero_npc, arch_id)` Diff-5 `visitor_stats` and `souv_stats` unbiased win-rate deltas
 /// onto Window 1 `RewardOverlayState` cards, then recompute `pick_idx` and `skip`.
 pub fn apply_archetype_reward_deltas(
@@ -580,6 +617,10 @@ pub fn apply_archetype_reward_deltas(
 /// `"charge"` (`item_extra_charge`) against the player's owned `bag` and `starred_items` for
 /// `PASSIVE_CHARGE_SYNERGY_ITEMS` (Ballista / Echo Sabre / Enchanted Quiver / Prince's Knife),
 /// ensuring holding or starring Ballista NEVER scores Doozy Charge negatively.
+///
+/// Strictly idempotent: always resets each card to its immutable `raw_win_delta` before applying
+/// archetype/context overrides and running `finalize_reward_overlay` once, preventing drift or
+/// snap-back across repeated GSI/OCR recomputations and archetype switches.
 pub fn apply_archetype_reward_deltas_with_ctx(
     db: &MidwayDb,
     hero_npc: &str,
@@ -589,8 +630,10 @@ pub fn apply_archetype_reward_deltas_with_ctx(
     reward: &mut RewardOverlayState,
 ) {
     let dialog_npc = dialog_npc_key(&reward.npc_en);
-    let mut updated_any = false;
     for card in &mut reward.cards {
+        // Always start from immutable raw baseline so repeated calls & archetype switches are 100% idempotent.
+        card.win_delta = card.raw_win_delta;
+
         // Fix 15: Doozy's "charge" (`item_extra_charge`) synergy with owned or starred passive-charge items
         if dialog_npc == "Doozy" && (card.id == "charge" || card.id == "item_extra_charge") {
             if let Some(owned_id) = bag
@@ -615,7 +658,6 @@ pub fn apply_archetype_reward_deltas_with_ctx(
                 let eval = evaluate_augment(db, &aug_ctx, "item_extra_charge", 4, false, 0, false, false);
                 card.win_delta = eval.points.max(8.0);
                 card.why_zh = format!("必选充能→{item_zh}");
-                updated_any = true;
                 continue;
             }
             if let Some(star_id) = starred_items
@@ -628,30 +670,14 @@ pub fn apply_archetype_reward_deltas_with_ctx(
                     .unwrap_or(star_id.as_str());
                 card.win_delta = card.win_delta.max(4.5);
                 card.why_zh = format!("配合目标·{item_zh}");
-                updated_any = true;
                 continue;
             }
         }
 
         let mut delta = db.arch_visitor_delta(hero_npc, arch_id, dialog_npc, &card.id);
-        if delta.is_none() && dialog_npc == "LifeBroker" {
-            let mapped = match card.id.as_str() {
-                "gold" => Some("trade_gold"),
-                "hexed" => Some("trade_shop_discount"),
-                _ => None,
-            };
-            if let Some(m) = mapped {
-                delta = db.arch_visitor_delta(hero_npc, arch_id, "LifeBroker", m);
-            }
-        }
-        if delta.is_none() && dialog_npc == "Doozy" {
-            let mapped = match card.id.as_str() {
-                "charge" => Some("item_extra_charge"),
-                "amplifier" => Some("universal_amplifier"),
-                _ => None,
-            };
-            if let Some(m) = mapped {
-                delta = db.arch_visitor_delta(hero_npc, arch_id, "Doozy", m);
+        if delta.is_none() {
+            if let Some(mapped) = visitor_option_key(dialog_npc, &card.id) {
+                delta = db.arch_visitor_delta(hero_npc, arch_id, dialog_npc, mapped);
             }
         }
         if delta.is_none() && card.id == "augment" {
@@ -679,22 +705,19 @@ pub fn apply_archetype_reward_deltas_with_ctx(
                 });
         }
         if let Some(d) = delta {
-            // Pure positive paid Doozy Augment Amplifier (`card.win_delta > 0.0` means affordable + enough augs):
+            // Pure positive paid Doozy Augment Amplifier (`raw_win_delta > 0.0` means affordable + enough augs):
             // never let noisy negative selection-bias drag it below +0.5% and lose to Leave (0.0%).
             if dialog_npc == "Doozy"
                 && (card.id == "amplifier" || card.id == "universal_amplifier")
-                && card.win_delta > 0.0
+                && card.raw_win_delta > 0.0
             {
                 card.win_delta = d.max(0.5);
             } else {
                 card.win_delta = d;
             }
-            updated_any = true;
         }
     }
-    if updated_any {
-        finalize_reward_overlay(reward);
-    }
+    finalize_reward_overlay(reward);
 }
 
 /// Portable Mode 2 vision & recommendation engine.
@@ -4527,6 +4550,7 @@ mod tests {
                     id: "charge".to_string(),
                     name_zh: "物品充能".to_string(),
                     why_zh: String::new(),
+                    raw_win_delta: -1.7,
                     win_delta: -1.7,
                     x: 0.42,
                     y: 0.40,
@@ -4536,6 +4560,7 @@ mod tests {
                     id: "leave".to_string(),
                     name_zh: "离开".to_string(),
                     why_zh: String::new(),
+                    raw_win_delta: 0.0,
                     win_delta: 0.0,
                     x: 0.64,
                     y: 0.40,
@@ -4673,5 +4698,178 @@ mod tests {
             "Fix 12b: craft_ids=[None] must skip cleanly without guessing; got {:?}",
             sc_none.boxes
         );
+    }
+
+    #[test]
+    fn reward_deltas_are_idempotent_and_map_all_clown_event_npc_keys() {
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("midway_data.json parses");
+        let place = Place::of(PixelRect::new(0, 0, 1920, 1080));
+
+        // 1. Exact reproduction of real Tubby (肥仔) capture on Timbersaw Chakram:
+        //    visitor_stats has Tubby:grow=-4.6, Tubby:shrink=+2.9, Tubby:gold=+4.0
+        //    mean = 0.7667 => centered = [-5.4%, +2.1%, +3.2%], pick_idx = Some(2).
+        let raw_tubby = Reward {
+            npc: "Tubby".to_string(),
+            close: false,
+            opts: vec![
+                advise::Opt {
+                    id: "item_dark_carnival_affix_event_npc_tiny_grow".to_string(),
+                    name: "长大强化".to_string(),
+                    score: -0.3,
+                    why: "+25%最大生命值，-15移动速度".to_string(),
+                    x: 0.45,
+                    y: 0.42,
+                    icon: String::new(),
+                },
+                advise::Opt {
+                    id: "item_dark_carnival_affix_event_npc_tiny_shrink".to_string(),
+                    name: "缩小强化".to_string(),
+                    score: 1.5,
+                    why: "+65移动速度，-10%最大生命值".to_string(),
+                    x: 0.58,
+                    y: 0.42,
+                    icon: String::new(),
+                },
+                advise::Opt {
+                    id: "gold".to_string(),
+                    name: "拿走金钱".to_string(),
+                    score: 0.5,
+                    why: "用于你的出装".to_string(),
+                    x: 0.71,
+                    y: 0.42,
+                    icon: String::new(),
+                },
+            ],
+        };
+        let mut tubby = reward_to_overlay(&raw_tubby, &place);
+        assert_eq!(tubby.cards[0].raw_win_delta, -0.3);
+        assert_eq!(tubby.cards[1].raw_win_delta, 1.5);
+        assert_eq!(tubby.cards[2].raw_win_delta, 0.5);
+
+        apply_archetype_reward_deltas(
+            &db,
+            "npc_dota_hero_shredder",
+            "shredder_shredder_chakram_damage",
+            &mut tubby,
+        );
+        let expected = [-5.4_f32, 2.1_f32, 3.2_f32];
+        for (idx, &exp) in expected.iter().enumerate() {
+            assert!(
+                (tubby.cards[idx].win_delta - exp).abs() < 0.01,
+                "Tubby card {idx} expected {exp:+.1}%, got {:+.1}%",
+                tubby.cards[idx].win_delta
+            );
+        }
+        assert_eq!(tubby.pick_idx, Some(2));
+
+        // Repeating apply_archetype_reward_deltas 10x must be bit-for-bit identical (zero drift).
+        let snap = tubby.clone();
+        for iter in 0..10 {
+            apply_archetype_reward_deltas(
+                &db,
+                "npc_dota_hero_shredder",
+                "shredder_shredder_chakram_damage",
+                &mut tubby,
+            );
+            assert_eq!(
+                tubby, snap,
+                "Tubby reward drifted on repeat call #{iter}: {:?}",
+                tubby
+            );
+        }
+
+        // 2. Partial-key free-pick (DoorPrize with 1 intentionally unmapped relic) must also be 100% idempotent.
+        let raw_partial = Reward {
+            npc: "Door Prize".to_string(),
+            close: false,
+            opts: vec![
+                advise::Opt {
+                    id: "item_dark_carnival_relic_arcane_bolt".to_string(),
+                    name: "奥术箭".to_string(),
+                    score: 3.4,
+                    why: String::new(),
+                    x: 0.35,
+                    y: 0.40,
+                    icon: String::new(),
+                },
+                advise::Opt {
+                    id: "item_dark_carnival_relic_unmapped_test_only".to_string(),
+                    name: "未收录测试纪念品".to_string(),
+                    score: 0.5,
+                    why: String::new(),
+                    x: 0.50,
+                    y: 0.40,
+                    icon: String::new(),
+                },
+                advise::Opt {
+                    id: "item_dark_carnival_relic_deploy_turrets".to_string(),
+                    name: "部署炮台".to_string(),
+                    score: 8.6,
+                    why: String::new(),
+                    x: 0.65,
+                    y: 0.40,
+                    icon: String::new(),
+                },
+            ],
+        };
+        let mut partial = reward_to_overlay(&raw_partial, &place);
+        apply_archetype_reward_deltas(
+            &db,
+            "npc_dota_hero_shredder",
+            "shredder_shredder_chakram_damage",
+            &mut partial,
+        );
+        let partial_snap = partial.clone();
+        for iter in 0..10 {
+            apply_archetype_reward_deltas(
+                &db,
+                "npc_dota_hero_shredder",
+                "shredder_shredder_chakram_damage",
+                &mut partial,
+            );
+            assert_eq!(
+                partial, partial_snap,
+                "Partial-key DoorPrize drifted on repeat call #{iter}: {:?}",
+                partial
+            );
+        }
+
+        // 3. All 4 clown visitors (Tubby, Keeno/Tonko, Bashy, Zappy) + Splashy EventNPC affix IDs
+        //    must canonicalize to real `visitor_stats` keys on Timbersaw Chakram.
+        let hero = "npc_dota_hero_shredder";
+        let arch = "shredder_shredder_chakram_damage";
+        let clown_cases: &[(&str, &str, &str)] = &[
+            ("Tubby", "item_dark_carnival_affix_event_npc_tiny_grow", "grow"),
+            ("Tubby", "item_dark_carnival_affix_event_npc_tiny_shrink", "shrink"),
+            ("Keeno", "item_dark_carnival_affix_event_npc_tonko_aoe_bonus", "aoe_bonus"),
+            ("Keeno", "item_dark_carnival_affix_event_npc_tonko_cooldown_reduction", "cooldown_reduction"),
+            ("Bashy", "item_dark_carnival_affix_event_npc_glass_cannon", "glass_cannon"),
+            ("Zappy", "item_dark_carnival_affix_event_npc_zappy_spell_amp", "spell_amp"),
+            ("Zappy", "item_dark_carnival_affix_event_npc_zappy_magic_resistance", "magic_resistance"),
+            ("Splashy", "item_dark_carnival_affix_event_npc_splashy_plunge_str_agi", "plunge_str_agi"),
+            ("Splashy", "item_dark_carnival_affix_event_npc_splashy_splash_int_str", "splash_int_str"),
+        ];
+        for &(npc_en, card_id, expected_opt) in clown_cases {
+            let dialog_npc = dialog_npc_key(npc_en);
+            let mapped = visitor_option_key(dialog_npc, card_id)
+                .unwrap_or_else(|| panic!("visitor_option_key failed for ({npc_en}, {card_id})"));
+            assert_eq!(mapped, expected_opt);
+            assert!(
+                db.arch_visitor_delta(hero, arch, dialog_npc, mapped).is_some(),
+                "Expected arch_visitor_delta({hero}, {arch}, {dialog_npc}, {mapped}) to exist"
+            );
+        }
+
+        // 4. Exhaustive check: every EventNPC affix in embedded mom_data maps cleanly via visitor_option_key.
+        let mom_data = embedded_mom_data_zh();
+        let mut checked_affixes = 0usize;
+        for affix in mom_data.affixes.iter().filter(|a| a.pool == "EventNPC") {
+            let opt = visitor_option_key("", &affix.id)
+                .unwrap_or_else(|| panic!("Unmapped EventNPC affix: {}", affix.id));
+            assert!(!opt.is_empty());
+            checked_affixes += 1;
+        }
+        assert!(checked_affixes >= 18, "Expected >= 18 EventNPC affixes, got {checked_affixes}");
     }
 }

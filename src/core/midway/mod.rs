@@ -3569,6 +3569,7 @@ mod tests {
                                             x: 0.5,
                                             y: 0.5,
                                             card_w: 0.145,
+                                            raw_win_delta: 0.0,
                                             win_delta: 0.0,
                                             why_zh: String::new(),
                                         }],
@@ -3729,6 +3730,7 @@ mod tests {
                     x: 0.5,
                     y: 0.5,
                     card_w: 0.145,
+                    raw_win_delta: 0.0,
                     win_delta: 0.0,
                     why_zh: String::new(),
                 }],
@@ -3884,6 +3886,7 @@ mod tests {
                     x: 0.5,
                     y: 0.5,
                     card_w: 0.145,
+                    raw_win_delta: 0.0,
                     win_delta: 0.0,
                     why_zh: String::new(),
                 }],
@@ -4482,6 +4485,7 @@ mod tests {
                     x: 0.5,
                     y: 0.5,
                     card_w: 0.145,
+                    raw_win_delta: 0.0,
                     win_delta: 0.0,
                     why_zh: String::new(),
                 }],
@@ -4575,5 +4579,139 @@ mod tests {
         rsess.apply_gsi(&db, &mk_gsi(vec![], 600, false, false, "m3"), 3000);
         assert!(rsess.temp_shard_until_round.is_none());
         assert!(rsess.temp_scepter_until_round.is_none());
+    }
+
+    #[test]
+    fn v034_reward_overlay_zero_jitter_across_gsi_ticks_and_archetype_switches() {
+        use crate::core::midway::mom::advise::{Opt, Reward};
+        use crate::core::midway::mom::read::ShopRead;
+        use crate::core::midway::mom_engine::{reward_to_overlay, CombatSignal, MomFrameAnalysis};
+        use crate::core::midway::mom_place::{PixelRect, Place};
+
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("embedded midway_data.json");
+        let place = Place::of(PixelRect::new(0, 0, 1920, 1080));
+
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
+        let mk_shredder_gsi = |gold: i32| GsiSnapshot {
+            phase: GamePhase::InGame,
+            my_side: None,
+            my_hero_id: None,
+            my_hero_npc: Some("npc_dota_hero_shredder".to_string()),
+            custom_game_name: Some("dark_carnival".to_string()),
+            match_id: Some("shredder_tubby_test".to_string()),
+            gold: Some(gold),
+            items: vec!["item_kaya".to_string()],
+            has_shard: false,
+            has_scepter: false,
+            is_spectator: false,
+            draft: None,
+            spectator_radiant_heroes: [None; 5],
+            spectator_dire_heroes: [None; 5],
+            mom_game: crate::core::midway::mom::game::Game {
+                event: true,
+                id: "shredder_tubby_test".to_string(),
+                hero: "npc_dota_hero_shredder".to_string(),
+                gold,
+                items: vec!["item_kaya".to_string()],
+                ..Default::default()
+            },
+            raw_state: "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string(),
+        };
+        sess.apply_gsi(&db, &mk_shredder_gsi(1750), 1000);
+        sess.select_archetype_id(&db, "shredder_shredder_chakram_damage");
+
+        // Ingest Tubby 3-pick WGC analysis
+        let raw_tubby = Reward {
+            npc: "Tubby".to_string(),
+            close: false,
+            opts: vec![
+                Opt {
+                    id: "item_dark_carnival_affix_event_npc_tiny_grow".to_string(),
+                    name: "长大强化".to_string(),
+                    score: -0.3,
+                    why: "+25%最大生命值，-15移动速度".to_string(),
+                    x: 0.45,
+                    y: 0.42,
+                    icon: String::new(),
+                },
+                Opt {
+                    id: "item_dark_carnival_affix_event_npc_tiny_shrink".to_string(),
+                    name: "缩小强化".to_string(),
+                    score: 1.5,
+                    why: "+65移动速度，-10%最大生命值".to_string(),
+                    x: 0.58,
+                    y: 0.42,
+                    icon: String::new(),
+                },
+                Opt {
+                    id: "gold".to_string(),
+                    name: "拿走金钱".to_string(),
+                    score: 0.5,
+                    why: "用于你的出装".to_string(),
+                    x: 0.71,
+                    y: 0.42,
+                    icon: String::new(),
+                },
+            ],
+        };
+        let tubby_analysis = MomFrameAnalysis {
+            shop: ShopRead::default(),
+            raw_reward: Some(raw_tubby.clone()),
+            reward: Some(reward_to_overlay(&raw_tubby, &place)),
+            hero_pick_scan: None,
+            perk_modal_scan: None,
+            socket_picker_scan: None,
+            item_slots: Default::default(),
+            has_shard: false,
+            has_scepter: false,
+            has_live_frame: true,
+            souvenirs: Vec::new(),
+            mates: Vec::new(),
+            lives: Some(3),
+            teammate_inv: Vec::new(),
+            round: Some((3, true)),
+            in_combat: false,
+            combat_signal: CombatSignal::ExplicitSafe,
+            hero_from_screen: None,
+            screen_lines: Vec::new(),
+            hud_plus_buttons: Vec::new(),
+        };
+        sess.apply_mom_analysis(&db, tubby_analysis, 1200);
+
+        let chakram_deltas = |s: &MidwaySession| -> Vec<f32> {
+            s.overlay
+                .reward
+                .as_ref()
+                .expect("Tubby reward present")
+                .cards
+                .iter()
+                .map(|c| c.win_delta)
+                .collect()
+        };
+        let first = chakram_deltas(&sess);
+        assert_eq!(first, vec![-5.4, 2.1, 3.2]);
+        assert_eq!(sess.overlay.reward.as_ref().unwrap().pick_idx, Some(2));
+
+        // 10 consecutive GSI ticks must keep all 3 percentages bit-for-bit identical.
+        for tick in 0..10 {
+            sess.apply_gsi(&db, &mk_shredder_gsi(1750), 1500 + tick * 500);
+            assert_eq!(
+                chakram_deltas(&sess),
+                first,
+                "Tubby win_delta drifted on GSI tick #{tick}"
+            );
+        }
+
+        // Switching archetypes while reward overlay is open must cleanly recompute without drift:
+        // shredder_shredder_whirling_death: grow=-2.3, shrink=+5.8, gold=+0.6 -> mean=1.3667 -> [-3.7, +4.4, -0.8]
+        sess.select_archetype_id(&db, "shredder_shredder_whirling_death");
+        assert_eq!(chakram_deltas(&sess), vec![-3.7, 4.4, -0.8]);
+        assert_eq!(sess.overlay.reward.as_ref().unwrap().pick_idx, Some(1));
+
+        // Switching back to Chakram returns bit-for-bit to [-5.4, +2.1, +3.2].
+        sess.select_archetype_id(&db, "shredder_shredder_chakram_damage");
+        assert_eq!(chakram_deltas(&sess), first);
+        assert_eq!(sess.overlay.reward.as_ref().unwrap().pick_idx, Some(2));
     }
 }
