@@ -853,11 +853,14 @@ impl ClickThroughBtnRenderer {
         &self,
         gfx: &GraphicsEngine,
         scale: f32,
+        lang: crate::core::i18n::Language,
         collapsed: bool,
         hovered_btn: Option<crate::core::ui_nav::CtFloatingButton>,
     ) {
-        use crate::core::ui_nav::CtFloatingButton;
-        use crate::platform::ui_chrome::theme;
+        use crate::core::i18n::{tr, UiKey};
+        use crate::core::model::OpacityPreset;
+        use crate::core::ui_nav::{CtFloatingButton, HoverTone};
+        use crate::platform::ui_chrome::{self, theme};
         use windows::Win32::Graphics::DirectWrite::{
             DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -866,15 +869,8 @@ impl ClickThroughBtnRenderer {
         let s = scale.max(0.5);
         let dip_w = (self.target.width_px as f32) / s;
         let dip_h = (self.target.height_px as f32) / s;
-        let Ok(fmt) = gfx.create_text_format(
-            9.3,
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            DWRITE_TEXT_ALIGNMENT_CENTER,
-            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-            false,
-        ) else {
-            return;
-        };
+        let label = tr(lang, UiKey::ClickThrough);
+        let font_sz = if lang.is_zh() { 9.2 } else { 8.4 };
 
         self.target.begin_frame();
         // Both expanded and collapsed click-through modes host strictly the single `[穿透]` button.
@@ -886,19 +882,37 @@ impl ClickThroughBtnRenderer {
             right: (dip_w - 0.5).max(1.0),
             bottom: (dip_h - 0.5).max(1.0),
         };
-        let bg = if is_hov {
-            theme::BG_SLATE_HOVER
-        } else {
-            theme::BRONZE_WELL
-        };
-        let fg = if is_hov {
-            theme::TEXT_IVORY
-        } else {
-            theme::BRONZE_GOLD
-        };
-        fill_chamfer_rect(&self.target.dc, gfx, r, 2.5, bg);
-        stroke_chamfer_rect(&self.target.dc, gfx, r, 2.5, theme::BRONZE_GOLD, 1.1);
-        draw_text_simple(&self.target.dc, gfx, "穿透", &fmt, r, fg);
+        let style = ui_chrome::resolve_interactive_style(
+            HoverTone::Active,
+            true,
+            is_hov,
+            OpacityPreset::Standard.surface_alphas(false),
+            theme::BRONZE_WELL,
+            theme::BRONZE_GOLD,
+            theme::BRONZE_GOLD,
+        );
+        fill_chamfer_rect(&self.target.dc, gfx, r, 2.5, style.bg);
+        stroke_chamfer_rect(&self.target.dc, gfx, r, 2.5, style.border, style.stroke_w);
+        let avail_w = (r.right - r.left - 4.0).max(8.0);
+        let mut fit_sz = font_sz;
+        while fit_sz > 6.8 {
+            if let Ok(fmt) = gfx.create_text_format(
+                fit_sz,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                false,
+            ) {
+                let (tw, _) = gfx.measure_text(label, &fmt, 200.0);
+                if tw <= avail_w || fit_sz <= 7.0 {
+                    draw_text_simple(&self.target.dc, gfx, label, &fmt, r, style.fg);
+                    break;
+                }
+            } else {
+                break;
+            }
+            fit_sz -= 0.5;
+        }
         self.target.end_frame(gfx);
     }
 }

@@ -79,6 +79,354 @@ pub enum TopBarAction {
     DragWindow,
 }
 
+/// Visual hover semantic tone shared across every interactive control in Fulcrum.
+/// Single source of truth for `ui_chrome.rs`, `ui.rs`, `midway_ui.rs`, and `d2d.rs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoverTone {
+    /// Standard / ghost / inactive controls: soft lifted slate fill + crisp warm-bronze edge + ivory text.
+    Standard,
+    /// Active / selected / starred controls: preserve gold/active well identity with subtle lift + bright edge.
+    Active,
+    /// Destructive / close / dismiss controls (`×`): restrained dark-red fill + bright crimson edge + pure white glyph.
+    Danger,
+    /// Interactive card / list row / popover row / hero grid cell / fold bar: lifted fill + crisp border highlight.
+    CardRow,
+    /// Semantic accent controls (Aghanim blue-gold, Antique purple, Radiant update CTA):
+    /// preserves semantic hue while lifting fill & brightening border consistently.
+    Accent,
+    /// Draggable scrollbar track/thumb.
+    Scrollbar,
+}
+
+/// OS cursor displayed when hovering a hit target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorKind {
+    Arrow,
+    Hand,
+}
+
+/// Closed exhaustive catalog of every clickable / hoverable interactive target across Fulcrum.
+/// Any newly added interactive control MUST be registered here; wildcard-free `match` arms
+/// guarantee compile-time errors if hover tone or cursor mapping is omitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HitTarget {
+    // Top bar (Mode 1 & Mode 2)
+    TopBarModeSegment,
+    TopBarUpdatePill,
+    TopBarClickThrough,
+    TopBarPin,
+    TopBarSettings,
+    TopBarCollapse,
+    TopBarClose,
+    // Collapsed strip (184×32 & 280×H)
+    CollapsedClickThrough,
+    CollapsedExpand,
+    // Owned floating click-through button (`ct_btn_hwnd`)
+    FloatingClickThrough,
+    // Settings popover (`248×356`)
+    SettingsOpacityChip,
+    SettingsLangFollowSystem,
+    SettingsLangCell,
+    SettingsCombatAutoCollapseRow,
+    SettingsResetPanelRow,
+    SettingsRefreshMetaRow,
+    SettingsCheckUpdateRow,
+    SettingsAboutRow,
+    // About modal (`344×316`)
+    AboutClose,
+    AboutRepoLink,
+    AboutUpdateButton,
+    // Mode 1 (Draft BP Window)
+    DraftResetButton,
+    DraftModeSegment,
+    DraftPickSlot,
+    DraftBanSlot,
+    DraftSwitchSideButton,
+    DraftRoleTab,
+    DraftComfortFilter,
+    DraftRecRow,
+    DraftRecStar,
+    DraftCopyGsiButton,
+    DraftRefreshButton,
+    DraftSearchHitRow,
+    // Mode 2 (Midway Window 2)
+    MidwayHeroSelector,
+    MidwayBackToPicks,
+    MidwayArchetypeSegment,
+    MidwayAghanimCapsule,
+    MidwaySwitchHintAccept,
+    MidwaySwitchHintDismiss,
+    MidwayHeroPickCard,
+    MidwayKitCardExpand,
+    MidwayKitWholeStar,
+    MidwayKitItemSlot,
+    MidwayKitFlexSlot,
+    MidwayRecipeVariantButton,
+    MidwayItemCard,
+    MidwayItemStar,
+    MidwayOtherFoldBar,
+    MidwayOtherCategorySegment,
+    MidwayHeroPickerCell,
+    MidwayScrollbar,
+}
+
+impl HitTarget {
+    pub const ALL: [Self; 51] = [
+        Self::TopBarModeSegment,
+        Self::TopBarUpdatePill,
+        Self::TopBarClickThrough,
+        Self::TopBarPin,
+        Self::TopBarSettings,
+        Self::TopBarCollapse,
+        Self::TopBarClose,
+        Self::CollapsedClickThrough,
+        Self::CollapsedExpand,
+        Self::FloatingClickThrough,
+        Self::SettingsOpacityChip,
+        Self::SettingsLangFollowSystem,
+        Self::SettingsLangCell,
+        Self::SettingsCombatAutoCollapseRow,
+        Self::SettingsResetPanelRow,
+        Self::SettingsRefreshMetaRow,
+        Self::SettingsCheckUpdateRow,
+        Self::SettingsAboutRow,
+        Self::AboutClose,
+        Self::AboutRepoLink,
+        Self::AboutUpdateButton,
+        Self::DraftResetButton,
+        Self::DraftModeSegment,
+        Self::DraftPickSlot,
+        Self::DraftBanSlot,
+        Self::DraftSwitchSideButton,
+        Self::DraftRoleTab,
+        Self::DraftComfortFilter,
+        Self::DraftRecRow,
+        Self::DraftRecStar,
+        Self::DraftCopyGsiButton,
+        Self::DraftRefreshButton,
+        Self::DraftSearchHitRow,
+        Self::MidwayHeroSelector,
+        Self::MidwayBackToPicks,
+        Self::MidwayArchetypeSegment,
+        Self::MidwayAghanimCapsule,
+        Self::MidwaySwitchHintAccept,
+        Self::MidwaySwitchHintDismiss,
+        Self::MidwayHeroPickCard,
+        Self::MidwayKitCardExpand,
+        Self::MidwayKitWholeStar,
+        Self::MidwayKitItemSlot,
+        Self::MidwayKitFlexSlot,
+        Self::MidwayRecipeVariantButton,
+        Self::MidwayItemCard,
+        Self::MidwayItemStar,
+        Self::MidwayOtherFoldBar,
+        Self::MidwayOtherCategorySegment,
+        Self::MidwayHeroPickerCell,
+        Self::MidwayScrollbar,
+    ];
+
+    /// Exhaustive wildcard-free mapping from every `HitTarget` + active state to its unified `HoverTone`.
+    pub const fn hover_tone(self, active: bool) -> HoverTone {
+        match self {
+            Self::TopBarClose | Self::AboutClose | Self::MidwaySwitchHintDismiss => {
+                HoverTone::Danger
+            }
+            Self::TopBarUpdatePill | Self::FloatingClickThrough => HoverTone::Active,
+            Self::MidwayAghanimCapsule => HoverTone::Accent,
+            Self::MidwayScrollbar => HoverTone::Scrollbar,
+            Self::TopBarModeSegment
+            | Self::TopBarClickThrough
+            | Self::TopBarPin
+            | Self::TopBarSettings
+            | Self::TopBarCollapse
+            | Self::CollapsedClickThrough
+            | Self::CollapsedExpand
+            | Self::SettingsOpacityChip
+            | Self::SettingsLangFollowSystem
+            | Self::SettingsLangCell
+            | Self::AboutUpdateButton
+            | Self::DraftResetButton
+            | Self::DraftModeSegment
+            | Self::DraftSwitchSideButton
+            | Self::DraftRoleTab
+            | Self::DraftComfortFilter
+            | Self::DraftRecStar
+            | Self::DraftCopyGsiButton
+            | Self::DraftRefreshButton
+            | Self::MidwayBackToPicks
+            | Self::MidwayArchetypeSegment
+            | Self::MidwayKitWholeStar
+            | Self::MidwayKitItemSlot
+            | Self::MidwayKitFlexSlot
+            | Self::MidwayRecipeVariantButton
+            | Self::MidwayItemStar
+            | Self::MidwayOtherCategorySegment => {
+                if active {
+                    HoverTone::Active
+                } else {
+                    HoverTone::Standard
+                }
+            }
+            Self::SettingsCombatAutoCollapseRow
+            | Self::SettingsResetPanelRow
+            | Self::SettingsRefreshMetaRow
+            | Self::SettingsCheckUpdateRow
+            | Self::SettingsAboutRow
+            | Self::AboutRepoLink
+            | Self::DraftPickSlot
+            | Self::DraftBanSlot
+            | Self::DraftRecRow
+            | Self::DraftSearchHitRow
+            | Self::MidwayHeroSelector
+            | Self::MidwaySwitchHintAccept
+            | Self::MidwayHeroPickCard
+            | Self::MidwayKitCardExpand
+            | Self::MidwayItemCard
+            | Self::MidwayOtherFoldBar
+            | Self::MidwayHeroPickerCell => {
+                if active {
+                    HoverTone::Active
+                } else {
+                    HoverTone::CardRow
+                }
+            }
+        }
+    }
+
+    /// Exhaustive wildcard-free cursor mapping: every valid interactive hit target uses `IDC_HAND`.
+    pub const fn cursor_kind(self) -> CursorKind {
+        match self {
+            Self::TopBarModeSegment
+            | Self::TopBarUpdatePill
+            | Self::TopBarClickThrough
+            | Self::TopBarPin
+            | Self::TopBarSettings
+            | Self::TopBarCollapse
+            | Self::TopBarClose
+            | Self::CollapsedClickThrough
+            | Self::CollapsedExpand
+            | Self::FloatingClickThrough
+            | Self::SettingsOpacityChip
+            | Self::SettingsLangFollowSystem
+            | Self::SettingsLangCell
+            | Self::SettingsCombatAutoCollapseRow
+            | Self::SettingsResetPanelRow
+            | Self::SettingsRefreshMetaRow
+            | Self::SettingsCheckUpdateRow
+            | Self::SettingsAboutRow
+            | Self::AboutClose
+            | Self::AboutRepoLink
+            | Self::AboutUpdateButton
+            | Self::DraftResetButton
+            | Self::DraftModeSegment
+            | Self::DraftPickSlot
+            | Self::DraftBanSlot
+            | Self::DraftSwitchSideButton
+            | Self::DraftRoleTab
+            | Self::DraftComfortFilter
+            | Self::DraftRecRow
+            | Self::DraftRecStar
+            | Self::DraftCopyGsiButton
+            | Self::DraftRefreshButton
+            | Self::DraftSearchHitRow
+            | Self::MidwayHeroSelector
+            | Self::MidwayBackToPicks
+            | Self::MidwayArchetypeSegment
+            | Self::MidwayAghanimCapsule
+            | Self::MidwaySwitchHintAccept
+            | Self::MidwaySwitchHintDismiss
+            | Self::MidwayHeroPickCard
+            | Self::MidwayKitCardExpand
+            | Self::MidwayKitWholeStar
+            | Self::MidwayKitItemSlot
+            | Self::MidwayKitFlexSlot
+            | Self::MidwayRecipeVariantButton
+            | Self::MidwayItemCard
+            | Self::MidwayItemStar
+            | Self::MidwayOtherFoldBar
+            | Self::MidwayOtherCategorySegment
+            | Self::MidwayHeroPickerCell
+            | Self::MidwayScrollbar => CursorKind::Hand,
+        }
+    }
+
+    /// Enforce `ux.click_through_blocks_expand`: while click-through is ON, ONLY the owned floating
+    /// `[穿透]` button (`FloatingClickThrough`) is interactive; every other control (including
+    /// `CollapsedExpand`) MUST remain 100% pass-through with zero hover and default arrow cursor.
+    pub const fn allowed_when_click_through(self) -> bool {
+        match self {
+            Self::FloatingClickThrough => true,
+            Self::TopBarModeSegment
+            | Self::TopBarUpdatePill
+            | Self::TopBarClickThrough
+            | Self::TopBarPin
+            | Self::TopBarSettings
+            | Self::TopBarCollapse
+            | Self::TopBarClose
+            | Self::CollapsedClickThrough
+            | Self::CollapsedExpand
+            | Self::SettingsOpacityChip
+            | Self::SettingsLangFollowSystem
+            | Self::SettingsLangCell
+            | Self::SettingsCombatAutoCollapseRow
+            | Self::SettingsResetPanelRow
+            | Self::SettingsRefreshMetaRow
+            | Self::SettingsCheckUpdateRow
+            | Self::SettingsAboutRow
+            | Self::AboutClose
+            | Self::AboutRepoLink
+            | Self::AboutUpdateButton
+            | Self::DraftResetButton
+            | Self::DraftModeSegment
+            | Self::DraftPickSlot
+            | Self::DraftBanSlot
+            | Self::DraftSwitchSideButton
+            | Self::DraftRoleTab
+            | Self::DraftComfortFilter
+            | Self::DraftRecRow
+            | Self::DraftRecStar
+            | Self::DraftCopyGsiButton
+            | Self::DraftRefreshButton
+            | Self::DraftSearchHitRow
+            | Self::MidwayHeroSelector
+            | Self::MidwayBackToPicks
+            | Self::MidwayArchetypeSegment
+            | Self::MidwayAghanimCapsule
+            | Self::MidwaySwitchHintAccept
+            | Self::MidwaySwitchHintDismiss
+            | Self::MidwayHeroPickCard
+            | Self::MidwayKitCardExpand
+            | Self::MidwayKitWholeStar
+            | Self::MidwayKitItemSlot
+            | Self::MidwayKitFlexSlot
+            | Self::MidwayRecipeVariantButton
+            | Self::MidwayItemCard
+            | Self::MidwayItemStar
+            | Self::MidwayOtherFoldBar
+            | Self::MidwayOtherCategorySegment
+            | Self::MidwayHeroPickerCell
+            | Self::MidwayScrollbar => false,
+        }
+    }
+}
+
+impl TopBarAction {
+    /// Exhaustive wildcard-free mapping from top-bar hit action to `HitTarget`.
+    pub const fn hit_target(self) -> Option<HitTarget> {
+        match self {
+            Self::SwitchAppMode => Some(HitTarget::TopBarModeSegment),
+            Self::TriggerUpdate => Some(HitTarget::TopBarUpdatePill),
+            Self::ToggleClickThrough => Some(HitTarget::TopBarClickThrough),
+            Self::TogglePin => Some(HitTarget::TopBarPin),
+            Self::ToggleSettings => Some(HitTarget::TopBarSettings),
+            Self::ClearSession => Some(HitTarget::DraftResetButton),
+            Self::ToggleCollapse => Some(HitTarget::TopBarCollapse),
+            Self::CloseWindow => Some(HitTarget::TopBarClose),
+            Self::DragWindow => None,
+        }
+    }
+}
+
 /// Complete, non-overlapping geometry of the top header bar (expanded or collapsed).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TopBarLayout {
@@ -295,6 +643,17 @@ pub enum CollapsedStripAction {
     DragWindow,
 }
 
+impl CollapsedStripAction {
+    /// Exhaustive wildcard-free mapping from collapsed-strip hit action to `HitTarget`.
+    pub const fn hit_target(self) -> Option<HitTarget> {
+        match self {
+            Self::ToggleClickThrough => Some(HitTarget::CollapsedClickThrough),
+            Self::Expand => Some(HitTarget::CollapsedExpand),
+            Self::DragWindow => None,
+        }
+    }
+}
+
 impl CollapsedStripLayout {
     pub const fn standard() -> Self {
         Self {
@@ -380,6 +739,22 @@ pub enum SettingsPopoverAction {
     RefreshMetaData,
     CheckOrApplyUpdate,
     OpenAbout,
+}
+
+impl SettingsPopoverAction {
+    /// Exhaustive wildcard-free mapping from settings popover action to `HitTarget`.
+    pub const fn hit_target(self) -> HitTarget {
+        match self {
+            Self::SetOpacity(_) => HitTarget::SettingsOpacityChip,
+            Self::SetLanguagePref(LanguagePref::Auto) => HitTarget::SettingsLangFollowSystem,
+            Self::SetLanguagePref(LanguagePref::Fixed(_)) => HitTarget::SettingsLangCell,
+            Self::ToggleCombatAutoCollapse => HitTarget::SettingsCombatAutoCollapseRow,
+            Self::ResetCurrentPanel => HitTarget::SettingsResetPanelRow,
+            Self::RefreshMetaData => HitTarget::SettingsRefreshMetaRow,
+            Self::CheckOrApplyUpdate => HitTarget::SettingsCheckUpdateRow,
+            Self::OpenAbout => HitTarget::SettingsAboutRow,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -497,6 +872,17 @@ pub enum AboutModalAction {
     Close,
     OpenRepo,
     CheckOrApplyUpdate,
+}
+
+impl AboutModalAction {
+    /// Exhaustive wildcard-free mapping from about modal action to `HitTarget`.
+    pub const fn hit_target(self) -> HitTarget {
+        match self {
+            Self::Close => HitTarget::AboutClose,
+            Self::OpenRepo => HitTarget::AboutRepoLink,
+            Self::CheckOrApplyUpdate => HitTarget::AboutUpdateButton,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -851,6 +1237,15 @@ impl WindowShellState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CtFloatingButton {
     ClickThrough,
+}
+
+impl CtFloatingButton {
+    /// Exhaustive wildcard-free mapping from floating click-through button to `HitTarget`.
+    pub const fn hit_target(self) -> HitTarget {
+        match self {
+            Self::ClickThrough => HitTarget::FloatingClickThrough,
+        }
+    }
 }
 
 /// Pure press-release state machine for the dual-HWND `穿透` (and collapsed `[展开]`) buttons.
@@ -1458,5 +1853,76 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn exhaustive_hit_targets_hover_tone_cursor_and_click_through_gate() {
+        // 1. Every registered HitTarget resolves to Hand cursor and never regresses active -> Standard
+        for target in HitTarget::ALL {
+            assert_eq!(
+                target.cursor_kind(),
+                CursorKind::Hand,
+                "{target:?} must show hand cursor"
+            );
+            let active_tone = target.hover_tone(true);
+            assert_ne!(
+                active_tone,
+                HoverTone::Standard,
+                "active {target:?} must preserve active/accent/danger tone and never fall back to plain Standard"
+            );
+        }
+
+        // 2. Danger tone exclusively for destructive/close controls
+        assert_eq!(HitTarget::TopBarClose.hover_tone(false), HoverTone::Danger);
+        assert_eq!(HitTarget::AboutClose.hover_tone(false), HoverTone::Danger);
+        assert_eq!(
+            HitTarget::MidwaySwitchHintDismiss.hover_tone(false),
+            HoverTone::Danger
+        );
+
+        // 3. Enforce ux.click_through_blocks_expand: ONLY FloatingClickThrough is allowed under click-through
+        let allowed: Vec<HitTarget> = HitTarget::ALL
+            .into_iter()
+            .filter(|t| t.allowed_when_click_through())
+            .collect();
+        assert_eq!(allowed, vec![HitTarget::FloatingClickThrough]);
+        assert!(!HitTarget::CollapsedExpand.allowed_when_click_through());
+
+        // 4. All action enums map cleanly to HitTarget (except DragWindow)
+        assert_eq!(TopBarAction::DragWindow.hit_target(), None);
+        assert_eq!(
+            TopBarAction::CloseWindow.hit_target(),
+            Some(HitTarget::TopBarClose)
+        );
+        assert_eq!(
+            TopBarAction::ToggleClickThrough.hit_target(),
+            Some(HitTarget::TopBarClickThrough)
+        );
+        assert_eq!(CollapsedStripAction::DragWindow.hit_target(), None);
+        assert_eq!(
+            CollapsedStripAction::Expand.hit_target(),
+            Some(HitTarget::CollapsedExpand)
+        );
+        assert_eq!(
+            SettingsPopoverAction::SetLanguagePref(LanguagePref::Auto).hit_target(),
+            HitTarget::SettingsLangFollowSystem
+        );
+        assert_eq!(
+            SettingsPopoverAction::SetLanguagePref(LanguagePref::Fixed(Language::EnUs)).hit_target(),
+            HitTarget::SettingsLangCell
+        );
+        assert_eq!(
+            SettingsPopoverAction::OpenAbout.hit_target(),
+            HitTarget::SettingsAboutRow
+        );
+        assert_eq!(AboutModalAction::Close.hit_target(), HitTarget::AboutClose);
+        assert_eq!(
+            AboutModalAction::OpenRepo.hit_target(),
+            HitTarget::AboutRepoLink
+        );
+        assert_eq!(
+            CtFloatingButton::ClickThrough.hit_target(),
+            HitTarget::FloatingClickThrough
+        );
     }
 }

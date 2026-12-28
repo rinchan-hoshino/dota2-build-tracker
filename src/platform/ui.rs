@@ -7,8 +7,8 @@ use crate::core::model::{
 };
 use crate::core::search::SearchHit;
 use crate::core::ui_nav::{
-    should_show_gsi_launch_banner, AboutModalLayout, SettingsPopoverLayout, TopBarLayout,
-    GSI_LAUNCH_OPTION,
+    should_show_gsi_launch_banner, AboutModalLayout, HoverTone, SettingsPopoverLayout,
+    TopBarLayout, GSI_LAUNCH_OPTION,
 };
 use crate::core::updater::UpdateState;
 use crate::platform::d2d::{
@@ -219,12 +219,15 @@ fn render_expanded(
     let pad = 12.0f32;
     let inner_w = EXPANDED_W - pad * 2.0;
     let alpha = st.opacity_preset.surface_alphas(st.click_through);
-    let bg_obsidian = with_alpha(BG_OBSIDIAN, alpha.bg_alpha);
     let bg_slate_1 = with_alpha(BG_SLATE_1, alpha.card_alpha);
     let bg_slate_2 = with_alpha(BG_SLATE_2, alpha.card_alpha);
-    let bg_slate_hover = with_alpha(BG_SLATE_HOVER, alpha.card_alpha);
     let bronze_well = with_alpha(BRONZE_WELL, alpha.well_alpha);
-    let radiant_well = with_alpha(RADIANT_WELL, alpha.well_alpha);
+    let topbar_hover = if st.about_open { None } else { st.hover_pos };
+    let content_hover = if st.settings_open || st.about_open || st.search_active {
+        None
+    } else {
+        st.hover_pos
+    };
 
     // Unified Forged-Iron window shell
     ui_chrome::draw_window_shell(dc, gfx, alpha);
@@ -350,7 +353,7 @@ fn render_expanded(
             pinned_topmost: st.pinned_topmost,
             settings_open: st.settings_open,
             alpha,
-            hover_pos: st.hover_pos,
+            hover_pos: topbar_hover,
         },
     );
     if let Some(ur) = top_bar.btn_update {
@@ -379,7 +382,7 @@ fn render_expanded(
         BRONZE_GOLD,
         BRONZE_WELL,
         alpha,
-        st.hover_pos,
+        content_hover,
         if lang.is_en() { 8.6 } else { 9.2 },
     );
     let mode_lbl_r = rect(pad, meta_y, 60.0, 18.0);
@@ -407,7 +410,7 @@ fn render_expanded(
         &["AP", "CM"],
         if is_cm { 1 } else { 0 },
         alpha,
-        st.hover_pos,
+        content_hover,
         9.2,
     );
     hits.btn_draft_mode = draft_mode_r;
@@ -555,10 +558,19 @@ fn render_expanded(
         let sr = rect(sx, rp_y, slot_w, pick_h);
         hits.radiant_picks[i] = sr;
         let is_active = st.active_slot == Some(SlotTarget::RadiantPick(i));
-        let is_hov = hovered(sr, st.hover_pos);
+        let is_hov = hovered(sr, content_hover);
         let hero = st.draft.radiant_picks[i].and_then(|id| st.db.hero(id));
+        let slot_st = ui_chrome::resolve_interactive_style(
+            if is_active { HoverTone::Active } else { HoverTone::CardRow },
+            is_active,
+            is_hov,
+            alpha,
+            BG_EMPTY_SLOT,
+            if is_active { BRONZE_GOLD } else if hero.is_some() { BRONZE_DIM } else { BRONZE_DARK },
+            TEXT_IRON,
+        );
 
-        fill_rect(dc, sr, if is_hov { BG_SLATE_HOVER } else { BG_EMPTY_SLOT });
+        fill_rect(dc, sr, slot_st.bg);
         if let Some(h) = hero {
             let drawn = draw_hero_portrait(dc, gfx, h.id, sr, false);
             if !drawn {
@@ -571,25 +583,19 @@ fn render_expanded(
                 rgba(11, 13, 16, 0.0),
                 rgba(11, 13, 16, 0.55),
             );
-            if is_hov && !st.search_active {
+            if is_hov {
                 hovered_tooltip = Some((sr, h.zh.clone()));
             }
         } else {
-            draw_text_simple(dc, gfx, ROMAN_SLOTS[i], &f_center, sr, TEXT_IRON);
+            draw_text_simple(dc, gfx, ROMAN_SLOTS[i], &f_center, sr, if is_hov { TEXT_ASH } else { TEXT_IRON });
         }
         // 2px Radiant emerald crown bar
         fill_rect(dc, rect(sx, rp_y, slot_w, 2.2), RADIANT);
         stroke_rect(
             dc,
             sr,
-            if is_active || is_hov {
-                BRONZE_GOLD
-            } else if hero.is_some() {
-                BRONZE_DIM
-            } else {
-                BRONZE_DARK
-            },
-            if is_active { 1.6 } else { 1.0 },
+            slot_st.border,
+            if is_active { 1.6 } else { slot_st.stroke_w.max(1.0) },
         );
     }
 
@@ -605,32 +611,35 @@ fn render_expanded(
         let br = rect(bx, rb_y, ban_w, ban_h);
         hits.radiant_bans[i] = br;
         let is_active = st.active_slot == Some(SlotTarget::RadiantBan(i));
-        let is_hov = hovered(br, st.hover_pos);
+        let is_hov = hovered(br, content_hover);
         let hero = st.draft.radiant_bans[i].and_then(|id| st.db.hero(id));
+        let slot_st = ui_chrome::resolve_interactive_style(
+            if is_active { HoverTone::Active } else { HoverTone::CardRow },
+            is_active,
+            is_hov,
+            alpha,
+            BG_BAN_WELL,
+            if is_active { BRONZE_GOLD } else if hero.is_some() { DIRE_BORDER } else { BRONZE_DARK },
+            BRONZE_DARK,
+        );
 
-        fill_rect(dc, br, if is_hov { BG_SLATE_HOVER } else { BG_BAN_WELL });
+        fill_rect(dc, br, slot_st.bg);
         if let Some(h) = hero {
             let drawn = draw_hero_portrait(dc, gfx, h.id, br, true);
             if !drawn {
                 draw_text_simple(dc, gfx, &truncate_chars(&h.zh, 2), &f_micro, br, TEXT_ASH);
             }
-            if is_hov && !st.search_active {
+            if is_hov {
                 hovered_tooltip = Some((br, format!("禁 · {}", h.zh)));
             }
         } else {
-            draw_text_simple(dc, gfx, "·", &f_micro, br, BRONZE_DARK);
+            draw_text_simple(dc, gfx, "·", &f_micro, br, if is_hov { TEXT_ASH } else { BRONZE_DARK });
         }
         stroke_rect(
             dc,
             br,
-            if is_active || is_hov {
-                BRONZE_GOLD
-            } else if hero.is_some() {
-                DIRE_BORDER
-            } else {
-                BRONZE_DARK
-            },
-            if is_active { 1.4 } else { 0.9 },
+            slot_st.border,
+            if is_active { 1.4 } else { slot_st.stroke_w.max(0.9) },
         );
     }
 
@@ -641,10 +650,19 @@ fn render_expanded(
         let sr = rect(sx, dp_y, slot_w, pick_h);
         hits.dire_picks[i] = sr;
         let is_active = st.active_slot == Some(SlotTarget::DirePick(i));
-        let is_hov = hovered(sr, st.hover_pos);
+        let is_hov = hovered(sr, content_hover);
         let hero = st.draft.dire_picks[i].and_then(|id| st.db.hero(id));
+        let slot_st = ui_chrome::resolve_interactive_style(
+            if is_active { HoverTone::Active } else { HoverTone::CardRow },
+            is_active,
+            is_hov,
+            alpha,
+            BG_EMPTY_SLOT,
+            if is_active { BRONZE_GOLD } else if hero.is_some() { BRONZE_DIM } else { BRONZE_DARK },
+            TEXT_IRON,
+        );
 
-        fill_rect(dc, sr, if is_hov { BG_SLATE_HOVER } else { BG_EMPTY_SLOT });
+        fill_rect(dc, sr, slot_st.bg);
         if let Some(h) = hero {
             let drawn = draw_hero_portrait(dc, gfx, h.id, sr, false);
             if !drawn {
@@ -656,24 +674,18 @@ fn render_expanded(
                 rgba(11, 13, 16, 0.0),
                 rgba(11, 13, 16, 0.55),
             );
-            if is_hov && !st.search_active {
+            if is_hov {
                 hovered_tooltip = Some((sr, h.zh.clone()));
             }
         } else {
-            draw_text_simple(dc, gfx, ROMAN_SLOTS[i], &f_center, sr, TEXT_IRON);
+            draw_text_simple(dc, gfx, ROMAN_SLOTS[i], &f_center, sr, if is_hov { TEXT_ASH } else { TEXT_IRON });
         }
         fill_rect(dc, rect(sx, dp_y, slot_w, 2.2), DIRE);
         stroke_rect(
             dc,
             sr,
-            if is_active || is_hov {
-                BRONZE_GOLD
-            } else if hero.is_some() {
-                BRONZE_DIM
-            } else {
-                BRONZE_DARK
-            },
-            if is_active { 1.6 } else { 1.0 },
+            slot_st.border,
+            if is_active { 1.6 } else { slot_st.stroke_w.max(1.0) },
         );
     }
 
@@ -685,32 +697,35 @@ fn render_expanded(
         let br = rect(bx, db_y, ban_w, ban_h);
         hits.dire_bans[i] = br;
         let is_active = st.active_slot == Some(SlotTarget::DireBan(i));
-        let is_hov = hovered(br, st.hover_pos);
+        let is_hov = hovered(br, content_hover);
         let hero = st.draft.dire_bans[i].and_then(|id| st.db.hero(id));
+        let slot_st = ui_chrome::resolve_interactive_style(
+            if is_active { HoverTone::Active } else { HoverTone::CardRow },
+            is_active,
+            is_hov,
+            alpha,
+            BG_BAN_WELL,
+            if is_active { BRONZE_GOLD } else if hero.is_some() { DIRE_BORDER } else { BRONZE_DARK },
+            BRONZE_DARK,
+        );
 
-        fill_rect(dc, br, if is_hov { BG_SLATE_HOVER } else { BG_BAN_WELL });
+        fill_rect(dc, br, slot_st.bg);
         if let Some(h) = hero {
             let drawn = draw_hero_portrait(dc, gfx, h.id, br, true);
             if !drawn {
                 draw_text_simple(dc, gfx, &truncate_chars(&h.zh, 2), &f_micro, br, TEXT_ASH);
             }
-            if is_hov && !st.search_active {
+            if is_hov {
                 hovered_tooltip = Some((br, format!("禁 · {}", h.zh)));
             }
         } else {
-            draw_text_simple(dc, gfx, "·", &f_micro, br, BRONZE_DARK);
+            draw_text_simple(dc, gfx, "·", &f_micro, br, if is_hov { TEXT_ASH } else { BRONZE_DARK });
         }
         stroke_rect(
             dc,
             br,
-            if is_active || is_hov {
-                BRONZE_GOLD
-            } else if hero.is_some() {
-                DIRE_BORDER
-            } else {
-                BRONZE_DARK
-            },
-            if is_active { 1.4 } else { 0.9 },
+            slot_st.border,
+            if is_active { 1.4 } else { slot_st.stroke_w.max(0.9) },
         );
     }
 
@@ -748,29 +763,22 @@ fn render_expanded(
         );
 
         hits.btn_switch_side = rect(pad + inner_w - 88.0, ctrl_y, 88.0, ctrl_h);
-        fill_chamfer_rect(
+        let switch_lbl = if lang.is_zh() {
+            format!("切{target_enemy}视角")
+        } else {
+            format!("View {target_enemy}")
+        };
+        ui_chrome::draw_chip(
             dc,
             gfx,
             hits.btn_switch_side,
-            3.0,
-            if hovered(hits.btn_switch_side, st.hover_pos) {
-                BG_SLATE_HOVER
-            } else {
-                BG_SLATE_1
-            },
-        );
-        stroke_chamfer_rect(dc, gfx, hits.btn_switch_side, 3.0, BRONZE_DIM, 0.9);
-        draw_text_simple(
-            dc,
-            gfx,
-            &if lang.is_zh() {
-                format!("切{target_enemy}视角")
-            } else {
-                format!("View {target_enemy}")
-            },
-            &f_center,
-            hits.btn_switch_side,
-            TEXT_IVORY,
+            &switch_lbl,
+            false,
+            BRONZE_GOLD,
+            BRONZE_WELL,
+            alpha,
+            content_hover,
+            10.0,
         );
     } else {
         let badge_w = 74.0;
@@ -800,69 +808,32 @@ fn render_expanded(
                 (k, Some(r)) if k == r + 1 => true,
                 _ => false,
             };
-            let bg = if selected {
-                BRONZE_WELL
-            } else if hovered(tr, st.hover_pos) {
-                BG_SLATE_HOVER
-            } else {
-                BG_SLATE_1
-            };
-            fill_chamfer_rect(dc, gfx, tr, 2.5, bg);
-            stroke_chamfer_rect(
+            ui_chrome::draw_chip(
                 dc,
                 gfx,
                 tr,
-                2.5,
-                if selected { BRONZE_GOLD } else { BRONZE_DARK },
-                0.9,
-            );
-            draw_text_simple(
-                dc,
-                gfx,
                 tab_labels[i],
-                &f_center,
-                tr,
-                if selected { BRONZE_GOLD } else { TEXT_ASH },
+                selected,
+                BRONZE_GOLD,
+                BRONZE_WELL,
+                alpha,
+                content_hover,
+                10.0,
             );
         }
 
         hits.btn_comfort_filter = rect(pad + inner_w - comfort_w, ctrl_y, comfort_w, ctrl_h);
-        fill_chamfer_rect(
+        ui_chrome::draw_chip(
             dc,
             gfx,
             hits.btn_comfort_filter,
-            2.5,
-            if st.draft.comfort_only {
-                BRONZE_WELL
-            } else if hovered(hits.btn_comfort_filter, st.hover_pos) {
-                BG_SLATE_HOVER
-            } else {
-                BG_SLATE_1
-            },
-        );
-        stroke_chamfer_rect(
-            dc,
-            gfx,
-            hits.btn_comfort_filter,
-            2.5,
-            if st.draft.comfort_only {
-                BRONZE_GOLD
-            } else {
-                BRONZE_DARK
-            },
-            0.9,
-        );
-        draw_text_simple(
-            dc,
-            gfx,
             lang.pick("★ 常用", "★ Pool"),
-            &f_center,
-            hits.btn_comfort_filter,
-            if st.draft.comfort_only {
-                BRONZE_GOLD
-            } else {
-                TEXT_ASH
-            },
+            st.draft.comfort_only,
+            BRONZE_GOLD,
+            BRONZE_WELL,
+            alpha,
+            content_hover,
+            10.0,
         );
     }
 
@@ -935,28 +906,34 @@ fn render_expanded(
         let star_r = rect(pad + 4.0, ry + 6.0, 20.0, row_h - 12.0);
         hits.rec_rows.push((rr, star_r, rec.hero_id));
 
-        let is_hov = hovered(rr, st.hover_pos) && !st.search_active;
-        let row_bg = if is_hov {
-            bg_slate_hover
-        } else if idx == 0 {
-            bg_slate_2
+        let is_hov = hovered(rr, content_hover);
+        let star_hov = !is_ban_mode && hovered(star_r, content_hover);
+        let row_base_bdr = if idx == 0 {
+            if is_ban_mode { DIRE } else { BRONZE_GOLD }
         } else {
-            bg_slate_1
+            BRONZE_DARK
         };
-        fill_chamfer_rect(dc, gfx, rr, 4.0, row_bg);
+        let row_style = ui_chrome::resolve_interactive_style(
+            HoverTone::CardRow,
+            false,
+            is_hov,
+            alpha,
+            if idx == 0 { bg_slate_2 } else { bg_slate_1 },
+            row_base_bdr,
+            TEXT_IVORY,
+        );
+        fill_chamfer_rect(dc, gfx, rr, 4.0, row_style.bg);
         stroke_chamfer_rect(
             dc,
             gfx,
             rr,
             4.0,
-            if idx == 0 {
-                if is_ban_mode { DIRE } else { BRONZE_GOLD }
-            } else if is_hov {
-                BRONZE_DIM
+            if idx == 0 && !is_hov {
+                row_base_bdr
             } else {
-                BRONZE_DARK
+                row_style.border
             },
-            if idx == 0 { 1.1 } else { 0.8 },
+            if idx == 0 { 1.1 } else { row_style.stroke_w },
         );
         if idx == 0 {
             fill_rect(
@@ -977,13 +954,30 @@ fn render_expanded(
                 if idx == 0 { WIN_NEG } else { BRONZE_GOLD },
             );
         } else {
+            let star_st = ui_chrome::resolve_interactive_style(
+                if rec.is_comfort {
+                    HoverTone::Active
+                } else {
+                    HoverTone::Standard
+                },
+                rec.is_comfort,
+                star_hov,
+                alpha,
+                if rec.is_comfort { BRONZE_WELL } else { BG_SLATE_2 },
+                if rec.is_comfort { BRONZE_GOLD } else { BRONZE_DARK },
+                if rec.is_comfort { BRONZE_GOLD } else { TEXT_IRON },
+            );
+            if star_hov {
+                fill_chamfer_rect(dc, gfx, star_r, 2.5, star_st.bg);
+                stroke_chamfer_rect(dc, gfx, star_r, 2.5, star_st.border, star_st.stroke_w);
+            }
             draw_text_simple(
                 dc,
                 gfx,
                 if rec.is_comfort { "★" } else { "☆" },
                 &f_center,
                 star_r,
-                if rec.is_comfort { BRONZE_GOLD } else { TEXT_IRON },
+                star_st.fg,
             );
         }
 
@@ -1114,33 +1108,21 @@ fn render_expanded(
         );
         let copy_r = rect(banner_r.right - 64.0, banner_r.top + 3.0, 58.0, 18.0);
         hits.btn_copy_gsi_opt = copy_r;
-        let copy_bg = if st.gsi_opt_copied {
-            radiant_well
-        } else if hovered(copy_r, st.hover_pos) {
-            bg_slate_hover
-        } else {
-            bg_obsidian
-        };
-        fill_chamfer_rect(dc, gfx, copy_r, 2.5, copy_bg);
-        stroke_chamfer_rect(
+        ui_chrome::draw_chip(
             dc,
             gfx,
             copy_r,
-            2.5,
-            if st.gsi_opt_copied { RADIANT } else { BRONZE_GOLD },
-            0.8,
-        );
-        draw_text_simple(
-            dc,
-            gfx,
             if st.gsi_opt_copied {
                 lang.pick("已复制", "Copied")
             } else {
                 lang.pick("复制参数", "Copy")
             },
-            &f_micro,
-            copy_r,
+            st.gsi_opt_copied,
             if st.gsi_opt_copied { WIN_POS } else { BRONZE_GOLD },
+            if st.gsi_opt_copied { RADIANT_WELL } else { BRONZE_WELL },
+            alpha,
+            content_hover,
+            9.2,
         );
     }
 
@@ -1191,20 +1173,19 @@ fn render_expanded(
     );
 
     hits.btn_refresh = rect(pad + inner_w - 56.0, foot_y + 2.0, 56.0, 18.0);
-    fill_chamfer_rect(
+    let ref_label = st.status_toast.unwrap_or(lang.pick("刷新数据", "Refresh"));
+    ui_chrome::draw_chip(
         dc,
         gfx,
         hits.btn_refresh,
-        2.5,
-        if hovered(hits.btn_refresh, st.hover_pos) {
-            BG_SLATE_HOVER
-        } else {
-            BG_SLATE_1
-        },
+        ref_label,
+        false,
+        BRONZE_GOLD,
+        BRONZE_WELL,
+        alpha,
+        content_hover,
+        9.2,
     );
-    stroke_chamfer_rect(dc, gfx, hits.btn_refresh, 2.5, BRONZE_DARK, 0.8);
-    let ref_label = st.status_toast.unwrap_or(lang.pick("刷新数据", "Refresh"));
-    draw_text_simple(dc, gfx, ref_label, &f_micro, hits.btn_refresh, TEXT_ASH);
 
     // 8. Hover Portrait Nameplate Tooltip (only when hovering a 5v5 pick or 7v7 ban portrait)
     if let Some((anchor, label)) = hovered_tooltip {
@@ -1284,8 +1265,20 @@ fn render_expanded(
                     item_h,
                 );
                 hits.search_hits.push((hr, hit.hero_id));
-                if i == st.selected_hit_idx || hovered(hr, st.hover_pos) {
-                    fill_chamfer_rect(dc, gfx, hr, 2.0, BG_SLATE_HOVER);
+                let is_sel = i == st.selected_hit_idx;
+                let is_hov = !st.settings_open && !st.about_open && hovered(hr, st.hover_pos);
+                if is_sel || is_hov {
+                    let st_row = ui_chrome::resolve_interactive_style(
+                        if is_sel { HoverTone::Active } else { HoverTone::CardRow },
+                        is_sel,
+                        is_hov,
+                        alpha,
+                        if is_sel { BRONZE_WELL } else { BG_SLATE_1 },
+                        if is_sel { BRONZE_GOLD } else { BRONZE_DARK },
+                        TEXT_IVORY,
+                    );
+                    fill_chamfer_rect(dc, gfx, hr, 2.5, st_row.bg);
+                    stroke_chamfer_rect(dc, gfx, hr, 2.5, st_row.border, st_row.stroke_w);
                 }
                 let mini_pr = rect(hr.left + 4.0, hr.top + 4.0, 35.0, 20.0);
                 if !draw_hero_portrait(dc, gfx, hit.hero_id, mini_pr, false) {

@@ -8,7 +8,8 @@ use std::time::Instant;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromPoint, ValidateRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    GetMonitorInfoW, MonitorFromPoint, ScreenToClient, ValidateRect, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -26,17 +27,17 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
     GetMessageW, GetSystemMetrics, GetWindowLongW, GetWindowRect, KillTimer, LoadCursorW,
-    LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow,
-    SetTimer, SetWindowLongW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
-    GWL_EXSTYLE, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, ICON_BIG, ICON_SMALL,
-    IDC_ARROW, IDI_APPLICATION, MA_NOACTIVATE, MSG, SM_CXSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
-    SW_SHOWNOACTIVATE, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_DESTROY,
-    WM_DPICHANGED, WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE,
-    WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETICON, WM_TIMER, WM_WINDOWPOSCHANGED, WNDCLASSW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, SetCursor,
+    SetForegroundWindow, SetTimer, SetWindowLongW, SetWindowPos, ShowWindow, TranslateMessage,
+    CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HTCLIENT, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOP,
+    HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, IDI_APPLICATION, MA_NOACTIVATE, MSG,
+    SM_CXSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WM_APP, WM_CANCELMODE,
+    WM_CAPTURECHANGED, WM_CHAR, WM_DESTROY, WM_DPICHANGED, WM_HOTKEY, WM_IME_COMPOSITION,
+    WM_IME_ENDCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_SETICON, WM_TIMER, WM_WINDOWPOSCHANGED, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::core::engine::{recommend, recommend_i18n, DraftReport};
@@ -55,8 +56,9 @@ use crate::core::model::{
 use crate::core::search::{search_heroes, SearchHit};
 use crate::core::ui_nav::{
     AboutModalAction, AboutModalLayout, ClickThroughPressMachine, CollapsedStripLayout,
-    CombatCollapseController, CtFloatingButton, ScrollbarDragState, SettingsPopoverAction,
-    SettingsPopoverLayout, TopBarAction, TopBarLayout, WindowShellState, GSI_LAUNCH_OPTION,
+    CombatCollapseController, CtFloatingButton, CursorKind, HitTarget, ScrollbarDragState,
+    SettingsPopoverAction, SettingsPopoverLayout, TopBarAction, TopBarLayout, WindowShellState,
+    GSI_LAUNCH_OPTION,
 };
 use crate::core::updater::{UpdateState, REPO_URL};
 use crate::core::vision::build_hero_templates_from_atlas;
@@ -107,6 +109,7 @@ struct AppState {
     ct_btn_dpi: f32,
     ct_btn_hovered_btn: Option<CtFloatingButton>,
     ct_btn_tracking_leave: bool,
+    main_tracking_leave: bool,
     ct_press: ClickThroughPressMachine,
     settings_open: bool,
     about_open: bool,
@@ -407,9 +410,208 @@ impl AppState {
         self.ct_btn_renderer.render(
             &self.gfx,
             scale,
+            self.lang(),
             self.shell.collapsed,
             self.ct_btn_hovered_btn,
         );
+    }
+
+    /// Unified hit-target resolver for cursor (`IDC_HAND` vs `IDC_ARROW`) across Mode 1 & Mode 2.
+    /// Enforces `ux.click_through_blocks_expand`: while click-through is ON, `main_hwnd` is 100%
+    /// pass-through and returns `None` everywhere (only `ct_btn_hwnd` hosts `FloatingClickThrough`).
+    fn hit_target_at(&self, dx: f32, dy: f32) -> Option<HitTarget> {
+        if self.shell.effective_click_through() {
+            return None;
+        }
+        if self.about_open {
+            let about = AboutModalLayout::centered();
+            return about.hit_test(dx, dy).map(|a| a.hit_target());
+        }
+        if self.settings_open {
+            let pop = SettingsPopoverLayout::anchored();
+            if let Some(act) = pop.hit_test(dx, dy) {
+                return Some(act.hit_target());
+            }
+            if pop.bounds.contains(dx, dy) {
+                return None;
+            }
+        }
+
+        match self.app_mode {
+            AppMode::Midway => {
+                if self.shell.collapsed {
+                    return self
+                        .current_collapsed_strip()
+                        .hit_test(dx, dy)
+                        .and_then(|a| a.hit_target());
+                }
+                if let Some(act) = self.midway_hits.top_bar.hit_test(dx, dy) {
+                    return act.hit_target();
+                }
+                if self.settings_open {
+                    return None;
+                }
+                if point_in_rect(dx, dy, self.midway_hits.hero_selector_rect) {
+                    return Some(HitTarget::MidwayHeroSelector);
+                }
+                if self.midway_hero_picker_open {
+                    for (r, _) in &self.midway_hits.hero_picker_cells {
+                        if point_in_rect(dx, dy, *r) {
+                            return Some(HitTarget::MidwayHeroPickerCell);
+                        }
+                    }
+                    return None;
+                }
+                if point_in_rect(dx, dy, self.midway_hits.btn_back_to_picks) {
+                    return Some(HitTarget::MidwayBackToPicks);
+                }
+                for (r, id) in &self.midway_hits.archetype_btns {
+                    if point_in_rect(dx, dy, *r) {
+                        let is_agh = self
+                            .midway_session
+                            .visible_archetypes
+                            .iter()
+                            .any(|c| c.id == *id && c.is_aghanim);
+                        return Some(if is_agh {
+                            HitTarget::MidwayAghanimCapsule
+                        } else {
+                            HitTarget::MidwayArchetypeSegment
+                        });
+                    }
+                }
+                if let Some(r) = self.midway_hits.switch_hint_dismiss_rect {
+                    if point_in_rect(dx, dy, r) {
+                        return Some(HitTarget::MidwaySwitchHintDismiss);
+                    }
+                }
+                if let Some(r) = self.midway_hits.switch_hint_accept_rect {
+                    if point_in_rect(dx, dy, r) {
+                        return Some(HitTarget::MidwaySwitchHintAccept);
+                    }
+                }
+                if self.midway_hits.scrollbar.visible
+                    && self.midway_hits.scrollbar.track_hit_rect.contains(dx, dy)
+                {
+                    return Some(HitTarget::MidwayScrollbar);
+                }
+                for (r, _) in &self.midway_hits.hero_pick_cards {
+                    if point_in_rect(dx, dy, *r) {
+                        return Some(HitTarget::MidwayHeroPickCard);
+                    }
+                }
+                for (r, _) in &self.midway_hits.kit_star_btns {
+                    if point_in_rect(dx, dy, *r) {
+                        return Some(HitTarget::MidwayKitWholeStar);
+                    }
+                }
+                for (r, _) in &self.midway_hits.kit_expand_btns {
+                    if point_in_rect(dx, dy, *r) {
+                        return Some(HitTarget::MidwayKitCardExpand);
+                    }
+                }
+                for (r, _) in &self.midway_hits.direct_star_btns {
+                    if point_in_rect(dx, dy, *r) {
+                        return Some(HitTarget::MidwayKitItemSlot);
+                    }
+                }
+                for (r, _) in &self.midway_hits.direct_variant_btns {
+                    if point_in_rect(dx, dy, *r) {
+                        return Some(HitTarget::MidwayRecipeVariantButton);
+                    }
+                }
+                if point_in_rect(dx, dy, self.midway_hits.btn_toggle_other) {
+                    return Some(HitTarget::MidwayOtherFoldBar);
+                }
+                for (r, _) in &self.midway_hits.other_cat_btns {
+                    if point_in_rect(dx, dy, *r) {
+                        return Some(HitTarget::MidwayOtherCategorySegment);
+                    }
+                }
+                for ih in &self.midway_hits.item_hits {
+                    if point_in_rect(dx, dy, ih.star_rect) {
+                        return Some(HitTarget::MidwayItemStar);
+                    }
+                    if let Some(vr) = ih.variant_rect {
+                        if point_in_rect(dx, dy, vr) {
+                            return Some(HitTarget::MidwayRecipeVariantButton);
+                        }
+                    }
+                    if point_in_rect(dx, dy, ih.card_rect) {
+                        return Some(HitTarget::MidwayItemCard);
+                    }
+                }
+                None
+            }
+            AppMode::DraftBp => {
+                if self.shell.collapsed {
+                    return CollapsedStripLayout::standard()
+                        .hit_test(dx, dy)
+                        .and_then(|a| a.hit_target());
+                }
+                if let Some(act) = self.hits.top_bar.hit_test(dx, dy) {
+                    return act.hit_target();
+                }
+                if self.settings_open {
+                    return None;
+                }
+                if self.shell.search_active {
+                    for &(r, _) in &self.hits.search_hits {
+                        if point_in_rect(dx, dy, r) {
+                            return Some(HitTarget::DraftSearchHitRow);
+                        }
+                    }
+                    return None;
+                }
+                if point_in_rect(dx, dy, self.hits.btn_clear) {
+                    return Some(HitTarget::DraftResetButton);
+                }
+                if point_in_rect(dx, dy, self.hits.btn_draft_mode) {
+                    return Some(HitTarget::DraftModeSegment);
+                }
+                if self
+                    .hits
+                    .radiant_picks
+                    .iter()
+                    .chain(self.hits.dire_picks.iter())
+                    .any(|&r| point_in_rect(dx, dy, r))
+                {
+                    return Some(HitTarget::DraftPickSlot);
+                }
+                if self
+                    .hits
+                    .radiant_bans
+                    .iter()
+                    .chain(self.hits.dire_bans.iter())
+                    .any(|&r| point_in_rect(dx, dy, r))
+                {
+                    return Some(HitTarget::DraftBanSlot);
+                }
+                if point_in_rect(dx, dy, self.hits.btn_switch_side) {
+                    return Some(HitTarget::DraftSwitchSideButton);
+                }
+                if self.hits.role_tabs.iter().any(|&r| point_in_rect(dx, dy, r)) {
+                    return Some(HitTarget::DraftRoleTab);
+                }
+                if point_in_rect(dx, dy, self.hits.btn_comfort_filter) {
+                    return Some(HitTarget::DraftComfortFilter);
+                }
+                for &(rr, star_r, _) in &self.hits.rec_rows {
+                    if point_in_rect(dx, dy, star_r) {
+                        return Some(HitTarget::DraftRecStar);
+                    }
+                    if point_in_rect(dx, dy, rr) {
+                        return Some(HitTarget::DraftRecRow);
+                    }
+                }
+                if point_in_rect(dx, dy, self.hits.btn_copy_gsi_opt) {
+                    return Some(HitTarget::DraftCopyGsiButton);
+                }
+                if point_in_rect(dx, dy, self.hits.btn_refresh) {
+                    return Some(HitTarget::DraftRefreshButton);
+                }
+                None
+            }
+        }
     }
 
     fn sync_click_through_windows(&mut self) {
@@ -1632,6 +1834,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let (dx, dy) = to_dip(hwnd, lparam);
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
+                    if !app.main_tracking_leave {
+                        let mut tme = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        if TrackMouseEvent(&mut tme).is_ok() {
+                            app.main_tracking_leave = true;
+                        }
+                    }
                     if app.shell.dragging {
                         let mut pt = POINT::default();
                         let _ = GetCursorPos(&mut pt);
@@ -1664,6 +1877,48 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
             });
             return LRESULT(0);
+        }
+        WM_MOUSELEAVE => {
+            APP.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(app) = guard.as_mut() {
+                        app.main_tracking_leave = false;
+                        let had_hover = app.hover_pos.take().is_some() || app.scrollbar_drag.hovered;
+                        app.scrollbar_drag.hovered = false;
+                        if had_hover {
+                            app.render();
+                        }
+                    }
+                }
+            });
+            return LRESULT(0);
+        }
+        WM_SETCURSOR => {
+            let hit_code = (lparam.0 & 0xFFFF) as u32;
+            if hit_code == HTCLIENT {
+                let mut use_hand = false;
+                let mut pt = POINT::default();
+                if GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool() {
+                    let dpi = GetDpiForWindow(hwnd) as f32;
+                    let scale = if dpi > 0.0 { dpi / 96.0 } else { 1.0 };
+                    let dx = (pt.x as f32) / scale;
+                    let dy = (pt.y as f32) / scale;
+                    APP.with(|cell| {
+                        if let Ok(guard) = cell.try_borrow() {
+                            if let Some(app) = guard.as_ref() {
+                                use_hand = app
+                                    .hit_target_at(dx, dy)
+                                    .is_some_and(|t| t.cursor_kind() == CursorKind::Hand);
+                            }
+                        }
+                    });
+                }
+                let cursor_id = if use_hand { IDC_HAND } else { IDC_ARROW };
+                if let Ok(cur) = LoadCursorW(None, cursor_id) {
+                    SetCursor(cur);
+                }
+                return LRESULT(1);
+            }
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
@@ -2095,6 +2350,35 @@ unsafe extern "system" fn ct_btn_wndproc(
             });
             return LRESULT(0);
         }
+        WM_SETCURSOR => {
+            let hit_code = (lparam.0 & 0xFFFF) as u32;
+            if hit_code == HTCLIENT {
+                let mut use_hand = false;
+                let mut pt = POINT::default();
+                if GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool() {
+                    let dpi = GetDpiForWindow(hwnd) as f32;
+                    let scale = if dpi > 0.0 { dpi / 96.0 } else { 1.0 };
+                    let lx = (pt.x as f32) / scale;
+                    let ly = (pt.y as f32) / scale;
+                    APP.with(|cell| {
+                        if let Ok(guard) = cell.try_borrow() {
+                            if let Some(app) = guard.as_ref() {
+                                use_hand = hit_btn_for_point(app, lx, ly).is_some_and(|btn| {
+                                    let t = btn.hit_target();
+                                    t.allowed_when_click_through()
+                                        && t.cursor_kind() == CursorKind::Hand
+                                });
+                            }
+                        }
+                    });
+                }
+                let cursor_id = if use_hand { IDC_HAND } else { IDC_ARROW };
+                if let Ok(cur) = LoadCursorW(None, cursor_id) {
+                    SetCursor(cur);
+                }
+                return LRESULT(1);
+            }
+        }
         WM_LBUTTONDOWN => {
             let px = (lparam.0 & 0xFFFF) as i16 as i32;
             let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
@@ -2522,6 +2806,7 @@ pub fn run_app() -> Result<(), String> {
         ct_btn_dpi: actual_dpi,
         ct_btn_hovered_btn: None,
         ct_btn_tracking_leave: false,
+        main_tracking_leave: false,
         ct_press: ClickThroughPressMachine::default(),
         settings_open: false,
         about_open: false,

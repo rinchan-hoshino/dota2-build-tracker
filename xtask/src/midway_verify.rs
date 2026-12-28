@@ -6306,3 +6306,557 @@ pub fn cmd_render_v032_verify(root: &Path, args: &[String]) -> Result<(), String
     );
     Ok(())
 }
+
+/// Render the v0.3.3 unified hover & cursor visual audit grid (`1444 × 940`, <= 1800px wide).
+/// Mirrors the exact RGB tokens in `src/platform/ui_chrome.rs::theme` & `resolve_interactive_style`.
+pub fn cmd_render_hover_audit(repo_root: &Path, args: &[String]) -> Result<(), String> {
+    use fulcrum::core::i18n::{archetype_name, hero_name, Language};
+    use fulcrum::core::midway::search_midway_heroes;
+    use fulcrum::core::model::AppMode;
+    use fulcrum::core::ui_nav::{
+        AboutModalLayout, CollapsedStripLayout, HoverTone, SettingsPopoverLayout, TopBarLayout,
+    };
+
+    let out_path = args
+        .first()
+        .map(PathBuf::from)
+        .or_else(|| std::env::var("FULCRUM_HOVER_AUDIT_OUT").ok().map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("target/verify/hover_audit_grid.png"));
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create_dir_all: {e}"))?;
+    }
+
+    let db_bytes = std::fs::read(repo_root.join("assets/midway_data.json"))
+        .map_err(|e| format!("read midway_data.json: {e}"))?;
+    let db = MidwayDb::from_json(&db_bytes)?;
+    let meta_bytes = std::fs::read(repo_root.join("assets/meta_matrix.json"))
+        .map_err(|e| format!("read meta_matrix.json: {e}"))?;
+    let meta: fulcrum::core::model::MetaMatrix =
+        serde_json::from_slice(&meta_bytes).map_err(|e| format!("parse meta_matrix: {e}"))?;
+    let hero_db = HeroDb::from_matrix(meta);
+
+    let hero_atlas_bytes = std::fs::read(repo_root.join("assets/hero_portraits.bin"))
+        .map_err(|e| format!("read hero_portraits.bin: {e}"))?;
+    let hero_atlas = PortraitAtlas::parse(&hero_atlas_bytes)?;
+    let item_atlas_bytes = std::fs::read(repo_root.join("assets/midway_items.bin"))
+        .map_err(|e| format!("read midway_items.bin: {e}"))?;
+    let item_atlas = PortraitAtlas::parse(&item_atlas_bytes)?;
+    let brand_icon = std::fs::read(repo_root.join("assets/icon.png"))
+        .ok()
+        .and_then(|b| image::load_from_memory(&b).ok())
+        .map(|im| im.to_rgba8());
+
+    // Exact 1:1 mirror of `ui_chrome::theme` unified hover tokens
+    const H_STD_BG: Rgba<u8> = Rgba([39, 45, 58, 255]);
+    const H_STD_BDR: Rgba<u8> = Rgba([170, 142, 90, 255]);
+    const H_STD_FG: Rgba<u8> = Rgba([232, 226, 212, 255]);
+
+    const H_ACT_BG: Rgba<u8> = Rgba([56, 46, 29, 255]);
+    const H_ACT_BDR: Rgba<u8> = Rgba([232, 197, 116, 255]);
+    const H_ACT_FG: Rgba<u8> = Rgba([246, 226, 168, 255]);
+
+    const H_DNG_BG: Rgba<u8> = Rgba([88, 28, 30, 255]);
+    const H_DNG_BDR: Rgba<u8> = Rgba([218, 86, 80, 255]);
+    const H_DNG_FG: Rgba<u8> = Rgba([255, 255, 255, 255]);
+
+    const H_ROW_BG: Rgba<u8> = Rgba([36, 42, 54, 255]);
+    const H_ROW_BDR: Rgba<u8> = Rgba([178, 148, 92, 255]);
+    const H_ROW_FG: Rgba<u8> = Rgba([232, 226, 212, 255]);
+
+    const C_ASH: Rgba<u8> = Rgba([158, 152, 140, 255]);
+    const C_AGH_BG: Rgba<u8> = Rgba([26, 38, 56, 255]);
+    const C_AGH_BDR: Rgba<u8> = Rgba([124, 178, 228, 255]);
+    const C_AGH_FG: Rgba<u8> = Rgba([176, 214, 248, 255]);
+    const C_AGH_HOV_BG: Rgba<u8> = Rgba([45, 57, 75, 255]);
+    const C_AGH_HOV_BDR: Rgba<u8> = Rgba([160, 214, 255, 255]);
+    const C_AGH_HOV_FG: Rgba<u8> = Rgba([199, 237, 255, 255]);
+
+    let resolve_box = |tone: HoverTone, active: bool, is_hov: bool| -> (Rgba<u8>, Rgba<u8>, Rgba<u8>) {
+        match tone {
+            HoverTone::Danger => {
+                if is_hov {
+                    (H_DNG_BG, H_DNG_BDR, H_DNG_FG)
+                } else {
+                    (C_SLATE_2, C_BRONZE_DARK, C_ASH)
+                }
+            }
+            HoverTone::Active => {
+                if is_hov {
+                    (H_ACT_BG, H_ACT_BDR, H_ACT_FG)
+                } else {
+                    (C_BRONZE_WELL, C_BRONZE, C_BRONZE)
+                }
+            }
+            HoverTone::Standard => {
+                if active {
+                    if is_hov {
+                        (H_ACT_BG, H_ACT_BDR, H_ACT_FG)
+                    } else {
+                        (C_BRONZE_WELL, C_BRONZE, C_BRONZE)
+                    }
+                } else if is_hov {
+                    (H_STD_BG, H_STD_BDR, H_STD_FG)
+                } else {
+                    (C_SLATE_2, C_BRONZE_DARK, C_ASH)
+                }
+            }
+            HoverTone::CardRow => {
+                if active {
+                    if is_hov {
+                        (H_ACT_BG, H_ACT_BDR, H_ACT_FG)
+                    } else {
+                        (C_BRONZE_WELL, C_BRONZE, C_BRONZE)
+                    }
+                } else if is_hov {
+                    (H_ROW_BG, H_ROW_BDR, H_ROW_FG)
+                } else {
+                    (C_SLATE_1, C_BRONZE_DARK, C_IVORY)
+                }
+            }
+            HoverTone::Accent => {
+                if is_hov {
+                    (C_AGH_HOV_BG, C_AGH_HOV_BDR, C_AGH_HOV_FG)
+                } else {
+                    (C_AGH_BG, C_AGH_BDR, C_AGH_FG)
+                }
+            }
+            HoverTone::Scrollbar => (C_BRONZE, C_BRONZE, C_IVORY),
+        }
+    };
+
+    let draw_hover_chip = |cv: &mut Canvas,
+                           x: i32,
+                           y: i32,
+                           w: i32,
+                           h: i32,
+                           lbl: &str,
+                           tone: HoverTone,
+                           active: bool,
+                           is_hov: bool| {
+        let (bg, bdr, fg) = resolve_box(tone, active, is_hov);
+        cv.fill_rect(x, y, w, h, bg);
+        cv.stroke_rect(x, y, w, h, 1, bdr);
+        cv.draw_text_centered(lbl, x, y, w, h, 9.2, fg);
+        if is_hov {
+            // Subtle bright gold hand-cursor beacon at bottom-right corner
+            cv.fill_rect(x + w - 4, y + h - 4, 3, 3, H_ACT_BDR);
+        }
+    };
+
+    let draw_panel_frame = |cv: &mut Canvas, x: i32, y: i32, w: i32, h: i32, title: &str| {
+        cv.draw_text_clipped(title, x, y - 20, w, 11.5, C_BRONZE);
+        cv.fill_rect(x, y, w, h, C_BG_OBSIDIAN);
+        cv.stroke_rect(x, y, w, h, 1, C_BRONZE_DIM);
+    };
+
+    let draw_top_bar_demo = |cv: &mut Canvas,
+                             ox: i32,
+                             oy: i32,
+                             hov_mode_mw: bool,
+                             hov_ct: bool,
+                             hov_pin: bool,
+                             hov_gear: bool,
+                             hov_close: bool| {
+        let lang = Language::ZhCn;
+        let tb = TopBarLayout::expanded_for_lang(AppMode::Midway, false, lang);
+        cv.fill_rect(ox, oy, 460, 36, C_SLATE_1);
+        cv.fill_rect(ox + 8, oy, 444, 2, C_BRONZE);
+        cv.stroke_rect(ox, oy, 460, 36, 1, C_BRONZE_DARK);
+        if let Some(ref ic) = brand_icon {
+            cv.blit_rgba(ic, ox + 12, oy + 9, 18, 18);
+        }
+        cv.draw_text_clipped("FULCRUM", ox + 36, oy + 11, 68, 11.5, C_IVORY);
+        if let Some(sr) = tb.sync_rect {
+            cv.fill_rect(ox + sr.left as i32, oy + sr.top as i32, sr.width() as i32, 20, C_SLATE_2);
+            cv.stroke_rect(ox + sr.left as i32, oy + sr.top as i32, sr.width() as i32, 20, 1, C_BRONZE_DARK);
+            cv.draw_text_clipped("迷乱同步", ox + sr.left as i32 + 12, oy + 13, 86, 9.2, C_WIN_POS);
+        }
+        if let Some(amr) = tb.btn_app_mode {
+            let x = ox + amr.left as i32;
+            let y = oy + amr.top as i32;
+            let hw = (amr.width() * 0.5) as i32;
+            let h = amr.height() as i32;
+            draw_hover_chip(cv, x, y, hw, h, "BP", HoverTone::Standard, false, false);
+            draw_hover_chip(cv, x + hw, y, hw, h, "迷乱", HoverTone::Active, true, hov_mode_mw);
+        }
+        if let Some(ctr) = tb.btn_click_through {
+            draw_hover_chip(cv, ox + ctr.left as i32, oy + ctr.top as i32, ctr.width() as i32, ctr.height() as i32, "穿透", HoverTone::Standard, false, hov_ct);
+        }
+        if let Some(pr) = tb.btn_pin {
+            draw_hover_chip(cv, ox + pr.left as i32, oy + pr.top as i32, pr.width() as i32, pr.height() as i32, "置顶", HoverTone::Active, true, hov_pin);
+        }
+        if let Some(gr) = tb.btn_settings {
+            let (bg, bdr, fg) = resolve_box(HoverTone::Standard, false, hov_gear);
+            let gx = ox + gr.left as i32;
+            let gy = oy + gr.top as i32;
+            let gw = gr.width() as i32;
+            let gh = gr.height() as i32;
+            cv.fill_rect(gx, gy, gw, gh, bg);
+            cv.stroke_rect(gx, gy, gw, gh, 1, bdr);
+            cv.stroke_circle((gx + gw / 2) as f32, (gy + gh / 2) as f32, 4.0, 1.4, fg);
+        }
+        draw_hover_chip(cv, ox + tb.btn_collapse.left as i32, oy + tb.btn_collapse.top as i32, tb.btn_collapse.width() as i32, tb.btn_collapse.height() as i32, "—", HoverTone::Standard, false, false);
+        if let Some(cr) = tb.btn_close {
+            draw_hover_chip(cv, ox + cr.left as i32, oy + cr.top as i32, cr.width() as i32, cr.height() as i32, "×", HoverTone::Danger, false, hov_close);
+        }
+    };
+
+    // 3 columns × 2 rows (`1460 × 860`, <= 1800px wide)
+    let pw = 468i32;
+    let ph = 390i32;
+    let gap = 16i32;
+    let w = (pw * 3 + gap * 4) as u32;
+    let h = (ph * 2 + gap * 3 + 52) as u32;
+    let mut cv = Canvas::new(w, h, C_BG_OUTER)?;
+
+    // Global banner
+    cv.draw_text_clipped(
+        "Fulcrum v0.3.3 全界面统一 Hover & 光标 (IDC_HAND) 视觉验收矩阵 · 零散写 / 零残影 / 穿透锁死铁律",
+        gap,
+        10,
+        (w as i32) - gap * 2,
+        13.0,
+        H_ACT_BDR,
+    );
+
+    let p_xy = |col: i32, row: i32| -> (i32, i32) {
+        (gap + col * (pw + gap), 56 + row * (ph + gap + 22))
+    };
+
+    // ── Panel 1: Top Bar Hover (Standard / Active / Danger ×) + Token Legend ──
+    {
+        let (x, y) = p_xy(0, 0);
+        draw_panel_frame(&mut cv, x, y, pw, ph, "1. 顶栏统一 Hover：普通 / 激活保留金底 / 关闭 × 危险暗红");
+        cv.draw_text_clipped("A) 普通按钮 Hover ([穿透] 提亮底 + 暖金亮边 + 象牙字)", x + 8, y + 10, 452, 9.5, C_ASH);
+        draw_top_bar_demo(&mut cv, x + 4, y + 26, false, true, false, false, false);
+
+        cv.draw_text_clipped("B) 激活按钮 Hover ([迷乱] & [置顶] 保留金底微提亮，不覆盖成灰底!)", x + 8, y + 74, 452, 9.5, H_ACT_BDR);
+        draw_top_bar_demo(&mut cv, x + 4, y + 90, true, false, true, false, false);
+
+        cv.draw_text_clipped("C) 关闭按钮 Hover ([×] 危险暗红底 + 亮红边 + 纯白叉号)", x + 8, y + 138, 452, 9.5, H_DNG_BDR);
+        draw_top_bar_demo(&mut cv, x + 4, y + 154, false, false, false, false, true);
+
+        cv.draw_text_clipped("D) 统一 HoverTone 视觉规范色卡 (ui_chrome::theme 单源真值)", x + 8, y + 206, 452, 10.0, C_BRONZE);
+        let swatches: [(&str, HoverTone, bool); 5] = [
+            ("Standard 普通态", HoverTone::Standard, false),
+            ("Active 激活/星标态", HoverTone::Active, true),
+            ("Danger 关闭 × 态", HoverTone::Danger, false),
+            ("CardRow 列表行/卡片", HoverTone::CardRow, false),
+            ("Accent 阿哈/古董态", HoverTone::Accent, true),
+        ];
+        for (i, (label, tone, act)) in swatches.iter().enumerate() {
+            let sy = y + 226 + (i as i32) * 30;
+            draw_hover_chip(&mut cv, x + 10, sy, 146, 22, "Idle 常态", *tone, *act, false);
+            cv.draw_text_centered("→", x + 158, sy, 18, 22, 11.0, C_BRONZE);
+            draw_hover_chip(&mut cv, x + 178, sy, 150, 22, "Hover 悬停态", *tone, *act, true);
+            cv.draw_text_clipped(label, x + 336, sy + 5, 126, 9.2, C_IVORY);
+        }
+    }
+
+    // ── Panel 2: Collapsed Strip (`184×32` & Mode 2 `280×84`) + Click-Through Lock ──
+    {
+        let (x, y) = p_xy(1, 0);
+        draw_panel_frame(&mut cv, x, y, pw, ph, "2. 收起态窄条 & 穿透铁律 (穿透时仅[穿透]可点/Hover)");
+        let s_std = CollapsedStripLayout::standard();
+
+        // A) Normal collapsed strip, hovering [展开]
+        cv.draw_text_clipped("A) 未开穿透 · 悬停 [展开] (标准亮边 + 手型光标)", x + 12, y + 14, 444, 9.5, C_ASH);
+        let sx1 = x + 12;
+        let sy1 = y + 34;
+        cv.fill_rect(sx1, sy1, 184, 32, C_BG_OBSIDIAN);
+        cv.stroke_rect(sx1, sy1, 184, 32, 1, C_BRONZE);
+        if let Some(ref ic) = brand_icon {
+            cv.blit_rgba(ic, sx1 + 8, sy1 + 8, 16, 16);
+        }
+        cv.draw_text_clipped("FULCRUM", sx1 + 28, sy1 + 10, 66, 10.2, C_IVORY);
+        draw_hover_chip(&mut cv, sx1 + s_std.btn_click_through.left as i32, sy1 + 6, 36, 20, "穿透", HoverTone::Standard, false, false);
+        draw_hover_chip(&mut cv, sx1 + s_std.btn_expand.left as i32, sy1 + 6, 38, 20, "展开", HoverTone::Standard, false, true);
+
+        // B) Click-through ON, hovering floating [穿透], [展开] strictly locked 0-hover
+        cv.draw_text_clipped("B) 穿透开启 · 仅浮动 [穿透] 激活态 Hover，[展开] 100% 穿透无 Hover!", x + 12, y + 86, 444, 9.5, H_ACT_BDR);
+        let sy2 = y + 106;
+        cv.fill_rect(sx1, sy2, 184, 32, C_BG_OBSIDIAN);
+        cv.stroke_rect(sx1, sy2, 184, 32, 1, C_BRONZE);
+        if let Some(ref ic) = brand_icon {
+            cv.blit_rgba(ic, sx1 + 8, sy2 + 8, 16, 16);
+        }
+        cv.draw_text_clipped("FULCRUM", sx1 + 28, sy2 + 10, 66, 10.2, C_IVORY);
+        draw_hover_chip(&mut cv, sx1 + s_std.btn_click_through.left as i32, sy2 + 6, 36, 20, "穿透", HoverTone::Active, true, true);
+        draw_hover_chip(&mut cv, sx1 + s_std.btn_expand.left as i32, sy2 + 6, 38, 20, "展开", HoverTone::Standard, false, false);
+        cv.draw_text_clipped("← [展开] 穿透锁死：无 Hover / 无手型光标", sx1 + 194, sy2 + 10, 250, 9.2, C_ASH);
+
+        // C) Mode 2 Combat Guide Strip (`280×84`), Click-Through ON
+        cv.draw_text_clipped("C) 迷乱战斗收起条 (280×84) · 穿透开启仅 [穿透] Hover", x + 12, y + 162, 444, 9.5, C_ASH);
+        let guide = "核心围绕大招爆发清场，补出冷却缩减后无限连招收割全场。";
+        let s_m2 = CollapsedStripLayout::midway_with_guide(guide);
+        let sy3 = y + 182;
+        cv.fill_rect(sx1, sy3, s_m2.width as i32, s_m2.height as i32, C_BG_OBSIDIAN);
+        cv.stroke_rect(sx1, sy3, s_m2.width as i32, s_m2.height as i32, 1, C_BRONZE);
+        if let Some(ref ic) = brand_icon {
+            cv.blit_rgba(ic, sx1 + 8, sy3 + 8, 16, 16);
+        }
+        cv.draw_text_clipped("狙击手 · 物理爆头", sx1 + 28, sy3 + 10, 158, 10.0, C_IVORY);
+        draw_hover_chip(&mut cv, sx1 + s_m2.btn_click_through.left as i32, sy3 + 6, 36, 20, "穿透", HoverTone::Active, true, true);
+        draw_hover_chip(&mut cv, sx1 + s_m2.btn_expand.left as i32, sy3 + 6, 38, 20, "展开", HoverTone::Standard, false, false);
+        cv.fill_rect(sx1 + 10, sy3 + 36, 260, 44, C_SLATE_1);
+        cv.fill_rect(sx1 + 10, sy3 + 38, 2, 40, C_BRONZE);
+        cv.draw_wrapped_text(guide, sx1 + 18, sy3 + 40, 246, 10.2, 14, 3, C_IVORY);
+
+        // D) Floating ct_btn_hwnd enlarged comparison
+        cv.draw_text_clipped("D) 独立浮动 [穿透] 窗口 (ct_btn_hwnd) 常态 vs Hover", x + 12, y + 290, 444, 9.5, C_BRONZE);
+        draw_hover_chip(&mut cv, sx1, y + 314, 72, 26, "穿透 (常态)", HoverTone::Active, true, false);
+        cv.draw_text_centered("→", sx1 + 76, y + 314, 20, 26, 12.0, C_BRONZE);
+        draw_hover_chip(&mut cv, sx1 + 100, y + 314, 84, 26, "穿透 (Hover)", HoverTone::Active, true, true);
+        cv.draw_text_clipped("保留暖金识别度 + 亮金边", sx1 + 194, y + 321, 220, 9.5, H_ACT_FG);
+    }
+
+    // ── Panel 3: Settings Popover (`248×356`) Unified Hover ──
+    {
+        let (x, y) = p_xy(2, 0);
+        draw_panel_frame(&mut cv, x, y, pw, ph, "3. 设置弹窗全项 Hover：选中项 / 普通项 / 底部操作行亮边");
+        let pop = SettingsPopoverLayout::anchored();
+        let ox = x + 18 - pop.bounds.left as i32;
+        let oy = y + 16 - pop.bounds.top as i32;
+        let px0 = ox + pop.bounds.left as i32;
+        let py0 = oy + pop.bounds.top as i32;
+        cv.fill_rect(px0, py0, pop.bounds.width() as i32, pop.bounds.height() as i32, C_BG_OBSIDIAN);
+        cv.stroke_rect(px0, py0, pop.bounds.width() as i32, pop.bounds.height() as i32, 1, C_BRONZE);
+
+        cv.draw_text_clipped("透明度", px0 + 12, py0 + 16, 66, 9.5, C_ASH);
+        draw_hover_chip(&mut cv, ox + pop.btn_opacity_standard.left as i32, oy + pop.btn_opacity_standard.top as i32, 46, 22, "标准", HoverTone::Active, true, true);
+        draw_hover_chip(&mut cv, ox + pop.btn_opacity_light.left as i32, oy + pop.btn_opacity_light.top as i32, 46, 22, "轻透", HoverTone::Standard, false, false);
+        draw_hover_chip(&mut cv, ox + pop.btn_opacity_translucent.left as i32, oy + pop.btn_opacity_translucent.top as i32, 46, 22, "半透", HoverTone::Standard, false, false);
+
+        cv.draw_text_clipped("语言", px0 + 12, py0 + 40, 120, 9.5, C_ASH);
+        draw_hover_chip(&mut cv, ox + pop.btn_lang_auto.left as i32, oy + pop.btn_lang_auto.top as i32, 224, 21, "跟随系统", HoverTone::Active, true, false);
+        for (idx, &l) in Language::DISPLAY_ORDER.iter().enumerate() {
+            let r = pop.btn_langs[idx];
+            let is_hov = idx == 0; // Highlight English cell to show Standard Hover
+            draw_hover_chip(&mut cv, ox + r.left as i32, oy + r.top as i32, r.width() as i32, r.height() as i32, l.native_label(), HoverTone::Standard, false, is_hov);
+        }
+
+        let draw_set_row = |cv: &mut Canvas, r: fulcrum::core::ui_nav::NavRect, lbl: &str, is_hov: bool| {
+            let (bg, bdr, fg) = resolve_box(HoverTone::CardRow, false, is_hov);
+            let rx = ox + r.left as i32;
+            let ry = oy + r.top as i32;
+            let rw = r.width() as i32;
+            let rh = r.height() as i32;
+            cv.fill_rect(rx, ry, rw, rh, bg);
+            cv.stroke_rect(rx, ry, rw, rh, 1, bdr);
+            cv.draw_text_clipped(lbl, rx + 8, ry + 6, rw - 16, 9.6, fg);
+        };
+        draw_set_row(&mut cv, pop.btn_combat_auto_collapse, "战斗自动收起", false);
+        draw_set_row(&mut cv, pop.btn_reset_panel, "重置当前面板", true);
+        draw_set_row(&mut cv, pop.btn_refresh_meta, "刷新排位高分局数据", false);
+        draw_set_row(&mut cv, pop.btn_check_update, "检查更新", false);
+        draw_set_row(&mut cv, pop.btn_about, "关于 Fulcrum", true);
+
+        // Callout annotations on right side of panel
+        let ax = px0 + 258;
+        cv.draw_text_clipped("← 选中项 Hover:\n   保留金底 + 亮金边", ax, py0 + 10, 186, 9.2, H_ACT_BDR);
+        cv.draw_text_clipped("← 未选语种 Hover:\n   统一亮边 + 象牙字", ax, py0 + 80, 186, 9.2, H_STD_BDR);
+        cv.draw_text_clipped("← 底部操作行 Hover:\n   统一提亮底 + 清晰亮边\n   (不再只改灰底不亮边!)", ax, py0 + 230, 186, 9.2, H_ROW_BDR);
+        cv.draw_text_clipped("← 关于弹窗入口 Hover:\n   同套 CardRow 规范", ax, py0 + 318, 186, 9.2, H_ROW_BDR);
+    }
+
+    // ── Panel 4: 6-Slot Kit Card & Archetype Capsules + Switch Hint ──
+    {
+        let (x, y) = p_xy(0, 1);
+        draw_panel_frame(&mut cv, x, y, pw, ph, "4. 六件套星标格 / 流派胶囊 / 转流派条 / 其他折叠条 Hover");
+
+        let hero_npc = "npc_dota_hero_sniper";
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
+        sess.select_hero(&db, hero_npc);
+        sess.mark_rubick_stage1_seen(&db);
+        if let Some(first_kit) = sess.board.kits.first().map(|k| k.kit.items.clone()) {
+            sess.toggle_kit_star(&db, &first_kit);
+        }
+
+        // Archetype capsules (showing normal + active hover + Aghanim Accent hover)
+        cv.draw_text_clipped("A) 流派胶囊：普通 / 激活态 Hover / 阿哈利姆蓝金 Accent Hover", x + 12, y + 12, 444, 9.5, C_ASH);
+        let ay = y + 30;
+        let caps = &sess.visible_archetypes;
+        for (i, c) in caps.iter().take(3).enumerate() {
+            let cx = x + 12 + (i as i32) * 148;
+            let lbl = format!("{} {:.1}%", archetype_name(Language::ZhCn, &c.id, &c.name_zh), c.win_rate);
+            let tone = if c.is_aghanim {
+                HoverTone::Accent
+            } else if i == 0 {
+                HoverTone::Active
+            } else {
+                HoverTone::Standard
+            };
+            draw_hover_chip(&mut cv, cx, ay, 144, 22, &lbl, tone, i == 0 || c.is_aghanim, i == 0 || c.is_aghanim);
+        }
+
+        // Switch hint bar: accept CardRow hover + dismiss Danger hover
+        cv.draw_text_clipped("B) 转流派条 Hover + 关闭 × 危险暗红 Hover", x + 12, y + 66, 444, 9.5, C_ASH);
+        let by = y + 84;
+        let (bg, bdr, _) = resolve_box(HoverTone::CardRow, false, true);
+        cv.fill_rect(x + 12, by, 444, 22, bg);
+        cv.stroke_rect(x + 12, by, 444, 22, 1, bdr);
+        cv.draw_text_clipped("可转 物理暴击 68.4%", x + 20, by + 5, 380, 9.8, H_ACT_FG);
+        draw_hover_chip(&mut cv, x + 434, by + 1, 21, 20, "×", HoverTone::Danger, false, true);
+
+        // 6-Slot Kit Card
+        cv.draw_text_clipped("C) 六件套：[★ 全套] 激活 Hover + 6 单件星标格 (星标/普通 Hover)", x + 12, y + 120, 444, 9.5, C_ASH);
+        if let Some(kit) = sess.board.kits.first() {
+            let ky = y + 138;
+            cv.fill_rect(x + 12, ky, 444, 62, C_BRONZE_WELL);
+            cv.stroke_rect(x + 12, ky, 444, 62, 1, C_BRONZE);
+            cv.draw_text_clipped(&format!("#1  满装 {:.1}%   占比 {:.0}%", kit.kit.win_rate, kit.kit.pick_pct.max(1.0)), x + 20, ky + 6, 300, 10.5, C_IVORY);
+            draw_hover_chip(&mut cv, x + 368, ky + 4, 58, 18, "★ 全套", HoverTone::Active, true, true);
+            draw_hover_chip(&mut cv, x + 430, ky + 4, 20, 18, "▾", HoverTone::Standard, false, false);
+
+            for (si, slot) in kit.slots.iter().take(6).enumerate() {
+                let sx = x + 20 + (si as i32) * 71;
+                let sy = ky + 28;
+                let is_starred = si < 3; // show first 3 starred, last 3 unstarred for clear comparison
+                let is_hov = si == 1 || si == 4; // hover #2 (starred Active) and #5 (unstarred Standard)
+                let (sbg, sbdr, sfg) = resolve_box(
+                    if is_starred { HoverTone::Active } else { HoverTone::Standard },
+                    is_starred,
+                    is_hov,
+                );
+                cv.fill_rect(sx, sy, 67, 26, sbg);
+                cv.stroke_rect(sx, sy, 67, 26, 1, sbdr);
+                if let Some(ic) = decode_atlas_image(&item_atlas, slot.icon_id) {
+                    cv.blit_rgba(&ic, sx + 2, sy + 1, 34, 24);
+                }
+                cv.draw_text_centered(if is_starred { "★" } else { "☆" }, sx + 38, sy, 26, 26, 11.5, sfg);
+            }
+            cv.draw_text_clipped("↑ 格2: 已星标 Hover(金底提亮+亮金边)    ↑ 格5: 未星标 Hover(提亮+暖金边)", x + 16, ky + 66, 440, 9.0, H_ACT_BDR);
+        }
+
+        // Collapsible Other fold bar hover
+        cv.draw_text_clipped("D) 折叠条 (`其他`) & 5 分类胶囊 Hover", x + 12, y + 232, 444, 9.5, C_ASH);
+        let oy = y + 250;
+        let (obg, obdr, _) = resolve_box(HoverTone::CardRow, false, true);
+        cv.fill_rect(x + 12, oy, 444, 26, obg);
+        cv.stroke_rect(x + 12, oy, 444, 26, 1, obdr);
+        cv.draw_text_clipped("▾ 其他 (148)", x + 20, oy + 7, 200, 10.0, H_ACT_FG);
+
+        let cats = ["物理", "法系", "前排", "辅助", "功能"];
+        for (i, &c) in cats.iter().enumerate() {
+            let cx = x + 12 + (i as i32) * 89;
+            draw_hover_chip(&mut cv, cx, oy + 32, 87, 22, c, if i == 0 { HoverTone::Active } else { HoverTone::Standard }, i == 0, i == 0 || i == 2);
+        }
+
+        // 2-col transition item card hover
+        let ty = oy + 62;
+        let (cbg, cbdr, _) = resolve_box(HoverTone::CardRow, false, true);
+        cv.fill_rect(x + 12, ty, 214, 42, cbg);
+        cv.stroke_rect(x + 12, ty, 214, 42, 1, cbdr);
+        cv.draw_text_clipped("过渡装卡片 Hover (亮边)", x + 20, ty + 14, 170, 9.5, C_IVORY);
+        draw_hover_chip(&mut cv, x + 202, ty + 4, 20, 20, "☆", HoverTone::Standard, false, true);
+
+        let (sbg, sbdr, _) = resolve_box(HoverTone::Active, true, true);
+        cv.fill_rect(x + 236, ty, 220, 42, sbg);
+        cv.stroke_rect(x + 236, ty, 220, 42, 1, sbdr);
+        cv.draw_text_clipped("已星标卡片 Hover (保金底)", x + 244, ty + 14, 172, 9.5, H_ACT_FG);
+        draw_hover_chip(&mut cv, x + 432, ty + 4, 20, 20, "★", HoverTone::Active, true, true);
+    }
+
+    // ── Panel 5: 31-Hero Visual Picker Popover Hover ──
+    {
+        let (x, y) = p_xy(1, 1);
+        draw_panel_frame(&mut cv, x, y, pw, ph, "5. 英雄选择弹窗 Hover：当前英雄 Active Hover vs 普通格 CardRow Hover");
+
+        let heroes = search_midway_heroes(&db, "");
+        let cols = 6usize;
+        let cell_w = 70i32;
+        let cell_h = 48i32;
+        let cgap = 4i32;
+        let gx0 = x + 14;
+        let gy0 = y + 40;
+
+        // Search box
+        cv.fill_rect(gx0, y + 10, 440, 22, C_SLATE_1);
+        cv.stroke_rect(gx0, y + 10, 440, 22, 1, C_BRONZE_DIM);
+        cv.draw_text_clipped("搜英雄 (点击任意英雄格显示手型光标 IDC_HAND)", gx0 + 8, y + 15, 420, 9.5, C_ASH);
+
+        for (idx, h) in heroes.iter().take(30).enumerate() {
+            let col = (idx % cols) as i32;
+            let row = (idx / cols) as i32;
+            let cx = gx0 + col * (cell_w + cgap);
+            let cy = gy0 + row * (cell_h + cgap);
+            let is_cur = idx == 0;
+            let is_hov = idx == 0 || idx == 7; // Current hero Active Hover + Normal cell CardRow Hover
+            let (bg, bdr, fg) = resolve_box(
+                if is_cur { HoverTone::Active } else { HoverTone::CardRow },
+                is_cur,
+                is_hov,
+            );
+            cv.fill_rect(cx, cy, cell_w, cell_h, bg);
+            cv.stroke_rect(cx, cy, cell_w, cell_h, 1, bdr);
+            if let Some(hid) = hero_db.hero_id_by_npc(&h.npc) {
+                if let Some(port) = decode_atlas_image(&hero_atlas, hid) {
+                    cv.blit_rgba(&port, cx + 11, cy + 3, 48, 27);
+                }
+            }
+            let hname = hero_name(Language::ZhCn, &h.npc, &h.zh, &h.en);
+            let sn = truncate_chars(&hname, 5);
+            cv.draw_text_centered(&sn, cx + 2, cy + 32, cell_w - 4, 14, 8.8, fg);
+        }
+        cv.draw_text_clipped("格1: 当前英雄 Active Hover (保金底+亮金边)  |  格8: 普通英雄 CardRow Hover (提亮+亮边)", x + 14, y + 308, 440, 9.2, H_ACT_BDR);
+    }
+
+    // ── Panel 6: About Modal & Mode 1 BP Window Controls Hover ──
+    {
+        let (x, y) = p_xy(2, 1);
+        draw_panel_frame(&mut cv, x, y, pw, ph, "6. 关于弹窗 (× / GitHub行 / 更新钮) & Window 1 BP 控件 Hover");
+        let about = AboutModalLayout::centered();
+        let ax = x + 16;
+        let ay = y + 14;
+        let aw = 436i32;
+
+        // Compact About card showcase
+        cv.fill_rect(ax, ay, aw, 152, C_SLATE_1);
+        cv.stroke_rect(ax, ay, aw, 152, 1, C_BRONZE);
+        cv.draw_text_clipped("Fulcrum  v0.3.3", ax + 14, ay + 12, 200, 12.0, C_IVORY);
+        draw_hover_chip(&mut cv, ax + aw - 34, ay + 10, 22, 22, "×", HoverTone::Danger, false, true);
+
+        let (rbg, rbdr, _) = resolve_box(HoverTone::CardRow, false, true);
+        cv.fill_rect(ax + 14, ay + 48, aw - 28, 24, rbg);
+        cv.stroke_rect(ax + 14, ay + 48, aw - 28, 24, 1, rbdr);
+        cv.draw_text_clipped("GitHub", ax + 22, ay + 54, 80, 9.6, C_IVORY);
+        cv.draw_text_right("rinchan-hoshino/fulcrum ↗", ax + aw - 22, ay + 54, 9.6, H_ACT_FG);
+
+        draw_hover_chip(&mut cv, ax + 14, ay + 84, aw - 28, 26, "检查更新 (Hover)", HoverTone::Standard, false, true);
+        cv.draw_text_clipped("关于弹窗：关闭 × 暗红 / GitHub 行亮边 / 按钮统一亮边", ax + 14, ay + 122, aw - 28, 9.2, C_ASH);
+
+        // Mode 1 BP controls showcase
+        let by = y + 186;
+        cv.draw_text_clipped("Window 1 (BP 模式) 统一 Hover：AP|CM / 位置筛选 / ★常用 / 推荐行 & 星标", ax, by, aw, 9.5, C_BRONZE);
+        draw_hover_chip(&mut cv, ax, by + 22, 34, 22, "AP", HoverTone::Active, true, true);
+        draw_hover_chip(&mut cv, ax + 34, by + 22, 34, 22, "CM", HoverTone::Standard, false, false);
+        draw_hover_chip(&mut cv, ax + 78, by + 22, 42, 22, "自动", HoverTone::Active, true, true);
+        draw_hover_chip(&mut cv, ax + 124, by + 22, 26, 22, "1", HoverTone::Standard, false, true);
+        draw_hover_chip(&mut cv, ax + 154, by + 22, 26, 22, "2", HoverTone::Standard, false, false);
+        draw_hover_chip(&mut cv, ax + 190, by + 22, 64, 22, "★ 常用", HoverTone::Active, true, true);
+        draw_hover_chip(&mut cv, ax + 264, by + 22, 62, 22, "刷新数据", HoverTone::Standard, false, true);
+        draw_hover_chip(&mut cv, ax + 334, by + 22, 64, 22, "复制参数", HoverTone::Standard, false, true);
+
+        // BP recommendation row hover + star hover
+        let ry = by + 56;
+        let (rbg2, rbdr2, _) = resolve_box(HoverTone::CardRow, false, true);
+        cv.fill_rect(ax, ry, aw, 44, rbg2);
+        cv.stroke_rect(ax, ry, aw, 44, 1, rbdr2);
+        draw_hover_chip(&mut cv, ax + 6, ry + 8, 22, 28, "★", HoverTone::Active, true, true);
+        cv.draw_text_clipped("潮汐猎人  [3号位]  推荐行 + 独立星标 Hover 亮边", ax + 36, ry + 15, 320, 10.2, C_IVORY);
+        cv.draw_text_right("56.8%", ax + aw - 10, ry + 15, 11.0, C_WIN_POS);
+
+        let _ = about;
+    }
+
+    cv.img
+        .save(&out_path)
+        .map_err(|e| format!("save {}: {e}", out_path.display()))?;
+    println!(
+        "Rendered v0.3.3 unified hover audit grid: {} ({}x{})",
+        out_path.display(),
+        w,
+        h
+    );
+    Ok(())
+}

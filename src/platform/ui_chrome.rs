@@ -5,8 +5,9 @@
 use crate::core::i18n::{Language, LanguagePref};
 use crate::core::model::{AppMode, OpacityPreset, SurfaceAlphaProfile};
 use crate::core::ui_nav::{
-    AboutModalLayout, CollapsedStripLayout, NavRect, ScrollbarDragState, ScrollbarGeometry,
-    SettingsPopoverLayout, TopBarLayout, COLLAPSED_WINDOW_H, COLLAPSED_WINDOW_W, DRAFT_WINDOW_W,
+    AboutModalLayout, CollapsedStripLayout, HoverTone, NavRect, ScrollbarDragState,
+    ScrollbarGeometry, SettingsPopoverLayout, TopBarLayout, COLLAPSED_WINDOW_H, COLLAPSED_WINDOW_W,
+    DRAFT_WINDOW_W,
 };
 use crate::core::updater::{UpdateState, CURRENT_VERSION};
 use crate::platform::d2d::{
@@ -71,6 +72,201 @@ pub mod theme {
     pub const TEXT_IVORY: D2D1_COLOR_F = rgba(232, 226, 212, 1.0);
     pub const TEXT_ASH: D2D1_COLOR_F = rgba(158, 152, 140, 1.0);
     pub const TEXT_IRON: D2D1_COLOR_F = rgba(102, 99, 92, 1.0);
+
+    // Unified K-Lab Forged-Iron & Weathered-Bronze Interactive Hover Tokens
+    // Standard / Ghost / Inactive + Hover: soft slate lift + crisp warm-bronze rim + ivory text
+    pub const HOVER_STD_BG: D2D1_COLOR_F = rgba(39, 45, 58, 1.0);
+    pub const HOVER_STD_BDR: D2D1_COLOR_F = rgba(170, 142, 90, 0.94);
+    pub const HOVER_STD_FG: D2D1_COLOR_F = TEXT_IVORY;
+
+    // Active / Selected / Starred + Hover: preserve warm gold well identity with subtle lift
+    pub const HOVER_ACTIVE_BG: D2D1_COLOR_F = rgba(56, 46, 29, 0.98);
+    pub const HOVER_ACTIVE_BDR: D2D1_COLOR_F = rgba(232, 197, 116, 1.0);
+    pub const HOVER_ACTIVE_FG: D2D1_COLOR_F = rgba(246, 226, 168, 1.0);
+
+    // Danger (`×` Close / Dismiss) + Hover: restrained dark crimson fill + bright red rim + white glyph
+    pub const HOVER_DANGER_BG: D2D1_COLOR_F = rgba(88, 28, 30, 0.98);
+    pub const HOVER_DANGER_BDR: D2D1_COLOR_F = rgba(218, 86, 80, 1.0);
+    pub const HOVER_DANGER_FG: D2D1_COLOR_F = rgba(255, 255, 255, 1.0);
+
+    // Interactive Card / Row / Popover Item / Hero Cell / Fold Bar + Hover
+    pub const HOVER_ROW_BG: D2D1_COLOR_F = rgba(36, 42, 54, 1.0);
+    pub const HOVER_ROW_BDR: D2D1_COLOR_F = rgba(178, 148, 92, 0.94);
+    pub const HOVER_ROW_FG: D2D1_COLOR_F = TEXT_IVORY;
+}
+
+/// Resolved visual colors & stroke width for any interactive control.
+#[derive(Debug, Clone, Copy)]
+pub struct InteractiveStyle {
+    pub bg: D2D1_COLOR_F,
+    pub border: D2D1_COLOR_F,
+    pub fg: D2D1_COLOR_F,
+    pub stroke_w: f32,
+}
+
+#[inline]
+fn lift_rgb(c: D2D1_COLOR_F, delta: f32, force_alpha: Option<f32>) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: (c.r + delta).clamp(0.0, 1.0),
+        g: (c.g + delta).clamp(0.0, 1.0),
+        b: (c.b + delta).clamp(0.0, 1.0),
+        a: force_alpha.unwrap_or(c.a).clamp(0.0, 1.0),
+    }
+}
+
+/// Single source of truth for resolving interactive fill, border, foreground, and stroke width
+/// across `ui_chrome.rs`, `ui.rs`, `midway_ui.rs`, and `d2d.rs`.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_interactive_style(
+    tone: HoverTone,
+    active: bool,
+    is_hovered: bool,
+    alpha: SurfaceAlphaProfile,
+    base_bg: D2D1_COLOR_F,
+    base_border: D2D1_COLOR_F,
+    base_fg: D2D1_COLOR_F,
+) -> InteractiveStyle {
+    match tone {
+        HoverTone::Danger => {
+            if is_hovered {
+                InteractiveStyle {
+                    bg: with_alpha(theme::HOVER_DANGER_BG, alpha.well_alpha),
+                    border: theme::HOVER_DANGER_BDR,
+                    fg: theme::HOVER_DANGER_FG,
+                    stroke_w: 1.05,
+                }
+            } else {
+                InteractiveStyle {
+                    bg: with_alpha(base_bg, alpha.card_alpha),
+                    border: base_border,
+                    fg: base_fg,
+                    stroke_w: 0.8,
+                }
+            }
+        }
+        HoverTone::Active => {
+            if is_hovered {
+                InteractiveStyle {
+                    bg: with_alpha(theme::HOVER_ACTIVE_BG, alpha.well_alpha),
+                    border: theme::HOVER_ACTIVE_BDR,
+                    fg: theme::HOVER_ACTIVE_FG,
+                    stroke_w: 1.1,
+                }
+            } else {
+                InteractiveStyle {
+                    bg: with_alpha(base_bg, alpha.well_alpha),
+                    border: base_border,
+                    fg: base_fg,
+                    stroke_w: 0.95,
+                }
+            }
+        }
+        HoverTone::Standard => {
+            if active {
+                resolve_interactive_style(
+                    HoverTone::Active,
+                    true,
+                    is_hovered,
+                    alpha,
+                    base_bg,
+                    base_border,
+                    base_fg,
+                )
+            } else if is_hovered {
+                InteractiveStyle {
+                    bg: with_alpha(theme::HOVER_STD_BG, alpha.card_alpha),
+                    border: theme::HOVER_STD_BDR,
+                    fg: theme::HOVER_STD_FG,
+                    stroke_w: 0.95,
+                }
+            } else {
+                InteractiveStyle {
+                    bg: with_alpha(base_bg, alpha.card_alpha),
+                    border: base_border,
+                    fg: base_fg,
+                    stroke_w: 0.8,
+                }
+            }
+        }
+        HoverTone::CardRow => {
+            if active {
+                resolve_interactive_style(
+                    HoverTone::Active,
+                    true,
+                    is_hovered,
+                    alpha,
+                    base_bg,
+                    base_border,
+                    base_fg,
+                )
+            } else if is_hovered {
+                InteractiveStyle {
+                    bg: with_alpha(theme::HOVER_ROW_BG, alpha.card_alpha),
+                    border: theme::HOVER_ROW_BDR,
+                    fg: theme::HOVER_ROW_FG,
+                    stroke_w: 1.0,
+                }
+            } else {
+                InteractiveStyle {
+                    bg: with_alpha(base_bg, alpha.card_alpha),
+                    border: base_border,
+                    fg: base_fg,
+                    stroke_w: 0.8,
+                }
+            }
+        }
+        HoverTone::Accent => {
+            if is_hovered {
+                InteractiveStyle {
+                    bg: with_alpha(
+                        lift_rgb(base_bg, 0.075, None),
+                        if active { alpha.well_alpha } else { alpha.card_alpha },
+                    ),
+                    border: lift_rgb(base_border, 0.14, Some(1.0)),
+                    fg: lift_rgb(base_fg, 0.09, Some(1.0)),
+                    stroke_w: 1.1,
+                }
+            } else {
+                InteractiveStyle {
+                    bg: with_alpha(
+                        base_bg,
+                        if active { alpha.well_alpha } else { alpha.card_alpha },
+                    ),
+                    border: base_border,
+                    fg: base_fg,
+                    stroke_w: if active { 1.0 } else { 0.85 },
+                }
+            }
+        }
+        HoverTone::Scrollbar => InteractiveStyle {
+            bg: base_bg,
+            border: base_border,
+            fg: base_fg,
+            stroke_w: 0.0,
+        },
+    }
+}
+
+/// Shared clickable action row helper (used by Settings Popover rows and About Modal link rows).
+/// Guarantees unified lifted fill + crisp bright border on hover.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_action_row_chrome(
+    dc: &ID2D1DeviceContext,
+    gfx: &GraphicsEngine,
+    r: D2D_RECT_F,
+    tone: HoverTone,
+    active: bool,
+    base_bg: D2D1_COLOR_F,
+    base_border: D2D1_COLOR_F,
+    base_fg: D2D1_COLOR_F,
+    alpha: SurfaceAlphaProfile,
+    hover_pos: Option<(f32, f32)>,
+) -> InteractiveStyle {
+    let is_hov = hovered(r, hover_pos);
+    let style = resolve_interactive_style(tone, active, is_hov, alpha, base_bg, base_border, base_fg);
+    fill_chamfer_rect(dc, gfx, r, 3.0, style.bg);
+    stroke_chamfer_rect(dc, gfx, r, 3.0, style.border, style.stroke_w);
+    style
 }
 
 #[inline]
@@ -166,7 +362,53 @@ pub fn draw_hero_monogram(
     }
 }
 
+/// Draw a unified chamfered chip / toggle button with explicit `HoverTone`.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_chip_tone(
+    dc: &ID2D1DeviceContext,
+    gfx: &GraphicsEngine,
+    r: D2D_RECT_F,
+    label: &str,
+    tone: HoverTone,
+    active: bool,
+    accent: D2D1_COLOR_F,
+    accent_bg: D2D1_COLOR_F,
+    alpha: SurfaceAlphaProfile,
+    hover_pos: Option<(f32, f32)>,
+    font_size: f32,
+) {
+    let is_hov = hovered(r, hover_pos);
+    let base_bg = if active { accent_bg } else { theme::BG_SLATE_2 };
+    let base_bdr = if active { accent } else { theme::BRONZE_DARK };
+    let base_fg = if active { accent } else { theme::TEXT_ASH };
+    let style = resolve_interactive_style(tone, active, is_hov, alpha, base_bg, base_bdr, base_fg);
+
+    fill_chamfer_rect(dc, gfx, r, 2.5, style.bg);
+    stroke_chamfer_rect(dc, gfx, r, 2.5, style.border, style.stroke_w);
+    let avail_w = (r.right - r.left - 4.0).max(8.0);
+    let mut fit_sz = font_size;
+    while fit_sz > 6.8 {
+        if let Ok(fmt) = gfx.create_text_format(
+            fit_sz,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+        ) {
+            let (tw, _) = gfx.measure_text(label, &fmt, 400.0);
+            if tw <= avail_w || fit_sz <= 7.0 {
+                draw_text_simple(dc, gfx, label, &fmt, r, style.fg);
+                break;
+            }
+        } else {
+            break;
+        }
+        fit_sz -= 0.5;
+    }
+}
+
 /// Draw a unified chamfered chip / toggle button.
+/// Automatically preserves active gold/accent identity on hover instead of overwriting with plain gray.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_chip(
     dc: &ID2D1DeviceContext,
@@ -180,39 +422,20 @@ pub fn draw_chip(
     hover_pos: Option<(f32, f32)>,
     font_size: f32,
 ) {
-    let is_hov = hovered(r, hover_pos);
-    let bg = if is_hov {
-        with_alpha(theme::BG_SLATE_HOVER, alpha.card_alpha)
+    let is_custom_accent = active
+        && ((accent.r - theme::BRONZE_GOLD.r).abs() > 0.02
+            || (accent.g - theme::BRONZE_GOLD.g).abs() > 0.02
+            || (accent.b - theme::BRONZE_GOLD.b).abs() > 0.02);
+    let tone = if is_custom_accent {
+        HoverTone::Accent
     } else if active {
-        with_alpha(accent_bg, alpha.well_alpha)
+        HoverTone::Active
     } else {
-        with_alpha(theme::BG_SLATE_2, alpha.card_alpha)
+        HoverTone::Standard
     };
-    let bdr = if active { accent } else { theme::BRONZE_DARK };
-    let fg = if active { accent } else { theme::TEXT_ASH };
-
-    fill_chamfer_rect(dc, gfx, r, 2.5, bg);
-    stroke_chamfer_rect(dc, gfx, r, 2.5, bdr, if active { 0.9 } else { 0.8 });
-    let avail_w = (r.right - r.left - 4.0).max(8.0);
-    let mut fit_sz = font_size;
-    while fit_sz > 6.8 {
-        if let Ok(fmt) = gfx.create_text_format(
-            fit_sz,
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            DWRITE_TEXT_ALIGNMENT_CENTER,
-            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-            false,
-        ) {
-            let (tw, _) = gfx.measure_text(label, &fmt, 400.0);
-            if tw <= avail_w || fit_sz <= 7.0 {
-                draw_text_simple(dc, gfx, label, &fmt, r, fg);
-                break;
-            }
-        } else {
-            break;
-        }
-        fit_sz -= 0.5;
-    }
+    draw_chip_tone(
+        dc, gfx, r, label, tone, active, accent, accent_bg, alpha, hover_pos, font_size,
+    );
 }
 
 /// Generic N-segment tab bar (`[BP | 迷乱]`, `[AP | CM]`, archetype tabs, `其他` 5-category bar).
@@ -263,19 +486,43 @@ pub fn draw_segmented_bar(
         let sr = rect(sx, bounds.top, sw, h);
         let is_act = i == active_idx;
         let is_hov = hovered(sr, hover_pos);
+        let style = resolve_interactive_style(
+            if is_act {
+                HoverTone::Active
+            } else {
+                HoverTone::Standard
+            },
+            is_act,
+            is_hov,
+            alpha,
+            if is_act {
+                theme::BRONZE_WELL
+            } else {
+                theme::BG_SLATE_2
+            },
+            if is_act {
+                theme::BRONZE_GOLD
+            } else {
+                theme::BRONZE_DARK
+            },
+            if is_act {
+                theme::BRONZE_GOLD
+            } else {
+                theme::TEXT_ASH
+            },
+        );
 
-        if is_act {
-            fill_rect(
-                dc,
-                rect(sr.left + 1.0, sr.top + 1.0, (sw - 2.0).max(1.0), (h - 2.0).max(1.0)),
-                with_alpha(theme::BRONZE_WELL, alpha.well_alpha),
-            );
-        } else if is_hov {
-            fill_rect(
-                dc,
-                rect(sr.left + 1.0, sr.top + 1.0, (sw - 2.0).max(1.0), (h - 2.0).max(1.0)),
-                with_alpha(theme::BG_SLATE_HOVER, alpha.card_alpha),
-            );
+        let inner = rect(
+            sr.left + 1.0,
+            sr.top + 1.0,
+            (sw - 2.0).max(1.0),
+            (h - 2.0).max(1.0),
+        );
+        if is_act || is_hov {
+            fill_rect(dc, inner, style.bg);
+        }
+        if is_hov {
+            stroke_rect(dc, inner, style.border, 0.9);
         }
         if i > 0 {
             draw_line(
@@ -288,13 +535,7 @@ pub fn draw_segmented_bar(
                 0.75,
             );
         }
-        let fg = if is_act {
-            theme::BRONZE_GOLD
-        } else if is_hov {
-            theme::TEXT_IVORY
-        } else {
-            theme::TEXT_ASH
-        };
+        let fg = style.fg;
         let avail_w = (sw - 4.0).max(8.0);
         let mut fit_sz = font_size;
         while fit_sz > 6.8 {
@@ -488,26 +729,34 @@ pub fn render_top_bar(
     if let Some(sr) = top_bar.btn_settings {
         let dr = nav_to_d2d(sr);
         let is_hov = hovered(dr, p.hover_pos);
-        let bg = if is_hov {
-            with_alpha(theme::BG_SLATE_HOVER, p.alpha.card_alpha)
-        } else if p.settings_open {
-            with_alpha(theme::BRONZE_WELL, p.alpha.well_alpha)
-        } else {
-            with_alpha(theme::BG_SLATE_2, p.alpha.card_alpha)
-        };
-        let bdr = if p.settings_open {
-            theme::BRONZE_GOLD
-        } else {
-            theme::BRONZE_DARK
-        };
-        let fg = if p.settings_open || is_hov {
-            theme::BRONZE_GOLD
-        } else {
-            theme::TEXT_ASH
-        };
-        fill_chamfer_rect(dc, gfx, dr, 2.5, bg);
-        stroke_chamfer_rect(dc, gfx, dr, 2.5, bdr, if p.settings_open { 0.9 } else { 0.8 });
-        draw_settings_gear_glyph(dc, dr, fg);
+        let style = resolve_interactive_style(
+            if p.settings_open {
+                HoverTone::Active
+            } else {
+                HoverTone::Standard
+            },
+            p.settings_open,
+            is_hov,
+            p.alpha,
+            if p.settings_open {
+                theme::BRONZE_WELL
+            } else {
+                theme::BG_SLATE_2
+            },
+            if p.settings_open {
+                theme::BRONZE_GOLD
+            } else {
+                theme::BRONZE_DARK
+            },
+            if p.settings_open {
+                theme::BRONZE_GOLD
+            } else {
+                theme::TEXT_ASH
+            },
+        );
+        fill_chamfer_rect(dc, gfx, dr, 2.5, style.bg);
+        stroke_chamfer_rect(dc, gfx, dr, 2.5, style.border, style.stroke_w);
+        draw_settings_gear_glyph(dc, dr, style.fg);
     }
     draw_chip(
         dc,
@@ -522,11 +771,12 @@ pub fn render_top_bar(
         9.5,
     );
     if let Some(clr) = top_bar.btn_close {
-        draw_chip(
+        draw_chip_tone(
             dc,
             gfx,
             nav_to_d2d(clr),
             "×",
+            HoverTone::Danger,
             false,
             theme::DIRE,
             theme::DIRE_WELL,
@@ -582,6 +832,8 @@ pub fn render_collapsed_strip(
     }
 
     // ONLY two buttons: `[穿透]` + `[展开]`
+    // Enforce ux.click_through_blocks_expand: when click_through is ON, `[展开]` MUST stay 100% pass-through with zero hover.
+    let expand_hover = if click_through { None } else { hover_pos };
     draw_chip(
         dc,
         gfx,
@@ -603,7 +855,7 @@ pub fn render_collapsed_strip(
         theme::BRONZE_GOLD,
         theme::BRONZE_WELL,
         alpha,
-        hover_pos,
+        expand_hover,
         if lang.is_en() { 8.4 } else { 9.2 },
     );
 
@@ -667,6 +919,7 @@ pub fn render_midway_collapsed_strip(
         );
     }
 
+    let expand_hover = if click_through { None } else { hover_pos };
     draw_chip(
         dc,
         gfx,
@@ -688,7 +941,7 @@ pub fn render_midway_collapsed_strip(
         theme::BRONZE_GOLD,
         theme::BRONZE_WELL,
         alpha,
-        hover_pos,
+        expand_hover,
         if lang.is_en() { 8.4 } else { 9.2 },
     );
 
@@ -846,25 +1099,25 @@ pub fn render_settings_popover(
 
     // Row 3: Combat Auto-Collapse
     let r_auto = nav_to_d2d(pop.btn_combat_auto_collapse);
-    fill_chamfer_rect(
+    let st_auto = draw_action_row_chrome(
         dc,
         gfx,
         r_auto,
-        3.0,
-        if hovered(r_auto, hover_pos) {
-            theme::BG_SLATE_HOVER
-        } else {
-            theme::BG_SLATE_1
-        },
+        HoverTone::CardRow,
+        false,
+        theme::BG_SLATE_1,
+        theme::BRONZE_DARK,
+        theme::TEXT_IVORY,
+        alpha,
+        hover_pos,
     );
-    stroke_chamfer_rect(dc, gfx, r_auto, 3.0, theme::BRONZE_DARK, 0.8);
     draw_text_simple(
         dc,
         gfx,
         crate::core::i18n::tr(lang, crate::core::i18n::UiKey::CombatAutoCollapse),
         &f_lbl,
         rect(r_auto.left + 8.0, r_auto.top, (r_auto.right - r_auto.left - 48.0).max(80.0), 24.0),
-        theme::TEXT_IVORY,
+        st_auto.fg,
     );
     let badge_r = rect(r_auto.right - 36.0, r_auto.top + 4.0, 28.0, 16.0);
     fill_chamfer_rect(
@@ -907,53 +1160,53 @@ pub fn render_settings_popover(
 
     // Row 4: Reset current panel
     let r_reset = nav_to_d2d(pop.btn_reset_panel);
-    fill_chamfer_rect(
+    let st_reset = draw_action_row_chrome(
         dc,
         gfx,
         r_reset,
-        3.0,
-        if hovered(r_reset, hover_pos) {
-            theme::BG_SLATE_HOVER
-        } else {
-            theme::BG_SLATE_1
-        },
+        HoverTone::CardRow,
+        false,
+        theme::BG_SLATE_1,
+        theme::BRONZE_DARK,
+        theme::TEXT_IVORY,
+        alpha,
+        hover_pos,
     );
-    stroke_chamfer_rect(dc, gfx, r_reset, 3.0, theme::BRONZE_DARK, 0.8);
     draw_text_simple(
         dc,
         gfx,
         crate::core::i18n::tr(lang, crate::core::i18n::UiKey::ResetPanel),
         &f_lbl,
         rect(r_reset.left + 8.0, r_reset.top, (r_reset.right - r_reset.left - 16.0).max(80.0), 24.0),
-        theme::TEXT_IVORY,
+        st_reset.fg,
     );
 
     // Row 5: Refresh Draft Meta Data
     let r_meta = nav_to_d2d(pop.btn_refresh_meta);
-    fill_chamfer_rect(
+    let st_meta = draw_action_row_chrome(
         dc,
         gfx,
         r_meta,
-        3.0,
-        if hovered(r_meta, hover_pos) {
-            theme::BG_SLATE_HOVER
-        } else {
-            theme::BG_SLATE_1
-        },
+        HoverTone::CardRow,
+        false,
+        theme::BG_SLATE_1,
+        theme::BRONZE_DARK,
+        theme::TEXT_IVORY,
+        alpha,
+        hover_pos,
     );
-    stroke_chamfer_rect(dc, gfx, r_meta, 3.0, theme::BRONZE_DARK, 0.8);
     draw_text_simple(
         dc,
         gfx,
         crate::core::i18n::tr(lang, crate::core::i18n::UiKey::RefreshMeta),
         &f_lbl,
         rect(r_meta.left + 8.0, r_meta.top, (r_meta.right - r_meta.left - 16.0).max(80.0), 24.0),
-        theme::TEXT_IVORY,
+        st_meta.fg,
     );
 
     // Row 6: Check / View Update
     let r_upd = nav_to_d2d(pop.btn_check_update);
-    let (upd_lbl, upd_fg, upd_bg, upd_bdr) = match update_state {
+    let (upd_lbl, upd_fg, upd_bg, upd_bdr, upd_tone, upd_active) = match update_state {
         UpdateState::Available(m) => (
             format!(
                 "{} v{}",
@@ -963,6 +1216,8 @@ pub fn render_settings_popover(
             theme::WIN_POS,
             theme::RADIANT_WELL,
             theme::RADIANT,
+            HoverTone::Accent,
+            true,
         ),
         UpdateState::Downloading { .. } => (
             format!(
@@ -973,39 +1228,45 @@ pub fn render_settings_popover(
             theme::BRONZE_GOLD,
             theme::BRONZE_WELL,
             theme::BRONZE_DIM,
+            HoverTone::Active,
+            true,
         ),
         UpdateState::Checking => (
             crate::core::i18n::tr(lang, crate::core::i18n::UiKey::CheckingUpdates).to_string(),
             theme::TEXT_ASH,
             theme::BG_SLATE_1,
             theme::BRONZE_DARK,
+            HoverTone::CardRow,
+            false,
         ),
         _ => (
             crate::core::i18n::tr(lang, crate::core::i18n::UiKey::CheckUpdates).to_string(),
             theme::TEXT_IVORY,
             theme::BG_SLATE_1,
             theme::BRONZE_DARK,
+            HoverTone::CardRow,
+            false,
         ),
     };
-    fill_chamfer_rect(
+    let st_upd = draw_action_row_chrome(
         dc,
         gfx,
         r_upd,
-        3.0,
-        if hovered(r_upd, hover_pos) {
-            theme::BG_SLATE_HOVER
-        } else {
-            upd_bg
-        },
+        upd_tone,
+        upd_active,
+        upd_bg,
+        upd_bdr,
+        upd_fg,
+        alpha,
+        hover_pos,
     );
-    stroke_chamfer_rect(dc, gfx, r_upd, 3.0, upd_bdr, 0.85);
     draw_text_simple(
         dc,
         gfx,
         &upd_lbl,
         &f_lbl,
         rect(r_upd.left + 8.0, r_upd.top, (r_upd.right - r_upd.left - 66.0).max(80.0), 24.0),
-        upd_fg,
+        st_upd.fg,
     );
     draw_text_simple(
         dc,
@@ -1018,25 +1279,25 @@ pub fn render_settings_popover(
 
     // Row 7: About Fulcrum
     let r_about = nav_to_d2d(pop.btn_about);
-    fill_chamfer_rect(
+    let st_about = draw_action_row_chrome(
         dc,
         gfx,
         r_about,
-        3.0,
-        if hovered(r_about, hover_pos) {
-            theme::BG_SLATE_HOVER
-        } else {
-            theme::BG_SLATE_1
-        },
+        HoverTone::CardRow,
+        false,
+        theme::BG_SLATE_1,
+        theme::BRONZE_DARK,
+        theme::TEXT_IVORY,
+        alpha,
+        hover_pos,
     );
-    stroke_chamfer_rect(dc, gfx, r_about, 3.0, theme::BRONZE_DARK, 0.8);
     draw_text_simple(
         dc,
         gfx,
         crate::core::i18n::tr(lang, crate::core::i18n::UiKey::AboutFulcrum),
         &f_lbl,
         rect(r_about.left + 8.0, r_about.top, 188.0, 24.0),
-        theme::TEXT_IVORY,
+        st_about.fg,
     );
 
     pop
@@ -1125,11 +1386,12 @@ pub fn render_about_modal(
         rect(x0 + 28.0, y0 + 12.0, 220.0, 24.0),
         theme::TEXT_IVORY,
     );
-    draw_chip(
+    draw_chip_tone(
         dc,
         gfx,
         nav_to_d2d(modal.btn_close),
         "×",
+        HoverTone::Danger,
         false,
         theme::DIRE,
         theme::DIRE_WELL,
@@ -1175,25 +1437,26 @@ pub fn render_about_modal(
 
     // GitHub repo clickable link
     let r_repo = nav_to_d2d(modal.btn_repo);
-    fill_chamfer_rect(
+    let repo_hov = hovered(r_repo, hover_pos);
+    let _ = draw_action_row_chrome(
         dc,
         gfx,
         r_repo,
-        3.0,
-        if hovered(r_repo, hover_pos) {
-            theme::BG_SLATE_HOVER
-        } else {
-            theme::BG_SLATE_1
-        },
+        HoverTone::CardRow,
+        false,
+        theme::BG_SLATE_1,
+        theme::BRONZE_DARK,
+        theme::TEXT_IVORY,
+        alpha,
+        hover_pos,
     );
-    stroke_chamfer_rect(dc, gfx, r_repo, 3.0, theme::BRONZE_DARK, 0.8);
     draw_text_simple(
         dc,
         gfx,
         "GitHub",
         &f_lbl,
         rect(r_repo.left + 8.0, r_repo.top, 64.0, 22.0),
-        theme::TEXT_ASH,
+        if repo_hov { theme::TEXT_IVORY } else { theme::TEXT_ASH },
     );
     draw_text_simple(
         dc,
@@ -1201,7 +1464,11 @@ pub fn render_about_modal(
         "rinchan-hoshino/fulcrum ↗",
         &f_val,
         rect(r_repo.left + 72.0, r_repo.top, inner_w - 80.0, 22.0),
-        theme::BRONZE_GOLD,
+        if repo_hov {
+            theme::HOVER_ACTIVE_FG
+        } else {
+            theme::BRONZE_GOLD
+        },
     );
 
     // Update section status

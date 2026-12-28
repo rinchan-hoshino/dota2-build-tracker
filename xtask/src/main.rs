@@ -75,6 +75,7 @@ fn main() {
         "render-v0212-verify" => midway_verify::cmd_render_v0212_verify(&repo_root(), &args[1..]),
         "render-v031-verify" => midway_verify::cmd_render_v031_verify(&repo_root(), &args[1..]),
         "render-v032-verify" => midway_verify::cmd_render_v032_verify(&repo_root(), &args[1..]),
+        "render-hover-audit" => midway_verify::cmd_render_hover_audit(&repo_root(), &args[1..]),
         "render-n5-ui-grid" => midway_verify::cmd_render_n5_ui_grid(&repo_root(), &args[1..]),
         "render-fix-verify" => midway_verify::cmd_render_fix_verify(&repo_root(), &args[1..]),
         "stitch-verify" => cmd_stitch_verify(&args[1..]),
