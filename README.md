@@ -34,7 +34,7 @@ A free, open-source, native Windows overlay for Dota 2 supporting **Ranked Draft
 
 ## Quick Start
 
-1. Download `Fulcrum-v0.3.4-win64-portable.zip` from [GitHub Releases](https://github.com/rinchan-hoshino/fulcrum/releases).
+1. Download `Fulcrum-v0.3.5-win64-portable.zip` from [GitHub Releases](https://github.com/rinchan-hoshino/fulcrum/releases).
 2. Extract the folder anywhere and run `fulcrum.exe`.
 3. Add `-gamestateintegration` to your Dota 2 Steam launch options (Steam → Library → right-click Dota 2 → Properties → Launch Options) so Valve's local GSI can send live match state to Fulcrum.
 4. Press `Alt+B` at any time to hide or show the overlay.

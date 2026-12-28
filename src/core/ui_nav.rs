@@ -1322,6 +1322,71 @@ impl ClickThroughPressMachine {
     }
 }
 
+/// Unified press-and-release state machine for ALL clickable `HitTarget` controls across `main_hwnd`
+/// (top bar, collapsed strip, popovers, modals, Mode 1 & Mode 2 controls).
+///
+/// Owner v0.3.5 interaction standard:
+/// - `WM_LBUTTONDOWN` only arms `pressed = Some(target)` (`inside = true`) and requests `SetCapture`
+///   without firing business logic.
+/// - `WM_MOUSEMOVE` tracks whether the pointer remains over the exact same armed `HitTarget`
+///   (dragging out drops visual pressed state while keeping capture; dragging back restores it).
+/// - `WM_LBUTTONUP` fires `Some(target)` ONLY when released on the exact same `HitTarget`;
+///   releasing outside quietly cancels with `None`.
+/// - `WM_CAPTURECHANGED` / `WM_CANCELMODE` clears armed state cleanly.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ButtonPressMachine {
+    pub pressed: Option<HitTarget>,
+    pub inside: bool,
+}
+
+impl ButtonPressMachine {
+    /// Arm on `WM_LBUTTONDOWN`. Returns `true` to indicate caller must call `SetCapture(hwnd)`.
+    pub fn on_lbutton_down(&mut self, target: HitTarget) -> bool {
+        self.pressed = Some(target);
+        self.inside = true;
+        true
+    }
+
+    /// Track cursor movement while armed. Returns `true` iff `inside` visual state changed.
+    pub fn on_mouse_move(&mut self, current_target: Option<HitTarget>) -> bool {
+        let next_inside = self.pressed.is_some() && current_target == self.pressed;
+        let changed = self.inside != next_inside;
+        self.inside = next_inside;
+        changed
+    }
+
+    /// Complete on `WM_LBUTTONUP`. Returns `Some(target)` iff release hit the exact armed target.
+    pub fn on_lbutton_up(&mut self, release_target: Option<HitTarget>) -> Option<HitTarget> {
+        let armed = self.pressed.take();
+        self.inside = false;
+        match (armed, release_target) {
+            (Some(a), Some(b)) if a == b => Some(a),
+            _ => None,
+        }
+    }
+
+    /// Cancel on `WM_CAPTURECHANGED` / `WM_CANCELMODE`.
+    pub fn on_cancel(&mut self) {
+        self.pressed = None;
+        self.inside = false;
+    }
+
+    #[inline]
+    pub fn is_armed(&self) -> bool {
+        self.pressed.is_some()
+    }
+
+    /// Returns the visually depressed target (only `Some` while pointer stays inside armed target).
+    #[inline]
+    pub fn visual_pressed(&self) -> Option<HitTarget> {
+        if self.inside {
+            self.pressed
+        } else {
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1924,5 +1989,73 @@ mod tests {
             CtFloatingButton::ClickThrough.hit_target(),
             HitTarget::FloatingClickThrough
         );
+    }
+
+    #[test]
+    fn v035_button_press_machine_release_trigger_drag_cancel_and_ct_no_bounce() {
+        let mut bm = ButtonPressMachine::default();
+        assert!(!bm.is_armed());
+        assert_eq!(bm.visual_pressed(), None);
+
+        // 1. WM_LBUTTONDOWN only arms (does NOT fire business logic), sets visual_pressed.
+        assert!(bm.on_lbutton_down(HitTarget::MidwayKitWholeStar));
+        assert!(bm.is_armed());
+        assert_eq!(bm.visual_pressed(), Some(HitTarget::MidwayKitWholeStar));
+
+        // 2. Releasing on the EXACT same HitTarget fires `Some(target)` and resets state.
+        assert_eq!(
+            bm.on_lbutton_up(Some(HitTarget::MidwayKitWholeStar)),
+            Some(HitTarget::MidwayKitWholeStar)
+        );
+        assert!(!bm.is_armed());
+        assert_eq!(bm.visual_pressed(), None);
+
+        // 3. Press -> drag out to None or another button -> visual_pressed clears -> release cancels.
+        assert!(bm.on_lbutton_down(HitTarget::TopBarSettings));
+        assert!(bm.on_mouse_move(Some(HitTarget::TopBarPin)));
+        assert_eq!(bm.visual_pressed(), None);
+        assert!(bm.is_armed(), "drag-out keeps capture armed until button up");
+        assert_eq!(bm.on_lbutton_up(Some(HitTarget::TopBarPin)), None);
+        assert!(!bm.is_armed());
+
+        // 4. Press -> drag out -> drag back to exact same target -> visual_pressed restores -> release fires!
+        assert!(bm.on_lbutton_down(HitTarget::SettingsOpacityChip));
+        assert!(bm.on_mouse_move(None));
+        assert_eq!(bm.visual_pressed(), None);
+        assert!(bm.on_mouse_move(Some(HitTarget::SettingsOpacityChip)));
+        assert_eq!(bm.visual_pressed(), Some(HitTarget::SettingsOpacityChip));
+        assert_eq!(
+            bm.on_lbutton_up(Some(HitTarget::SettingsOpacityChip)),
+            Some(HitTarget::SettingsOpacityChip)
+        );
+
+        // 5. WM_CANCELMODE / WM_CAPTURECHANGED cancels cleanly so subsequent release is a no-op.
+        assert!(bm.on_lbutton_down(HitTarget::AboutRepoLink));
+        bm.on_cancel();
+        assert!(!bm.is_armed());
+        assert_eq!(bm.visual_pressed(), None);
+        assert_eq!(bm.on_lbutton_up(Some(HitTarget::AboutRepoLink)), None);
+
+        // 6. ToggleClickThrough paired with ClickThroughPressMachine preserves zero bounce-back.
+        let mut ct = ClickThroughPressMachine::default();
+        assert!(ct.on_main_lbutton_down());
+        assert!(bm.on_lbutton_down(HitTarget::TopBarClickThrough));
+        // Dragging off click-through button cancels both
+        assert!(bm.on_mouse_move(None));
+        let fired_miss = bm.on_lbutton_up(None);
+        assert!(!ct.on_main_lbutton_up(matches!(
+            fired_miss,
+            Some(HitTarget::TopBarClickThrough | HitTarget::CollapsedClickThrough)
+        )));
+        // Press & release inside click-through button fires exactly once
+        assert!(ct.on_main_lbutton_down());
+        assert!(bm.on_lbutton_down(HitTarget::TopBarClickThrough));
+        let fired_hit = bm.on_lbutton_up(Some(HitTarget::TopBarClickThrough));
+        assert!(ct.on_main_lbutton_up(matches!(
+            fired_hit,
+            Some(HitTarget::TopBarClickThrough | HitTarget::CollapsedClickThrough)
+        )));
+        // Stray WM_LBUTTONUP on floating ct_btn_hwnd without prior DOWN must still be ignored!
+        assert_eq!(ct.on_ct_floating_up(Some(CtFloatingButton::ClickThrough)), None);
     }
 }

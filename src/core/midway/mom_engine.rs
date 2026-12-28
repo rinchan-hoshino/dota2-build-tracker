@@ -256,6 +256,8 @@ pub struct RawSocketPickerScan {
     pub affix_zh: String,
     pub tier: u8,
     pub frame_rect: PixelRect,
+    /// Visual filled/empty socket gear counts scanned from each of the 9 modal cells.
+    pub slot_gears: Option<[pregame::SocketSlotVisual; 9]>,
 }
 
 /// Full structured output from analyzing a single Dota 2 Midway frame.
@@ -654,6 +656,7 @@ pub fn apply_archetype_reward_deltas_with_ctx(
                     has_scepter: false,
                     souvenirs: &[],
                     used_sockets: &[],
+                    slot_filled_counts: None,
                 };
                 let eval = evaluate_augment(db, &aug_ctx, "item_extra_charge", 4, false, 0, false, false);
                 card.win_delta = eval.points.max(8.0);
@@ -926,11 +929,13 @@ impl MomVisionEngine {
             } else if pregame::is_socket_picker_modal_by_lines(&lines) {
                 if let Some(aug) = read::read_socket_picker_augment(self.data, &screen, &ctx.hero) {
                     let affix_zh = self.data.name(&aug.id);
+                    let slot_gears = pregame::scan_socket_picker_gears(full_shot, &place);
                     socket_picker_scan = Some(RawSocketPickerScan {
                         affix_id: aug.id,
                         affix_zh,
                         tier: aug.tier as u8,
                         frame_rect: PixelRect::new(0, 0, full_shot.w, full_shot.h),
+                        slot_gears: Some(slot_gears),
                     });
                 }
             }
@@ -1188,14 +1193,25 @@ pub fn recommend_skill_up_gsi(
     recommend_skill_up_gsi_for_arch(data, game, owned_souvenirs, None)
 }
 
-/// Archetype-aware pure-GSI skill-up recommendation prioritizing Diff-5 `arch_skill_order`
-/// for the active `(Hero x Archetype)` before falling back to `data.skills[hero]["o"]`.
-pub fn recommend_skill_up_gsi_for_arch(
+/// Select the hero's genuine 4 core skills (`[Q, W, E, R]` in HUD order) from GSI `game.skills`.
+///
+/// First-principles cross-31-hero rules:
+/// - Pass 1 matches any skill in `order_set` (`skills.json` ∪ `arch_skill_order`), even when
+///   `level == 0 && !s.active` (custom-mode Midway may report `ability_active: false` on unlearned skills).
+/// - Pass 2 fills any remaining basic slots strictly with `!s.passive && s.active` active abilities,
+///   preventing 7.36+ passive innates (e.g. `kunkka_admirals_rum`, `oracle_prognosticate`,
+///   `lina_combustion`, `sniper_keen_scope`, which start at `level == 1` without `"innate"` in name)
+///   from polluting `base` and inflating `spent`.
+/// - Pass 3 allows unlearned (`level == 0`) or multi-rank (`level >= 2`) passive basic skills if still < 3.
+fn select_core_hero_skills<'a>(
     data: &MomData,
-    game: &MomGame,
-    owned_souvenirs: &[String],
+    game: &'a MomGame,
     arch_skill_order: Option<&[String]>,
-) -> Option<SkillUpHint> {
+) -> Option<(
+    Vec<&'a crate::core::midway::mom::game::Skill>,
+    &'a crate::core::midway::mom::game::Skill,
+    Vec<String>,
+)> {
     if game.hero.is_empty() || game.level <= 0 || game.skills.is_empty() {
         return None;
     }
@@ -1212,14 +1228,19 @@ pub fn recommend_skill_up_gsi_for_arch(
         }
     }
 
-    // 1. Select the hero's genuine ultimate (prefer one appearing in `skills.json` order).
+    // 1. Select the hero's genuine ultimate (prefer `order_set`, then active non-sub ult).
     let ult_skill = game
         .skills
         .iter()
         .find(|s| s.ult && order_set.contains(bare_skill_name(&s.name)))
-        .or_else(|| game.skills.iter().find(|s| s.ult));
+        .or_else(|| {
+            game.skills
+                .iter()
+                .find(|s| s.ult && s.active && !is_sub_or_innate_skill(&s.name))
+        })
+        .or_else(|| game.skills.iter().find(|s| s.ult))?;
 
-    // 2. Select up to 3 genuine basic skills (preferring `order_set`, excluding sub/innate abilities).
+    // 2. Select up to 3 genuine basic skills (preferring `order_set`, strictly excluding 7.36+ passive innates).
     let mut basic_skills: Vec<&crate::core::midway::mom::game::Skill> = Vec::new();
     for s in &game.skills {
         if !s.ult
@@ -1236,6 +1257,42 @@ pub fn recommend_skill_up_gsi_for_arch(
         for s in &game.skills {
             if !s.ult
                 && !is_sub_or_innate_skill(&s.name)
+                && !s.passive
+                && s.active
+                && !basic_skills.iter().any(|b| b.name == s.name)
+            {
+                basic_skills.push(s);
+                if basic_skills.len() == 3 {
+                    break;
+                }
+            }
+        }
+    }
+    if basic_skills.len() < 3 {
+        // Allow genuine passive basic skills (unlearned level 0 or upgraded level >= 2) while
+        // still rejecting 1-rank 7.36+ passive innates (`passive && level == 1`).
+        for s in &game.skills {
+            if !s.ult
+                && !is_sub_or_innate_skill(&s.name)
+                && s.active
+                && (!s.passive || s.level == 0 || s.level >= 2)
+                && !basic_skills.iter().any(|b| b.name == s.name)
+            {
+                basic_skills.push(s);
+                if basic_skills.len() == 3 {
+                    break;
+                }
+            }
+        }
+    }
+    if basic_skills.len() < 3 {
+        // Custom-mode Midway may report `ability_active: false` on unlearned (`level == 0`)
+        // core basic skills not listed in `order_set` (e.g. `kunkka_x_marks_the_spot`).
+        for s in &game.skills {
+            if !s.ult
+                && !is_sub_or_innate_skill(&s.name)
+                && !s.passive
+                && s.level == 0
                 && !basic_skills.iter().any(|b| b.name == s.name)
             {
                 basic_skills.push(s);
@@ -1247,7 +1304,11 @@ pub fn recommend_skill_up_gsi_for_arch(
     }
     if basic_skills.len() < 3 {
         for s in &game.skills {
-            if !s.ult && !basic_skills.iter().any(|b| b.name == s.name) {
+            if !s.ult
+                && !is_sub_or_innate_skill(&s.name)
+                && (!s.passive || s.level == 0 || s.level >= 2)
+                && !basic_skills.iter().any(|b| b.name == s.name)
+            {
                 basic_skills.push(s);
                 if basic_skills.len() == 3 {
                     break;
@@ -1264,15 +1325,56 @@ pub fn recommend_skill_up_gsi_for_arch(
     });
 
     let mut base: Vec<String> = basic_skills.iter().map(|s| s.name.clone()).collect();
-    if let Some(u) = ult_skill {
-        if !base.contains(&u.name) {
-            base.push(u.name.clone());
-        }
+    if !base.contains(&ult_skill.name) {
+        base.push(ult_skill.name.clone());
     }
     // Reject placeholder / unpicked heroes that do not have 4 genuine skills in GSI.
     if base.len() < 4 {
         return None;
     }
+    Some((basic_skills, ult_skill, base))
+}
+
+/// Compute free/gifted skill levels `(spent + attr - level).max(0)` for the hero's 4 core skills,
+/// matching original `mom/engine.rs:193` so bonus skill levels from souvenirs/visitors never
+/// cause `free` to undercount to `0`.
+pub fn compute_skill_gift(
+    data: &MomData,
+    game: &MomGame,
+    arch_skill_order: Option<&[String]>,
+) -> i32 {
+    let Some((_, _, base)) = select_core_hero_skills(data, game, arch_skill_order) else {
+        return 0;
+    };
+    let spent: i32 = game
+        .skills
+        .iter()
+        .filter(|s| base.contains(&s.name))
+        .map(|s| s.level)
+        .sum();
+    (spent + game.attr - game.level).max(0)
+}
+
+/// Archetype-aware pure-GSI skill-up recommendation prioritizing Diff-5 `arch_skill_order`
+/// for the active `(Hero x Archetype)` before falling back to `data.skills[hero]["o"]`.
+pub fn recommend_skill_up_gsi_for_arch(
+    data: &MomData,
+    game: &MomGame,
+    owned_souvenirs: &[String],
+    arch_skill_order: Option<&[String]>,
+) -> Option<SkillUpHint> {
+    recommend_skill_up_gsi_for_arch_with_gift(data, game, owned_souvenirs, arch_skill_order, 0)
+}
+
+/// Archetype-aware pure-GSI skill-up recommendation with tracked per-match `gift` skill levels.
+pub fn recommend_skill_up_gsi_for_arch_with_gift(
+    data: &MomData,
+    game: &MomGame,
+    owned_souvenirs: &[String],
+    arch_skill_order: Option<&[String]>,
+    gift: i32,
+) -> Option<SkillUpHint> {
+    let (basic_skills, ult_skill, base) = select_core_hero_skills(data, game, arch_skill_order)?;
 
     let early_ult = owned_souvenirs
         .iter()
@@ -1281,18 +1383,161 @@ pub fn recommend_skill_up_gsi_for_arch(
         .map(|v| if v.desc.contains("+1 max level") { 4 } else { 3 })
         .max();
 
-    let sk = advise::skills_with_order(data, game, &base, 0, early_ult, arch_skill_order);
+    let sk = advise::skills_with_order(data, game, &base, gift.max(0), early_ult, arch_skill_order);
     if sk.free <= 0 {
         return None;
     }
     let next_name = sk.next?;
+    build_skill_up_hint(data, game, &basic_skills, ult_skill, &base, next_name)
+}
+
+/// Live-HUD ground-truth fallback: when real bright-gold `+` buttons are detected on the bottom
+/// HUD while GSI derived `free == 0` (e.g., unrecorded free skill point or Invoker Lv1 innate
+/// Invoke), recompute with `free = 1` and STRICTLY verify that the recommended skill's slot
+/// aligns to an actual visible `+` button (never recommending a maxed skill or locked ultimate).
+#[allow(clippy::too_many_arguments)]
+pub fn recommend_skill_up_gsi_for_arch_with_live_plus(
+    data: &MomData,
+    game: &MomGame,
+    owned_souvenirs: &[String],
+    arch_skill_order: Option<&[String]>,
+    gift: i32,
+    plus_buttons: &[NormRect],
+    frame_w: i32,
+    frame_h: i32,
+) -> Option<SkillUpHint> {
+    if plus_buttons.is_empty() {
+        return recommend_skill_up_gsi_for_arch_with_gift(
+            data,
+            game,
+            owned_souvenirs,
+            arch_skill_order,
+            gift,
+        );
+    }
+    let (basic_skills, ult_skill, base) = select_core_hero_skills(data, game, arch_skill_order)?;
+    let place = Place::of(PixelRect::new(0, 0, frame_w.max(640), frame_h.max(360)));
+
+    // First try standard GSI calculation; if it produces a hint whose slot has a real `+`, use it.
+    if let Some(h) = recommend_skill_up_gsi_for_arch_with_gift(
+        data,
+        game,
+        owned_souvenirs,
+        arch_skill_order,
+        gift,
+    ) {
+        if pregame::resolve_hud_skill_rects(
+            &place,
+            h.slot_index,
+            h.total_slots,
+            h.key_label == "R",
+            plus_buttons,
+        )
+        .is_some()
+        {
+            return Some(h);
+        }
+    }
+
+    // Ground-truth fallback: live gold `+` buttons are visibly present on the HUD, so force
+    // `ability_points = Some(1)` and pick the highest-priority learnable skill whose slot
+    // strictly matches a real detected `+` button.
+    let mut forced_game = game.clone();
+    forced_game.ability_points = Some(1);
+    let early_ult = owned_souvenirs
+        .iter()
+        .filter_map(|s| data.souvs.get(s))
+        .filter(|v| v.desc.contains("can be learned at level 1") && v.core.contains(&game.hero))
+        .map(|v| if v.desc.contains("+1 max level") { 4 } else { 3 })
+        .max();
+    let sk = advise::skills_with_order(
+        data,
+        &forced_game,
+        &base,
+        gift.max(0),
+        early_ult,
+        arch_skill_order,
+    );
+    if let Some(next_name) = sk.next {
+        if let Some(h) = build_skill_up_hint(data, game, &basic_skills, ult_skill, &base, next_name)
+        {
+            if pregame::resolve_hud_skill_rects(
+                &place,
+                h.slot_index,
+                h.total_slots,
+                h.key_label == "R",
+                plus_buttons,
+            )
+            .is_some()
+            {
+                return Some(h);
+            }
+        }
+    }
+
+    // If top-ranked skill lacked a `+` button on screen (e.g. stale rank), pick the first
+    // learnable skill from the planned sequence or base whose slot matches a visible `+`.
+    let learnable_now = |s: &crate::core::midway::mom::game::Skill| -> bool {
+        if s.ult {
+            let reqs: &[i32] = match early_ult {
+                Some(m) => &[1, 6, 12, 18][..m.clamp(1, 4) as usize],
+                None => &[6, 12, 18],
+            };
+            (s.level as usize) < reqs.len() && game.level >= reqs[s.level as usize]
+        } else {
+            s.level < 4 && game.level > 2 * s.level
+        }
+    };
+    let mut candidates: Vec<String> = sk
+        .plan
+        .into_iter()
+        .map(|(_, name)| name)
+        .filter(|n| !n.is_empty())
+        .collect();
+    for b in &base {
+        if !candidates.contains(b) {
+            candidates.push(b.clone());
+        }
+    }
+    for cand in candidates {
+        let Some(sk_obj) = game.skills.iter().find(|s| s.name == cand) else {
+            continue;
+        };
+        if !learnable_now(sk_obj) {
+            continue;
+        }
+        if let Some(h) = build_skill_up_hint(data, game, &basic_skills, ult_skill, &base, cand) {
+            if pregame::resolve_hud_skill_rects(
+                &place,
+                h.slot_index,
+                h.total_slots,
+                h.key_label == "R",
+                plus_buttons,
+            )
+            .is_some()
+            {
+                return Some(h);
+            }
+        }
+    }
+    None
+}
+
+fn build_skill_up_hint(
+    data: &MomData,
+    game: &MomGame,
+    basic_skills: &[&crate::core::midway::mom::game::Skill],
+    ult_skill: &crate::core::midway::mom::game::Skill,
+    base: &[String],
+    next_name: String,
+) -> Option<SkillUpHint> {
     let ready_now = true;
     let next_level = game.level;
 
     // Count genuine visible bottom-HUD skill slots:
     // the 4 core slots (`base`) plus any genuinely active/unlocked extra skills that occupy
     // a 5th/6th HUD slot (strictly excluding passive innate orbs like `windrunner_easy_breezy`
-    // and unlearned/hidden Shard/Scepter slots with `level == 0`).
+    // and unlearned/hidden Shard/Scepter slots with `level == 0` or `!active`).
     let extra_visible_slots = game
         .skills
         .iter()
@@ -1300,12 +1545,13 @@ pub fn recommend_skill_up_gsi_for_arch(
             !base.contains(&s.name)
                 && !is_sub_or_innate_skill(&s.name)
                 && !s.passive
+                && s.active
                 && s.level > 0
         })
         .count();
     let visible_slots = (base.len() + extra_visible_slots).clamp(4, 6) as u8;
 
-    let (key_label, slot_index) = if ult_skill.is_some_and(|u| u.name == next_name) {
+    let (key_label, slot_index) = if ult_skill.name == next_name {
         ("R", visible_slots.saturating_sub(1))
     } else {
         match basic_skills.iter().position(|s| s.name == next_name) {
@@ -1486,6 +1732,7 @@ pub fn build_mom_overlay_scene_full(
                     analysis.has_scepter,
                     &analysis.souvenirs,
                     used_sockets,
+                    scan.slot_gears.as_ref(),
                     &scan.affix_id,
                     &scan.affix_zh,
                 )
@@ -1592,6 +1839,7 @@ pub fn build_mom_overlay_scene_full(
             has_scepter: analysis.has_scepter || bag_set.contains("item_ultimate_scepter"),
             souvenirs: &analysis.souvenirs,
             used_sockets,
+            slot_filled_counts: None,
         };
 
         // Full-screen 16:9 normalized card geometry (1:1 aligned to original `engine.rs` & real 4K borders,
@@ -1609,6 +1857,10 @@ pub fn build_mom_overlay_scene_full(
         for col in &shop.cols {
             let cx = snap_shop_column_x(col.x).unwrap_or(col.x);
             let header_rect = norm_rect_from_center(cx, 0.197, col_w, 0.102);
+            // Detect whether any unowned part in this column carries an Eldritch curse (pure `邪异`
+            // or `aug.pen`). Left-column cursed slots are already bright red in-game, so keep normal
+            // recipe recommendations and priority borders without adding a redundant red frame/badge.
+            let col_has_unowned_cursed_part = col.parts.iter().any(|p| !p.owned && p.is_cursed());
             // Column headers use mutually exclusive branches, so at most 1 SuggestPin per column.
             // When the column header itself is an affordable top-level target or unowned intermediate
             // recipe item, buy the whole column cleanly and skip fragmenting ordinary parts below
@@ -1626,6 +1878,9 @@ pub fn build_mom_overlay_scene_full(
                     if let Some((z, _)) = targets.finished.get(&col.id) {
                         col_preferred_parents.push(z.as_str());
                     }
+                    let is_primary =
+                        targets.primary_targets.contains(&col.id) || targets.primary_zh.contains(&zh);
+                    let is_almost_done = targets.almost_done_zh.contains(&zh);
                     let can_buy = eff_gold >= col.total || col.total <= 0;
                     if can_buy {
                         skip_ordinary_parts = true;
@@ -1650,20 +1905,29 @@ pub fn build_mom_overlay_scene_full(
                                 rect: header_rect,
                                 kind: HighlightKind::SuggestPin,
                                 is_antique: true,
+                                secondary: !is_primary,
+                                cursed: col_has_unowned_cursed_part,
                                 label_zh: lbl.to_string(),
                                 sub_label_zh: Some(zh),
                             });
                         } else {
                             has_mandatory_buy = true;
+                            let lbl = if is_almost_done {
+                                "快合完"
+                            } else if is_antique {
+                                if is_primary { "主攻古董" } else { "古董目标" }
+                            } else if is_primary {
+                                "主攻目标"
+                            } else {
+                                "核心目标"
+                            };
                             boxes.push(OverlayBox {
                                 rect: header_rect,
                                 kind: HighlightKind::TargetFinished,
                                 is_antique,
-                                label_zh: if is_antique {
-                                    "古董目标".to_string()
-                                } else {
-                                    "核心目标".to_string()
-                                },
+                                secondary: !is_primary,
+                                cursed: col_has_unowned_cursed_part,
+                                label_zh: lbl.to_string(),
                                 sub_label_zh: Some(zh),
                             });
                         }
@@ -1674,6 +1938,8 @@ pub fn build_mom_overlay_scene_full(
                                 rect: header_rect,
                                 kind: HighlightKind::SuggestPin,
                                 is_antique,
+                                secondary: !is_primary,
+                                cursed: col_has_unowned_cursed_part,
                                 label_zh: "锁定此列".to_string(),
                                 sub_label_zh: Some(format!("{zh} · 差 {}g", col.total - eff_gold)),
                             });
@@ -1686,6 +1952,8 @@ pub fn build_mom_overlay_scene_full(
                             col_preferred_parents.push(p.as_str());
                         }
                     }
+                    let is_primary = targets.primary_zh.contains(&parent_zh);
+                    let is_almost_done = targets.almost_done_zh.contains(&parent_zh);
                     let can_buy = eff_gold >= col.total || col.total <= 0;
                     let combine_tag = ShopTargetMatch::format_combine_tag(&parent_zh);
                     if can_buy {
@@ -1697,11 +1965,20 @@ pub fn build_mom_overlay_scene_full(
                         } else {
                             item_zh
                         };
+                        let lbl = if is_almost_done {
+                            format!("快合完 {combine_tag}")
+                        } else if is_primary {
+                            format!("主攻 {combine_tag}")
+                        } else {
+                            combine_tag
+                        };
                         boxes.push(OverlayBox {
                             rect: header_rect,
                             kind: HighlightKind::TargetFinished,
                             is_antique: false,
-                            label_zh: combine_tag,
+                            secondary: !is_primary,
+                            cursed: col_has_unowned_cursed_part,
+                            label_zh: lbl,
                             sub_label_zh: Some(sub),
                         });
                     } else if !is_final_shop {
@@ -1711,6 +1988,8 @@ pub fn build_mom_overlay_scene_full(
                                 rect: header_rect,
                                 kind: HighlightKind::SuggestPin,
                                 is_antique: false,
+                                secondary: !is_primary,
+                                cursed: col_has_unowned_cursed_part,
                                 label_zh: "锁定此列".to_string(),
                                 sub_label_zh: Some(format!(
                                     "{combine_tag} · 差 {}g",
@@ -1741,11 +2020,23 @@ pub fn build_mom_overlay_scene_full(
                         if eff_gold >= part.price || part.price <= 0 {
                             has_mandatory_buy = true;
                             col_has_active_need = true;
+                            let is_primary = targets.primary_zh.contains(&parent_zh);
+                            let is_almost_done = targets.almost_done_zh.contains(&parent_zh);
+                            let combine_tag = ShopTargetMatch::format_combine_tag(&parent_zh);
+                            let lbl = if is_almost_done {
+                                format!("快合完 {combine_tag}")
+                            } else if is_primary {
+                                format!("主攻 {combine_tag}")
+                            } else {
+                                combine_tag
+                            };
                             boxes.push(OverlayBox {
                                 rect: part_rect,
                                 kind: HighlightKind::TargetPart,
                                 is_antique: false,
-                                label_zh: ShopTargetMatch::format_combine_tag(&parent_zh),
+                                secondary: !is_primary,
+                                cursed: part.is_cursed(),
+                                label_zh: lbl,
                                 sub_label_zh: None,
                             });
                         } else if !is_final_shop {
@@ -1807,6 +2098,8 @@ pub fn build_mom_overlay_scene_full(
                                     rect: aug_rect,
                                     kind: HighlightKind::HighValueAugment,
                                     is_antique: false,
+                                    secondary: false,
+                                    cursed: false,
                                     label_zh: label,
                                     sub_label_zh: Some(eval.affix_zh),
                                 });
@@ -1825,6 +2118,8 @@ pub fn build_mom_overlay_scene_full(
                     rect: header_rect,
                     kind: HighlightKind::SuggestUnpin,
                     is_antique: false,
+                    secondary: false,
+                    cursed: false,
                     label_zh: "建议解锁".to_string(),
                     sub_label_zh: if bag_set.contains(col.id.as_str()) {
                         Some("已拥有".to_string())
@@ -1872,19 +2167,26 @@ pub fn build_mom_overlay_scene_full(
                 has_mandatory_buy = true;
                 match m {
                     ShopTargetMatch::Finished { zh, is_antique } => {
+                        let is_primary = targets.primary_targets.contains(icon_id)
+                            || targets.primary_zh.contains(&zh);
                         boxes.push(OverlayBox {
                             rect: norm_rect_from_center(cx, cy, 0.086, 0.050),
                             kind: HighlightKind::TargetFinished,
                             is_antique,
+                            secondary: !is_primary,
+                            cursed: false,
                             label_zh: "可合成".to_string(),
                             sub_label_zh: Some(format!("{zh} · {craft_price}g")),
                         });
                     }
                     ShopTargetMatch::Intermediate { item_zh, parent_zh } => {
+                        let is_primary = targets.primary_zh.contains(&parent_zh);
                         boxes.push(OverlayBox {
                             rect: norm_rect_from_center(cx, cy, 0.086, 0.050),
                             kind: HighlightKind::TargetFinished,
                             is_antique: false,
+                            secondary: !is_primary,
+                            cursed: false,
                             label_zh: "可合成".to_string(),
                             sub_label_zh: Some(format!(
                                 "{item_zh} {} · {craft_price}g",
@@ -1949,6 +2251,8 @@ pub fn build_mom_overlay_scene_full(
                         rect,
                         kind: HighlightKind::TargetFinished,
                         is_antique: false,
+                        secondary: false,
+                        cursed: false,
                         label_zh: if offer.lto {
                             format!("特惠魔晶 +{pts:.1}%")
                         } else {
@@ -1973,6 +2277,8 @@ pub fn build_mom_overlay_scene_full(
                         rect,
                         kind: HighlightKind::HighValueAugment,
                         is_antique: false,
+                        secondary: false,
+                        cursed: false,
                         label_zh: format!("纪念品 +{pts:.1}%"),
                         sub_label_zh: Some(souv.zh.clone()),
                     });
@@ -1983,6 +2289,8 @@ pub fn build_mom_overlay_scene_full(
                     match match_shop_item_target(&targets, db, &offer.id, &bag_set, &[], true) {
                         Some(ShopTargetMatch::Finished { zh, is_antique }) => {
                             has_mandatory_buy = true;
+                            let is_primary = targets.primary_targets.contains(&offer.id)
+                                || targets.primary_zh.contains(&zh);
                             let lbl = match lto_delta {
                                 Some(d) => format!("特惠目标 {d:+.1}%"),
                                 None => "特惠目标".to_string(),
@@ -1991,16 +2299,21 @@ pub fn build_mom_overlay_scene_full(
                                 rect,
                                 kind: HighlightKind::TargetFinished,
                                 is_antique,
+                                secondary: !is_primary,
+                                cursed: false,
                                 label_zh: lbl,
                                 sub_label_zh: Some(zh),
                             });
                         }
                         Some(ShopTargetMatch::Intermediate { item_zh, parent_zh }) => {
                             has_mandatory_buy = true;
+                            let is_primary = targets.primary_zh.contains(&parent_zh);
                             boxes.push(OverlayBox {
                                 rect,
                                 kind: HighlightKind::TargetFinished,
                                 is_antique: false,
+                                secondary: !is_primary,
+                                cursed: false,
                                 label_zh: format!(
                                     "特惠 {}",
                                     ShopTargetMatch::format_combine_tag(&parent_zh)
@@ -2010,10 +2323,13 @@ pub fn build_mom_overlay_scene_full(
                         }
                         Some(ShopTargetMatch::MissingPart { parent_zh }) => {
                             has_mandatory_buy = true;
+                            let is_primary = targets.primary_zh.contains(&parent_zh);
                             boxes.push(OverlayBox {
                                 rect,
                                 kind: HighlightKind::TargetPart,
                                 is_antique: false,
+                                secondary: !is_primary,
+                                cursed: false,
                                 label_zh: format!(
                                     "特惠 {}",
                                     ShopTargetMatch::format_combine_tag(&parent_zh)
@@ -2070,18 +2386,21 @@ pub fn build_mom_overlay_scene_full(
                             rect,
                             kind: HighlightKind::HighValueAugment,
                             is_antique: false,
+                            secondary: false,
+                            cursed: false,
                             label_zh: label,
                             sub_label_zh: Some(eval.affix_zh),
                         });
                     } else if !is_final_shop {
-                        // P1-1: Tighten right-side unaffordable standalone Augment SuggestPin gate so
-                        // ordinary T1/T2 augments (e.g. 1000g Uncommon) never spam SuggestPin or block
-                        // the pure save-gold pill (`本轮无目标 · 建议攒钱`).
-                        // Pin ONLY genuinely scarce high-value augments:
+                        // Tiered right-side unaffordable standalone Augment SuggestPin gate:
+                        // Pin genuinely scarce / archetype-defining augments (including AnySocket
+                        // hero/souvenir augments and ReserveForStarred graduation augments) while
+                        // avoiding low-value T1/T2 spam:
                         // 1) Passive-charge synergy (`必选充能`), OR
                         // 2) Legendary T4 (`offer.tier >= 4`), OR
-                        // 3) Clean Rare T3 (`offer.tier >= 3 && pen.is_none()`) with positive archetype data
-                        //    AND an immediate bag/component target (`BestItem`/`BestComponent`).
+                        // 3) Clean Rare T3 (`offer.tier >= 3 && pen.is_none() && arch_pts >= 2.0`), OR
+                        // 4) Clean Uncommon T2 archetype-core (`offer.tier == 2 && pen.is_none() && arch_pts >= 5.0 && pts_per_1000g >= 5.0`).
+                        let is_usable = !matches!(eval.placement, AugmentPlacement::Unusable(_));
                         let is_passive_charge = matches!(
                             &eval.placement,
                             AugmentPlacement::BestItem { why_zh, .. }
@@ -2094,16 +2413,14 @@ pub fn build_mom_overlay_scene_full(
                             &board.archetype_id,
                             &offer.id,
                         );
-                        let worthy_pin = is_passive_charge
-                            || offer.tier >= 4
-                            || (offer.tier >= 3
-                                && offer.pen.is_none()
-                                && arch_pts > 0.0
-                                && matches!(
-                                    &eval.placement,
-                                    AugmentPlacement::BestItem { .. }
-                                        | AugmentPlacement::BestComponent { .. }
-                                ));
+                        let worthy_pin = is_usable
+                            && (is_passive_charge
+                                || offer.tier >= 4
+                                || (offer.tier >= 3 && offer.pen.is_none() && arch_pts >= 2.0)
+                                || (offer.tier == 2
+                                    && offer.pen.is_none()
+                                    && arch_pts >= 5.0
+                                    && eval.pts_per_1000g >= 5.0));
                         if worthy_pin {
                             let already_pinned = shop.aug_pin == Some(true);
                             let gap = offer.price - eff_gold;
@@ -2129,6 +2446,8 @@ pub fn build_mom_overlay_scene_full(
                                 rect,
                                 kind: HighlightKind::SuggestPin,
                                 is_antique: false,
+                                secondary: false,
+                                cursed: false,
                                 label_zh: if already_pinned {
                                     "已锁".to_string()
                                 } else {
@@ -2150,6 +2469,8 @@ pub fn build_mom_overlay_scene_full(
                 rect: aug_rect,
                 kind: HighlightKind::SuggestUnpin,
                 is_antique: false,
+                secondary: false,
+                cursed: false,
                 label_zh: "建议解锁".to_string(),
                 sub_label_zh: None,
             });
@@ -2167,6 +2488,8 @@ pub fn build_mom_overlay_scene_full(
                     rect: norm_rect_from_center(right_cx, 0.738, right_w, 0.100),
                     kind: HighlightKind::TargetFinished,
                     is_antique: false,
+                    secondary: false,
+                    cursed: false,
                     label_zh: if eff_lives == 0 {
                         "必买命".to_string()
                     } else {
@@ -2391,6 +2714,7 @@ mod tests {
                             y: 0.30,
                             end: 0.36,
                             aug: None,
+                            eldritch: None,
                             seen: true,
                         },
                         ShopPart {
@@ -2400,6 +2724,7 @@ mod tests {
                             y: 0.42,
                             end: 0.48,
                             aug: None,
+                            eldritch: None,
                             seen: true,
                         },
                     ],
@@ -2586,6 +2911,7 @@ mod tests {
                             y: 0.278,
                             end: 0.34,
                             aug: None,
+                            eldritch: None,
                             seen: true,
                         },
                         ShopPart {
@@ -2595,6 +2921,7 @@ mod tests {
                             y: 0.433,
                             end: 0.49,
                             aug: None,
+                            eldritch: None,
                             seen: true,
                         },
                         ShopPart {
@@ -2604,6 +2931,7 @@ mod tests {
                             y: 0.503,
                             end: 0.56,
                             aug: None,
+                            eldritch: None,
                             seen: true,
                         },
                     ],
@@ -2796,11 +3124,11 @@ mod tests {
                 uniq.push(format!("{}_dummy_{}", hero.short, uniq.len()));
             }
             let skills_free1 = vec![
-                Skill { name: uniq[0].clone(), level: 1, ult: false, passive: false },
-                Skill { name: uniq[1].clone(), level: 1, ult: false, passive: false },
-                Skill { name: uniq[2].clone(), level: 0, ult: false, passive: false },
-                Skill { name: format!("{}_innate_extra", hero.short), level: 1, ult: false, passive: true },
-                Skill { name: uniq[3].clone(), level: 0, ult: true, passive: false },
+                Skill { name: uniq[0].clone(), level: 1, ult: false, passive: false, active: true },
+                Skill { name: uniq[1].clone(), level: 1, ult: false, passive: false, active: true },
+                Skill { name: uniq[2].clone(), level: 0, ult: false, passive: false, active: true },
+                Skill { name: format!("{}_innate_extra", hero.short), level: 1, ult: false, passive: true, active: true },
+                Skill { name: uniq[3].clone(), level: 0, ult: true, passive: false, active: true },
             ];
             let g_free1 = MomGame {
                 event: true,
@@ -2912,6 +3240,7 @@ mod tests {
                     y: 0.30,
                     end: 0.36,
                     aug: None,
+                    eldritch: None,
                     seen: true,
                 }],
                 ..Default::default()
@@ -3230,6 +3559,7 @@ mod tests {
                         y: 0.28,
                         end: 0.34,
                         aug: None,
+                        eldritch: None,
                         seen: true,
                     }],
                     ..Default::default()
@@ -3405,6 +3735,7 @@ mod tests {
                                 y: 0.30,
                                 end: 0.36,
                                 aug: None,
+                                eldritch: None,
                                 seen: true,
                             },
                             ShopPart {
@@ -3414,6 +3745,7 @@ mod tests {
                                 y: 0.38,
                                 end: 0.44,
                                 aug: None,
+                                eldritch: None,
                                 seen: true,
                             },
                             ShopPart {
@@ -3423,6 +3755,7 @@ mod tests {
                                 y: 0.46,
                                 end: 0.52,
                                 aug: None,
+                                eldritch: None,
                                 seen: true,
                             },
                             ShopPart {
@@ -3432,6 +3765,7 @@ mod tests {
                                 y: 0.54,
                                 end: 0.60,
                                 aug: None,
+                                eldritch: None,
                                 seen: true,
                             },
                         ],
@@ -3449,6 +3783,7 @@ mod tests {
                             y: 0.30,
                             end: 0.36,
                             aug: None,
+                            eldritch: None,
                             seen: true,
                         }],
                         ..Default::default()
@@ -3493,13 +3828,13 @@ mod tests {
             scene.boxes
         );
         assert!(
-            finished_boxes.iter().any(|b| b.label_zh == "合→瑞斯图尔的奉献"
+            finished_boxes.iter().any(|b| b.label_zh.ends_with("合→瑞斯图尔的奉献")
                 && b.sub_label_zh.as_deref() == Some("弗拉迪米尔的祭品 · 1215g")),
             "col 1 must highlight Vladmir's header -> 瑞斯图尔的奉献; got: {:?}",
             finished_boxes
         );
         assert!(
-            finished_boxes.iter().any(|b| b.label_zh == "合→法术棱镜"
+            finished_boxes.iter().any(|b| b.label_zh.ends_with("合→法术棱镜")
                 && b.sub_label_zh.as_deref() == Some("加速护符 · 600g")),
             "col 3 must highlight Quickening Charm header -> 法术棱镜; got: {:?}",
             finished_boxes
@@ -3555,6 +3890,7 @@ mod tests {
                         y: 0.54,
                         end: 0.60,
                         aug: None,
+                        eldritch: None,
                         seen: true,
                     }],
                     ..Default::default()
@@ -3660,6 +3996,7 @@ mod tests {
                             tier: 4,
                             pen: None,
                         }),
+                        eldritch: None,
                         seen: true,
                     }],
                     ..Default::default()
@@ -3763,6 +4100,7 @@ mod tests {
                             tier: 4,
                             pen: None,
                         }),
+                        eldritch: None,
                         seen: true,
                     }],
                     ..Default::default()
@@ -3849,12 +4187,12 @@ mod tests {
             ability_points: Some(1),
             alive: true,
             skills: vec![
-                Skill { name: "windrunner_shackleshot".into(), level: 1, ult: false, passive: false },
-                Skill { name: "windrunner_powershot".into(), level: 2, ult: false, passive: false },
-                Skill { name: "windrunner_windrun".into(), level: 1, ult: false, passive: false },
-                Skill { name: "windrunner_gale_force".into(), level: 0, ult: false, passive: false },
-                Skill { name: "windrunner_easy_breezy".into(), level: 1, ult: false, passive: true },
-                Skill { name: "windrunner_focusfire".into(), level: 0, ult: true, passive: false },
+                Skill { name: "windrunner_shackleshot".into(), level: 1, ult: false, passive: false, active: true },
+                Skill { name: "windrunner_powershot".into(), level: 2, ult: false, passive: false, active: true },
+                Skill { name: "windrunner_windrun".into(), level: 1, ult: false, passive: false, active: true },
+                Skill { name: "windrunner_gale_force".into(), level: 0, ult: false, passive: false, active: true },
+                Skill { name: "windrunner_easy_breezy".into(), level: 1, ult: false, passive: true, active: true },
+                Skill { name: "windrunner_focusfire".into(), level: 0, ult: true, passive: false, active: true },
             ],
             ..Default::default()
         };
@@ -3897,13 +4235,13 @@ mod tests {
             ability_points: Some(1),
             alive: true,
             skills: vec![
-                Skill { name: "windrunner_shackleshot_dc".into(), level: q, ult: false, passive: false },
-                Skill { name: "windrunner_powershot_dc".into(), level: w, ult: false, passive: false },
-                Skill { name: "windrunner_windrun_dc".into(), level: e, ult: false, passive: false },
-                Skill { name: "windrunner_gale_force_dc".into(), level: if has_shard { 1 } else { 0 }, ult: false, passive: false },
-                Skill { name: "windrunner_focusfire_cancel_dc".into(), level: 1, ult: false, passive: false },
-                Skill { name: "windrunner_tailwind_dc".into(), level: 1, ult: false, passive: true },
-                Skill { name: "windrunner_focusfire_dc".into(), level: r, ult: true, passive: false },
+                Skill { name: "windrunner_shackleshot_dc".into(), level: q, ult: false, passive: false, active: true },
+                Skill { name: "windrunner_powershot_dc".into(), level: w, ult: false, passive: false, active: true },
+                Skill { name: "windrunner_windrun_dc".into(), level: e, ult: false, passive: false, active: true },
+                Skill { name: "windrunner_gale_force_dc".into(), level: if has_shard { 1 } else { 0 }, ult: false, passive: false, active: true },
+                Skill { name: "windrunner_focusfire_cancel_dc".into(), level: 1, ult: false, passive: false, active: true },
+                Skill { name: "windrunner_tailwind_dc".into(), level: 1, ult: false, passive: true, active: true },
+                Skill { name: "windrunner_focusfire_dc".into(), level: r, ult: true, passive: false, active: true },
             ],
             ..Default::default()
         };
@@ -4871,5 +5209,894 @@ mod tests {
             checked_affixes += 1;
         }
         assert!(checked_affixes >= 18, "Expected >= 18 EventNPC affixes, got {checked_affixes}");
+    }
+
+    #[test]
+    fn v035_shredder_t2_chakram_radius_suggests_pin_instead_of_save_gold() {
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("midway_data.json parses");
+        let hero = "npc_dota_hero_shredder";
+        let arch = "shredder_shredder_chakram_damage";
+        let bag = vec![
+            "item_belt_of_strength".to_string(),
+            "item_energy_booster".to_string(),
+            "item_point_booster".to_string(),
+            "item_cloak".to_string(),
+        ];
+        let starred: HashSet<String> = db
+            .arch_kits(hero, arch)
+            .first()
+            .map(|k| k.items.iter().cloned().collect())
+            .unwrap_or_default();
+        let board = crate::core::midway::recommend::build_recommendation_board_for_archetype(
+            &db,
+            hero,
+            crate::core::midway::data::Archetype::Magic,
+            arch,
+            &bag,
+            &starred,
+            &HashSet::new(),
+            &std::collections::HashMap::new(),
+        );
+        let analysis = MomFrameAnalysis {
+            shop: ShopRead {
+                open: true,
+                offers: vec![crate::core::midway::mom::read::Offer {
+                    id: "item_dark_carnival_affix_shredder_chakram_radius".to_string(),
+                    price: 1000,
+                    was: 0,
+                    tier: 2,
+                    pen: None,
+                    x: 0.734,
+                    y: 0.149,
+                    lto: false,
+                    sure: true,
+                }],
+                gold: Some(110),
+                factor: 1.0,
+                aug_pin: Some(false),
+                unread: 0,
+                ..Default::default()
+            },
+            raw_reward: None,
+            reward: None,
+            hero_pick_scan: None,
+            perk_modal_scan: None,
+            socket_picker_scan: None,
+            item_slots: Default::default(),
+            has_shard: false,
+            has_scepter: false,
+            has_live_frame: false,
+            souvenirs: vec![],
+            mates: vec![],
+            lives: Some(3),
+            teammate_inv: vec![],
+            round: Some((10, true)),
+            in_combat: false,
+            combat_signal: CombatSignal::ExplicitSafe,
+            hero_from_screen: None,
+            screen_lines: vec![],
+            hud_plus_buttons: vec![],
+        };
+
+        let scene = build_mom_overlay_scene_full(
+            &analysis, &db, &board, &bag, 110, true, 0, None, 10, 7, &[], Some(3),
+        );
+        assert!(
+            !scene.save_gold_hint,
+            "Core T2 shredder_chakram_radius must NOT collapse into save_gold_hint"
+        );
+        let pin = scene
+            .boxes
+            .iter()
+            .find(|b| b.kind == HighlightKind::SuggestPin)
+            .expect("Expected SuggestPin box on right-side T2 shredder_chakram_radius");
+        assert_eq!(pin.label_zh, "锁定");
+        assert!(
+            pin.sub_label_zh.as_deref().is_some_and(|s| s.contains("差 890g")),
+            "Expected gold gap '差 890g', got {:?}",
+            pin.sub_label_zh
+        );
+    }
+
+    #[test]
+    fn v035_read_short_3char_affixes_and_gyro_homing_missile_damage() {
+        let mom_data = embedded_mom_data_zh();
+        let tongue = build_zh_tongue(mom_data).expect("zh tongue");
+        let make_read = |hero: &str, title_zh: &str, stats: &[&str], tier_zh: &str, price: &str| {
+            let mut raw = vec![
+                Line { s: "刷新商店 100".into(), x: 0.49, y: 0.82, w: 0.08, h: 0.02, raw: String::new() },
+                Line { s: "强化".into(), x: 0.725, y: 0.114, w: 0.016, h: 0.011, raw: String::new() },
+                // Test near left edge `h.x - 0.065` (was missed by old `h.x - 0.055`)
+                Line { s: title_zh.into(), x: 0.660, y: 0.150, w: 0.030, h: 0.010, raw: String::new() },
+            ];
+            let mut y = 0.170;
+            for &st in stats {
+                raw.push(Line { s: st.into(), x: 0.660, y, w: 0.060, h: 0.010, raw: String::new() });
+                y += 0.016;
+            }
+            raw.push(Line { s: tier_zh.into(), x: 0.725, y: y + 0.010, w: 0.015, h: 0.010, raw: String::new() });
+            raw.push(Line { s: price.into(), x: 0.720, y: y + 0.032, w: 0.025, h: 0.010, raw: String::new() });
+            let sc = Screen { ar: 16.0 / 9.0, lines: tongue.screen(raw), pins: vec![], icons: vec![] };
+            crate::core::midway::mom::read::read(mom_data, &sc, hero, &[], 1.0)
+        };
+
+        struct Case<'a> {
+            hero: &'a str,
+            title: &'a str,
+            stats: &'a [&'a str],
+            tier_zh: &'a str,
+            price: &'a str,
+            expected_id: &'a str,
+        }
+        let cases = [
+            Case { hero: "npc_dota_hero_shredder", title: "斧王", stats: &["螺旋范围: +50"], tier_zh: "普通", price: "500", expected_id: "item_dark_carnival_affix_relic_counter_helix_radius" },
+            Case { hero: "npc_dota_hero_shredder", title: "斧王", stats: &["螺旋伤害: +40%"], tier_zh: "普通", price: "500", expected_id: "item_dark_carnival_affix_relic_counter_helix_damage" },
+            Case { hero: "npc_dota_hero_invoker", title: "雷", stats: &["额外等级: +1"], tier_zh: "稀有", price: "1,600", expected_id: "item_dark_carnival_affix_invoker_wex_level" },
+            Case { hero: "npc_dota_hero_invoker", title: "电磁脉冲", stats: &["冷却时间: -8%", "魔法消耗: -8%"], tier_zh: "普通", price: "500", expected_id: "item_dark_carnival_affix_invoker_emp_dc_AbilityCooldown_AbilityManaCost" },
+            Case { hero: "npc_dota_hero_techies", title: "同归于尽", stats: &["魔法值转为恢复: +0.05%"], tier_zh: "普通", price: "500", expected_id: "item_dark_carnival_affix_techies_mutually_assured_destruction_bonus_mana_as_mana_regen" },
+            Case { hero: "npc_dota_hero_gyrocopter", title: "追踪导弹", stats: &["伤害: +100"], tier_zh: "普通", price: "500", expected_id: "item_dark_carnival_affix_gyrocopter_homing_missile_damage" },
+        ];
+        for c in cases {
+            let shop = make_read(c.hero, c.title, c.stats, c.tier_zh, c.price);
+            assert_eq!(
+                shop.offers.first().map(|o| o.id.as_str()),
+                Some(c.expected_id),
+                "Failed to parse ({}, {}, {:?}): offers={:?}",
+                c.hero,
+                c.title,
+                c.stats,
+                shop.offers
+            );
+        }
+    }
+
+    #[test]
+    fn v035_skill_up_cross_31_heroes_unlearned_inactive_innates_and_gift() {
+        use crate::core::midway::mom::game::{parse as parse_mom_game, Game as MomGame, Skill};
+        use serde_json::json;
+
+        let data = embedded_mom_data_zh();
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("embedded midway db");
+
+        // 1) `mom::game::parse` must retain `ability_active: false && level: 0` unlearned core skills.
+        let raw_gsi = json!({
+            "hero": { "name": "npc_dota_hero_kunkka", "level": 6 },
+            "abilities": {
+                "ability0": { "name": "kunkka_torrent", "level": 2, "ultimate": false, "passive": false, "ability_active": true },
+                "ability1": { "name": "kunkka_tidebringer", "level": 3, "ultimate": false, "passive": false, "ability_active": true },
+                "ability2": { "name": "kunkka_x_marks_the_spot", "level": 0, "ultimate": false, "passive": false, "ability_active": false },
+                "ability3": { "name": "kunkka_admirals_rum", "level": 1, "ultimate": false, "passive": true, "ability_active": true },
+                "ability4": { "name": "kunkka_ghostship", "level": 0, "ultimate": true, "passive": false, "ability_active": false }
+            }
+        });
+        let parsed = parse_mom_game(&raw_gsi);
+        assert!(
+            parsed.skills.iter().any(|s| s.name == "kunkka_x_marks_the_spot" && !s.active && s.level == 0),
+            "parse must keep unlearned inactive core skill kunkka_x_marks_the_spot"
+        );
+        assert!(
+            parsed.skills.iter().any(|s| s.name == "kunkka_ghostship" && !s.active && s.level == 0),
+            "parse must keep unlearned inactive ultimate kunkka_ghostship"
+        );
+        let kunkka_arch_order = db.arch_skill_order("npc_dota_hero_kunkka", "kunkka_magic_ship");
+        let kunkka_hint = recommend_skill_up_gsi_for_arch(data, &parsed, &[], kunkka_arch_order)
+            .expect("Lv6 Kunkka with inactive E/R and passive Admirals Rum innate must recommend a skill");
+        assert!(
+            matches!(kunkka_hint.key_label.as_str(), "Q" | "E" | "R"),
+            "Lv6 Kunkka (W=3) must recommend Q/E/R, got {:?}",
+            kunkka_hint
+        );
+
+        // 2) 7.36+ passive innates lacking "innate" substring must never pollute `base` or `spent`.
+        let innate_cases = [
+            (
+                "npc_dota_hero_kunkka",
+                "kunkka_admirals_rum",
+                ["kunkka_torrent", "kunkka_tidebringer", "kunkka_x_marks_the_spot"],
+                "kunkka_ghostship",
+            ),
+            (
+                "npc_dota_hero_oracle",
+                "oracle_prognosticate",
+                ["oracle_fortunes_end", "oracle_fates_edict", "oracle_purifying_flames"],
+                "oracle_false_promise",
+            ),
+            (
+                "npc_dota_hero_lina",
+                "lina_combustion",
+                ["lina_dragon_slave", "lina_light_strike_array", "lina_fiery_soul"],
+                "lina_laguna_blade",
+            ),
+            (
+                "npc_dota_hero_sniper",
+                "sniper_keen_scope",
+                ["sniper_shrapnel", "sniper_headshot", "sniper_take_aim"],
+                "sniper_assassinate",
+            ),
+        ];
+        for (hero, innate, basics, ult) in innate_cases {
+            let game = MomGame {
+                hero: hero.into(),
+                level: 6,
+                skills: vec![
+                    Skill { name: basics[0].into(), level: 2, ult: false, passive: false, active: true },
+                    Skill { name: basics[1].into(), level: 3, ult: false, passive: false, active: true },
+                    Skill { name: basics[2].into(), level: 0, ult: false, passive: false, active: false },
+                    Skill { name: innate.into(), level: 1, ult: false, passive: true, active: true },
+                    Skill { name: ult.into(), level: 0, ult: true, passive: false, active: false },
+                ],
+                ..MomGame::default()
+            };
+            assert_eq!(
+                compute_skill_gift(data, &game, None),
+                0,
+                "7.36+ passive innate {innate} must not inflate spent/gift for {hero}"
+            );
+            let h = recommend_skill_up_gsi_for_arch(data, &game, &[], None)
+                .unwrap_or_else(|| panic!("{hero} with 7.36+ innate {innate} must produce skill hint"));
+            assert_ne!(
+                h.ability_id, innate,
+                "{hero} must never recommend passive innate {innate}"
+            );
+        }
+
+        // 3) Cross-31-hero sweep (explicitly including `lina_magic_fiery` & `invoker_magic_alacrity`).
+        let mut checked_lina_fiery = false;
+        let mut checked_invoker_alacrity = false;
+        assert_eq!(db.raw.heroes.len(), 31, "Midway DB must have all 31 heroes");
+        for hero in &db.raw.heroes {
+            let order: Vec<String> = data
+                .skills
+                .get(&hero.npc)
+                .and_then(|v| v.get("o"))
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            // Ensure we have 3 synthetic/real basics + 1 ult for every hero in the 31-hero roster.
+            let archetypes_to_test: Vec<Option<&str>> = if hero.build_archetypes.is_empty() {
+                vec![None]
+            } else {
+                hero.build_archetypes.iter().map(|a| Some(a.id.as_str())).collect()
+            };
+            for arch_id in archetypes_to_test {
+                if arch_id == Some("lina_magic_fiery") {
+                    checked_lina_fiery = true;
+                }
+                if arch_id == Some("invoker_magic_alacrity") {
+                    checked_invoker_alacrity = true;
+                }
+                let arch_order = arch_id.and_then(|id| db.arch_skill_order(&hero.npc, id));
+                let mut unique_order: Vec<String> = Vec::new();
+                for s in order.iter().chain(arch_order.into_iter().flatten()) {
+                    if !unique_order.contains(s) {
+                        unique_order.push(s.clone());
+                    }
+                }
+                let mut skills = Vec::new();
+                for (idx, sname) in unique_order.iter().take(3).enumerate() {
+                    skills.push(Skill {
+                        name: sname.clone(),
+                        level: if idx == 0 { 1 } else { 0 },
+                        ult: false,
+                        passive: false,
+                        active: idx == 0,
+                    });
+                }
+                while skills.len() < 3 {
+                    let i = skills.len();
+                    skills.push(Skill {
+                        name: format!("{}_synthetic_basic_{i}", hero.npc.trim_start_matches("npc_dota_hero_")),
+                        level: 0,
+                        ult: false,
+                        passive: false,
+                        active: true,
+                    });
+                }
+                // Inject a 7.36+ passive innate without "innate" in its name.
+                skills.push(Skill {
+                    name: format!("{}_passive_trait", hero.npc.trim_start_matches("npc_dota_hero_")),
+                    level: 1,
+                    ult: false,
+                    passive: true,
+                    active: true,
+                });
+                let ult_name = unique_order
+                    .get(3)
+                    .cloned()
+                    .unwrap_or_else(|| format!("{}_synthetic_ult", hero.npc.trim_start_matches("npc_dota_hero_")));
+                skills.push(Skill {
+                    name: ult_name,
+                    level: 0,
+                    ult: true,
+                    passive: false,
+                    active: false,
+                });
+                let game = MomGame {
+                    hero: hero.npc.clone(),
+                    level: 6,
+                    skills,
+                    ..MomGame::default()
+                };
+                let hint = recommend_skill_up_gsi_for_arch(data, &game, &[], arch_order);
+                assert!(
+                    hint.is_some(),
+                    "Hero {} (arch {:?}) failed to produce Lv6 skill-up hint",
+                    hero.npc,
+                    arch_id
+                );
+            }
+        }
+        assert!(checked_lina_fiery, "must explicitly cover lina_magic_fiery");
+        assert!(checked_invoker_alacrity, "must explicitly cover invoker_magic_alacrity");
+
+        // 4) `skill_gift > 0` compensation when souvenirs/visitors grant bonus skill levels.
+        let gifted_lv5 = MomGame {
+            hero: "npc_dota_hero_kunkka".into(),
+            level: 5,
+            skills: vec![
+                Skill { name: "kunkka_torrent".into(), level: 3, ult: false, passive: false, active: true },
+                Skill { name: "kunkka_tidebringer".into(), level: 3, ult: false, passive: false, active: true },
+                Skill { name: "kunkka_x_marks_the_spot".into(), level: 0, ult: false, passive: false, active: false },
+                Skill { name: "kunkka_ghostship".into(), level: 0, ult: true, passive: false, active: false },
+            ],
+            ..MomGame::default()
+        };
+        let gift = compute_skill_gift(data, &gifted_lv5, kunkka_arch_order);
+        assert_eq!(gift, 1, "6 spent at Lv5 must record gift = 1");
+        let mut gifted_lv6 = gifted_lv5;
+        gifted_lv6.level = 6;
+        assert!(
+            recommend_skill_up_gsi_for_arch_with_gift(data, &gifted_lv6, &[], kunkka_arch_order, 0).is_none(),
+            "without gift compensation, 6 spent at Lv6 undercounts free == 0"
+        );
+        let hint_with_gift = recommend_skill_up_gsi_for_arch_with_gift(
+            data,
+            &gifted_lv6,
+            &[],
+            kunkka_arch_order,
+            gift,
+        )
+        .expect("with gift == 1, Lv6 with 6 spent must recover free == 1 and emit hint");
+        assert!(matches!(hint_with_gift.key_label.as_str(), "Q" | "W" | "E" | "R"));
+    }
+
+    #[test]
+    fn v035_skill_up_live_plus_ground_truth_strictly_matches_visible_slots() {
+        use crate::core::midway::mom::game::{Game as MomGame, Skill};
+
+        let data = embedded_mom_data_zh();
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("embedded midway db");
+        let kunkka_arch_order = db.arch_skill_order("npc_dota_hero_kunkka", "kunkka_magic_ship");
+
+        // 1) Synthetic ground-truth fallback: GSI derives free == 0 (spent=6 at Lv6),
+        //    but live HUD shows gold `+` strictly on E (slot 2 of 5-slot HUD).
+        let game_zero_free = MomGame {
+            hero: "npc_dota_hero_kunkka".into(),
+            level: 6,
+            skills: vec![
+                Skill { name: "kunkka_torrent".into(), level: 3, ult: false, passive: false, active: true },
+                Skill { name: "kunkka_tidebringer".into(), level: 3, ult: false, passive: false, active: true },
+                Skill { name: "kunkka_x_marks_the_spot".into(), level: 0, ult: false, passive: false, active: false },
+                Skill { name: "kunkka_admirals_rum".into(), level: 1, ult: false, passive: true, active: true },
+                Skill { name: "kunkka_ghostship".into(), level: 0, ult: true, passive: false, active: false },
+            ],
+            ..MomGame::default()
+        };
+        let only_e_plus = vec![NormRect { x: 0.471, y: 0.870, w: 0.012, h: 0.014 }];
+        let fb_e = recommend_skill_up_gsi_for_arch_with_live_plus(
+            data,
+            &game_zero_free,
+            &[],
+            kunkka_arch_order,
+            0,
+            &only_e_plus,
+            1920,
+            1080,
+        )
+        .expect("live `+` on E must trigger ground-truth fallback and pick E");
+        assert_eq!(fb_e.key_label, "E", "must strictly pick the slot with visible `+`");
+
+        // 2) If `+` only aligns to a maxed/unlearnable skill (W=4 at Lv6), strictly return None.
+        let mut game_w_maxed = game_zero_free.clone();
+        game_w_maxed.skills[1].level = 4;
+        let only_w_plus = vec![NormRect { x: 0.440, y: 0.870, w: 0.012, h: 0.014 }];
+        assert!(
+            recommend_skill_up_gsi_for_arch_with_live_plus(
+                data,
+                &game_w_maxed,
+                &[],
+                kunkka_arch_order,
+                0,
+                &only_w_plus,
+                1920,
+                1080,
+            )
+            .is_none(),
+            "must never recommend a maxed skill even if `+` appears on its slot"
+        );
+    }
+
+    #[test]
+    fn v035_eldritch_cursed_part_parsing_overlay_and_plan_protection() {
+        use crate::core::midway::data::Archetype;
+        use crate::core::midway::mom::build::Build;
+        use crate::core::midway::mom::plan::{plan, Kind};
+        use crate::core::midway::mom::read::{Aug, Column, Part as ShopPart};
+        use crate::core::midway::recommend::build_recommendation_board;
+        use std::collections::HashMap;
+
+        let mom_data = embedded_mom_data_zh();
+        let tongue = build_zh_tongue(mom_data).expect("zh tongue");
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("embedded midway db");
+
+        // 1) Pure red-bar titleless `邪异` (`ELDRITCH`) parsing in `mom::read::read`:
+        //    both `商店物品价格: +2%` and negative stat `移动速度: -8` / `护甲: -6`.
+        let raw_shop = vec![
+            Line { s: "刷新商店 100".into(), x: 0.49, y: 0.82, w: 0.08, h: 0.02, raw: String::new() },
+            Line { s: "回音战刃".into(), x: 0.226, y: 0.115, w: 0.06, h: 0.016, raw: String::new() },
+            Line { s: "总计 2,700".into(), x: 0.221, y: 0.220, w: 0.06, h: 0.014, raw: String::new() },
+            // Part 1: Ogre Axe with pure `邪异` (`商店物品价格: +2%`)
+            Line { s: "食人魔之斧".into(), x: 0.230, y: 0.285, w: 0.06, h: 0.014, raw: String::new() },
+            Line { s: "1,000".into(), x: 0.230, y: 0.302, w: 0.03, h: 0.012, raw: String::new() },
+            Line { s: "商店物品价格: +2%".into(), x: 0.215, y: 0.348, w: 0.09, h: 0.012, raw: String::new() },
+            Line { s: "邪异".into(), x: 0.250, y: 0.382, w: 0.02, h: 0.011, raw: String::new() },
+            // Part 2: Broadsword with pure `邪异` (`移动速度: -8`)
+            Line { s: "阔剑".into(), x: 0.230, y: 0.440, w: 0.04, h: 0.014, raw: String::new() },
+            Line { s: "1,000".into(), x: 0.230, y: 0.458, w: 0.03, h: 0.012, raw: String::new() },
+            Line { s: "移动速度: -8".into(), x: 0.215, y: 0.502, w: 0.07, h: 0.012, raw: String::new() },
+            Line { s: "邪异".into(), x: 0.250, y: 0.538, w: 0.02, h: 0.011, raw: String::new() },
+        ];
+        let sc = Screen {
+            ar: 16.0 / 9.0,
+            lines: tongue.screen(raw_shop),
+            pins: vec![],
+            icons: vec![],
+        };
+        let parsed_shop = crate::core::midway::mom::read::read(
+            mom_data,
+            &sc,
+            "npc_dota_hero_kunkka",
+            &[],
+            1.0,
+        );
+        let echo_col = parsed_shop
+            .cols
+            .iter()
+            .find(|c| c.id == "item_echo_sabre")
+            .expect("echo sabre column parsed");
+        let ogre = echo_col
+            .parts
+            .iter()
+            .find(|p| p.id == "item_ogre_axe")
+            .expect("ogre axe part parsed");
+        let broadsword = echo_col
+            .parts
+            .iter()
+            .find(|p| p.id == "item_broadsword")
+            .expect("broadsword part parsed");
+        assert!(
+            ogre.eldritch.as_deref().is_some_and(|s| s.contains("+2%")),
+            "Ogre Axe must parse pure eldritch `+2%` curse, got: {:?}",
+            ogre.eldritch
+        );
+        assert!(ogre.is_cursed(), "pure eldritch part must report is_cursed() == true");
+        assert!(
+            broadsword.eldritch.as_deref().is_some_and(|s| s.contains("-8")),
+            "Broadsword must parse pure eldritch `-8` curse, got: {:?}",
+            broadsword.eldritch
+        );
+        assert!(broadsword.is_cursed());
+
+        // 2) Hybrid cursed part (`aug.pen.is_some()`) also reports `is_cursed() == true`.
+        let hybrid_part = ShopPart {
+            id: "item_ogre_axe".into(),
+            price: 1000,
+            owned: false,
+            y: 0.28,
+            end: 0.38,
+            aug: Some(Aug {
+                id: "item_extra_charge".into(),
+                tier: 2,
+                pen: Some("护甲: -6".into()),
+            }),
+            eldritch: None,
+            seen: true,
+        };
+        assert!(hybrid_part.is_cursed());
+
+        // 3) Overlay protection:
+        //    - Column with unowned cursed part MUST suppress whole-column `TargetFinished` & `SuggestPin`
+        //    - Clean unowned part in the SAME column STILL emits `TargetPart`
+        //    - Cursed part itself emits ZERO `TargetPart`
+        let stars: HashSet<String> = ["item_echo_sabre".to_string()].into_iter().collect();
+        let board = build_recommendation_board(
+            &db,
+            "npc_dota_hero_kunkka",
+            Archetype::Physical,
+            &[],
+            &stars,
+            &HashSet::new(),
+            &HashMap::new(),
+        );
+        let mixed_col_analysis = MomFrameAnalysis {
+            shop: ShopRead {
+                open: true,
+                unread: 0,
+                gold: Some(3000),
+                cols: vec![Column {
+                    id: "item_echo_sabre".into(),
+                    total: 2500,
+                    x: 0.256,
+                    pinned: Some(false),
+                    sure: true,
+                    parts: vec![
+                        ShopPart {
+                            id: "item_ogre_axe".into(),
+                            price: 1000,
+                            owned: false,
+                            y: 0.28,
+                            end: 0.38,
+                            aug: None,
+                            eldritch: Some("商店物品价格: +2%".into()),
+                            seen: true,
+                        },
+                        ShopPart {
+                            id: "item_broadsword".into(),
+                            price: 1000,
+                            owned: false,
+                            y: 0.44,
+                            end: 0.50,
+                            aug: None,
+                            eldritch: None,
+                            seen: true,
+                        },
+                    ],
+                    ..Default::default()
+                }],
+                reroll: Some((100, 0)),
+                ..Default::default()
+            },
+            raw_reward: None,
+            reward: None,
+            hero_pick_scan: None,
+            perk_modal_scan: None,
+            socket_picker_scan: None,
+            item_slots: Default::default(),
+            has_shard: false,
+            has_scepter: false,
+            has_live_frame: false,
+            souvenirs: vec![],
+            mates: vec![],
+            lives: Some(3),
+            teammate_inv: vec![],
+            round: Some((4, true)),
+            in_combat: false,
+            combat_signal: CombatSignal::ExplicitSafe,
+            hero_from_screen: None,
+            screen_lines: vec![],
+            hud_plus_buttons: vec![],
+        };
+        // 3) Overlay behavior (v0.3.5 owner rule):
+        //    - Left-column cursed items are already bright red in Dota 2, so they remain normally
+        //      recommended with normal recipe priority borders (no extra red frame/badge).
+        //    - `cursed` metadata is still tracked accurately for tests/diagnostics.
+        let scene_mixed = build_mom_overlay_scene_full(
+            &mixed_col_analysis, &db, &board, &[], 3000, true, 0, None, 4, 6, &[], Some(3),
+        );
+        let fin_boxes: Vec<&OverlayBox> = scene_mixed
+            .boxes
+            .iter()
+            .filter(|b| b.kind == HighlightKind::TargetFinished)
+            .collect();
+        assert_eq!(
+            fin_boxes.len(),
+            1,
+            "column with unowned cursed part must still recommend normally; got: {:?}",
+            scene_mixed.boxes
+        );
+        assert!(
+            fin_boxes[0].cursed,
+            "whole-column buy containing unowned cursed part must set cursed == true"
+        );
+
+        // 4) Unaffordable column (1200g < 2500g): cursed part gets `cursed: true`, clean part gets `cursed: false`.
+        let scene_parts = build_mom_overlay_scene_full(
+            &mixed_col_analysis, &db, &board, &[], 1200, true, 0, None, 4, 6, &[], Some(3),
+        );
+        let part_boxes: Vec<&OverlayBox> = scene_parts
+            .boxes
+            .iter()
+            .filter(|b| b.kind == HighlightKind::TargetPart)
+            .collect();
+        assert_eq!(
+            part_boxes.len(),
+            2,
+            "both cursed and clean affordable parts should highlight; got: {:?}",
+            scene_parts.boxes
+        );
+        assert!(
+            part_boxes.iter().any(|b| b.cursed && (b.rect.y - (0.28 + 0.014 - 0.028)).abs() < 0.02),
+            "cursed ogre_axe part must have cursed == true"
+        );
+        assert!(
+            part_boxes.iter().any(|b| !b.cursed && (b.rect.y - (0.44 + 0.014 - 0.028)).abs() < 0.02),
+            "clean broadsword part must have cursed == false"
+        );
+
+        // 5) `mom::plan::plan` recommends cursed columns normally instead of silently skipping them.
+        let build = Build {
+            goals: vec![crate::core::midway::mom::build::Goal {
+                id: "item_echo_sabre".into(),
+                points: 10.0,
+                need: 2500,
+                share: 0.0,
+                by: 6,
+                new: false,
+            }],
+            ..Build::default()
+        };
+        let ctx = Ctx {
+            hero: "npc_dota_hero_kunkka".into(),
+            diff: 6,
+            round: 4,
+            gold: 3000,
+            factor: 1.0,
+            cap: 9,
+            lives: Some(3),
+            ..Ctx::default()
+        };
+        let steps_mixed = plan(mom_data, &ctx, &build, &mixed_col_analysis.shop, &[]);
+        assert!(
+            steps_mixed
+                .iter()
+                .any(|s| matches!(s.kind, Kind::Item | Kind::Finish) && s.id == "item_echo_sabre"),
+            "mom::plan should recommend column normally even with eldritch part; got: {steps_mixed:?}"
+        );
+    }
+
+    #[test]
+    fn v035_second_bracer_multi_copy_intermediate_and_priority_tiers() {
+        use crate::core::midway::data::Archetype;
+        use crate::core::midway::mom::build::Build;
+        use crate::core::midway::mom::plan::{plan, Kind};
+        use crate::core::midway::mom::read::{Column, Part as ShopPart, ShopRead};
+        use crate::core::midway::mom_engine::Ctx;
+        use crate::core::midway::recommend::build_recommendation_board;
+        use std::collections::{HashMap, HashSet};
+
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("embedded db");
+        let mom_data = embedded_mom_data_zh();
+
+        // 1. Bag already holds 1× `item_bracer`, `item_treads_of_ermacor` (needs 2× Bracer) is starred.
+        //    Shop shows `item_bracer` column (total 505g) with parts `item_circlet` + `item_gauntlets`.
+        //    Must highlight the WHOLE `item_bracer` column header (`TargetFinished`), NOT split into parts!
+        let bag_one_bracer = vec!["item_bracer".to_string()];
+        let stars: HashSet<String> = [
+            "item_treads_of_ermacor".to_string(),
+            "item_greater_crit".to_string(),
+        ]
+        .into_iter()
+        .collect();
+        let board = build_recommendation_board(
+            &db,
+            "npc_dota_hero_kunkka",
+            Archetype::Physical,
+            &bag_one_bracer,
+            &stars,
+            &HashSet::new(),
+            &HashMap::new(),
+        );
+        let analysis = MomFrameAnalysis {
+            shop: ShopRead {
+                open: true,
+                unread: 0,
+                gold: Some(1200),
+                cols: vec![
+                    Column {
+                        id: "item_bracer".into(),
+                        total: 505,
+                        x: 0.256,
+                        pinned: Some(false),
+                        sure: true,
+                        parts: vec![
+                            ShopPart {
+                                id: "item_circlet".into(),
+                                price: 155,
+                                owned: false,
+                                y: 0.28,
+                                end: 0.34,
+                                aug: None,
+                                eldritch: None,
+                                seen: true,
+                            },
+                            ShopPart {
+                                id: "item_gauntlets".into(),
+                                price: 140,
+                                owned: false,
+                                y: 0.36,
+                                end: 0.42,
+                                aug: None,
+                                eldritch: None,
+                                seen: true,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    Column {
+                        id: "item_lesser_crit".into(),
+                        total: 1950,
+                        x: 0.413,
+                        pinned: Some(false),
+                        sure: true,
+                        parts: vec![ShopPart {
+                            id: "item_blades_of_attack".into(),
+                            price: 450,
+                            owned: false,
+                            y: 0.28,
+                            end: 0.34,
+                            aug: None,
+                            eldritch: None,
+                            seen: true,
+                        }],
+                        ..Default::default()
+                    },
+                ],
+                reroll: Some((100, 0)),
+                ..Default::default()
+            },
+            raw_reward: None,
+            reward: None,
+            hero_pick_scan: None,
+            perk_modal_scan: None,
+            socket_picker_scan: None,
+            item_slots: Default::default(),
+            has_shard: false,
+            has_scepter: false,
+            has_live_frame: false,
+            souvenirs: vec![],
+            mates: vec![],
+            lives: Some(3),
+            teammate_inv: vec![],
+            round: Some((3, true)),
+            in_combat: false,
+            combat_signal: CombatSignal::ExplicitSafe,
+            hero_from_screen: None,
+            screen_lines: vec![],
+            hud_plus_buttons: vec![],
+        };
+
+        let scene = build_mom_overlay_scene_full(
+            &analysis,
+            &db,
+            &board,
+            &bag_one_bracer,
+            1200,
+            true,
+            0,
+            None,
+            3,
+            6,
+            &[],
+            Some(3),
+        );
+        let bracer_header: Vec<&OverlayBox> = scene
+            .boxes
+            .iter()
+            .filter(|b| {
+                b.kind == HighlightKind::TargetFinished
+                    && b.sub_label_zh.as_deref().is_some_and(|s| s.contains("护腕"))
+            })
+            .collect();
+        assert_eq!(
+            bracer_header.len(),
+            1,
+            "2nd Bracer must highlight whole column header TargetFinished; got: {:?}",
+            scene.boxes
+        );
+        assert!(
+            !bracer_header[0].secondary,
+            "Ermacor (started/cheaper rem_gold) should be primary (secondary == false); got: {:?}",
+            bracer_header[0]
+        );
+        assert!(
+            !scene
+                .boxes
+                .iter()
+                .any(|b| b.kind == HighlightKind::TargetPart && (b.rect.x - (0.256 - 0.068)).abs() < 0.02),
+            "2nd Bracer column must NOT fragment into Circlet/Gauntlets TargetPart boxes; got: {:?}",
+            scene.boxes
+        );
+
+        // 2. Secondary starred target (`item_greater_crit` via `item_broadsword`) stays VISIBLE with `secondary: true`!
+        let sec_boxes: Vec<&OverlayBox> = scene
+            .boxes
+            .iter()
+            .filter(|b| b.kind == HighlightKind::TargetPart && b.label_zh.contains("代达罗斯"))
+            .collect();
+        assert_eq!(
+            sec_boxes.len(),
+            1,
+            "secondary starred target part must remain visible; got: {:?}",
+            scene.boxes
+        );
+        assert!(
+            sec_boxes[0].secondary,
+            "non-primary starred target part must have secondary == true; got: {:?}",
+            sec_boxes[0]
+        );
+
+        // 3. `mom::plan::plan` also buys the 2nd Bracer whole column when bag has 1× Bracer!
+        let build = Build {
+            goals: vec![crate::core::midway::mom::build::Goal {
+                id: "item_treads_of_ermacor".into(),
+                points: 10.0,
+                need: 2000,
+                share: 0.0,
+                by: 6,
+                new: false,
+            }],
+            ..Build::default()
+        };
+        let ctx = Ctx {
+            hero: "npc_dota_hero_kunkka".into(),
+            diff: 6,
+            round: 3,
+            gold: 1200,
+            factor: 1.0,
+            cap: 9,
+            bag: bag_one_bracer.clone(),
+            lives: Some(3),
+            ..Ctx::default()
+        };
+        let steps = plan(mom_data, &ctx, &build, &analysis.shop, &[]);
+        assert!(
+            steps
+                .iter()
+                .any(|s| matches!(s.kind, Kind::Item | Kind::Finish) && s.id == "item_bracer"),
+            "mom::plan must buy 2nd Bracer whole column when Ermacor needs 2× Bracer; got: {steps:?}"
+        );
+
+        // 4. Once bag already holds 2× `item_bracer`, `item_bracer` is NO LONGER highlighted!
+        let bag_two_bracers = vec!["item_bracer".to_string(), "item_bracer".to_string()];
+        let board_two = build_recommendation_board(
+            &db,
+            "npc_dota_hero_kunkka",
+            Archetype::Physical,
+            &bag_two_bracers,
+            &stars,
+            &HashSet::new(),
+            &HashMap::new(),
+        );
+        let scene_two = build_mom_overlay_scene_full(
+            &analysis,
+            &db,
+            &board_two,
+            &bag_two_bracers,
+            1200,
+            true,
+            0,
+            None,
+            3,
+            6,
+            &[],
+            Some(3),
+        );
+        assert!(
+            !scene_two
+                .boxes
+                .iter()
+                .any(|b| b.sub_label_zh.as_deref().is_some_and(|s| s.contains("护腕"))),
+            "owning 2× Bracer must turn off Bracer highlight; got: {:?}",
+            scene_two.boxes
+        );
     }
 }

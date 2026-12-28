@@ -43,18 +43,25 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const OVERLAY_CLASS_NAME: &str = "FulcrumMidwayOverlayClass";
 
 // Spec §3 semantic overlay palette (Forged-Iron dark backing + high-contrast semantic frames)
-const GOLD_FRAME: D2D1_COLOR_F = rgba(216, 183, 114, 0.96); // #D8B772
-const GOLD_FILL: D2D1_COLOR_F = rgba(216, 183, 114, 0.11);
+const GOLD_FRAME: D2D1_COLOR_F = rgba(232, 197, 116, 0.98); // Primary bright gold
+const GOLD_FILL: D2D1_COLOR_F = rgba(232, 197, 116, 0.13);
+const GOLD_FRAME_SEC: D2D1_COLOR_F = rgba(176, 154, 108, 0.72); // Secondary muted gold
+const GOLD_FILL_SEC: D2D1_COLOR_F = rgba(176, 154, 108, 0.05);
 const ANTIQUE_FRAME: D2D1_COLOR_F = rgba(196, 134, 245, 0.96);
+const ANTIQUE_FRAME_SEC: D2D1_COLOR_F = rgba(162, 126, 198, 0.72);
 const ANTIQUE_BADGE_BG: D2D1_COLOR_F = rgba(46, 22, 68, 0.94);
 
-const TEAL_FRAME: D2D1_COLOR_F = rgba(56, 178, 172, 0.96); // #38B2AC
-const TEAL_FILL: D2D1_COLOR_F = rgba(56, 178, 172, 0.10);
+const TEAL_FRAME: D2D1_COLOR_F = rgba(56, 196, 188, 0.98); // Primary bright teal
+const TEAL_FILL: D2D1_COLOR_F = rgba(56, 196, 188, 0.12);
+const TEAL_FRAME_SEC: D2D1_COLOR_F = rgba(76, 148, 144, 0.68); // Secondary muted teal
+const TEAL_FILL_SEC: D2D1_COLOR_F = rgba(76, 148, 144, 0.05);
+
 
 const VIOLET_FRAME: D2D1_COLOR_F = rgba(167, 139, 250, 0.96); // #A78BFA
 const VIOLET_FILL: D2D1_COLOR_F = rgba(167, 139, 250, 0.13);
 
-const PIN_DASH_FRAME: D2D1_COLOR_F = rgba(196, 162, 98, 0.86);
+const PIN_DASH_FRAME: D2D1_COLOR_F = rgba(196, 162, 98, 0.88);
+const PIN_DASH_FRAME_SEC: D2D1_COLOR_F = rgba(164, 142, 98, 0.64);
 const PIN_FILL: D2D1_COLOR_F = rgba(24, 22, 18, 0.22);
 
 const UNPIN_DASH_FRAME: D2D1_COLOR_F = rgba(240, 128, 108, 0.94); // soft coral-amber unpin warning
@@ -730,16 +737,32 @@ pub fn render_midway_overlay(
         let r = shop_norm_to_dip_rect(&place, b.rect, w_dip, h_dip);
         let (frame_col, fill_col, dashed, stroke_w) = match b.kind {
             HighlightKind::TargetFinished => (
-                if b.is_antique { ANTIQUE_FRAME } else { GOLD_FRAME },
-                GOLD_FILL,
+                if b.is_antique {
+                    if b.secondary { ANTIQUE_FRAME_SEC } else { ANTIQUE_FRAME }
+                } else if b.secondary {
+                    GOLD_FRAME_SEC
+                } else {
+                    GOLD_FRAME
+                },
+                if b.secondary { GOLD_FILL_SEC } else { GOLD_FILL },
                 false,
-                2.2,
+                if b.secondary { 1.35 } else { 2.4 },
             ),
-            HighlightKind::TargetPart => (TEAL_FRAME, TEAL_FILL, false, 2.0),
+            HighlightKind::TargetPart => (
+                if b.secondary { TEAL_FRAME_SEC } else { TEAL_FRAME },
+                if b.secondary { TEAL_FILL_SEC } else { TEAL_FILL },
+                false,
+                if b.secondary { 1.35 } else { 2.2 },
+            ),
             HighlightKind::HighValueAugment => (VIOLET_FRAME, VIOLET_FILL, false, 2.2),
-            HighlightKind::SuggestPin => (PIN_DASH_FRAME, PIN_FILL, true, 2.0),
+            HighlightKind::SuggestPin => (
+                if b.secondary { PIN_DASH_FRAME_SEC } else { PIN_DASH_FRAME },
+                PIN_FILL,
+                true,
+                if b.secondary { 1.35 } else { 2.0 },
+            ),
             HighlightKind::SuggestUnpin => (UNPIN_DASH_FRAME, UNPIN_FILL, true, 2.0),
-            HighlightKind::EarlyFiller => (AMBER_FILLER_FRAME, rgba(216, 168, 86, 0.08), true, 1.6),
+            HighlightKind::EarlyFiller => (AMBER_FILLER_FRAME, rgba(216, 168, 86, 0.08), true, 1.4),
         };
 
         fill_rect(dc, r, fill_col);
@@ -778,10 +801,17 @@ pub fn render_midway_overlay(
             right: r.left + pill_w,
             bottom: (r.top - 2.0).max(4.0 + pill_h),
         };
-        let pill_bg = if b.is_antique { ANTIQUE_BADGE_BG } else { PILL_BG };
+        let pill_bg = if b.is_antique {
+            ANTIQUE_BADGE_BG
+        } else {
+            PILL_BG
+        };
         fill_chamfer_rect(dc, gfx, pill, 3.0, pill_bg);
-        stroke_rect(dc, pill, frame_col, 1.0);
+        stroke_rect(dc, pill, frame_col, if b.secondary { 0.85 } else { 1.0 });
         draw_text_simple(dc, gfx, disp_label, &f_bold, pill, frame_col);
+
+        // Track right edge of top pill so optional secondary pill stays clear.
+        let pill_right_edge = pill.right;
 
         // Optional secondary pill: placed cleanly on the TOP border (beside the main pill) or
         // top-right inside edge so it NEVER covers the card's bottom price (`2,400`, `总计: 2,875`)!
@@ -795,7 +825,7 @@ pub fn render_midway_overlay(
             let box_w = (r.right - r.left).max(40.0);
             let sub_w = (sub.chars().count() as f32 * 9.0 + 12.0).clamp(48.0, (box_w - 6.0).max(48.0));
             let sub_h = 17.0f32;
-            let fits_top_row = pill.right + 4.0 + sub_w <= r.right;
+            let fits_top_row = pill_right_edge + 4.0 + sub_w <= r.right;
             let sub_top = if fits_top_row {
                 (r.top - sub_h - 2.0).max(4.0)
             } else {
@@ -803,7 +833,7 @@ pub fn render_midway_overlay(
             };
             let sub_r = D2D_RECT_F {
                 left: if fits_top_row {
-                    (r.right - sub_w).max(pill.right + 4.0)
+                    (r.right - sub_w).max(pill_right_edge + 4.0)
                 } else {
                     (r.right - sub_w - 3.0).max(r.left + 3.0)
                 },

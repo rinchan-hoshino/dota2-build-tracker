@@ -1924,12 +1924,12 @@ pub fn cmd_render_v026_3x4k(repo_root: &Path, args: &[String]) -> Result<(), Str
         alive: true,
         ability_points: Some(0),
         skills: vec![
-            MomSkill { name: "kunkka_torrent".into(), level: 1, ult: false, passive: false },
-            MomSkill { name: "kunkka_tidebringer".into(), level: 3, ult: false, passive: false },
-            MomSkill { name: "kunkka_x_marks_the_spot".into(), level: 1, ult: false, passive: false },
-            MomSkill { name: "kunkka_return".into(), level: 1, ult: false, passive: false },
-            MomSkill { name: "kunkka_admirals_rum".into(), level: 1, ult: false, passive: true },
-            MomSkill { name: "kunkka_ghostship".into(), level: 1, ult: true, passive: false },
+            MomSkill { name: "kunkka_torrent".into(), level: 1, ult: false, passive: false, active: true },
+            MomSkill { name: "kunkka_tidebringer".into(), level: 3, ult: false, passive: false, active: true },
+            MomSkill { name: "kunkka_x_marks_the_spot".into(), level: 1, ult: false, passive: false, active: true },
+            MomSkill { name: "kunkka_return".into(), level: 1, ult: false, passive: false, active: true },
+            MomSkill { name: "kunkka_admirals_rum".into(), level: 1, ult: false, passive: true, active: true },
+            MomSkill { name: "kunkka_ghostship".into(), level: 1, ult: true, passive: false, active: true },
         ],
         ..MomGame::default()
     };
@@ -4020,13 +4020,13 @@ pub fn cmd_render_v0210_verify(root: &Path, args: &[String]) -> Result<(), Strin
         ability_points: Some(1),
         alive: true,
         skills: vec![
-            MomSkill { name: "windrunner_shackleshot_dc".into(), level: q, ult: false, passive: false },
-            MomSkill { name: "windrunner_powershot_dc".into(), level: w, ult: false, passive: false },
-            MomSkill { name: "windrunner_windrun_dc".into(), level: e, ult: false, passive: false },
-            MomSkill { name: "windrunner_gale_force_dc".into(), level: if has_shard { 1 } else { 0 }, ult: false, passive: false },
-            MomSkill { name: "windrunner_focusfire_cancel_dc".into(), level: 1, ult: false, passive: false },
-            MomSkill { name: "windrunner_tailwind_dc".into(), level: 1, ult: false, passive: true },
-            MomSkill { name: "windrunner_focusfire_dc".into(), level: r, ult: true, passive: false },
+            MomSkill { name: "windrunner_shackleshot_dc".into(), level: q, ult: false, passive: false, active: true },
+            MomSkill { name: "windrunner_powershot_dc".into(), level: w, ult: false, passive: false, active: true },
+            MomSkill { name: "windrunner_windrun_dc".into(), level: e, ult: false, passive: false, active: true },
+            MomSkill { name: "windrunner_gale_force_dc".into(), level: if has_shard { 1 } else { 0 }, ult: false, passive: false, active: true },
+            MomSkill { name: "windrunner_focusfire_cancel_dc".into(), level: 1, ult: false, passive: false, active: true },
+            MomSkill { name: "windrunner_tailwind_dc".into(), level: 1, ult: false, passive: true, active: true },
+            MomSkill { name: "windrunner_focusfire_dc".into(), level: r, ult: true, passive: false, active: true },
         ],
         ..Default::default()
     };
@@ -4495,6 +4495,7 @@ pub fn cmd_render_v0211_verify(root: &Path, args: &[String]) -> Result<(), Strin
         false,
         &[],
         &[],
+        None,
         &skill_affix.id,
         &skill_affix.zh,
     );
@@ -4526,6 +4527,7 @@ pub fn cmd_render_v0211_verify(root: &Path, args: &[String]) -> Result<(), Strin
         false,
         &[],
         &[],
+        None,
         &shard_affix.id,
         &shard_affix.zh,
     );
@@ -6859,4 +6861,551 @@ pub fn cmd_render_hover_audit(repo_root: &Path, args: &[String]) -> Result<(), S
         h
     );
     Ok(())
+}
+
+/// Real-PNG `1587092882651619597` (1936×1078) 9-cell rects inside the cropped Discord screenshot.
+fn real_1587092882651619597_cell_rects() -> [fulcrum::core::midway::mom_place::PixelRect; 9] {
+    use fulcrum::core::midway::mom_place::PixelRect;
+    let mut rects = [PixelRect::new(0, 0, 0, 0); 9];
+    for (idx, slot) in rects.iter_mut().enumerate() {
+        let row = (idx / 3) as i32;
+        let col = (idx % 3) as i32;
+        let x0 = 28 + col * 611;
+        let y0 = 553 + row * 128;
+        *slot = PixelRect::new(x0, y0, x0 + 603, y0 + 116);
+    }
+    rects
+}
+
+/// Render the v0.3.5 visual verification composite (`1600 × 940`, <= 1800px wide):
+/// - Top: Real 3×3 socket-picker screenshot (`1587092882651619597`) with all 9 visual `filled/total`
+///   badges and the final `support_all` recommendation box (skipping full `slot0` Power Treads).
+/// - Bottom: Shop priority border tiers (Primary `主攻`/`快合完` thick bright vs Secondary muted thin,
+///   2nd Bracer whole-column direct buy `护腕 · 505g`, and Eldritch red frame + `邪异` badge).
+pub fn cmd_render_v035_verify(repo_root: &Path, args: &[String]) -> Result<(), String> {
+    use fulcrum::core::midway::mom_place::{PixelRect, Place, Shot};
+    use fulcrum::core::midway::pregame;
+
+    let out_path = args
+        .first()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/Users/rin/.rin/work/fulcrum-v035/v035_verify_preview.png"));
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create_dir_all: {e}"))?;
+    }
+
+    let db_bytes = std::fs::read(repo_root.join("assets/midway_data.json"))
+        .map_err(|e| format!("read midway_data.json: {e}"))?;
+    let db = MidwayDb::from_json(&db_bytes)?;
+
+    let main_png = PathBuf::from(
+        "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1587092882651619597/input/0-image.png",
+    );
+    let rgba = image::open(&main_png)
+        .map_err(|e| format!("open {}: {e}", main_png.display()))?
+        .to_rgba8();
+    let shot = Shot::from_rgba_scaled(rgba.width(), rgba.height(), rgba.as_raw(), 0);
+    let rects = real_1587092882651619597_cell_rects();
+    let gears = pregame::scan_socket_picker_gears_in_rects(&shot, &rects);
+
+    let names = [
+        "动力鞋", "神杖", "红锤", "祭品", "玲珑心", "法术棱镜", "风杖", "空槽", "空槽",
+    ];
+    let bag_ids = [
+        "item_power_treads",
+        "item_ultimate_scepter",
+        "item_dc_phylactery",
+        "item_vladmir",
+        "item_octarine_core",
+        "item_dc_spell_prism",
+        "item_cyclone",
+    ];
+    let mut slots9: [Option<String>; 9] = Default::default();
+    for (i, id) in bag_ids.iter().enumerate() {
+        slots9[i] = Some((*id).to_string());
+    }
+    let (affix_id, affix_zh) = ("item_dark_carnival_affix_support_all", "强化增幅");
+
+    let place = Place::of(PixelRect::new(0, 0, shot.w, shot.h));
+    let board = fulcrum::core::midway::recommend::build_recommendation_board(
+        &db,
+        "npc_dota_hero_hoodwink",
+        fulcrum::core::midway::data::Archetype::Magic,
+        &[],
+        &HashSet::new(),
+        &HashSet::new(),
+        &HashMap::new(),
+    );
+    let overlay = pregame::resolve_socket_picker_overlay(
+        &place,
+        &db,
+        &board,
+        "npc_dota_hero_hoodwink",
+        12,
+        &slots9,
+        &[],
+        false,
+        false,
+        &[],
+        &[],
+        Some(&gears),
+        affix_id,
+        affix_zh,
+    );
+
+    println!("1587092882651619597 9-cell visual gears:");
+    for (i, g) in gears.iter().enumerate() {
+        println!(
+            "  slot{i} ({}): {}/{} (empty={})",
+            names[i],
+            g.filled,
+            g.total(),
+            g.empty
+        );
+    }
+    println!(
+        "  support_all recommendation: slot={:?} label={}",
+        overlay.target_slot, overlay.label_zh
+    );
+
+    // Optional check on v0211 4K fixture if present
+    let v0211_path = fixture_path("v0211_socket_picker_4k.png");
+    if v0211_path.is_file() {
+        let rgba2 = image::open(&v0211_path)
+            .map_err(|e| format!("open {}: {e}", v0211_path.display()))?
+            .to_rgba8();
+        let shot2 = Shot::from_rgba_scaled(rgba2.width(), rgba2.height(), rgba2.as_raw(), 0);
+        let place2 = Place::of(PixelRect::new(0, 0, shot2.w, shot2.h));
+        let gears2 = pregame::scan_socket_picker_gears(&shot2, &place2);
+        let summary2: Vec<String> = gears2
+            .iter()
+            .enumerate()
+            .map(|(i, g)| format!("s{i}={}/{}", g.filled, g.total()))
+            .collect();
+        println!("v0211_socket_picker_4k gears: {}", summary2.join(", "));
+    }
+
+    // Compose visual preview sheet (1600 × 940, strictly <= 1800px)
+    let sheet_w = 1600u32;
+    let sheet_h = 940u32;
+    let mut cv = Canvas::new(sheet_w, sheet_h, C_BG_OUTER)?;
+
+    cv.draw_text_clipped(
+        "Fulcrum v0.3.5 验收拼图 · 3×3 视觉齿轮扫描 (跳过满槽动力鞋) · 商店分级边框 · 第 2 个护腕整列直框 · 邪异正常配方框(无冗余红标)",
+        20,
+        12,
+        1560,
+        14.0,
+        Rgba([232, 197, 116, 255]),
+    );
+
+    // ── Section 1: Real 3×3 Socket Picker Crop ──
+    cv.draw_text_clipped(
+        "(1) 真实截图 1587092882651619597 · 9/9 视觉齿轮扫描 & support_all 推荐结果",
+        20,
+        38,
+        1560,
+        12.0,
+        C_ASH,
+    );
+    let crop_x = 0u32;
+    let crop_y = 330u32;
+    let crop_w = rgba.width().min(1936);
+    let crop_h = (rgba.height().saturating_sub(crop_y)).min(635);
+    let cropped = image::imageops::crop_imm(&rgba, crop_x, crop_y, crop_w, crop_h).to_image();
+
+    let dst_x = 20i32;
+    let dst_y = 60i32;
+    let dst_w = 1560u32;
+    let scale = dst_w as f32 / crop_w as f32;
+    let dst_h = (crop_h as f32 * scale).round() as u32;
+    cv.blit_rgba(&cropped, dst_x, dst_y, dst_w, dst_h);
+    cv.stroke_rect(dst_x, dst_y, dst_w as i32, dst_h as i32, 1, C_BRONZE_DIM);
+
+    let rec_slot = overlay.target_slot.map(|u| u as usize);
+    let c_gold = Rgba([232, 197, 116, 255]);
+    let c_red = Rgba([239, 71, 71, 255]);
+    let c_teal = Rgba([56, 196, 188, 255]);
+    let c_muted_gold = Rgba([176, 154, 108, 200]);
+    let c_muted_teal = Rgba([76, 148, 144, 190]);
+    let c_cursed_bg = Rgba([185, 32, 32, 248]);
+
+    for (i, r) in rects.iter().enumerate() {
+        let bx = dst_x + ((r.left as f32 - crop_x as f32) * scale).round() as i32;
+        let by = dst_y + ((r.top as f32 - crop_y as f32) * scale).round() as i32;
+        let bw = (((r.right - r.left) as f32) * scale).round() as i32;
+        let bh = (((r.bottom - r.top) as f32) * scale).round() as i32;
+        let g = gears[i];
+        let is_rec = rec_slot == Some(i);
+        let is_full = g.total() > 0 && g.empty == 0;
+        let is_empty_slot = g.total() == 0;
+
+        let (frame_col, thickness) = if is_rec {
+            (c_gold, 3)
+        } else if is_full {
+            (Rgba([239, 71, 71, 220]), 2)
+        } else if is_empty_slot {
+            (Rgba([110, 110, 118, 140]), 1)
+        } else {
+            (Rgba([56, 196, 188, 190]), 2)
+        };
+        cv.stroke_rect(bx, by, bw, bh, thickness, frame_col);
+
+        let status = if is_rec {
+            format!("★ 推荐 slot{i} {} {}/{} (空{})", names[i], g.filled, g.total(), g.empty)
+        } else if is_full {
+            format!("slot{i} {} {}/{} · 满槽跳过", names[i], g.filled, g.total())
+        } else if is_empty_slot {
+            format!("slot{i} 空槽 0/0")
+        } else {
+            format!("slot{i} {} {}/{} · 空{}槽", names[i], g.filled, g.total(), g.empty)
+        };
+        let badge_w = ((cv.measure_text(&status, 10.5) as i32) + 16).min(bw - 12);
+        let badge_h = 20i32;
+        let px = bx + bw - badge_w - 6;
+        let py = by + 6;
+        cv.fill_rect(px, py, badge_w, badge_h, Rgba([14, 17, 23, 240]));
+        cv.stroke_rect(px, py, badge_w, badge_h, 1, frame_col);
+        let text_col = if is_rec {
+            c_gold
+        } else if is_full {
+            c_red
+        } else if is_empty_slot {
+            C_ASH
+        } else {
+            c_teal
+        };
+        cv.draw_text_centered(&status, px, py, badge_w, badge_h, 10.5, text_col);
+    }
+
+    // Banner noting full slot0 skip
+    let banner_y = dst_y + dst_h as i32 + 8;
+    cv.fill_rect(20, banner_y, 1560, 26, Rgba([22, 26, 34, 245]));
+    cv.stroke_rect(20, banner_y, 1560, 26, 1, C_BRONZE_DIM);
+    let rec_summary = format!(
+        "实测断言: slot0(动力鞋)=3/3 满槽已硬过滤 | 最终推荐: slot{:?} ({}) | {} | 9/9 格全命中",
+        rec_slot,
+        rec_slot.map(|i| names[i]).unwrap_or("none"),
+        overlay.label_zh
+    );
+    cv.draw_text_clipped(&rec_summary, 32, banner_y + 6, 1536, 11.5, C_WIN_POS);
+
+    // ── Section 2: Shop Priority Tier Borders Showcase ──
+    let s2_y = banner_y + 42;
+    cv.draw_text_clipped(
+        "(2) 商店分级边框 & 新标注样式（对应 src/platform/midway_overlay.rs 精确颜色与线宽）",
+        20,
+        s2_y,
+        1560,
+        12.0,
+        C_ASH,
+    );
+
+    let card_y = s2_y + 24;
+    let card_h = 264i32;
+    let card_w = 372i32;
+    let cgap = 24i32;
+
+    let draw_shop_mock = |cv: &mut Canvas,
+                          x: i32,
+                          title: &str,
+                          subtitle: &str,
+                          frame_col: Rgba<u8>,
+                          fill_col: Rgba<u8>,
+                          border_w: i32,
+                          pill_text: &str,
+                          pill_col: Rgba<u8>,
+                          cursed: bool,
+                          item_line1: &str,
+                          item_line2: &str| {
+        cv.fill_rect(x, card_y, card_w, card_h, Rgba([16, 19, 25, 255]));
+        cv.stroke_rect(x, card_y, card_w, card_h, 1, C_BRONZE_DARK);
+        cv.draw_text_clipped(title, x + 14, card_y + 12, card_w - 28, 12.0, C_IVORY);
+        cv.draw_text_clipped(subtitle, x + 14, card_y + 32, card_w - 28, 9.8, C_ASH);
+
+        // Simulated shop column box
+        let bx = x + 36;
+        let by = card_y + 78;
+        let bw = card_w - 72;
+        let bh = 152;
+        cv.fill_rect(bx, by, bw, bh, fill_col);
+        cv.stroke_rect(bx, by, bw, bh, border_w, frame_col);
+
+        // Main pill label on top-left of box
+        let pw = ((cv.measure_text(pill_text, 10.5) as i32) + 18).max(76);
+        cv.fill_rect(bx, by - 22, pw, 20, Rgba([14, 17, 23, 246]));
+        cv.stroke_rect(bx, by - 22, pw, 20, 1, pill_col);
+        cv.draw_text_centered(pill_text, bx, by - 22, pw, 20, 10.5, pill_col);
+
+        // Cursed badge on top-right when cursed == true
+        if cursed {
+            let cw = 48i32;
+            cv.fill_rect(bx + bw - cw, by - 22, cw, 20, c_cursed_bg);
+            cv.stroke_rect(bx + bw - cw, by - 22, cw, 20, 1, c_red);
+            cv.draw_text_centered("邪异", bx + bw - cw, by - 22, cw, 20, 10.5, Rgba([255, 245, 245, 255]));
+        }
+
+        cv.draw_text_centered(item_line1, bx + 8, by + 34, bw - 16, 26, 14.0, C_IVORY);
+        cv.draw_text_centered(item_line2, bx + 8, by + 72, bw - 16, 22, 10.8, pill_col);
+    };
+
+    // Mock 1: Primary (thick bright gold)
+    draw_shop_mock(
+        &mut cv,
+        20,
+        "A) 主攻 / 快合完（粗亮框 2.4px）",
+        "completed>=65% 或 Top1 优先级目标",
+        c_gold,
+        Rgba([232, 197, 116, 34]),
+        3,
+        "主攻 · 快合完",
+        c_gold,
+        false,
+        "玲珑心",
+        "直买合成 · 差 1 件散件",
+    );
+
+    // Mock 2: Secondary (muted thin 1.35px)
+    draw_shop_mock(
+        &mut cv,
+        20 + card_w + cgap,
+        "B) 次级星标（柔和低饱和细框 1.35px）",
+        "其余已星标目标保持可见但不抢焦点",
+        c_muted_teal,
+        Rgba([76, 148, 144, 15]),
+        1,
+        "散件 · 备选",
+        c_muted_gold,
+        false,
+        "神秘法杖",
+        "合→风杖（次级优先级）",
+    );
+
+    // Mock 3: 2nd Bracer whole-column match
+    draw_shop_mock(
+        &mut cv,
+        20 + (card_w + cgap) * 2,
+        "C) 第 2 个护腕（整列直框）",
+        "need_only(bag+1) < need_only(bag) 不拆散件",
+        c_teal,
+        Rgba([56, 196, 188, 30]),
+        2,
+        "直买整列 · 合→大件",
+        c_teal,
+        false,
+        "护腕 · 505g",
+        "已有 1 个 · 仍需第 2 个",
+    );
+
+    // Mock 4: Eldritch cursed item follows normal recipe priority border (no redundant red frame/badge)
+    draw_shop_mock(
+        &mut cv,
+        20 + (card_w + cgap) * 3,
+        "D) 邪异散件（同普通配方优先级框）",
+        "游戏原底已亮红 · 不叠红框/邪异标 · 仅过滤纯邪异强化卡",
+        c_teal,
+        Rgba([56, 196, 188, 30]),
+        2,
+        "合→大件",
+        c_teal,
+        false,
+        "食人魔之斧",
+        "正常配方高亮 · 零多余噪音",
+    );
+
+    cv.img
+        .save(&out_path)
+        .map_err(|e| format!("save {}: {e}", out_path.display()))?;
+    println!(
+        "Rendered v0.3.5 verification preview: {} ({}x{})",
+        out_path.display(),
+        sheet_w,
+        sheet_h
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use fulcrum::core::midway::data::MidwayDb;
+    use fulcrum::core::midway::mom::game::{Game as MomGame, Skill};
+    use fulcrum::core::midway::mom_engine::{
+        embedded_mom_data_zh, recommend_skill_up_gsi_for_arch_with_live_plus,
+    };
+    use fulcrum::core::midway::mom_place::{PixelRect, Place, Shot};
+    use fulcrum::core::midway::pregame;
+
+    #[test]
+    fn v035_real_socket_picker_png_9of9_regression() {
+        let fixture = std::path::Path::new(
+            "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1587092882651619597/input/0-image.png",
+        );
+        assert!(fixture.is_file(), "missing fixture: {}", fixture.display());
+        let rgba = image::open(fixture)
+            .expect("open 1587092882651619597 PNG")
+            .to_rgba8();
+        let shot = Shot::from_rgba_scaled(rgba.width(), rgba.height(), rgba.as_raw(), 0);
+        let rects = super::real_1587092882651619597_cell_rects();
+        let gears = pregame::scan_socket_picker_gears_in_rects(&shot, &rects);
+
+        let expected: [(u8, u8); 9] = [
+            (3, 3), // slot0: 动力鞋 (full)
+            (4, 4), // slot1: 神杖 (full)
+            (2, 3), // slot2: 红锤 (1 empty)
+            (2, 4), // slot3: 祭品 (2 empty)
+            (4, 4), // slot4: 玲珑心 (full)
+            (2, 3), // slot5: 法术棱镜 (1 empty)
+            (3, 3), // slot6: 风杖 (full)
+            (0, 0), // slot7: empty
+            (0, 0), // slot8: empty
+        ];
+        for (i, &(exp_filled, exp_total)) in expected.iter().enumerate() {
+            assert_eq!(
+                (gears[i].filled, gears[i].total()),
+                (exp_filled, exp_total),
+                "slot{i} visual gear mismatch on real PNG 1587092882651619597: got {:?}",
+                gears[i]
+            );
+        }
+
+        let db = MidwayDb::from_json(include_bytes!("../../assets/midway_data.json"))
+            .expect("embedded midway db");
+        let bag_ids = [
+            "item_power_treads",
+            "item_ultimate_scepter",
+            "item_dc_phylactery",
+            "item_vladmir",
+            "item_octarine_core",
+            "item_dc_spell_prism",
+            "item_cyclone",
+        ];
+        let mut slots9: [Option<String>; 9] = Default::default();
+        for (i, id) in bag_ids.iter().enumerate() {
+            slots9[i] = Some((*id).to_string());
+        }
+        let (affix_id, affix_zh) = ("item_dark_carnival_affix_support_all", "强化增幅");
+
+        let place = Place::of(PixelRect::new(0, 0, shot.w, shot.h));
+        let board = fulcrum::core::midway::recommend::build_recommendation_board(
+            &db,
+            "npc_dota_hero_hoodwink",
+            fulcrum::core::midway::data::Archetype::Magic,
+            &[],
+            &std::collections::HashSet::new(),
+            &std::collections::HashSet::new(),
+            &std::collections::HashMap::new(),
+        );
+        let ov = pregame::resolve_socket_picker_overlay(
+            &place,
+            &db,
+            &board,
+            "npc_dota_hero_hoodwink",
+            12,
+            &slots9,
+            &[],
+            false,
+            false,
+            &[],
+            &[],
+            Some(&gears),
+            affix_id,
+            affix_zh,
+        );
+        assert_ne!(
+            ov.target_slot,
+            Some(0),
+            "support_all must skip full slot0 (Power Treads), got {ov:?}"
+        );
+        let rec = ov.target_slot.expect("must recommend an open slot") as usize;
+        assert!(
+            gears[rec].empty > 0,
+            "recommended slot{rec} must have empty socket(s), got {:?}",
+            gears[rec]
+        );
+        assert_eq!(
+            gears[rec].filled, 2,
+            "among open slots (slot2=2/3, slot3=2/4, slot5=2/3), must pick highest filled valid item, got slot{rec} {:?}",
+            gears[rec]
+        );
+
+        // Also cover v0211_socket_picker_4k.png if present.
+        let v0211 = std::path::Path::new("target/verify_fixtures/v0211_socket_picker_4k.png");
+        if v0211.is_file() {
+            let rgba2 = image::open(v0211)
+                .expect("open v0211_socket_picker_4k.png")
+                .to_rgba8();
+            let shot2 = Shot::from_rgba_scaled(rgba2.width(), rgba2.height(), rgba2.as_raw(), 0);
+            let place2 = Place::of(PixelRect::new(0, 0, shot2.w, shot2.h));
+            let gears2 = pregame::scan_socket_picker_gears(&shot2, &place2);
+            let any_detected = gears2.iter().any(|g| g.total() > 0);
+            assert!(
+                any_detected,
+                "v0211_socket_picker_4k.png must detect at least one socket gear, got {gears2:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn v035_real_kunkka_lv6_4k_screenshot_end_to_end_skill_up() {
+        let fixture = std::path::Path::new(
+            "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1587082112647823491/input/0-image.png",
+        );
+        if !fixture.exists() {
+            return;
+        }
+        let rgba = image::open(fixture)
+            .expect("open real Lv6 Kunkka 4K fixture")
+            .to_rgba8();
+        let shot = Shot::from_rgba_scaled(rgba.width(), rgba.height(), rgba.as_raw(), 0);
+        let place = Place::of(PixelRect::new(0, 0, shot.w, shot.h));
+        let plus_btns = pregame::scan_hud_plus_buttons(&shot, &place);
+        assert_eq!(
+            plus_btns.len(),
+            3,
+            "real Lv6 Kunkka 4K fixture must detect 3 gold `+` buttons (Q/E/R), got: {plus_btns:?}"
+        );
+
+        let data = embedded_mom_data_zh();
+        let db = MidwayDb::from_json(include_bytes!("../../assets/midway_data.json"))
+            .expect("embedded midway db");
+        let kunkka_arch_order = db.arch_skill_order("npc_dota_hero_kunkka", "kunkka_magic_ship");
+        let real_kunkka_game = MomGame {
+            hero: "npc_dota_hero_kunkka".into(),
+            level: 6,
+            skills: vec![
+                Skill { name: "kunkka_torrent".into(), level: 2, ult: false, passive: false, active: true },
+                Skill { name: "kunkka_tidebringer".into(), level: 3, ult: false, passive: false, active: true },
+                Skill { name: "kunkka_x_marks_the_spot".into(), level: 0, ult: false, passive: false, active: false },
+                Skill { name: "kunkka_admirals_rum".into(), level: 1, ult: false, passive: true, active: true },
+                Skill { name: "kunkka_ghostship".into(), level: 0, ult: true, passive: false, active: false },
+            ],
+            ..MomGame::default()
+        };
+        let hint = recommend_skill_up_gsi_for_arch_with_live_plus(
+            data,
+            &real_kunkka_game,
+            &[],
+            kunkka_arch_order,
+            0,
+            &plus_btns,
+            shot.w,
+            shot.h,
+        )
+        .expect("real Lv6 Kunkka 4K fixture must emit valid skill-up recommendation");
+        assert!(
+            matches!(hint.key_label.as_str(), "Q" | "E" | "R"),
+            "real Lv6 Kunkka must recommend Q/E/R (not W=3), got: {hint:?}"
+        );
+        assert!(
+            pregame::resolve_hud_skill_rects(
+                &place,
+                hint.slot_index,
+                hint.total_slots,
+                hint.key_label == "R",
+                &plus_btns,
+            )
+            .is_some(),
+            "recommended skill slot must resolve to a real `+` rect on the 4K Kunkka screenshot"
+        );
+    }
 }

@@ -9,7 +9,7 @@
 use crate::core::midway::augment::{evaluate_placement, sanitize_affix_label, AugmentCtx, AugmentPlacement};
 use crate::core::midway::data::{Archetype, MidwayDb};
 use crate::core::midway::mom::read::Line;
-use crate::core::midway::mom_place::{Place, Shot};
+use crate::core::midway::mom_place::{PixelRect, Place, Shot};
 use crate::core::midway::recommend::{recommend_hero_picks, RecommendationBoard};
 use crate::core::midway::shop::NormRect;
 use std::collections::HashSet;
@@ -1245,6 +1245,121 @@ pub struct SocketPickerOverlay {
     pub label_zh: String,
 }
 
+/// Visual socket-gear scan result for one cell of Dota 2's 3×3 augment socket-picker modal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SocketSlotVisual {
+    pub filled: u8,
+    pub empty: u8,
+}
+
+impl SocketSlotVisual {
+    #[inline]
+    pub fn total(self) -> u8 {
+        self.filled.saturating_add(self.empty)
+    }
+}
+
+/// Scan the 7 candidate augment gear slots inside each of the 9 given pixel cell rects of Dota 2's
+/// 3×3 socket-picker modal, distinguishing visually filled gears from empty black sockets.
+///
+/// Calibrated on both 4K (`3836×2156`) and cropped (`1936×1078`) real Chinese Dota 2 screenshots:
+/// - 7 candidate gear centers per cell: `x_rel = 0.298 + k * 0.106` (`k = 0..7`), `y_rel = 0.50`
+/// - Inner disc sampling radii: `rx = 0.030 * cw`, `ry = 0.22 * ch`
+/// - Filled: `filled_frac = mean(lum > 55 || sat > 32 || (r - b) > 18) >= 0.28 || mean_lum > 56.0`
+/// - Empty:  `black_frac = mean(lum < 13 && sat < 12) >= 0.40 && filled_frac < 0.15`
+pub fn scan_socket_picker_gears_in_rects(
+    shot: &Shot,
+    rects: &[PixelRect; 9],
+) -> [SocketSlotVisual; 9] {
+    let mut out = [SocketSlotVisual::default(); 9];
+    if shot.w <= 0 || shot.h <= 0 {
+        return out;
+    }
+    for (idx, rect) in rects.iter().enumerate() {
+        let rw = rect.right - rect.left;
+        let rh = rect.bottom - rect.top;
+        if rw <= 0 || rh <= 0 {
+            continue;
+        }
+        let cw = rw as f64;
+        let ch = rh as f64;
+        let rx = (0.030f64 * cw).max(1.0);
+        let ry = (0.22f64 * ch).max(1.0);
+        let cy = rect.top as f64 + 0.50 * ch;
+        let mut filled: u8 = 0;
+        let mut empty: u8 = 0;
+
+        for k in 0..7 {
+            let cx = rect.left as f64 + (0.298 + k as f64 * 0.106) * cw;
+            let x0 = ((cx - rx).floor() as i32).clamp(0, shot.w - 1);
+            let x1 = ((cx + rx).ceil() as i32).clamp(0, shot.w - 1);
+            let y0 = ((cy - ry).floor() as i32).clamp(0, shot.h - 1);
+            let y1 = ((cy + ry).ceil() as i32).clamp(0, shot.h - 1);
+
+            let mut total = 0u32;
+            let mut black_cnt = 0u32;
+            let mut filled_cnt = 0u32;
+            let mut lum_sum = 0.0f64;
+
+            for yy in y0..=y1 {
+                let dy = (yy as f64 - cy) / ry;
+                let dy2 = dy * dy;
+                if dy2 > 1.0 {
+                    continue;
+                }
+                for xx in x0..=x1 {
+                    let dx = (xx as f64 - cx) / rx;
+                    if dx * dx + dy2 > 1.0 {
+                        continue;
+                    }
+                    let (r, g, b) = shot.px(xx, yy);
+                    let rf = r as f64;
+                    let gf = g as f64;
+                    let bf = b as f64;
+                    let lum = 0.299 * rf + 0.587 * gf + 0.114 * bf;
+                    let sat = rf.max(gf).max(bf) - rf.min(gf).min(bf);
+                    total += 1;
+                    lum_sum += lum;
+                    if lum < 13.0 && sat < 12.0 {
+                        black_cnt += 1;
+                    }
+                    if lum > 55.0 || sat > 32.0 || (rf - bf) > 18.0 {
+                        filled_cnt += 1;
+                    }
+                }
+            }
+            if total == 0 {
+                continue;
+            }
+            let total_f = total as f64;
+            let black_frac = black_cnt as f64 / total_f;
+            let filled_frac = filled_cnt as f64 / total_f;
+            let mean_lum = lum_sum / total_f;
+            if filled_frac >= 0.28 || mean_lum > 56.0 {
+                filled = filled.saturating_add(1);
+            } else if black_frac >= 0.40 && filled_frac < 0.15 {
+                empty = empty.saturating_add(1);
+            }
+        }
+        out[idx] = SocketSlotVisual { filled, empty };
+    }
+    out
+}
+
+/// Scan all 9 cells of Dota 2's full-screen 3×3 socket-picker modal using `socket_picker_cell_rect`.
+pub fn scan_socket_picker_gears(shot: &Shot, place: &Place) -> [SocketSlotVisual; 9] {
+    let mut rects = [PixelRect::new(0, 0, 0, 0); 9];
+    for (idx, slot_rect) in rects.iter_mut().enumerate() {
+        let nr = socket_picker_cell_rect(place, idx);
+        let x = (nr.x as f64 * shot.w as f64).round() as i32;
+        let y = (nr.y as f64 * shot.h as f64).round() as i32;
+        let w = (nr.w as f64 * shot.w as f64).round().max(0.0) as i32;
+        let h = (nr.h as f64 * shot.h as f64).round().max(0.0) as i32;
+        *slot_rect = PixelRect::new(x, y, x + w, y + h);
+    }
+    scan_socket_picker_gears_in_rects(shot, &rects)
+}
+
 /// Detect whether Dota 2's 3×3 augment socket-picker modal is currently open from OCR lines.
 /// Strictly checks the modal title ROI (`x in 0.44..=0.96, y in 0.57..=0.68`) so normal gameplay
 /// incurs zero false positives.
@@ -1312,6 +1427,7 @@ pub fn resolve_socket_picker_overlay(
     has_scepter: bool,
     souvenirs: &[String],
     used_sockets: &[(String, i32)],
+    slot_gears: Option<&[SocketSlotVisual; 9]>,
     affix_id: &str,
     affix_zh_hint: &str,
 ) -> SocketPickerOverlay {
@@ -1323,6 +1439,19 @@ pub fn resolve_socket_picker_overlay(
         }
     }
     let eff_bag: Vec<String> = eff_slots.iter().flatten().cloned().collect();
+
+    // Build visual `(item_id, filled, empty)` table from `slot_gears` when present.
+    let visual_slot_counts: Option<Vec<(String, u8, u8)>> = slot_gears.map(|gears| {
+        eff_slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, opt)| {
+                let id = opt.as_ref()?;
+                let g = gears[i];
+                Some((id.clone(), g.filled, g.empty))
+            })
+            .collect()
+    });
 
     let affix_zh = if !affix_zh_hint.trim().is_empty() && !affix_zh_hint.contains('_') {
         affix_zh_hint.trim().to_string()
@@ -1363,9 +1492,13 @@ pub fn resolve_socket_picker_overlay(
         has_scepter,
         souvenirs,
         used_sockets,
+        slot_filled_counts: visual_slot_counts.as_deref(),
     };
 
-    let has_free_socket = |item_id: &str| -> bool {
+    let slot_has_free_socket = |slot_idx: usize, item_id: &str| -> bool {
+        if let Some(gears) = slot_gears {
+            return gears[slot_idx].empty > 0;
+        }
         let Some(it) = db.item(item_id) else {
             return false;
         };
@@ -1385,11 +1518,11 @@ pub fn resolve_socket_picker_overlay(
 
     match evaluate_placement(db, &aug_ctx, affix_id) {
         AugmentPlacement::BestItem { item_id, why_zh, .. } => {
-            if let Some(slot_idx) = eff_slots
-                .iter()
-                .enumerate()
-                .find_map(|(i, s)| (s.as_deref() == Some(item_id.as_str())).then_some(i))
-            {
+            if let Some(slot_idx) = eff_slots.iter().enumerate().find_map(|(i, s)| {
+                (s.as_deref() == Some(item_id.as_str())
+                    && slot_gears.is_none_or(|g| g[i].empty > 0))
+                .then_some(i)
+            }) {
                 let short_why = concise_placement_why_zh(why_zh);
                 SocketPickerOverlay {
                     affix_id: affix_id.to_string(),
@@ -1408,7 +1541,7 @@ pub fn resolve_socket_picker_overlay(
                     target_slot: None,
                     target_item_id: None,
                     rect: socket_picker_title_hint_rect(place),
-                    label_zh: "暂不建议 · 背包未见目标装".to_string(),
+                    label_zh: "暂不建议 · 目标装无空槽".to_string(),
                 }
             }
         }
@@ -1417,9 +1550,14 @@ pub fn resolve_socket_picker_overlay(
             final_item_zh,
             ..
         } => {
-            // P2-2: When the bag holds multiple copies of the same component (one full, one open),
+            // When the bag holds multiple copies of the same component (one full, one open),
             // verify the matched slot actually has a free socket instead of blindly taking the first match.
-            let slot_idx = {
+            let slot_idx = if let Some(gears) = slot_gears {
+                eff_slots.iter().enumerate().find_map(|(i, s)| {
+                    (s.as_deref() == Some(component_id.as_str()) && gears[i].empty > 0)
+                        .then_some(i)
+                })
+            } else {
                 let cap = db.item(&component_id).map(|it| it.sockets).unwrap_or(0);
                 let mut rem_used: i32 = used_sockets
                     .iter()
@@ -1475,7 +1613,7 @@ pub fn resolve_socket_picker_overlay(
                 .enumerate()
                 .filter_map(|(i, opt)| {
                     let id = opt.as_deref()?;
-                    if !has_free_socket(id) {
+                    if !slot_has_free_socket(i, id) {
                         return None;
                     }
                     let it = db.item(id)?;
@@ -1792,6 +1930,7 @@ mod tests {
             false,
             &[],
             &[],
+            None,
             "item_dark_carnival_affix_item_extra_charge",
             "物品额外充能",
         );
@@ -1827,6 +1966,7 @@ mod tests {
             false,
             &[],
             &[],
+            None,
             "item_dark_carnival_affix_item_active_bonus",
             "物品主动效果加成",
         );
@@ -1858,6 +1998,7 @@ mod tests {
             false,
             &[],
             &[],
+            None,
             "item_dark_carnival_affix_item_stat_bonus",
             "物品属性加成",
         );
@@ -1884,6 +2025,7 @@ mod tests {
             false,
             &[],
             &[],
+            None,
             &skill_affix.id,
             &skill_affix.zh,
         );
@@ -1910,6 +2052,7 @@ mod tests {
             false,
             &[],
             &[],
+            None,
             &shard_affix.id,
             &shard_affix.zh,
         );
@@ -1936,5 +2079,129 @@ mod tests {
             h: 0.02,
         }];
         assert!(!is_socket_picker_modal_by_lines(&non_modal_lines));
+    }
+
+    #[test]
+    fn v035_socket_picker_visual_gear_scan_and_support_all_full_slot_filter() {
+        use crate::core::midway::data::MidwayDb;
+        use crate::core::midway::recommend::build_recommendation_board;
+        use std::collections::{HashMap, HashSet};
+
+        // 1. Deterministic synthetic 1936×1078 9-cell frame mirroring `1587092882651619597`:
+        //    slot0(动力鞋)=3/3, slot1(神杖)=4/4, slot2(红锤)=2/3, slot3(祭品)=2/4,
+        //    slot4(玲珑心)=4/4, slot5(法术棱镜)=2/3, slot6(风杖)=3/3, slot7/8=0/0.
+        let expected = [
+            SocketSlotVisual { filled: 3, empty: 0 },
+            SocketSlotVisual { filled: 4, empty: 0 },
+            SocketSlotVisual { filled: 2, empty: 1 },
+            SocketSlotVisual { filled: 2, empty: 2 },
+            SocketSlotVisual { filled: 4, empty: 0 },
+            SocketSlotVisual { filled: 2, empty: 1 },
+            SocketSlotVisual { filled: 3, empty: 0 },
+            SocketSlotVisual { filled: 0, empty: 0 },
+            SocketSlotVisual { filled: 0, empty: 0 },
+        ];
+        let (w, h) = (1936i32, 1078i32);
+        // Dark grey card background (lum ≈ 28, sat = 0 -> neither empty-black nor filled)
+        let mut bgra = vec![28u8; (w * h * 4) as usize];
+        for i in (3..bgra.len()).step_by(4) {
+            bgra[i] = 255;
+        }
+        let mut rects = [PixelRect::new(0, 0, 0, 0); 9];
+        for idx in 0..9 {
+            let row = (idx / 3) as i32;
+            let col = (idx % 3) as i32;
+            let x0 = 28 + col * 611;
+            let y0 = 553 + row * 128;
+            let r = PixelRect::new(x0, y0, x0 + 603, y0 + 116);
+            rects[idx] = r;
+            let vis = expected[idx];
+            let cw = (r.right - r.left) as f64;
+            let ch = (r.bottom - r.top) as f64;
+            let rx = 0.030 * cw;
+            let ry = 0.22 * ch;
+            let cy = r.top as f64 + 0.50 * ch;
+            for k in 0..(vis.total() as usize) {
+                let cx = r.left as f64 + (0.298 + k as f64 * 0.106) * cw;
+                let (cr, cg, cb) = if (k as u8) < vis.filled {
+                    (195u8, 150u8, 60u8) // gold/colored filled gear
+                } else {
+                    (4u8, 4u8, 4u8) // pure dark empty socket hole
+                };
+                for yy in ((cy - ry) as i32)..=((cy + ry) as i32) {
+                    for xx in ((cx - rx) as i32)..=((cx + rx) as i32) {
+                        let o = ((yy * w + xx) * 4) as usize;
+                        bgra[o] = cb;
+                        bgra[o + 1] = cg;
+                        bgra[o + 2] = cr;
+                    }
+                }
+            }
+        }
+        let shot = Shot::from_bgra(w, h, bgra);
+        let gears = scan_socket_picker_gears_in_rects(&shot, &rects);
+        assert_eq!(gears, expected, "9/9 socket picker gear scan must match expected counts");
+
+        // 2. Archetype-aware `support_all` placement on that exact 9-slot state:
+        //    Power Treads / Scepter / Octarine / Eul's (empty==0) are hard-filtered out,
+        //    and Spell Prism (slot5) or Vladmir's (slot3) wins cleanly!
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("embedded db");
+        let place = Place::of(PixelRect::new(0, 0, 3840, 2160));
+        let slots: [Option<String>; 9] = [
+            Some("item_power_treads".into()),
+            Some("item_ultimate_scepter".into()),
+            Some("item_basher".into()),
+            Some("item_vladmir".into()),
+            Some("item_octarine_core".into()),
+            Some("item_dc_spell_prism".into()),
+            Some("item_cyclone".into()),
+            None,
+            None,
+        ];
+        let bag: Vec<String> = slots.iter().flatten().cloned().collect();
+        let stars: HashSet<String> = [
+            "item_octarine_core".to_string(),
+            "item_dc_spell_prism".to_string(),
+            "item_vladmir".to_string(),
+        ]
+        .into_iter()
+        .collect();
+        let board = build_recommendation_board(
+            &db,
+            "npc_dota_hero_lina",
+            Archetype::Magic,
+            &bag,
+            &stars,
+            &HashSet::new(),
+            &HashMap::new(),
+        );
+        let ov = resolve_socket_picker_overlay(
+            &place,
+            &db,
+            &board,
+            "npc_dota_hero_lina",
+            11,
+            &slots,
+            &bag,
+            true,
+            true,
+            &[],
+            &[],
+            Some(&gears),
+            "support_all",
+            "强化全部槽位",
+        );
+        assert_eq!(ov.kind, SocketPickerKind::BestItem);
+        assert!(
+            matches!(ov.target_slot, Some(5) | Some(3)),
+            "support_all must pick open-socket caster item (Spell Prism slot5 or Vladmir slot3), NEVER full-socket Treads/Scepter/Octarine; got: {:?}",
+            ov
+        );
+        assert_ne!(
+            ov.target_slot,
+            Some(0),
+            "full-socket Power Treads must be hard-filtered"
+        );
     }
 }

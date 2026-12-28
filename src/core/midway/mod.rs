@@ -19,10 +19,12 @@ use crate::core::midway::archetype::{
 };
 use crate::core::midway::augment::AugmentCtx;
 use crate::core::midway::data::{Archetype, MidwayDb, MidwayHero};
+use crate::core::midway::mom::game::Game as MomGame;
 use crate::core::midway::mom_engine::{
-    apply_archetype_reward_deltas_with_ctx, build_mom_overlay_scene_full, embedded_mom_data_zh,
-    recommend_skill_up_gsi_for_arch, CombatDebounce, MidwayCaptureCtx, MomFrameAnalysis,
-    RewardOverlayState, SkillUpHint,
+    apply_archetype_reward_deltas_with_ctx, build_mom_overlay_scene_full, compute_skill_gift,
+    embedded_mom_data_zh, recommend_skill_up_gsi_for_arch_with_gift,
+    recommend_skill_up_gsi_for_arch_with_live_plus, CombatDebounce, MidwayCaptureCtx,
+    MomFrameAnalysis, RewardOverlayState, SkillUpHint,
 };
 use crate::core::midway::recommend::{
     build_recommendation_board_for_archetype, recommend_hero_picks_with_ids, HeldVisitorItem,
@@ -187,6 +189,10 @@ pub struct MidwaySession {
     pub combat_debounce: CombatDebounce,
     /// Latest pure-GSI skill-up hint (`[Q] 学习 · 技能名`).
     pub skill_hint: Option<SkillUpHint>,
+    /// Last live-match GSI `MomGame` snapshot (enables ground-truth `+` fallback when GSI `free` undercounts).
+    last_mom_game: Option<MomGame>,
+    /// Tracked per-match gifted/free skill levels `(spent + attr - level).max(0)` (matches `mom/engine.rs:193`).
+    skill_gift: i32,
     /// Lightweight 2-frame anti-flicker hold for live bottom-HUD gold `+` buttons
     /// (immediately cleared on shop_open / reward / non-InGame / ability_points == 0).
     last_hud_plus_buttons: Vec<NormRect>,
@@ -275,6 +281,8 @@ impl MidwaySession {
             in_combat: false,
             combat_debounce: CombatDebounce::default(),
             skill_hint: None,
+            last_mom_game: None,
+            skill_gift: 0,
             last_hud_plus_buttons: Vec::new(),
             hud_plus_miss_streak: 0,
             reward: None,
@@ -476,15 +484,34 @@ impl MidwaySession {
 
     /// Fast-path `<0.3ms` bottom-HUD gold `+` button update (bypasses full-frame OCR so leveling up
     /// lights up the single `+` skill-up box within ~100ms instead of waiting for the next OCR cycle).
-    pub fn apply_fast_hud_plus(&mut self, btns: Vec<crate::core::midway::shop::NormRect>) -> bool {
-        if !self.live_match_active
-            || self.overlay.shop_open
-            || self.reward.is_some()
-            || self.skill_hint.is_none()
-        {
+    /// Also acts as live ground-truth fallback when glowing `+` buttons are visible on the HUD
+    /// while GSI derived `free == 0`.
+    pub fn apply_fast_hud_plus(
+        &mut self,
+        db: &MidwayDb,
+        btns: Vec<crate::core::midway::shop::NormRect>,
+    ) -> bool {
+        if !self.live_match_active || self.overlay.shop_open || self.reward.is_some() {
             return false;
         }
-        if btns.is_empty() || btns == self.last_hud_plus_buttons {
+        if btns.is_empty() {
+            return false;
+        }
+        if self.skill_hint.is_none() {
+            if let Some(ref game) = self.last_mom_game {
+                self.skill_hint = recommend_skill_up_gsi_for_arch_with_live_plus(
+                    embedded_mom_data_zh(),
+                    game,
+                    &self.souvenirs,
+                    db.arch_skill_order(&self.hero_npc, &self.selected_archetype_id),
+                    self.skill_gift,
+                    &btns,
+                    1920,
+                    1080,
+                );
+            }
+        }
+        if self.skill_hint.is_none() || btns == self.last_hud_plus_buttons {
             return false;
         }
         self.last_hud_plus_buttons = btns.clone();
@@ -676,6 +703,8 @@ impl MidwaySession {
         self.in_combat = false;
         self.combat_debounce.force_safe();
         self.skill_hint = None;
+        self.last_mom_game = None;
+        self.skill_gift = 0;
         self.last_hud_plus_buttons.clear();
         self.hud_plus_miss_streak = 0;
         self.reward = None;
@@ -982,6 +1011,7 @@ impl MidwaySession {
             self.combat_debounce.force_safe();
             self.in_combat = false;
             self.skill_hint = None;
+            self.last_mom_game = None;
             self.last_hud_plus_buttons.clear();
             self.hud_plus_miss_streak = 0;
         } else {
@@ -993,8 +1023,8 @@ impl MidwaySession {
             }
             // Strict InGame (incl. PRE_GAME intro stage `介绍 1:29`) + Midway mode + valid 31-hero gate:
             // - Real Valve Dota 2 GSI omits `hero.ability_points` (`None`), so only explicit `Some(<= 0)`
-            //   short-circuits here; when `None`, `recommend_skill_up_gsi` -> `advise::skills` derives
-            //   `free = (level - spent - attr + gift).max(0)` and returns `None` when `free == 0`.
+            //   short-circuits here; when `None`, `recommend_skill_up_gsi_for_arch_with_gift` -> `advise::skills`
+            //   derives `free = (level - spent - attr + skill_gift).max(0)` and returns `None` when `free == 0`.
             // - StrategyTime / HeroSelection / Idle / PostGame / unpicked / placeholder hero MUST yield None!
             let valid_midway_hero = snap
                 .my_hero_npc
@@ -1006,16 +1036,29 @@ impl MidwaySession {
                 && valid_midway_hero
                 && snap.mom_game.level >= 1
                 && !snap.mom_game.skills.is_empty()
-                && gsi_allows_skill_points
             {
-                self.skill_hint = recommend_skill_up_gsi_for_arch(
-                    embedded_mom_data_zh(),
-                    &snap.mom_game,
-                    &self.souvenirs,
-                    db.arch_skill_order(&self.hero_npc, &self.selected_archetype_id),
-                );
+                let arch_order = db.arch_skill_order(&self.hero_npc, &self.selected_archetype_id);
+                if snap.mom_game.alive {
+                    let g = compute_skill_gift(embedded_mom_data_zh(), &snap.mom_game, arch_order);
+                    if g > self.skill_gift {
+                        self.skill_gift = g;
+                    }
+                }
+                self.last_mom_game = Some(snap.mom_game.clone());
+                if gsi_allows_skill_points {
+                    self.skill_hint = recommend_skill_up_gsi_for_arch_with_gift(
+                        embedded_mom_data_zh(),
+                        &snap.mom_game,
+                        &self.souvenirs,
+                        arch_order,
+                        self.skill_gift,
+                    );
+                } else {
+                    self.skill_hint = None;
+                }
             } else {
                 self.skill_hint = None;
+                self.last_mom_game = None;
             }
             if self.skill_hint.is_none() {
                 self.last_hud_plus_buttons.clear();
@@ -1087,14 +1130,28 @@ impl MidwaySession {
             analysis.reward = None;
             analysis.hud_plus_buttons.clear();
         }
-        if !self.live_match_active
-            || self.skill_hint.is_none()
+        let skill_hud_blocked = !self.live_match_active
             || analysis.shop.open
             || analysis.reward.is_some()
             || analysis.hero_pick_scan.is_some()
             || analysis.perk_modal_scan.is_some()
-            || analysis.socket_picker_scan.is_some()
+            || analysis.socket_picker_scan.is_some();
+        if !skill_hud_blocked && self.skill_hint.is_none() && !analysis.hud_plus_buttons.is_empty()
         {
+            if let Some(ref game) = self.last_mom_game {
+                self.skill_hint = recommend_skill_up_gsi_for_arch_with_live_plus(
+                    embedded_mom_data_zh(),
+                    game,
+                    &self.souvenirs,
+                    db.arch_skill_order(&self.hero_npc, &self.selected_archetype_id),
+                    self.skill_gift,
+                    &analysis.hud_plus_buttons,
+                    1920,
+                    1080,
+                );
+            }
+        }
+        if skill_hud_blocked || self.skill_hint.is_none() {
             self.last_hud_plus_buttons.clear();
             self.hud_plus_miss_streak = 0;
             analysis.hud_plus_buttons.clear();
@@ -1493,6 +1550,7 @@ impl MidwaySession {
                 has_scepter: perm_scepter,
                 souvenirs: &self.souvenirs,
                 used_sockets: &self.estimated_used_sockets,
+                slot_filled_counts: None,
             };
             self.overlay = self.stabilizer.build_overlay_scene(
                 db,
@@ -2377,6 +2435,7 @@ mod tests {
             has_scepter: false,
             souvenirs: &[],
             used_sockets: &[],
+            slot_filled_counts: None,
         };
         let eval = evaluate_augment(
             &db,
@@ -2554,6 +2613,7 @@ mod tests {
             has_scepter: false,
             souvenirs: &[],
             used_sockets: &sess.estimated_used_sockets,
+            slot_filled_counts: None,
         };
         assert_eq!(
             evaluate_placement(&db, &ctx_before, "affix_headshot_crit"),
@@ -2572,6 +2632,7 @@ mod tests {
             has_scepter: false,
             souvenirs: &[],
             used_sockets: &sess.estimated_used_sockets,
+            slot_filled_counts: None,
         };
         assert_eq!(
             evaluate_placement(&db, &ctx_after, "affix_headshot_crit"),
@@ -3003,24 +3064,28 @@ mod tests {
                         level: 0,
                         ult: false,
                         passive: false,
+                        active: true,
                     },
                     Skill {
                         name: "sniper_headshot".into(),
                         level: 0,
                         ult: false,
                         passive: false,
+                        active: true,
                     },
                     Skill {
                         name: "sniper_take_aim".into(),
                         level: 0,
                         ult: false,
                         passive: false,
+                        active: true,
                     },
                     Skill {
                         name: "sniper_assassinate".into(),
                         level: 0,
                         ult: true,
                         passive: false,
+                        active: true,
                     },
                 ],
                 items: vec!["item_dc_ballista".into()],
@@ -3200,11 +3265,11 @@ mod tests {
             gold: 50,
             ability_points: ap,
             skills: vec![
-                Skill { name: "oracle_fortunes_end_dc".into(), level: q_lvl, ult: false, passive: false },
-                Skill { name: "oracle_fates_edict_dc".into(), level: 0, ult: false, passive: false },
-                Skill { name: "oracle_purifying_flames_dc".into(), level: 0, ult: false, passive: false },
-                Skill { name: "oracle_prognosticate".into(), level: 1, ult: false, passive: true },
-                Skill { name: "oracle_false_promise_dc".into(), level: 0, ult: true, passive: false },
+                Skill { name: "oracle_fortunes_end_dc".into(), level: q_lvl, ult: false, passive: false, active: true },
+                Skill { name: "oracle_fates_edict_dc".into(), level: 0, ult: false, passive: false, active: true },
+                Skill { name: "oracle_purifying_flames_dc".into(), level: 0, ult: false, passive: false, active: true },
+                Skill { name: "oracle_prognosticate".into(), level: 1, ult: false, passive: true, active: true },
+                Skill { name: "oracle_false_promise_dc".into(), level: 0, ult: true, passive: false, active: true },
             ],
             items: vec!["item_boots".into()],
             souvs,
@@ -3517,6 +3582,7 @@ mod tests {
                         level: 0,
                         ult: acc.len() == 3,
                         passive: false,
+                        active: true,
                     });
                 }
                 acc
@@ -3614,6 +3680,7 @@ mod tests {
                                     has_scepter: false,
                                     souvenirs: &[],
                                     used_sockets: &[],
+                                    slot_filled_counts: None,
                                 };
                                 let ctx_b = AugmentCtx {
                                     archetype_id: &b.id,
@@ -4111,6 +4178,7 @@ mod tests {
             has_scepter: false,
             souvenirs: &[],
             used_sockets: &[],
+            slot_filled_counts: None,
         };
         let blue_eldritch = evaluate_augment(
             &db, &actx, "lina_dragon_slave_AbilityCooldown", 2, true, 750, true, false,
@@ -4245,6 +4313,7 @@ mod tests {
             has_scepter: false,
             souvenirs: &[],
             used_sockets: &[],
+            slot_filled_counts: None,
         };
 
         // 1a. item_extra_charge -> Tier 1 BestItem on Echo Sabre
@@ -4303,6 +4372,7 @@ mod tests {
             false,
             &[],
             &[],
+            None,
             "item_active_bonus",
             "主动技能加成",
         );
@@ -4325,6 +4395,7 @@ mod tests {
             false,
             &[],
             &[],
+            None,
             "item_active_bonus",
             "主动技能加成",
         );
@@ -4423,6 +4494,7 @@ mod tests {
                 has_scepter: false,
                 souvenirs: &[],
                 used_sockets: &[],
+                slot_filled_counts: None,
             },
             "item_active_bonus",
             4,

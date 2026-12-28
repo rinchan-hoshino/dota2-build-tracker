@@ -141,6 +141,13 @@ pub struct OverlayBox {
     pub rect: NormRect,
     pub kind: HighlightKind,
     pub is_antique: bool,
+    /// True for lower-priority starred targets (rendered with softer low-saturation thin border
+    /// so primary / almost-done targets stand out clearly without hiding secondary targets).
+    pub secondary: bool,
+    /// Metadata flag: true when this shop column or part carries an Eldritch curse (`邪异` / `aug.pen`).
+    /// Left-column cursed items are already bright red in Dota 2, so the overlay renders them with
+    /// normal recipe priority borders and no redundant red frame or `邪异` badge.
+    pub cursed: bool,
     pub label_zh: String,
     pub sub_label_zh: Option<String>,
 }
@@ -200,6 +207,12 @@ pub struct ActiveTargets {
     pub missing_parts: HashMap<String, Vec<String>>,
     /// Antiques whose components are all owned -> remind player to hold gold for shop roll
     pub antique_ready_to_roll: Vec<String>,
+    /// Top-priority starred target item IDs (Top 1 primary target + any target >=65% complete).
+    pub primary_targets: HashSet<String>,
+    /// Chinese names of `primary_targets` (for fast parent-name matching on intermediates & parts).
+    pub primary_zh: HashSet<String>,
+    /// Chinese names of targets that are >=65% complete (or antique ready to roll) for `快合完` cue.
+    pub almost_done_zh: HashSet<String>,
 }
 
 /// True if the active recommendation board has zero starred items across all buckets
@@ -260,25 +273,29 @@ pub fn match_shop_item_target(
                 is_antique: *is_antique,
             });
         }
-        if let Some(parent_names) = targets.intermediate_finished.get(item_id) {
-            let parent_zh = parent_names
-                .iter()
-                .find(|p| preferred_parents.contains(&p.as_str()))
-                .or_else(|| parent_names.first())
-                .cloned()
-                .unwrap_or_default();
-            let item_zh = db
-                .item(item_id)
-                .map(|it| it.zh.clone())
-                .unwrap_or_else(|| item_id.to_string());
-            return Some(ShopTargetMatch::Intermediate { item_zh, parent_zh });
-        }
+    }
+    // Trust quantity-deducted `craft.intermediate_ids` directly (do NOT exclude `bag_set.contains(item_id)`),
+    // so multi-copy intermediates (e.g. 2nd Bracer for Treads of Ermacor) still highlight whole-column!
+    if let Some(parent_names) = targets.intermediate_finished.get(item_id) {
+        let parent_zh = parent_names
+            .iter()
+            .find(|p| preferred_parents.contains(&p.as_str()))
+            .or_else(|| parent_names.iter().find(|p| targets.primary_zh.contains(*p)))
+            .or_else(|| parent_names.first())
+            .cloned()
+            .unwrap_or_default();
+        let item_zh = db
+            .item(item_id)
+            .map(|it| it.zh.clone())
+            .unwrap_or_else(|| item_id.to_string());
+        return Some(ShopTargetMatch::Intermediate { item_zh, parent_zh });
     }
     if allow_missing_part {
         if let Some(parent_names) = targets.missing_parts.get(item_id) {
             let parent_zh = parent_names
                 .iter()
                 .find(|p| preferred_parents.contains(&p.as_str()))
+                .or_else(|| parent_names.iter().find(|p| targets.primary_zh.contains(*p)))
                 .or_else(|| parent_names.first())
                 .cloned()
                 .unwrap_or_default();
@@ -288,9 +305,49 @@ pub fn match_shop_item_target(
     None
 }
 
+/// Priority candidate tuple: `(item_id, item_zh, is_antique, antique_wait, total_cost, rem_gold)`.
+type PriorityCandidate = (String, String, bool, bool, i32, i32);
+
+/// Compute serial priority tiers on `ActiveTargets` inspired by `mom::build` ordering:
+/// `(started >= 0.30, antique_wait, completion_ratio, is_antique, Reverse(rem_gold))`.
+/// Promotes Top 1 target AND any target with `completion_ratio >= 0.65 || antique_wait` into
+/// `primary_targets` / `primary_zh`, and tags `>= 65%` targets in `almost_done_zh`.
+fn finalize_target_priorities(out: &mut ActiveTargets, candidates: &[PriorityCandidate]) {
+    let mut best: Option<((bool, bool, i32, bool, std::cmp::Reverse<i32>), &str, &str)> = None;
+    for (id, zh, is_antique, antique_wait, total_cost, rem_gold) in candidates {
+        let total = (*total_cost).max(1);
+        let rem = (*rem_gold).max(0);
+        let ratio = if *antique_wait {
+            1.0f64
+        } else {
+            ((total - rem) as f64 / total as f64).clamp(0.0, 1.0)
+        };
+        if ratio >= 0.65 || *antique_wait {
+            out.almost_done_zh.insert(zh.clone());
+            out.primary_targets.insert(id.clone());
+            out.primary_zh.insert(zh.clone());
+        }
+        let started = ratio >= 0.30;
+        let ratio_bps = (ratio * 10_000.0).round() as i32;
+        let key = (started, *antique_wait, ratio_bps, *is_antique, std::cmp::Reverse(rem));
+        let is_better = match &best {
+            None => true,
+            Some((best_key, best_id, _)) => key > *best_key || (key == *best_key && id.as_str() < *best_id),
+        };
+        if is_better {
+            best = Some((key, id.as_str(), zh.as_str()));
+        }
+    }
+    if let Some((_, best_id, best_zh)) = best {
+        out.primary_targets.insert(best_id.to_string());
+        out.primary_zh.insert(best_zh.to_string());
+    }
+}
+
 pub fn derive_active_targets(board: &RecommendationBoard, _auto_core_top_k: usize) -> ActiveTargets {
     let mut out = ActiveTargets::default();
     let mut seen = HashSet::new();
+    let mut candidates: Vec<(String, String, bool, bool, i32, i32)> = Vec::new();
 
     let mut add_target = |item_id: &str,
                           zh: &str,
@@ -305,6 +362,14 @@ pub fn derive_active_targets(board: &RecommendationBoard, _auto_core_top_k: usiz
         if craft.antique_wait_shop_roll {
             out.antique_ready_to_roll.push(zh.to_string());
         }
+        candidates.push((
+            item_id.to_string(),
+            zh.to_string(),
+            is_antique,
+            craft.antique_wait_shop_roll,
+            craft.total_cost,
+            craft.remaining_gold_needed,
+        ));
         for inter_id in &craft.intermediate_ids {
             let entry = out.intermediate_finished.entry(inter_id.clone()).or_default();
             if !entry.iter().any(|p| p == zh) {
@@ -351,6 +416,7 @@ pub fn derive_active_targets(board: &RecommendationBoard, _auto_core_top_k: usiz
         add_target(&item.item_id, &item.zh, item.category, &item.craft);
     }
 
+    finalize_target_priorities(&mut out, &candidates);
     out
 }
 
@@ -366,6 +432,7 @@ pub fn derive_active_targets_for_shop(
 ) -> ActiveTargets {
     let mut out = ActiveTargets::default();
     let mut seen = HashSet::new();
+    let mut candidates: Vec<(String, String, bool, bool, i32, i32)> = Vec::new();
 
     let mut add_target = |item_id: &str,
                           zh: &str,
@@ -391,6 +458,14 @@ pub fn derive_active_targets_for_shop(
         if craft.antique_wait_shop_roll {
             out.antique_ready_to_roll.push(zh.to_string());
         }
+        candidates.push((
+            item_id.to_string(),
+            zh.to_string(),
+            is_antique,
+            craft.antique_wait_shop_roll,
+            craft.total_cost,
+            craft.remaining_gold_needed,
+        ));
         for inter_id in &craft.intermediate_ids {
             let entry = out.intermediate_finished.entry(inter_id.clone()).or_default();
             if !entry.iter().any(|p| p == zh) {
@@ -432,6 +507,7 @@ pub fn derive_active_targets_for_shop(
         add_target(&item.item_id, &item.zh, item.category, &item.craft);
     }
 
+    finalize_target_priorities(&mut out, &candidates);
     out
 }
 
@@ -684,11 +760,18 @@ impl ShopStabilizer {
                     if affordable {
                         any_primary_hit = true;
                         skip_ordinary_parts = true;
+                        let is_primary =
+                            targets.primary_targets.contains(col_id) || targets.primary_zh.contains(&zh);
+                        let is_almost_done = targets.almost_done_zh.contains(&zh);
                         boxes.push(OverlayBox {
                             rect: col.header_rect,
                             kind: HighlightKind::TargetFinished,
                             is_antique,
-                            label_zh: if is_antique {
+                            secondary: !is_primary,
+                            cursed: false,
+                            label_zh: if is_almost_done {
+                                format!("快合完·{zh}")
+                            } else if is_antique {
                                 format!("古董·{zh}")
                             } else {
                                 format!("核心·{zh}")
@@ -697,10 +780,14 @@ impl ShopStabilizer {
                         });
                     } else if !is_final_shop {
                         any_primary_hit = true;
+                        let is_primary =
+                            targets.primary_targets.contains(col_id) || targets.primary_zh.contains(&zh);
                         boxes.push(OverlayBox {
                             rect: col.header_rect,
                             kind: HighlightKind::SuggestPin,
                             is_antique,
+                            secondary: !is_primary,
+                            cursed: false,
                             label_zh: if col.pinned {
                                 format!("已锁·{zh}")
                             } else {
@@ -720,6 +807,7 @@ impl ShopStabilizer {
                     if affordable {
                         any_primary_hit = true;
                         skip_ordinary_parts = true;
+                        let is_primary = targets.primary_zh.contains(&parent_zh);
                         let sub = if col.total_price > 0 {
                             format!("{item_zh} · {}g", col.total_price)
                         } else {
@@ -729,6 +817,8 @@ impl ShopStabilizer {
                             rect: col.header_rect,
                             kind: HighlightKind::TargetFinished,
                             is_antique: false,
+                            secondary: !is_primary,
+                            cursed: false,
                             label_zh: ShopTargetMatch::format_combine_tag(&parent_zh),
                             sub_label_zh: Some(sub),
                         });
@@ -778,10 +868,19 @@ impl ShopStabilizer {
                         });
                         if affordable {
                             any_primary_hit = true;
+                            let chosen_parent = parent_names
+                                .iter()
+                                .find(|p| col_preferred_parents.contains(&p.as_str()))
+                                .or_else(|| parent_names.iter().find(|p| targets.primary_zh.contains(*p)))
+                                .or_else(|| parent_names.first());
+                            let is_primary = chosen_parent
+                                .is_some_and(|p| targets.primary_zh.contains(p));
                             boxes.push(OverlayBox {
                                 rect: part.rect,
                                 kind: HighlightKind::TargetPart,
                                 is_antique: false,
+                                secondary: !is_primary,
+                                cursed: false,
                                 label_zh: target_hint,
                                 sub_label_zh: sub_label,
                             });
@@ -799,6 +898,8 @@ impl ShopStabilizer {
                             rect: part.rect,
                             kind: HighlightKind::HighValueAugment,
                             is_antique: false,
+                            secondary: false,
+                            cursed: false,
                             label_zh: ae.badge_zh,
                             sub_label_zh: Some(ae.affix_zh),
                         });
@@ -826,6 +927,8 @@ impl ShopStabilizer {
                         rect: offer.rect,
                         kind: HighlightKind::HighValueAugment,
                         is_antique: false,
+                        secondary: false,
+                        cursed: false,
                         label_zh: ae.badge_zh,
                         sub_label_zh: Some(ae.affix_zh),
                     });
@@ -850,6 +953,8 @@ impl ShopStabilizer {
                         rect: offer.rect,
                         kind: HighlightKind::SuggestPin,
                         is_antique: false,
+                        secondary: false,
+                        cursed: false,
                         label_zh: "锁定".to_string(),
                         sub_label_zh: Some(sub),
                     });
@@ -876,6 +981,8 @@ impl ShopStabilizer {
                             rect: col.header_rect,
                             kind: HighlightKind::EarlyFiller,
                             is_antique: false,
+                            secondary: true,
+                            cursed: false,
                             label_zh: format!("过渡·{zh}"),
                             sub_label_zh: None,
                         });

@@ -832,6 +832,7 @@ pub fn spawn_midway_vision_scanner(
         let mut last_fg = false;
         let mut last_shop_open = false;
         let mut last_scan_skill_points = false;
+        let mut last_probe_hud_plus_at = std::time::Instant::now() - Duration::from_secs(2);
         let mut last_factor: f64 = 1.0;
         let mut last_ocr_at = std::time::Instant::now() - Duration::from_secs(10);
         let mut sign_close_streak: u8 = 0;
@@ -1091,6 +1092,7 @@ pub fn spawn_midway_vision_scanner(
                         if sign_close_streak >= 2 || (new_frame && min_dist > 22.0) {
                             last_shop_open = false;
                             sign_close_streak = 0;
+                            last_scan_skill_points = false;
                             last_frame_hash = 0;
                             steady_hits = 0;
                             notify(
@@ -1121,17 +1123,31 @@ pub fn spawn_midway_vision_scanner(
                 }
 
                 // Fast-path `<0.3ms` level-up `+` button scan at 40Hz (zero 240ms wait & zero OCR!):
-                // As soon as GSI reports `ability_points > 0` while shop is closed, scan the tiny
-                // bottom HUD strip and push immediately so the gold `+` frame appears in <120ms.
-                let fast_want_skill = shared_ctx
+                // 1. Immediate (<120ms) when GSI reports `ability_points > 0` while shop is closed.
+                // 2. Ground-truth ~1s periodic probe during live match when GSI derived `free == 0`
+                //    (catches unrecorded bonus skill levels / custom-mode GSI anomalies if real gold `+`
+                //    buttons are visibly glowing on the bottom HUD).
+                let (fast_want_skill, live_match_active) = shared_ctx
                     .lock()
                     .ok()
-                    .map(|g| g.ability_points > 0)
-                    .unwrap_or(false);
-                if fast_want_skill && !last_shop_open && !wake_on_open && !last_scan_skill_points {
+                    .map(|g| (g.ability_points > 0, g.gsi_gold_active))
+                    .unwrap_or((false, false));
+                let ground_truth_probe_due = live_match_active
+                    && !fast_want_skill
+                    && !last_shop_open
+                    && !wake_on_open
+                    && last_probe_hud_plus_at.elapsed() >= Duration::from_secs(1);
+                if (fast_want_skill && !last_shop_open && !wake_on_open && !last_scan_skill_points)
+                    || ground_truth_probe_due
+                {
+                    if ground_truth_probe_due {
+                        last_probe_hud_plus_at = std::time::Instant::now();
+                    }
                     let fast_btns = surface.scan_hud_plus_buttons_fast(&place, cw, ch);
                     if !fast_btns.is_empty() {
-                        last_scan_skill_points = true;
+                        if fast_want_skill {
+                            last_scan_skill_points = true;
+                        }
                         notify(
                             &tx,
                             MidwayVisionUpdate {

@@ -20,9 +20,30 @@ pub struct IconHit { pub i: usize, pub id: String }
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Aug { pub id: String, pub tier: usize, pub pen: Option<String> }
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Part { pub id: String, pub price: i32, pub owned: bool, pub aug: Option<Aug>, pub y: f64, /// bottom Y of the card (including attached augment strip if present)
-    #[serde(default)] pub end: f64, /// the card was seen, not only worked out from the total
-    pub seen: bool }
+pub struct Part {
+    pub id: String,
+    pub price: i32,
+    pub owned: bool,
+    pub aug: Option<Aug>,
+    /// Pure `ELDRITCH` (`邪异`) cursed-part penalty text when the part has a standalone red
+    /// Eldritch curse bar with no positive augment title (e.g. `商店物品价格: +2%`, `移动速度: -8`).
+    #[serde(default)]
+    pub eldritch: Option<String>,
+    pub y: f64,
+    /// bottom Y of the card (including attached augment/eldritch strip if present)
+    #[serde(default)]
+    pub end: f64,
+    /// the card was seen, not only worked out from the total
+    pub seen: bool,
+}
+
+impl Part {
+    /// True if this shop part carries either a pure `ELDRITCH` (`邪异`) curse or a positive
+    /// augment with an attached Eldritch weakness (`aug.pen.is_some()`).
+    pub fn is_cursed(&self) -> bool {
+        self.eldritch.is_some() || self.aug.as_ref().is_some_and(|a| a.pen.is_some())
+    }
+}
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Column { pub id: String, pub total: i32, pub parts: Vec<Part>, pub recipe: i32, pub recipe_y: f64, pub pinned: Option<bool>, /// the TOTAL as read
     pub shown: i32, /// centre of the title
@@ -39,12 +60,12 @@ pub struct ShopRead { pub open: bool, pub factor: f64, pub cols: Vec<Column>, pu
     /// Visually matched item IDs for each card in `craft_at` (via `mom_icons::scan_craft_icons`).
     #[serde(default)] pub craft_ids: Vec<Option<String>> }
 
-struct L<'a> { s: &'a str, n: String, x: f64, y: f64, w: f64, icon: Option<&'a str> }
+struct L<'a> { s: &'a str, raw: &'a str, n: String, x: f64, y: f64, w: f64, icon: Option<&'a str> }
 impl L<'_> { fn cx(&self) -> f64 { self.x + self.w / 2.0 } }
 
 fn lines(sc: &Screen) -> Vec<L<'_>> {
     let k = if sc.ar > 0.5 { sc.ar / (16.0 / 9.0) } else { 1.0 };
-    sc.lines.iter().enumerate().map(|(i, l)| L { s: &l.s, n: norm(&l.s), x: 0.5 + (l.x - 0.5) * k, y: l.y, w: l.w * k, icon: sc.icons.iter().find(|h| h.i == i).map(|h| h.id.as_str()) }).filter(|l| !l.n.is_empty() && (l.icon.is_some() || l.s != super::tongue::BLANK)).collect()
+    sc.lines.iter().enumerate().map(|(i, l)| L { s: &l.s, raw: &l.raw, n: norm(&l.s), x: 0.5 + (l.x - 0.5) * k, y: l.y, w: l.w * k, icon: sc.icons.iter().find(|h| h.i == i).map(|h| h.id.as_str()) }).filter(|l| !l.n.is_empty() && (l.icon.is_some() || l.s != super::tongue::BLANK)).collect()
 }
 /// back from 16:9 to the real screen
 pub fn unscale(x: f64, ar: f64) -> f64 { if ar > 0.5 { 0.5 + (x - 0.5) * (16.0 / 9.0) / ar } else { x } }
@@ -68,7 +89,7 @@ fn price(ls: &[L], x: f64, y0: f64, y1: f64, w: f64) -> Option<(i32, i32)> {
 fn numbers_in(s: &str) -> Vec<f64> { s.split(|c: char| !c.is_ascii_digit() && c != '.').filter_map(|x| x.trim_matches('.').parse().ok()).collect() }
 /// an augment title at line `l` with its stat lines and rarity under it
 fn augment(d: &Data, hero: &str, ls: &[L], l: &L) -> Option<(Aug, f64)> {
-    if l.n.len() < 4 { return None; }
+    if l.n.len() < 3 { return None; }
     let below: Vec<&L> = ls.iter().filter(|s| s.y > l.y + 0.008 && s.y < l.y + 0.105 && s.x > l.x - 0.012 && s.x < l.x + 0.09).collect();
     // Windows does not find the short rarity words in Chinese; the numbers of the augment tell the rarity then
     let tl = match below.iter().filter(|s| tier(&s.n) > 0 || s.n == "eldritch").min_by(|a, b| a.y.total_cmp(&b.y)) { Some(l) => (l.y, tier(&l.n).max(1)), None if d.game == "zh" => (l.y + 0.06, 0), None => return None };
@@ -77,18 +98,31 @@ fn augment(d: &Data, hero: &str, ls: &[L], l: &L) -> Option<(Aug, f64)> {
     let mut best: Option<(f64, &Affix, usize)> = None;
     for a in d.affixes.iter().filter(|a| a.pool != "EventNPC" && (a.hero.is_empty() || a.hero == hero)) {
         let Some(e) = close(&l.n, &a.key) else { continue };
-        let hit = a.stats.iter().filter(|x| st.iter().any(|(k, _)| k.len() >= 3 && (close(k, &x.label).is_some() || (k.len() >= 5 && x.label.starts_with(k.as_str()))))).count();
+        let mut hit = 0usize;
+        let mut hit_score = 0.0f64;
+        for x in &a.stats {
+            if st.iter().any(|(k, _)| k.len() >= 3 && k == &x.label) {
+                hit += 1;
+                hit_score += 1.0;
+            } else if st.iter().any(|(k, _)| k.len() >= 3 && close(k, &x.label).is_some()) {
+                hit += 1;
+                hit_score += 0.9;
+            } else if st.iter().any(|(k, _)| k.len() >= 5 && x.label.starts_with(k.as_str())) {
+                hit += 1;
+                hit_score += 0.4;
+            }
+        }
         // Zero silent fallback / zero numeric guessing: deterministic label match required.
         if hit == 0 && (a.pool != "Item" || t == 0) { continue; }
         let t = if t > 0 { t } else { let has = |t: usize| a.stats.iter().filter(|x| { let v = x.tiers[t].abs(); v > 0.0 && st.iter().any(|(_, s)| numbers_in(s).iter().any(|n| (n - v).abs() < 0.001)) }).count(); (1..5).rev().max_by_key(|t| has(*t)).unwrap_or(1) };
         // the shown numbers tell two augments with the same labels apart
         let val = a.stats.iter().filter(|x| { let v = x.tiers[t].abs(); v > 0.0 && st.iter().any(|(_, s)| s.contains(&format!("{}", v))) }).count();
-        let sc = hit as f64 + 0.5 * val as f64 - 0.3 * (a.stats.len() as f64 - hit as f64) - 0.4 * e as f64;
+        let sc = hit_score + 0.5 * val as f64 - 0.3 * (a.stats.len() as f64 - hit as f64) - 0.4 * e as f64;
         if best.as_ref().is_none_or(|b| sc > b.0) { best = Some((sc, a, t)); }
     }
     let (_, a, t) = best?;
-    // an Eldritch weakness is written under the rarity
-    let pen = ls.iter().find(|s| s.y > tl.0 + 0.012 && s.y < tl.0 + 0.036 && s.x > l.x - 0.012 && s.x < l.x + 0.03 && s.s.contains(':') && s.s.contains(['-', '\u{2212}'])).map(|s| s.s.split_whitespace().collect::<Vec<_>>().join(" "));
+    // an Eldritch weakness is written under the rarity (negative stats `-8`/`-6` or positive cost penalty `+2%`)
+    let pen = ls.iter().find(|s| s.y > tl.0 + 0.012 && s.y < tl.0 + 0.036 && s.x > l.x - 0.012 && s.x < l.x + 0.03 && s.s.contains(':') && s.s.contains(['-', '\u{2212}', '+'])).map(|s| s.s.split_whitespace().collect::<Vec<_>>().join(" "));
     Some((Aug { id: a.id.clone(), tier: t, pen }, tl.0))
 }
 
@@ -124,7 +158,7 @@ pub fn read_socket_picker_augment(d: &Data, sc: &Screen, hero: &str) -> Option<A
         .unwrap_or(0);
     let mut best: Option<(usize, &Affix)> = None;
     for l in &card_ls {
-        if l.n.len() < 4 || tier(&l.n) > 0 {
+        if l.n.len() < 3 || tier(&l.n) > 0 {
             continue;
         }
         for a in d
@@ -203,15 +237,43 @@ pub fn read(d: &Data, sc: &Screen, hero: &str, have: &[String], last_factor: f64
     }
     cs.sort_by(|a, b| a.x.total_cmp(&b.x)); cs.dedup_by(|b, a| (a.x - b.x).abs() < 0.03 && { if a.id.is_none() { a.id = b.id.take(); } a.total = a.total.or(b.total); true });
 
-    struct Card<'a> { l: &'a L<'a>, price: Option<(i32, i32)>, owned: bool, aug: Option<Aug>, end: f64 }
+    struct Card<'a> { l: &'a L<'a>, price: Option<(i32, i32)>, owned: bool, aug: Option<Aug>, eldritch: Option<String>, end: f64 }
     let mut cols: Vec<(C, Vec<Card>, Option<(i32, f64)>)> = Vec::new();
     for c in cs {
         let x0 = c.x - 0.0262; let _ = c.l;   // card texts start left of the centre
         let mut cards: Vec<Card> = Vec::new();
-        for l in ls.iter().filter(|l| l.y > 0.262 && l.y < 0.76 && (l.x - x0).abs() < 0.021 && l.n.len() >= 4 && !l.s.contains(':') && !price_like(l.s) && tier(&l.n) == 0 && !["owned", "eldritch", "craftablefrominventory"].contains(&l.n.as_str())) {
+        let part_name_lines: Vec<&L<'_>> = ls.iter().filter(|l| l.y > 0.262 && l.y < 0.76 && (l.x - x0).abs() < 0.021 && l.n.len() >= 4 && !l.s.contains(':') && !price_like(l.s) && tier(&l.n) == 0 && !["owned", "eldritch", "craftablefrominventory"].contains(&l.n.as_str())).collect();
+        for l in &part_name_lines {
             let owned = ls.iter().any(|o| o.y > l.y && o.y < l.y + 0.03 && (o.x - l.x).abs() < 0.03 && (o.n == "owned" || close(&o.n, "owned").is_some()));
             let ag = ls.iter().filter(|a| a.y > l.y + 0.038 && a.y < l.y + 0.062 && a.x > l.x - 0.042 && a.x < l.x - 0.024).find_map(|a| augment(d, hero, &ls, a));
-            cards.push(Card { price: if owned { None } else { price(&ls, l.x, l.y + 0.009, l.y + 0.027, 0.075) }, owned, end: ag.as_ref().map(|a| a.1).unwrap_or(l.y), aug: ag.map(|a| a.0), l });
+            let (eldritch, end) = if let Some((_, a_end)) = &ag {
+                (None, *a_end)
+            } else if let Some(el) = ls.iter().filter(|s| {
+                s.n == "eldritch"
+                    && s.y > l.y + 0.080
+                    && s.y < l.y + 0.135
+                    && s.x > l.x - 0.020
+                    && s.x < l.x + 0.055
+                    && !part_name_lines.iter().any(|o| o.y > l.y + 0.030 && o.y < s.y - 0.015)
+            }).min_by(|a, b| a.y.total_cmp(&b.y)) {
+                let curse_line = ls.iter().filter(|s| {
+                    s.y > l.y + 0.045
+                        && s.y < el.y - 0.008
+                        && s.x > l.x - 0.055
+                        && s.x < l.x + 0.045
+                        && (s.s.contains(':') || s.s.contains('+') || s.s.contains('-') || s.s.contains('\u{2212}'))
+                }).min_by(|a, b| a.y.total_cmp(&b.y));
+                let txt = curse_line
+                    .map(|c| {
+                        let src = if !c.raw.is_empty() { c.raw } else { c.s };
+                        src.split_whitespace().collect::<Vec<_>>().join(" ")
+                    })
+                    .unwrap_or_else(|| "邪异".to_string());
+                (Some(txt), el.y)
+            } else {
+                (None, l.y)
+            };
+            cards.push(Card { price: if owned { None } else { price(&ls, l.x, l.y + 0.009, l.y + 0.027, 0.075) }, owned, end, aug: ag.map(|a| a.0), eldritch, l });
         }
         // the recipe scroll has a price and no name
         let bare = ls.iter().filter(|p| p.y > 0.27 && p.y < 0.76 && (p.x - x0).abs() < 0.03 && price_like(p.s) && !cards.iter().any(|c| p.y > c.l.y - 0.004 && p.y < c.l.y + 0.03)).filter_map(|p| numbers(p.s).last().map(|v| (*v, p.y))).next_back();
@@ -251,7 +313,7 @@ pub fn read(d: &Data, sc: &Screen, hero: &str, have: &[String], last_factor: f64
                         _ => { o.push((e, if card.is_some() { 1 } else { 2 })); if aug.is_none() { for m in &tune::AUG_PREMIUM[1..] { o.push((ex(d.cost(p) + m), 3)); } } } }
                     if card.and_then(|k| k.price).is_none() { o.push((0, if mine.is_some() { 0 } else { 3 })); }
                 }
-                parts.push(Part { id: p.clone(), price: 0, owned, y: card.map(|k| k.l.y).unwrap_or(0.0), end: card.map(|k| k.end).unwrap_or(0.0), aug, seen: card.is_some() }); opts.push(o);
+                parts.push(Part { id: p.clone(), price: 0, owned, y: card.map(|k| k.l.y).unwrap_or(0.0), end: card.map(|k| k.end).unwrap_or(0.0), aug, eldritch: card.and_then(|k| k.eldritch.clone()), seen: card.is_some() }); opts.push(o);
             }
             let rc = d.items[id].recipe; let e = ex(rc);
             opts.push(if rc == 0 { vec![(0, 0)] } else { match bare { Some((p, _)) if (p - e).abs() <= 1 => vec![(p, 0)], Some((p, _)) if p < e * 12 / 10 && p > e / 3 => vec![(p, 1), (e, 1)], _ => vec![(e, 1)] } });
@@ -278,7 +340,7 @@ pub fn read(d: &Data, sc: &Screen, hero: &str, have: &[String], last_factor: f64
     let near = |p: i32, list: i32, lo: f64| p as f64 >= list as f64 * f * lo && p as f64 <= list as f64 * f * 1.03 + 2.0;
     if let Some(h) = aug_h {
         r.aug_pin = sc.pins.iter().find(|p| p.aug).map(|p| p.on);
-        for l in ls.iter().filter(|l| l.y > h.y + 0.02 && l.y < lto_h.map(|t| t.y).or(lives.map(|t| t.y)).unwrap_or(0.62) && l.x > h.x - 0.055 && l.x < h.x + 0.02 && !l.s.contains(':')) {
+        for l in ls.iter().filter(|l| l.y > h.y + 0.02 && l.y < lto_h.map(|t| t.y).or(lives.map(|t| t.y)).unwrap_or(0.62) && l.x > h.x - 0.070 && l.x < h.x + 0.02 && !l.s.contains(':')) {
             let Some((a, y)) = augment(d, hero, &ls, l) else { continue };
             let p = ls.iter().filter(|p| p.y > y + 0.008 && p.y < y + 0.07 && p.x > h.x - 0.05 && p.x < h.x + 0.07 && price_like(p.s)).min_by(|a, b| a.y.total_cmp(&b.y)).and_then(|p| numbers(p.s).last().copied()).unwrap_or(0);
             // augments alone cost twice what they add to an item; with a weakness less

@@ -104,6 +104,21 @@ pub struct InteractiveStyle {
     pub stroke_w: f32,
 }
 
+std::thread_local! {
+    static POINTER_PRESSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Set whether the currently hovered interactive control is actively depressed (LMB held inside).
+#[inline]
+pub fn set_pointer_pressed(pressed: bool) {
+    POINTER_PRESSED.with(|c| c.set(pressed));
+}
+
+#[inline]
+pub fn is_pointer_pressed() -> bool {
+    POINTER_PRESSED.with(|c| c.get())
+}
+
 #[inline]
 fn lift_rgb(c: D2D1_COLOR_F, delta: f32, force_alpha: Option<f32>) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
@@ -118,6 +133,59 @@ fn lift_rgb(c: D2D1_COLOR_F, delta: f32, force_alpha: Option<f32>) -> D2D1_COLOR
 /// across `ui_chrome.rs`, `ui.rs`, `midway_ui.rs`, and `d2d.rs`.
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_interactive_style(
+    tone: HoverTone,
+    active: bool,
+    is_hovered: bool,
+    alpha: SurfaceAlphaProfile,
+    base_bg: D2D1_COLOR_F,
+    base_border: D2D1_COLOR_F,
+    base_fg: D2D1_COLOR_F,
+) -> InteractiveStyle {
+    let is_pressed = is_hovered && is_pointer_pressed();
+    resolve_interactive_style_with_pressed(
+        tone,
+        active,
+        is_hovered,
+        is_pressed,
+        alpha,
+        base_bg,
+        base_border,
+        base_fg,
+    )
+}
+
+/// Explicit-pressed variant of `resolve_interactive_style` applying subtle sunken press feedback.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_interactive_style_with_pressed(
+    tone: HoverTone,
+    active: bool,
+    is_hovered: bool,
+    is_pressed: bool,
+    alpha: SurfaceAlphaProfile,
+    base_bg: D2D1_COLOR_F,
+    base_border: D2D1_COLOR_F,
+    base_fg: D2D1_COLOR_F,
+) -> InteractiveStyle {
+    let mut style = resolve_interactive_style_hover(
+        tone,
+        active,
+        is_hovered,
+        alpha,
+        base_bg,
+        base_border,
+        base_fg,
+    );
+    if is_pressed {
+        // Subtle tactile depression: darken fill slightly while keeping crisp border feedback.
+        style.bg = lift_rgb(style.bg, -0.045, Some((style.bg.a + 0.06).min(1.0)));
+        style.border = lift_rgb(style.border, -0.06, None);
+        style.fg = lift_rgb(style.fg, -0.05, None);
+    }
+    style
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_interactive_style_hover(
     tone: HoverTone,
     active: bool,
     is_hovered: bool,

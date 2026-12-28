@@ -3,8 +3,33 @@ use super::data::HERO;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Skill { pub name: String, pub level: i32, pub ult: bool, #[serde(default)] pub passive: bool }
+fn default_skill_active() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Skill {
+    pub name: String,
+    pub level: i32,
+    pub ult: bool,
+    #[serde(default)]
+    pub passive: bool,
+    /// Valve GSI `ability_active` (defaults to `true` when omitted; `false` on hidden sub/shard/ungranted abilities)
+    #[serde(default = "default_skill_active")]
+    pub active: bool,
+}
+
+impl Default for Skill {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            level: 0,
+            ult: false,
+            passive: false,
+            active: true,
+        }
+    }
+}
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Game { /// a game of the event is running
     pub event: bool, pub id: String, /// hero_selection, strategy_time, game_in_progress, post_game ...
@@ -46,7 +71,7 @@ pub fn parse(v: &Value) -> Game {
     }
     let mut skills = Vec::new();
     if let Some(o) = v["abilities"].as_object() { let mut k: Vec<_> = o.iter().filter(|(k, _)| k.starts_with("ability")).collect(); k.sort_by_key(|(k, _)| k[7..].parse::<i32>().unwrap_or(99));
-        for (_, a) in k { let n = a["name"].as_str().unwrap_or(""); if n.is_empty() || n.contains("special_bonus") || a["ability_active"] == false && a["level"] == 0 { continue; } skills.push(Skill { name: n.into(), level: i(&a["level"]), ult: a["ultimate"] == true, passive: a["passive"] == true }); } }
+        for (_, a) in k { let n = a["name"].as_str().unwrap_or(""); if n.is_empty() || n.contains("special_bonus") { continue; } let active = a["ability_active"] != false; skills.push(Skill { name: n.into(), level: i(&a["level"]), ult: a["ultimate"] == true, passive: a["passive"] == true, active }); } }
     let mut souvs = Vec::new();
     let mut buffs = |b: &Value| { let mut add = |n: &str| if let Some(k) = n.find("dark_carnival_relic_") { souvs.push(format!("item_{}", &n[k..])); };
         match b { Value::Object(o) => o.keys().for_each(|k| add(k)), Value::Array(a) => a.iter().for_each(|x| add(x["name"].as_str().or(x.as_str()).unwrap_or(""))), _ => {} } };

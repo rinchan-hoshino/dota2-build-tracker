@@ -43,7 +43,12 @@ pub fn plan(d: &Data, ctx: &Ctx, build: &Build, shop: &ShopRead, before: &[Step]
     let finish = |s: &mut Sim, top: bool| for g in &goals {
         let mut ids: Vec<(&Column, bool)> = cols.iter().filter(|c| c.id == g.id).map(|c| (*c, true)).collect(); if !top { ids = cols.iter().filter(|c| c.id != g.id && d.inside(&c.id, &g.id)).map(|c| (*c, false)).collect(); }
         for (c, own) in ids { if s.c.bag.contains(&g.id) || seen(&c.id) || s.planned(&c.id) || c.total > s.c.gold { continue; }
-            let mut miss = Vec::new(); need(d, &g.id, &mut s.c.bag.clone(), &mut miss); if !own && s.c.bag.contains(&c.id) { continue; }
+            let mut miss = Vec::new(); need(d, &g.id, &mut s.c.bag.clone(), &mut miss);
+            if !own {
+                let mut with_one_more = s.c.bag.clone();
+                with_one_more.push(c.id.clone());
+                if need_only(d, &g.id, &with_one_more) >= need_only(d, &g.id, &s.c.bag) { continue; }
+            }
             if s.room() + used(d, &c.id, &s.c.bag) < 1 { continue; }
             let all = c.parts.iter().all(|p| p.owned); let mut st = Step::new(if all { Kind::Finish } else { Kind::Item }, &c.id, c.total); st.col = Some(c.id.clone()); if !own { st.goal = Some(g.id.clone()); }
             s.pay(st); s.complete(&c.id); }
@@ -131,7 +136,11 @@ pub fn plan(d: &Data, ctx: &Ctx, build: &Build, shop: &ShopRead, before: &[Step]
                 _ => {}
             }
         } else {
-            let on_offer = goals.iter().any(|g| !s.c.bag.contains(&g.id) && cols.iter().any(|c| c.id == g.id || (d.inside(&c.id, &g.id) && !s.c.bag.contains(&c.id))));
+            let on_offer = goals.iter().any(|g| !s.c.bag.contains(&g.id) && cols.iter().any(|c| c.id == g.id || (d.inside(&c.id, &g.id) && {
+                let mut with_one = s.c.bag.clone();
+                with_one.push(c.id.clone());
+                need_only(d, &g.id, &with_one) < need_only(d, &g.id, &s.c.bag)
+            })));
             match shop.reroll {
                 Some((0, _)) if s.c.gold >= tune::FREE_REROLL_KEEP => s.steps.push(Step { why: d.tr("free, pinned columns stay"), ..Step::new(Kind::Reroll, "reroll", 0) }),
                 Some((c, _)) if !on_offer && !goals.is_empty() && keep == 0 && s.c.gold - c >= tune::REROLL_KEEP && c as f64 <= tune::REROLL_SHARE * if s.c.round >= 13 { 2.0 } else { 1.0 } * s.c.gold as f64 => s.pay(Step { why: d.tr("nothing for your build here"), ..Step::new(Kind::Reroll, "reroll", c) }),

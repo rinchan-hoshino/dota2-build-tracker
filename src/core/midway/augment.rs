@@ -72,6 +72,10 @@ pub struct AugmentCtx<'a> {
     pub souvenirs: &'a [String],
     /// Number of augments already socketed on each item id (if known).
     pub used_sockets: &'a [(String, i32)],
+    /// Visual socket-picker gear scan per owned slot: `(item_id, filled_count, empty_count)`.
+    /// When `Some`, overrides `used_sockets` for exact full-slot filtering (`empty == 0`)
+    /// and `support_all` / `support_adjacent` scoring.
+    pub slot_filled_counts: Option<&'a [(String, u8, u8)]>,
 }
 
 pub fn tier_zh(tier: u8) -> &'static str {
@@ -239,6 +243,92 @@ fn resolve_target_placement(
     }
 }
 
+/// Score owned items with `empty > 0 && filled >= 1` for `support_adjacent` / `support_all`
+/// augments so the augment amplifies existing socketed affixes rather than landing on empty
+/// or full-socket slots.
+/// Formula: `filled * 100 + starred_grad(45)/grad(20)/cheap(-40) + arch_core(25) + cost/1000 * 3 + empty * 2`.
+fn pick_best_support_owned(db: &MidwayDb, ctx: &AugmentCtx<'_>) -> Option<String> {
+    let starred_set: std::collections::HashSet<&str> =
+        ctx.starred_targets.iter().map(|s| s.as_str()).collect();
+    let is_arch_core = |item_id: &str| -> bool {
+        if db
+            .arch_kits(ctx.hero_npc, ctx.archetype_id)
+            .iter()
+            .any(|k| k.items.iter().any(|x| x == item_id))
+        {
+            return true;
+        }
+        db.arch_item_stat(ctx.hero_npc, ctx.archetype_id, item_id)
+            .is_some_and(|st| st.eq_delta >= 1.5 && st.pick_rate >= 0.12)
+    };
+
+    let mut candidates: Vec<(&str, i32, i32, i32, i32)> = Vec::new();
+    if let Some(gears) = ctx.slot_filled_counts {
+        for (id, filled_u8, empty_u8) in gears {
+            let filled = *filled_u8 as i32;
+            let empty = *empty_u8 as i32;
+            if empty <= 0 || filled < 1 {
+                continue;
+            }
+            let Some(it) = db.item(id) else {
+                continue;
+            };
+            let tier_bonus = if it.cost < 2000 || (it.is_boots && it.cost < 2400) {
+                -40
+            } else if starred_set.contains(id.as_str()) {
+                45
+            } else {
+                20
+            };
+            let arch_bonus = if is_arch_core(id) { 25 } else { 0 };
+            let score = filled * 100 + tier_bonus + arch_bonus + (it.cost / 1000) * 3 + empty * 2;
+            candidates.push((id.as_str(), score, filled, it.sockets, it.cost));
+        }
+    } else {
+        let mut seen = std::collections::HashSet::new();
+        for id in ctx.bag {
+            if !seen.insert(id.as_str()) {
+                continue;
+            }
+            let Some(it) = db.item(id) else {
+                continue;
+            };
+            let filled = ctx
+                .used_sockets
+                .iter()
+                .filter(|(k, _)| k == id)
+                .map(|(_, c)| *c)
+                .sum::<i32>()
+                .max(0);
+            let empty = (it.sockets - filled).max(0);
+            if empty <= 0 || filled < 1 {
+                continue;
+            }
+            let tier_bonus = if it.cost < 2000 || (it.is_boots && it.cost < 2400) {
+                -40
+            } else if starred_set.contains(id.as_str()) {
+                45
+            } else {
+                20
+            };
+            let arch_bonus = if is_arch_core(id) { 25 } else { 0 };
+            let score = filled * 100 + tier_bonus + arch_bonus + (it.cost / 1000) * 3 + empty * 2;
+            candidates.push((id.as_str(), score, filled, it.sockets, it.cost));
+        }
+    }
+
+    candidates
+        .into_iter()
+        .max_by(|a, b| {
+            a.1.cmp(&b.1)
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.3.cmp(&b.3))
+                .then_with(|| a.4.cmp(&b.4))
+                .then_with(|| b.0.cmp(a.0))
+        })
+        .map(|(id, _, _, _, _)| id.to_string())
+}
+
 /// Evaluate whether and where an augment can be socketed.
 pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -> AugmentPlacement {
     let Some(a) = db.affix(affix_id) else {
@@ -262,22 +352,64 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
     }
 
     // Collect owned items with free sockets (preserving bag slot order) and owned items whose sockets are FULL.
+    // When visual `slot_filled_counts` is provided (from 3×3 socket-picker gear scan), trust exact
+    // visual `empty > 0` / `empty == 0` counts over `used_sockets`.
     let mut socket_items: Vec<&str> = Vec::new();
     let mut full_bag_items: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    for id in ctx.bag {
-        if let Some(it) = db.item(id) {
-            let used = ctx
-                .used_sockets
-                .iter()
-                .filter(|(k, _)| k == id)
-                .map(|(_, c)| *c)
-                .sum::<i32>();
-            if it.sockets - used > 0 {
+    if let Some(gears) = ctx.slot_filled_counts {
+        let mut visual_has_empty: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let mut visual_seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for (id, _filled, empty) in gears {
+            visual_seen.insert(id.as_str());
+            if *empty > 0 {
+                visual_has_empty.insert(id.as_str());
                 if !socket_items.contains(&id.as_str()) {
                     socket_items.push(id.as_str());
                 }
-            } else if it.sockets > 0 {
-                full_bag_items.insert(id.as_str());
+            }
+        }
+        for id in &visual_seen {
+            if !visual_has_empty.contains(id) {
+                full_bag_items.insert(id);
+            }
+        }
+        // Fallback for any bag item not represented in visual gear scan
+        for id in ctx.bag {
+            if visual_seen.contains(id.as_str()) {
+                continue;
+            }
+            if let Some(it) = db.item(id) {
+                let used = ctx
+                    .used_sockets
+                    .iter()
+                    .filter(|(k, _)| k == id)
+                    .map(|(_, c)| *c)
+                    .sum::<i32>();
+                if it.sockets - used > 0 {
+                    if !socket_items.contains(&id.as_str()) {
+                        socket_items.push(id.as_str());
+                    }
+                } else if it.sockets > 0 {
+                    full_bag_items.insert(id.as_str());
+                }
+            }
+        }
+    } else {
+        for id in ctx.bag {
+            if let Some(it) = db.item(id) {
+                let used = ctx
+                    .used_sockets
+                    .iter()
+                    .filter(|(k, _)| k == id)
+                    .map(|(_, c)| *c)
+                    .sum::<i32>();
+                if it.sockets - used > 0 {
+                    if !socket_items.contains(&id.as_str()) {
+                        socket_items.push(id.as_str());
+                    }
+                } else if it.sockets > 0 {
+                    full_bag_items.insert(id.as_str());
+                }
             }
         }
     }
@@ -287,6 +419,35 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
             // Early game (no completed socketed item yet) still allows buying a great hero/souvenir augment.
             if ctx.round <= 4 && ctx.bag.iter().all(|b| db.item(b).is_none_or(|i| i.sockets == 0)) {
                 return AugmentPlacement::AnySocket;
+            }
+            // Mid/late full-socket transition: if the player has an unowned/not-full starred graduation
+            // item with sockets and this augment has positive archetype value, reserve it for that item
+            // instead of discarding it as Unusable.
+            if db.arch_aug_win_points(ctx.hero_npc, ctx.archetype_id, &a.short) > 0.0 {
+                if let Some(best_starred) = ctx
+                    .starred_targets
+                    .iter()
+                    .filter_map(|id| {
+                        let it = db.item(id)?;
+                        if it.sockets > 0 && !full_bag_items.contains(it.id.as_str()) {
+                            Some((it, it.sockets, it.cost))
+                        } else {
+                            None
+                        }
+                    })
+                    .max_by(|x, y| {
+                        x.1.cmp(&y.1)
+                            .then_with(|| x.2.cmp(&y.2))
+                            .then_with(|| y.0.id.cmp(&x.0.id))
+                    })
+                    .map(|(it, _, _)| it)
+                {
+                    return AugmentPlacement::ReserveForStarred {
+                        item_id: best_starred.id.clone(),
+                        item_zh: best_starred.zh.clone(),
+                        why_zh: "留给大件",
+                    };
+                }
             }
             return AugmentPlacement::Unusable("背包暂无空镶孔");
         }
@@ -364,6 +525,13 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
                 }
             }
             "support_adjacent" | "support_all" => {
+                if let Some(best_owned) = pick_best_support_owned(db, ctx) {
+                    return AugmentPlacement::BestItem {
+                        item_zh: db.item(&best_owned).map(|i| i.zh.clone()).unwrap_or_default(),
+                        item_id: best_owned,
+                        why_zh: "强化已有词条",
+                    };
+                }
                 let best = starred_eligible
                     .iter()
                     .filter_map(|&id| {
@@ -450,6 +618,13 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
             }
         }
         "support_adjacent" | "support_all" => {
+            if let Some(best_owned) = pick_best_support_owned(db, ctx) {
+                return AugmentPlacement::BestItem {
+                    item_zh: db.item(&best_owned).map(|i| i.zh.clone()).unwrap_or_default(),
+                    item_id: best_owned,
+                    why_zh: "强化已有词条",
+                };
+            }
             let best = socket_items
                 .iter()
                 .filter_map(|&id| {
@@ -576,15 +751,23 @@ pub fn evaluate_augment(
     let is_high_value = if is_passive_charge_synergy {
         true
     } else if is_part_attachment {
-        // Attached augments on shop parts must be at least Rare/Purple (tier >= 3),
-        // free of Eldritch penalty, and genuinely positive for the active hero/archetype.
-        if tier < 3 || has_penalty || arch_aug_pts <= 0.0 {
+        // Attached augments on shop parts must be free of Eldritch penalty and genuinely
+        // positive for the active hero/archetype.
+        // - Rare/Legendary (tier >= 3): standard gold-bar gate.
+        // - Common/Uncommon (tier <= 2): allowed ONLY for high-impact archetype core augments
+        //   (`arch_aug_pts >= 4.0`) that clear a strict ROI bar (`>= 5.0` on target part, `>= 4.0` on non-target).
+        if has_penalty || arch_aug_pts <= 0.0 {
             false
+        } else if tier >= 3 {
+            if is_target_part {
+                points >= 1.8 && pts_per_1000g >= bar
+            } else {
+                points >= 2.2 && pts_per_1000g >= bar
+            }
         } else if is_target_part {
-            points >= 1.8 && pts_per_1000g >= bar
+            arch_aug_pts >= 4.0 && pts_per_1000g >= 5.0
         } else {
-            // Non-target shop part carrying a strong augment: must beat gold bar AND have strong absolute points.
-            points >= 2.2 && pts_per_1000g >= bar
+            arch_aug_pts >= 4.0 && pts_per_1000g >= 4.0
         }
     } else {
         points > 0.0 && pts_per_1000g >= bar
@@ -652,6 +835,7 @@ mod tests {
             has_scepter: false,
             souvenirs: &[],
             used_sockets: &[],
+            slot_filled_counts: None,
         };
         let eval_echo = evaluate_augment(
             &db,
@@ -688,6 +872,7 @@ mod tests {
             has_scepter: false,
             souvenirs: &[],
             used_sockets: &[],
+            slot_filled_counts: None,
         };
         let eval_ballista = evaluate_augment(
             &db,
@@ -726,5 +911,186 @@ mod tests {
             matches!(p, crate::core::midway::mom::augs::Place::Item(ref id, _) if id == "item_echo_sabre"),
             "mom::augs::place must target item_echo_sabre, got {p:?}"
         );
+    }
+
+    #[test]
+    fn v035_part_attachment_t1_t2_allows_core_archetype_augs_and_filters_low_value() {
+        let db = real_db();
+        let hero = "npc_dota_hero_shredder";
+        let arch = "shredder_shredder_chakram_damage";
+        let bag = vec!["item_kaya_and_sange".to_string()];
+        let starred: Vec<String> = db
+            .arch_kits(hero, arch)
+            .first()
+            .map(|k| k.items.to_vec())
+            .unwrap_or_default();
+        let ctx = AugmentCtx {
+            hero_npc: hero,
+            archetype_id: arch,
+            round: 10,
+            bag: &bag,
+            starred_targets: &starred,
+            ..Default::default()
+        };
+
+        // Core Chakram augments at T1/T2 on target and affordable non-target parts must highlight
+        for short in ["shredder_chakram_damage", "shredder_chakram_level", "shredder_chakram_radius"] {
+            for tier in [1u8, 2u8] {
+                let tgt = evaluate_augment(&db, &ctx, short, tier, false, 1000 + AUG_PREMIUM[tier as usize], true, true);
+                assert!(tgt.is_high_value, "{short} T{tier} on target part must be high value (pts={}, rate={})", tgt.points, tgt.pts_per_1000g);
+                let non = evaluate_augment(&db, &ctx, short, tier, false, 1000 + AUG_PREMIUM[tier as usize], true, false);
+                assert!(non.is_high_value, "{short} T{tier} on 1000g non-target part must be high value (pts={}, rate={})", non.points, non.pts_per_1000g);
+            }
+        }
+
+        // Low-value / off-archetype T1/T2 part attachments must remain filtered out
+        let low = evaluate_augment(
+            &db,
+            &ctx,
+            "shredder_timber_chain_AbilityCooldown_AbilityManaCost",
+            1,
+            false,
+            1250,
+            true,
+            false,
+        );
+        assert!(!low.is_high_value, "Low-value T1 timber_chain on non-target part must stay filtered: {low:?}");
+
+        // Eldritch penalty on T2 part attachment must still be blocked
+        let cursed = evaluate_augment(&db, &ctx, "shredder_chakram_damage", 2, true, 1500, true, true);
+        assert!(!cursed.is_high_value, "Penalized T2 part attachment must stay blocked");
+    }
+
+    #[test]
+    fn v035_full_sockets_round5_plus_non_item_aug_reserves_for_starred() {
+        let db = real_db();
+        let hero = "npc_dota_hero_shredder";
+        let arch = "shredder_shredder_chakram_damage";
+        let bag = vec!["item_kaya_and_sange".to_string()];
+        let kns_sockets = db.item("item_kaya_and_sange").map(|i| i.sockets).unwrap_or(2);
+        let used = vec![("item_kaya_and_sange".to_string(), kns_sockets)];
+        let starred: Vec<String> = db
+            .arch_kits(hero, arch)
+            .first()
+            .map(|k| k.items.to_vec())
+            .unwrap_or_default();
+        let ctx = AugmentCtx {
+            hero_npc: hero,
+            archetype_id: arch,
+            round: 10,
+            bag: &bag,
+            starred_targets: &starred,
+            used_sockets: &used,
+            ..Default::default()
+        };
+
+        let placement = evaluate_placement(&db, &ctx, "shredder_chakram_damage");
+        assert!(
+            matches!(
+                placement,
+                AugmentPlacement::ReserveForStarred { ref item_id, why_zh, .. }
+                    if item_id != "item_kaya_and_sange" && why_zh == "留给大件"
+            ),
+            "Expected ReserveForStarred for an unowned starred item when bag sockets are full at R10, got {placement:?}"
+        );
+
+        // Without starred targets, full sockets at R10 still returns Unusable
+        let ctx_no_stars = AugmentCtx { starred_targets: &[], ..ctx };
+        assert!(
+            matches!(evaluate_placement(&db, &ctx_no_stars, "shredder_chakram_damage"), AugmentPlacement::Unusable(_)),
+            "Expected Unusable when sockets are full and no starred targets exist"
+        );
+    }
+
+    #[test]
+    fn v035_all_31_heroes_augment_trigger_rates_stay_selective_and_nonzero() {
+        let db = real_db();
+        let mut part_tgt_hits = [0usize; 5];
+        let mut part_non_hits = [0usize; 5];
+        let mut pin_hits = [0usize; 5];
+        let mut total_pairs = 0usize;
+
+        for h in &db.raw.heroes {
+            for arch in db.hero_build_archetypes(&h.npc) {
+                let starred: Vec<String> = arch
+                    .kits
+                    .first()
+                    .map(|k| k.items.to_vec())
+                    .unwrap_or_default();
+                let bag: Vec<String> = starred.iter().take(2).cloned().collect();
+                let ctx = AugmentCtx {
+                    hero_npc: &h.npc,
+                    archetype_id: &arch.id,
+                    round: 10,
+                    bag: &bag,
+                    starred_targets: &starred,
+                    has_shard: true,
+                    has_scepter: true,
+                    souvenirs: &[],
+                    used_sockets: &[],
+                    slot_filled_counts: None,
+                };
+                for a in db.raw.affixes.iter().filter(|a| {
+                    a.pool != "EventNPC"
+                        && a.pool != "Eldritch"
+                        && a.pool != "Souvenir"
+                        && (a.hero.is_empty() || a.hero == h.npc)
+                }) {
+                    total_pairs += 1;
+                    let arch_pts = db.arch_aug_win_points(&h.npc, &arch.id, &a.short);
+                    for tier in 1..=4usize {
+                        let t = tier as u8;
+                        let pt = evaluate_augment(&db, &ctx, &a.short, t, false, 1000 + AUG_PREMIUM[tier], true, true);
+                        if pt.is_high_value {
+                            part_tgt_hits[tier] += 1;
+                        }
+                        let pn = evaluate_augment(&db, &ctx, &a.short, t, false, 1000 + AUG_PREMIUM[tier], true, false);
+                        if pn.is_high_value {
+                            part_non_hits[tier] += 1;
+                        }
+                        let st = evaluate_augment(&db, &ctx, &a.short, t, false, 2 * AUG_PREMIUM[tier], false, false);
+                        let is_usable = !matches!(st.placement, AugmentPlacement::Unusable(_));
+                        let is_passive_charge = matches!(
+                            &st.placement,
+                            AugmentPlacement::BestItem { why_zh, .. }
+                                | AugmentPlacement::BestComponent { why_zh, .. }
+                                | AugmentPlacement::ReserveForStarred { why_zh, .. }
+                                if *why_zh == "必选充能"
+                        );
+                        let worthy_pin = st.is_high_value
+                            && is_usable
+                            && (is_passive_charge
+                                || tier >= 4
+                                || (tier >= 3 && arch_pts >= 2.0)
+                                || (tier == 2 && arch_pts >= 5.0 && st.pts_per_1000g >= 5.0));
+                        if worthy_pin {
+                            pin_hits[tier] += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        assert!(total_pairs > 1000);
+        // Selective: T1/T2 part highlights and T2/T3 pin triggers are non-zero yet well below 50% (no spam)
+        for tier in [1usize, 2] {
+            let pct_tgt = 100.0 * part_tgt_hits[tier] as f64 / total_pairs as f64;
+            let pct_non = 100.0 * part_non_hits[tier] as f64 / total_pairs as f64;
+            eprintln!("part T{tier}: target={}/{} ({pct_tgt:.1}%), non_target={}/{} ({pct_non:.1}%)",
+                part_tgt_hits[tier], total_pairs, part_non_hits[tier], total_pairs);
+            assert!(pct_tgt > 10.0 && pct_tgt < 45.0, "T{tier} target part rate out of healthy band: {pct_tgt:.1}%");
+            assert!(pct_non > 5.0 && pct_non < 40.0, "T{tier} non-target part rate out of healthy band: {pct_non:.1}%");
+        }
+        for (tier, &hits) in pin_hits.iter().enumerate().skip(1) {
+            let pct_pin = 100.0 * hits as f64 / total_pairs as f64;
+            eprintln!("worthy_pin T{tier}: {hits}/{total_pairs} ({pct_pin:.1}%)");
+        }
+        assert!(
+            pin_hits[1] < pin_hits[2] && pin_hits[2] < pin_hits[3] && pin_hits[3] < pin_hits[4],
+            "worthy_pin trigger count must be strictly monotonic across T1 < T2 < T3 < T4: {:?}",
+            pin_hits
+        );
+        assert!(pin_hits[2] > 0 && pin_hits[2] * 100 < total_pairs * 40, "T2 worthy_pin should be selective (<40%)");
+        assert!(pin_hits[3] > 0 && pin_hits[3] * 100 < total_pairs * 60, "T3 worthy_pin should be selective (<60%)");
     }
 }

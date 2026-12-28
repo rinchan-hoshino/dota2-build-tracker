@@ -55,7 +55,8 @@ use crate::core::model::{
 };
 use crate::core::search::{search_heroes, SearchHit};
 use crate::core::ui_nav::{
-    AboutModalAction, AboutModalLayout, ClickThroughPressMachine, CollapsedStripLayout,
+    AboutModalAction, AboutModalLayout, ButtonPressMachine, ClickThroughPressMachine,
+    CollapsedStripLayout,
     CombatCollapseController, CtFloatingButton, CursorKind, HitTarget, ScrollbarDragState,
     SettingsPopoverAction, SettingsPopoverLayout, TopBarAction, TopBarLayout, WindowShellState,
     GSI_LAUNCH_OPTION,
@@ -111,6 +112,7 @@ struct AppState {
     ct_btn_tracking_leave: bool,
     main_tracking_leave: bool,
     ct_press: ClickThroughPressMachine,
+    btn_press: ButtonPressMachine,
     settings_open: bool,
     about_open: bool,
     combat_collapse: CombatCollapseController,
@@ -372,7 +374,11 @@ impl AppState {
                     update_state: &self.update_state,
                     hover_pos: self.hover_pos,
                 };
+                crate::platform::ui_chrome::set_pointer_pressed(
+                    self.btn_press.visual_pressed().is_some(),
+                );
                 self.hits = render_ui(&self.target.dc, &self.gfx, &st);
+                crate::platform::ui_chrome::set_pointer_pressed(false);
             }
             AppMode::Midway => {
                 let st = MidwayRenderState {
@@ -398,7 +404,11 @@ impl AppState {
                     update_state: &self.update_state,
                     hover_pos: self.hover_pos,
                 };
+                crate::platform::ui_chrome::set_pointer_pressed(
+                    self.btn_press.visual_pressed().is_some(),
+                );
                 self.midway_hits = render_midway_ui(&self.target.dc, &self.gfx, &st);
+                crate::platform::ui_chrome::set_pointer_pressed(false);
                 self.midway_scroll_y = self.midway_scroll_y.clamp(0.0, self.midway_hits.max_scroll);
             }
         }
@@ -407,6 +417,9 @@ impl AppState {
 
     fn render_ct_btn(&self) {
         let scale = self.dpi() / 96.0;
+        let pressed = self.ct_press.ct_floating_pressed.is_some()
+            && self.ct_btn_hovered_btn == self.ct_press.ct_floating_pressed;
+        crate::platform::ui_chrome::set_pointer_pressed(pressed);
         self.ct_btn_renderer.render(
             &self.gfx,
             scale,
@@ -414,6 +427,7 @@ impl AppState {
             self.shell.collapsed,
             self.ct_btn_hovered_btn,
         );
+        crate::platform::ui_chrome::set_pointer_pressed(false);
     }
 
     /// Unified hit-target resolver for cursor (`IDC_HAND` vs `IDC_ARROW`) across Mode 1 & Mode 2.
@@ -1166,7 +1180,7 @@ impl AppState {
                 dirty = true;
             }
             if let Some(btns) = upd.fast_hud_plus {
-                if self.midway_session.apply_fast_hud_plus(btns) {
+                if self.midway_session.apply_fast_hud_plus(&self.midway_db, btns) {
                     dirty = true;
                 }
             }
@@ -1374,6 +1388,119 @@ impl AppState {
             }
         }
         false
+    }
+
+    /// Execute the click action at `(dx, dy)` strictly on `WM_LBUTTONUP` after `ButtonPressMachine`
+    /// confirms press & release occurred on the exact same `HitTarget`.
+    fn dispatch_main_click(&mut self, dx: f32, dy: f32) {
+        if self.app_mode == AppMode::Midway {
+            let _ = self.handle_midway_click(dx, dy);
+            return;
+        }
+        if self.handle_about_modal_click(dx, dy) {
+            return;
+        }
+        if self.handle_settings_popover_click(dx, dy) {
+            return;
+        }
+        let h = self.hits.clone();
+        if let Some(act) = h.top_bar.hit_test(dx, dy) {
+            if !matches!(act, TopBarAction::DragWindow | TopBarAction::ToggleClickThrough) {
+                let _ = self.handle_top_bar_action(act);
+            }
+            return;
+        }
+        if self.shell.collapsed {
+            return;
+        }
+        if self.shell.search_active {
+            for &(r, hid) in &h.search_hits {
+                if point_in_rect(dx, dy, r) {
+                    self.commit_hero(hid);
+                    return;
+                }
+            }
+            if !point_in_rect(dx, dy, h.popover_rect) {
+                self.close_popover();
+                self.render();
+            }
+            return;
+        }
+        if point_in_rect(dx, dy, h.btn_clear) {
+            let _ = self.handle_top_bar_action(TopBarAction::ClearSession);
+            return;
+        }
+        if point_in_rect(dx, dy, h.btn_draft_mode) {
+            self.toggle_draft_mode();
+            return;
+        }
+        if point_in_rect(dx, dy, h.btn_copy_gsi_opt) {
+            self.copy_gsi_launch_option();
+            return;
+        }
+        if point_in_rect(dx, dy, h.btn_switch_side) {
+            let next = self.draft.perspective_side().opposite();
+            self.draft.spectator_perspective = Some(next);
+            self.recompute();
+            self.render();
+            return;
+        }
+        for i in 0..5 {
+            if point_in_rect(dx, dy, h.radiant_picks[i]) {
+                self.open_slot_popover(SlotTarget::RadiantPick(i));
+                return;
+            }
+            if point_in_rect(dx, dy, h.dire_picks[i]) {
+                self.open_slot_popover(SlotTarget::DirePick(i));
+                return;
+            }
+        }
+        for i in 0..7 {
+            if point_in_rect(dx, dy, h.radiant_bans[i]) {
+                self.open_slot_popover(SlotTarget::RadiantBan(i));
+                return;
+            }
+            if point_in_rect(dx, dy, h.dire_bans[i]) {
+                self.open_slot_popover(SlotTarget::DireBan(i));
+                return;
+            }
+        }
+        for i in 0..6 {
+            if point_in_rect(dx, dy, h.role_tabs[i]) {
+                self.draft.role_filter = if i == 0 { None } else { Some(i - 1) };
+                self.recompute();
+                self.render();
+                return;
+            }
+        }
+        if point_in_rect(dx, dy, h.btn_comfort_filter) {
+            self.draft.comfort_only = !self.draft.comfort_only;
+            self.recompute();
+            self.render();
+            return;
+        }
+        if point_in_rect(dx, dy, h.btn_refresh) {
+            self.trigger_meta_refresh();
+            return;
+        }
+        for &(rr, star_r, hid) in &h.rec_rows {
+            if self.report.action_mode == DraftAction::Pick && point_in_rect(dx, dy, star_r) {
+                if !self.prefs.comfort_heroes.remove(&hid) {
+                    self.prefs.comfort_heroes.insert(hid);
+                }
+                save_prefs(&self.prefs);
+                self.recompute();
+                self.render();
+                return;
+            }
+            if point_in_rect(dx, dy, rr) {
+                let target = self.next_open_slot_for_action();
+                self.draft.set_slot(target, Some(hid));
+                self.recompute();
+                self.render();
+                return;
+            }
+        }
     }
 
     fn handle_vision(&mut self) {
@@ -1872,6 +1999,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             return;
                         }
                     }
+                    if app.btn_press.is_armed() {
+                        let cur = app.hit_target_at(dx, dy);
+                        let changed = app.btn_press.on_mouse_move(cur);
+                        app.hover_pos = if app.btn_press.inside {
+                            Some((dx, dy))
+                        } else {
+                            None
+                        };
+                        if changed {
+                            app.render();
+                        }
+                        return;
+                    }
                     app.hover_pos = Some((dx, dy));
                     app.render();
                 }
@@ -1945,124 +2085,72 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let mut need_capture = false;
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
-                    if app.app_mode == AppMode::Midway {
-                        need_capture = app.handle_midway_click(dx, dy);
-                        return;
-                    }
-                    if app.handle_about_modal_click(dx, dy) {
-                        return;
-                    }
-                    if app.handle_settings_popover_click(dx, dy) {
-                        return;
-                    }
-                    let h = app.hits.clone();
-                    // Button-first top-bar hit testing
-                    if let Some(act) = h.top_bar.hit_test(dx, dy) {
-                        need_capture = app.handle_top_bar_action(act);
-                        return;
-                    }
-                    if app.shell.collapsed {
-                        return;
-                    }
-
-                    // Inline override popover hit or click-outside close
-                    if app.shell.search_active {
-                        for &(r, hid) in &h.search_hits {
-                            if point_in_rect(dx, dy, r) {
-                                app.commit_hero(hid);
-                                return;
+                    if let Some(target) = app.hit_target_at(dx, dy) {
+                        if target == HitTarget::MidwayScrollbar {
+                            let geom = app.midway_hits.scrollbar;
+                            if let Some(new_scroll) = app.scrollbar_drag.on_lbutton_down(
+                                &geom,
+                                dx,
+                                dy,
+                                app.midway_scroll_y,
+                            ) {
+                                app.midway_scroll_y = new_scroll;
+                                app.render();
+                                need_capture = true;
                             }
-                        }
-                        if point_in_rect(dx, dy, h.popover_rect) {
                             return;
                         }
-                        app.close_popover();
+                        if matches!(
+                            target,
+                            HitTarget::TopBarClickThrough | HitTarget::CollapsedClickThrough
+                        ) {
+                            app.ct_press.on_main_lbutton_down();
+                        }
+                        need_capture = app.btn_press.on_lbutton_down(target);
+                        app.hover_pos = Some((dx, dy));
                         app.render();
                         return;
                     }
 
-                    if point_in_rect(dx, dy, h.btn_clear) {
-                        let _ = app.handle_top_bar_action(TopBarAction::ClearSession);
+                    // Clicking outside an open modal/popover closes it immediately.
+                    if app.about_open {
+                        let modal = AboutModalLayout::centered();
+                        if !modal.bounds.contains(dx, dy) {
+                            app.about_open = false;
+                            app.render();
+                        }
                         return;
                     }
-                    if point_in_rect(dx, dy, h.btn_draft_mode) {
-                        app.toggle_draft_mode();
+                    if app.settings_open {
+                        let pop = SettingsPopoverLayout::anchored();
+                        if !pop.bounds.contains(dx, dy) {
+                            app.settings_open = false;
+                            app.render();
+                        }
                         return;
                     }
-                    if point_in_rect(dx, dy, h.btn_copy_gsi_opt) {
-                        app.copy_gsi_launch_option();
+                    if app.app_mode == AppMode::Midway && app.midway_hero_picker_open {
+                        if !point_in_rect(dx, dy, app.midway_hits.hero_picker_rect) {
+                            app.close_popover();
+                            app.render();
+                        }
                         return;
                     }
-                    if point_in_rect(dx, dy, h.btn_switch_side) {
-                        let next = app.draft.perspective_side().opposite();
-                        app.draft.spectator_perspective = Some(next);
-                        app.recompute();
-                        app.render();
+                    if app.app_mode == AppMode::DraftBp && app.shell.search_active {
+                        if !point_in_rect(dx, dy, app.hits.popover_rect) {
+                            app.close_popover();
+                            app.render();
+                        }
                         return;
                     }
 
-                    // Click-to-override on any Pick or Ban slot
-                    for i in 0..5 {
-                        if point_in_rect(dx, dy, h.radiant_picks[i]) {
-                            app.open_slot_popover(SlotTarget::RadiantPick(i));
-                            return;
-                        }
-                        if point_in_rect(dx, dy, h.dire_picks[i]) {
-                            app.open_slot_popover(SlotTarget::DirePick(i));
-                            return;
-                        }
-                    }
-                    for i in 0..7 {
-                        if point_in_rect(dx, dy, h.radiant_bans[i]) {
-                            app.open_slot_popover(SlotTarget::RadiantBan(i));
-                            return;
-                        }
-                        if point_in_rect(dx, dy, h.dire_bans[i]) {
-                            app.open_slot_popover(SlotTarget::DireBan(i));
-                            return;
-                        }
-                    }
-
-                    // Role tabs (in Pick mode)
-                    for i in 0..6 {
-                        if point_in_rect(dx, dy, h.role_tabs[i]) {
-                            app.draft.role_filter = if i == 0 { None } else { Some(i - 1) };
-                            app.recompute();
-                            app.render();
-                            return;
-                        }
-                    }
-                    if point_in_rect(dx, dy, h.btn_comfort_filter) {
-                        app.draft.comfort_only = !app.draft.comfort_only;
-                        app.recompute();
-                        app.render();
-                        return;
-                    }
-                    if point_in_rect(dx, dy, h.btn_refresh) {
-                        app.trigger_meta_refresh();
-                        return;
-                    }
-
-                    // Recommendation rows (star toggle or quick apply)
-                    for &(rr, star_r, hid) in &h.rec_rows {
-                        if app.report.action_mode == DraftAction::Pick
-                            && point_in_rect(dx, dy, star_r)
-                        {
-                            if !app.prefs.comfort_heroes.remove(&hid) {
-                                app.prefs.comfort_heroes.insert(hid);
-                            }
-                            save_prefs(&app.prefs);
-                            app.recompute();
-                            app.render();
-                            return;
-                        }
-                        if point_in_rect(dx, dy, rr) {
-                            let target = app.next_open_slot_for_action();
-                            app.draft.set_slot(target, Some(hid));
-                            app.recompute();
-                            app.render();
-                            return;
-                        }
+                    // Top-bar blank area starts immediate window drag.
+                    let top_bar_act = match app.app_mode {
+                        AppMode::DraftBp => app.hits.top_bar.hit_test(dx, dy),
+                        AppMode::Midway => app.midway_hits.top_bar.hit_test(dx, dy),
+                    };
+                    if top_bar_act == Some(TopBarAction::DragWindow) {
+                        need_capture = app.handle_top_bar_action(TopBarAction::DragWindow);
                     }
                 }
             });
@@ -2077,22 +2165,38 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let mut release_capture = false;
             let mut should_toggle_ct = false;
             let mut should_save_prefs = false;
+            let mut fired_click = false;
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
                     if app.scrollbar_drag.dragging {
                         app.scrollbar_drag.on_lbutton_up_or_cancel();
                         release_capture = true;
                         app.render();
-                    } else if app.ct_press.main_ct_btn_pressed {
+                    } else if app.btn_press.is_armed() || app.ct_press.main_ct_btn_pressed {
                         release_capture = true;
-                        let top_bar = match app.app_mode {
-                            AppMode::DraftBp => &app.hits.top_bar,
-                            AppMode::Midway => &app.midway_hits.top_bar,
-                        };
-                        let inside = top_bar
-                            .btn_click_through
-                            .is_some_and(|r| r.contains(dx, dy));
-                        should_toggle_ct = app.ct_press.on_main_lbutton_up(inside);
+                        let rel_target = app.hit_target_at(dx, dy);
+                        let fired = app.btn_press.on_lbutton_up(rel_target);
+                        if app.ct_press.main_ct_btn_pressed {
+                            let inside_ct = matches!(
+                                fired,
+                                Some(
+                                    HitTarget::TopBarClickThrough
+                                        | HitTarget::CollapsedClickThrough
+                                )
+                            );
+                            should_toggle_ct = app.ct_press.on_main_lbutton_up(inside_ct);
+                            if !should_toggle_ct {
+                                app.hover_pos = Some((dx, dy));
+                                app.render();
+                            }
+                        } else if fired.is_some() {
+                            fired_click = true;
+                            app.hover_pos = Some((dx, dy));
+                        } else {
+                            // Dragged outside armed target before releasing -> quietly cancel.
+                            app.hover_pos = Some((dx, dy));
+                            app.render();
+                        }
                     } else if app.shell.dragging {
                         app.shell.dragging = false;
                         release_capture = true;
@@ -2110,6 +2214,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         app.toggle_click_through();
                     }
                 });
+            } else if fired_click {
+                APP.with(|cell| {
+                    if let Some(app) = cell.borrow_mut().as_mut() {
+                        app.dispatch_main_click(dx, dy);
+                    }
+                });
             } else if should_save_prefs {
                 APP.with(|cell| {
                     if let Some(app) = cell.borrow().as_ref() {
@@ -2123,9 +2233,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             APP.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(app) = guard.as_mut() {
+                        let had_press = app.btn_press.is_armed() || app.ct_press.main_ct_btn_pressed;
+                        app.btn_press.on_cancel();
                         app.ct_press.on_main_cancel();
                         app.scrollbar_drag.on_lbutton_up_or_cancel();
                         app.shell.dragging = false;
+                        if had_press {
+                            app.render();
+                        }
                     }
                 }
             });
@@ -2808,6 +2923,7 @@ pub fn run_app() -> Result<(), String> {
         ct_btn_tracking_leave: false,
         main_tracking_leave: false,
         ct_press: ClickThroughPressMachine::default(),
+        btn_press: ButtonPressMachine::default(),
         settings_open: false,
         about_open: false,
         combat_collapse,
