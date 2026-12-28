@@ -1,0 +1,1698 @@
+//! Pre-game overlays & HUD skill icon geometry for Mode 2 (Midway of Madness):
+//! 1. 31-Hero Pick Grid direct overlay (auto-skipping locked padlock & picked greyed-out slots)
+//! 2. 8×8 Strange Exchange upgrade tree lit-node detector + archetype-aware deterministic solver
+//! 3. In-game bottom HUD Q/W/E/R skill icon direct highlight geometry (4/5/6 skill layouts)
+//!
+//! All coordinates use 16:9 normalized coordinates mapped through `Place::mid_norm_to_screen`
+//! for exact parity across 1080p, 2K, 4K, 16:10, 21:9, and windowed clients.
+
+use crate::core::midway::augment::{evaluate_placement, sanitize_affix_label, AugmentCtx, AugmentPlacement};
+use crate::core::midway::data::{Archetype, MidwayDb};
+use crate::core::midway::mom::read::Line;
+use crate::core::midway::mom_place::{Place, Shot};
+use crate::core::midway::recommend::{recommend_hero_picks, RecommendationBoard};
+use crate::core::midway::shop::NormRect;
+use std::collections::HashSet;
+
+// ============================================================================
+// 1. 31-Hero Pick Grid (4 Attribute Groups: Str 8 / Agi 7 / Int 8 / Uni 8)
+// ============================================================================
+
+/// Vertical bounds of the bottom hero selection portrait row in 16:9 normalized coords
+/// (calibrated on 3836×2156 real 4K capture `pregame-heropick-ref.png`).
+pub const HERO_PICK_ROW_Y: f64 = 0.7968;
+pub const HERO_PICK_ROW_H: f64 = 0.0737;
+pub const HERO_PICK_SLOT_W: f64 = 0.02607;
+pub const HERO_PICK_SLOT_PITCH: f64 = 0.029197;
+
+const GROUP_X0_STR: f64 = 0.01825;
+const GROUP_X0_AGI: f64 = 0.26069;
+const GROUP_X0_INT: f64 = 0.47341;
+const GROUP_X0_UNI: f64 = 0.71533;
+
+/// Fixed 31-hero order in the Midway of Madness bottom selection grid
+/// (strict alphabetical order by internal NPC name inside each attribute group).
+pub const HERO_PICK_SLOTS: [(&str, f64); 31] = [
+    // 力量 (8)
+    ("npc_dota_hero_axe", GROUP_X0_STR + 0.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_dawnbreaker", GROUP_X0_STR + 1.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_kunkka", GROUP_X0_STR + 2.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_largo", GROUP_X0_STR + 3.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_legion_commander", GROUP_X0_STR + 4.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_mars", GROUP_X0_STR + 5.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_shredder", GROUP_X0_STR + 6.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_spirit_breaker", GROUP_X0_STR + 7.0 * HERO_PICK_SLOT_PITCH),
+    // 敏捷 (7)
+    ("npc_dota_hero_gyrocopter", GROUP_X0_AGI + 0.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_hoodwink", GROUP_X0_AGI + 1.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_kez", GROUP_X0_AGI + 2.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_mirana", GROUP_X0_AGI + 3.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_sniper", GROUP_X0_AGI + 4.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_troll_warlord", GROUP_X0_AGI + 5.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_ursa", GROUP_X0_AGI + 6.0 * HERO_PICK_SLOT_PITCH),
+    // 智力 (8)
+    ("npc_dota_hero_bex", GROUP_X0_INT + 0.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_crystal_maiden", GROUP_X0_INT + 1.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_dark_seer", GROUP_X0_INT + 2.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_invoker", GROUP_X0_INT + 3.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_keeper_of_the_light", GROUP_X0_INT + 4.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_lina", GROUP_X0_INT + 5.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_muerta", GROUP_X0_INT + 6.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_oracle", GROUP_X0_INT + 7.0 * HERO_PICK_SLOT_PITCH),
+    // 全才 (8)
+    ("npc_dota_hero_arc_warden", GROUP_X0_UNI + 0.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_dazzle", GROUP_X0_UNI + 1.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_marci", GROUP_X0_UNI + 2.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_snapfire", GROUP_X0_UNI + 3.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_techies", GROUP_X0_UNI + 4.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_venomancer", GROUP_X0_UNI + 5.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_void_spirit", GROUP_X0_UNI + 6.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_windrunner", GROUP_X0_UNI + 7.0 * HERO_PICK_SLOT_PITCH),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeroSlotAvailability {
+    Available,
+    Locked,
+    Picked,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeroPickSlotBadge {
+    pub rank: u8, // 1..=5
+    pub hero_npc: String,
+    pub hero_zh: String,
+    pub score_delta: f32,
+    /// Badge text e.g. `#1 +12%`
+    pub badge_zh: String,
+    /// Full-screen normalized rect (already mapped through `Place::mid_norm_to_screen`).
+    pub rect: NormRect,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HeroPickGridOverlay {
+    pub badges: Vec<HeroPickSlotBadge>,
+    pub available_count: usize,
+    pub locked_count: usize,
+    pub picked_count: usize,
+}
+
+/// Map a 16:9 normalized rect `(x, y, w, h)` to screen normalized coords via `Place::mid_norm_to_screen`.
+pub fn mid_norm_rect(place: &Place, x: f64, y: f64, w: f64, h: f64) -> NormRect {
+    let (x0, y0) = place.mid_norm_to_screen(x, y);
+    let (x1, y1) = place.mid_norm_to_screen(x + w, y + h);
+    NormRect {
+        x: x0.clamp(0.0, 1.0),
+        y: y0.clamp(0.0, 1.0),
+        w: (x1 - x0).clamp(0.0, 1.0),
+        h: (y1 - y0).clamp(0.0, 1.0),
+    }
+}
+
+/// Map a 16:9 normalized rect `(x, y, w, h)` for the full-width bottom hero-pick row.
+/// Uses `eff_w = place.full.min(place.w())` so 16:9 & ultrawide preserve exact 16:9 centered width,
+/// while 16:10 (e.g. `1920×1200` where `place.full > place.w()`) fits cleanly inside `[0, 1]`.
+pub fn pick_row_norm_rect(place: &Place, x: f64, y: f64, w: f64, h: f64) -> NormRect {
+    let eff_w = place.full.min(place.w()).max(1.0);
+    let screen_w = place.w().max(1.0);
+    let mid_x = screen_w * 0.5;
+    let x0 = ((mid_x + (x - 0.5) * eff_w) / screen_w) as f32;
+    let x1 = ((mid_x + (x + w - 0.5) * eff_w) / screen_w) as f32;
+    let y0 = y as f32;
+    let y1 = (y + h) as f32;
+    NormRect {
+        x: x0.clamp(0.0, 1.0),
+        y: y0.clamp(0.0, 1.0),
+        w: (x1 - x0).clamp(0.0, 1.0),
+        h: (y1 - y0).clamp(0.0, 1.0),
+    }
+}
+
+/// Check if OCR lines indicate the Midway hero selection grid screen is open.
+pub fn is_hero_pick_screen_by_lines(lines: &[Line]) -> bool {
+    let has_select_hero = lines.iter().any(|l| {
+        l.y >= 0.68
+            && l.y <= 0.79
+            && (l.raw.contains("选择英雄")
+                || l.s.contains("选择英雄")
+                || l.s.to_uppercase().contains("SELECT HERO")
+                || l.s.to_uppercase().contains("CHOOSE HERO"))
+    });
+    let has_random = lines.iter().any(|l| {
+        l.x >= 0.92
+            && l.y >= 0.78
+            && (l.raw.contains("随机") || l.s.contains("随机") || l.s.to_uppercase().contains("RANDOM"))
+    });
+    let has_attr_headers = lines
+        .iter()
+        .filter(|l| {
+            l.y >= 0.74
+                && l.y <= 0.81
+                && (l.raw.contains("力量")
+                    || l.raw.contains("敏捷")
+                    || l.raw.contains("智力")
+                    || l.raw.contains("全才")
+                    || l.s.to_uppercase().contains("STRENGTH")
+                    || l.s.to_uppercase().contains("AGILITY")
+                    || l.s.to_uppercase().contains("INTELLIGENCE")
+                    || l.s.to_uppercase().contains("UNIVERSAL"))
+        })
+        .count()
+        >= 2;
+    has_select_hero || (has_random && has_attr_headers)
+}
+
+/// Deterministic per-slot pixel feature classifier for the 31 hero portraits:
+/// - Locked padlock: center white-pixel ratio >= 0.065 (real locked: 0.103..0.105; available: 0.000..0.022)
+/// - Picked / dimmed: mean HSV saturation < 0.30 (real picked: ~0.235; available: 0.389..0.793)
+pub fn classify_hero_pick_slot(shot: &Shot, rect: NormRect) -> (HeroSlotAvailability, f32, f32) {
+    let x0 = (rect.x * shot.w as f32).round().max(0.0) as i32;
+    let y0 = (rect.y * shot.h as f32).round().max(0.0) as i32;
+    let x1 = ((rect.x + rect.w) * shot.w as f32)
+        .round()
+        .min(shot.w as f32) as i32;
+    let y1 = ((rect.y + rect.h) * shot.h as f32)
+        .round()
+        .min(shot.h as f32) as i32;
+    let w = (x1 - x0).max(1);
+    let h = (y1 - y0).max(1);
+    let step = ((h / 48).max(1)) as usize;
+
+    let mut sat_sum = 0.0f64;
+    let mut sat_cnt = 0u64;
+    for yy in (y0..y1).step_by(step) {
+        for xx in (x0..x1).step_by(step) {
+            let (r, g, b) = shot.px(xx, yy);
+            let mx = r.max(g).max(b);
+            let mn = r.min(g).min(b);
+            let sat = if mx > 1.0 { (mx - mn) / mx } else { 0.0 };
+            sat_sum += sat as f64;
+            sat_cnt += 1;
+        }
+    }
+    let mean_sat = (sat_sum / sat_cnt.max(1) as f64) as f32;
+
+    // Center padlock region: 30..70% X, 34..66% Y
+    let cx0 = x0 + (w as f32 * 0.30) as i32;
+    let cx1 = x0 + (w as f32 * 0.70) as i32;
+    let cy0 = y0 + (h as f32 * 0.34) as i32;
+    let cy1 = y0 + (h as f32 * 0.66) as i32;
+    let mut white_cnt = 0u64;
+    let mut center_cnt = 0u64;
+    for yy in (cy0..cy1).step_by(step) {
+        for xx in (cx0..cx1).step_by(step) {
+            let (r, g, b) = shot.px(xx, yy);
+            let mx = r.max(g).max(b);
+            let mn = r.min(g).min(b);
+            if r > 185.0 && g > 185.0 && b > 185.0 && (mx - mn) < 25.0 {
+                white_cnt += 1;
+            }
+            center_cnt += 1;
+        }
+    }
+    let center_white = (white_cnt as f64 / center_cnt.max(1) as f64) as f32;
+
+    let status = if center_white >= 0.065 {
+        HeroSlotAvailability::Locked
+    } else if mean_sat < 0.30 {
+        HeroSlotAvailability::Picked
+    } else {
+        HeroSlotAvailability::Available
+    };
+    (status, mean_sat, center_white)
+}
+
+/// Scan the 31-hero pick grid on `shot`, filter out locked & already-picked heroes,
+/// and return Top `max_badges` (default 5) directly mapped to their portrait rectangles.
+pub fn scan_hero_pick_grid(
+    shot: &Shot,
+    place: &Place,
+    db: &MidwayDb,
+    teammates: &[String],
+    max_badges: usize,
+) -> HeroPickGridOverlay {
+    let teammate_set: HashSet<&str> = teammates.iter().map(|s| s.as_str()).collect();
+    let mut available_npcs = HashSet::new();
+    let mut slot_rects = std::collections::HashMap::with_capacity(31);
+    let mut locked_count = 0usize;
+    let mut picked_count = 0usize;
+
+    for &(npc, x_norm) in &HERO_PICK_SLOTS {
+        let r = pick_row_norm_rect(place, x_norm, HERO_PICK_ROW_Y, HERO_PICK_SLOT_W, HERO_PICK_ROW_H);
+        let (status, _sat, _white) = classify_hero_pick_slot(shot, r);
+        match status {
+            HeroSlotAvailability::Locked => locked_count += 1,
+            HeroSlotAvailability::Picked => picked_count += 1,
+            HeroSlotAvailability::Available => {
+                if teammate_set.contains(npc) {
+                    picked_count += 1;
+                } else {
+                    available_npcs.insert(npc);
+                    slot_rects.insert(npc, r);
+                }
+            }
+        }
+    }
+
+    if available_npcs.is_empty() {
+        return HeroPickGridOverlay {
+            badges: Vec::new(),
+            available_count: 0,
+            locked_count,
+            picked_count,
+        };
+    }
+
+    // Score ONLY truly available heroes with the existing synergy-aware engine!
+    let avail_vec: Vec<String> = available_npcs.iter().map(|s| (*s).to_string()).collect();
+    let all_recs = recommend_hero_picks(db, teammates, &avail_vec);
+    let mut badges = Vec::new();
+    for rec in all_recs {
+        let Some(&rect) = slot_rects.get(rec.hero_npc.as_str()) else {
+            continue;
+        };
+        let rank = (badges.len() + 1) as u8;
+        let pct = rec.score.round() as i32;
+        let badge_zh = if pct >= 0 {
+            format!("#{rank} +{pct}%")
+        } else {
+            format!("#{rank} {pct}%")
+        };
+        badges.push(HeroPickSlotBadge {
+            rank,
+            hero_npc: rec.hero_npc,
+            hero_zh: rec.zh,
+            score_delta: rec.score,
+            badge_zh,
+            rect,
+        });
+        if badges.len() >= max_badges.clamp(1, 5) {
+            break;
+        }
+    }
+
+    HeroPickGridOverlay {
+        badges,
+        available_count: available_npcs.len(),
+        locked_count,
+        picked_count,
+    }
+}
+
+// ============================================================================
+// 2. 8×8 Strange Exchange Upgrade Tree (64 Nodes, 146 Total Points)
+// ============================================================================
+
+/// 8 upgrade paths top-to-bottom in the Strange Exchange modal.
+pub const PERK_ROW_NAMES_ZH: [&str; 8] = [
+    "强化",     // 0: Power (attributes + starting augment + rarity)
+    "相关资源", // 1: Resources (HP/MP + potions + extra starting life + max life)
+    "进攻",     // 2: Attack (damage + AS + attack range + 8% lifesteal)
+    "技能",     // 3: Spells (cast range + spell amp + CDR + AoE + 8% spell lifesteal)
+    "生存",     // 4: Survival (armor + magic resist + move speed + evasion)
+    "商店",     // 5: Shop (starting gold + reroll discount + free reroll + extra slot)
+    "折扣",     // 6: Discounts (sale discount + augment/life discount)
+    "运气",     // 7: Luck (bonus gold + 2x legendary augment odds + extra aug component)
+];
+
+/// Exact point cost for each of the 64 nodes (Row 3 Col 5 is 4 pts; all others follow 1,1,1,3,2,2,2,6).
+pub const PERK_COSTS: [[u8; 8]; 8] = [
+    [1, 1, 1, 3, 2, 2, 2, 6], // 0: 强化 (18)
+    [1, 1, 1, 3, 2, 2, 2, 6], // 1: 相关资源 (18)
+    [1, 1, 1, 3, 2, 2, 2, 6], // 2: 进攻 (18)
+    [1, 1, 1, 3, 2, 4, 2, 6], // 3: 技能 (20)
+    [1, 1, 1, 3, 2, 2, 2, 6], // 4: 生存 (18)
+    [1, 1, 1, 3, 2, 2, 2, 6], // 5: 商店 (18)
+    [1, 1, 1, 3, 2, 2, 2, 6], // 6: 折扣 (18)
+    [1, 1, 1, 3, 2, 2, 2, 6], // 7: 运气 (18)
+];
+
+/// Calibrated 16:9 normalized centers for the 8×8 perk modal (`pregame-perk-ref.png`).
+pub const PERK_ROW_Y: [f64; 8] = [
+    0.2289, 0.2940, 0.3591, 0.4242, 0.4893, 0.5544, 0.6195, 0.6844,
+];
+pub const PERK_COL_X: [f64; 8] = [
+    0.3794, 0.4144, 0.4500, 0.4894, 0.5281, 0.5644, 0.5994, 0.6388,
+];
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PerkStepHighlight {
+    pub order: u8, // 1, 2, 3, ...
+    pub row: u8,   // 0..8
+    pub col: u8,   // 0..8
+    pub cost: u8,
+    /// Full-screen normalized circle bounding box (mapped via `Place::mid_norm_to_screen`).
+    pub rect: NormRect,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PerkTreeOverlay {
+    pub available_points: i32,
+    pub total_points: Option<i32>,
+    pub spent_points: i32,
+    pub lit_per_row: [u8; 8],
+    pub steps: Vec<PerkStepHighlight>,
+}
+
+/// Detect whether the 8×8 Strange Exchange perk modal is open from OCR lines.
+pub fn is_perk_modal_by_lines(lines: &[Line]) -> bool {
+    let has_title = lines.iter().any(|l| {
+        l.y >= 0.14
+            && l.y <= 0.23
+            && (l.raw.contains("解锁升级")
+                || l.raw.contains("消耗点数")
+                || l.s.contains("解锁升级")
+                || l.s.to_uppercase().contains("UPGRADE EFFECTS")
+                || l.s.to_uppercase().contains("SPEND POINTS"))
+    });
+    let has_points_bar = lines.iter().any(|l| {
+        l.y >= 0.72
+            && l.y <= 0.92
+            && (l.raw.contains("升级点数")
+                || l.s.contains("升级点数")
+                || l.s.to_uppercase().contains("UPGRADE POINTS"))
+    });
+    has_title || has_points_bar
+}
+
+/// Sample gold-ring fraction at each `(row, col)` node to detect which nodes are already lit (gold)
+/// vs unlit (purple). On `pregame-perk-ref.png`, lit gold nodes measure `0.32..0.46` and unlit
+/// purple nodes measure `0.00`. Enforces prefix monotonicity per row.
+pub fn scan_perk_lit_matrix(shot: &Shot, place: &Place) -> [u8; 8] {
+    let mut lit_per_row = [0u8; 8];
+    let rad_y = (0.017 * shot.h as f64).round().max(4.0) as i32;
+    let rad_x = rad_y;
+    let step = ((rad_y / 8).max(1)) as usize;
+
+    for (r, &ry) in PERK_ROW_Y.iter().enumerate() {
+        let mut lit_len = 0u8;
+        for (c, &cx) in PERK_COL_X.iter().enumerate() {
+            let (nx, ny) = place.mid_norm_to_screen(cx, ry);
+            let px = (nx as f64 * shot.w as f64).round() as i32;
+            let py = (ny as f64 * shot.h as f64).round() as i32;
+            let x0 = (px - rad_x).max(0);
+            let x1 = (px + rad_x).min(shot.w - 1);
+            let y0 = (py - rad_y).max(0);
+            let y1 = (py + rad_y).min(shot.h - 1);
+            let mut gold_cnt = 0u64;
+            let mut total_cnt = 0u64;
+            for yy in (y0..=y1).step_by(step) {
+                for xx in (x0..=x1).step_by(step) {
+                    let (cr, cg, cb) = shot.px(xx, yy);
+                    if cr > 140.0 && cg > 110.0 && (cr - cb) > 35.0 {
+                        gold_cnt += 1;
+                    }
+                    total_cnt += 1;
+                }
+            }
+            let gold_frac = gold_cnt as f64 / total_cnt.max(1) as f64;
+            if gold_frac >= 0.14 {
+                lit_len = (c + 1) as u8;
+            } else {
+                break; // Linear prerequisite chain: stop at first unlit node
+            }
+        }
+        lit_per_row[r] = lit_len;
+    }
+    lit_per_row
+}
+
+/// Extract `(available_points, total_points)` from OCR lines near the bottom of the perk modal,
+/// cross-checked against `spent_points` from the lit matrix.
+pub fn parse_perk_points_from_lines(lines: &[Line], lit_per_row: &[u8; 8]) -> (i32, Option<i32>, i32) {
+    let spent: i32 = lit_per_row
+        .iter()
+        .enumerate()
+        .map(|(r, &cnt)| {
+            (0..(cnt as usize).min(8))
+                .map(|c| PERK_COSTS[r][c] as i32)
+                .sum::<i32>()
+        })
+        .sum();
+
+    let mut total_pts: Option<i32> = None;
+    let mut avail_pts: Option<i32> = None;
+
+    for l in lines {
+        if l.y < 0.70 || l.y > 0.94 {
+            continue;
+        }
+        let text = if !l.raw.is_empty() { &l.raw } else { &l.s };
+        // Look for `共39点` or `(共39点)`
+        if let Some(pos) = text.find('共') {
+            let digits: String = text[pos + '共'.len_utf8()..]
+                .chars()
+                .skip_while(|c| !c.is_ascii_digit())
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if let Ok(v) = digits.parse::<i32>() {
+                if (1..=146).contains(&v) {
+                    total_pts = Some(v);
+                }
+            }
+        }
+        // Look for standalone available points number in box around x=0.40..0.47, y=0.73..0.90
+        if l.x >= 0.39 && l.x <= 0.47 {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit()) {
+                if let Ok(v) = trimmed.parse::<i32>() {
+                    if (0..=146).contains(&v) {
+                        avail_pts = Some(v);
+                    }
+                }
+            }
+        }
+    }
+
+    // Cross-check: if total_pts is known, `total_pts - spent` is exact!
+    let final_avail = match (avail_pts, total_pts) {
+        (Some(a), Some(t)) if a + spent == t => a,
+        (_, Some(t)) => (t - spent).max(0),
+        (Some(a), None) => a,
+        (None, None) => 0,
+    };
+    (final_avail, total_pts, spent)
+}
+
+/// Archetype-aware deterministic priority plan for the 8×8 Strange Exchange tree.
+/// Returns an ordered sequence of `(row, target_col_count)` milestones.
+fn archetype_perk_milestones(role: Archetype) -> &'static [(u8, u8)] {
+    match role {
+        Archetype::Physical => &[
+            (0, 4), // 强化 0..3: 属性 + 开局免费强化 (6pt)
+            (1, 4), // 相关资源 0..3: 血蓝 + 药水 + 额外1条命 (6pt)
+            (2, 4), // 进攻 0..3: 攻击/攻速 + 80射程 (6pt)
+            (7, 4), // 运气 0..3: 双倍传说强化概率 (6pt)
+            (2, 8), // 进攻 4..7: 满攻速 + 8%物理吸血 (12pt)
+            (4, 4), // 生存 0..3: 护甲/魔抗/移速/闪避 (6pt)
+            (5, 4), // 商店 0..3: 开局金币 + 免费刷新 (6pt)
+            (6, 4), // 折扣 0..3: 商品与强化折扣 (6pt)
+            (0, 8), // 强化 4..7: 开局强化升级稀有度 (12pt)
+            (7, 8), // 运气 4..7: 额外附魔散件 (12pt)
+            (4, 8), // 生存 4..7: 满防御 (12pt)
+            (5, 8), // 商店 4..7: 额外商店栏位 (12pt)
+            (6, 8), // 折扣 4..7: 满折扣 (12pt)
+            (1, 8), // 相关资源 4..7: 生命上限+1 (12pt)
+            (3, 8), // 技能 0..7 (20pt)
+        ],
+        Archetype::Magic => &[
+            (0, 4), // 强化 0..3: 属性 + 开局强化 (6pt)
+            (1, 4), // 相关资源 0..3: 额外1条命 (6pt)
+            (3, 4), // 技能 0..3: 施法距离/法强/冷却缩减 (6pt)
+            (7, 4), // 运气 0..3: 双倍传说强化概率 (6pt)
+            (3, 6), // 技能 4..5: +50作用范围 (6pt)
+            (3, 8), // 技能 6..7: 8%法术吸血 (8pt)
+            (5, 4), // 商店 0..3: 开局金币 + 刷新 (6pt)
+            (6, 4), // 折扣 0..3: 折扣 (6pt)
+            (0, 8), // 强化 4..7: 开局强化升品质 (12pt)
+            (4, 4), // 生存 0..3: 基础双抗移速 (6pt)
+            (7, 8), // 运气 4..7 (12pt)
+            (5, 8), // 商店 4..7 (12pt)
+            (6, 8), // 折扣 4..7 (12pt)
+            (4, 8), // 生存 4..7 (12pt)
+            (1, 8), // 相关资源 4..7 (12pt)
+            (2, 8), // 进攻 0..7 (18pt)
+        ],
+        Archetype::Frontline => &[
+            (0, 4), // 强化 0..3 (6pt)
+            (1, 4), // 相关资源 0..3: 额外1条命 (6pt)
+            (4, 4), // 生存 0..3: 护甲/魔抗/移速/闪避 (6pt)
+            (2, 4), // 进攻 0..3: 攻击/攻速/距离 (6pt)
+            (7, 4), // 运气 0..3: 双倍传说强化 (6pt)
+            (4, 8), // 生存 4..7: 满生存 (12pt)
+            (2, 8), // 进攻 4..7: 8%物理吸血 (12pt)
+            (5, 4), // 商店 0..3 (6pt)
+            (6, 4), // 折扣 0..3 (6pt)
+            (0, 8), // 强化 4..7 (12pt)
+            (1, 8), // 相关资源 4..7: 生命上限+1 (12pt)
+            (7, 8), // 运气 4..7 (12pt)
+            (5, 8), // 商店 4..7 (12pt)
+            (6, 8), // 折扣 4..7 (12pt)
+            (3, 8), // 技能 0..7 (20pt)
+        ],
+        Archetype::Support => &[
+            (0, 4), // 强化 0..3 (6pt)
+            (1, 4), // 相关资源 0..3: 额外1条命 (6pt)
+            (3, 4), // 技能 0..3: 施法距离/冷却缩减 (6pt)
+            (4, 4), // 生存 0..3: 护甲/魔抗/移速 (6pt)
+            (7, 4), // 运气 0..3: 双倍传说强化 (6pt)
+            (5, 4), // 商店 0..3: 经济/刷新 (6pt)
+            (6, 4), // 折扣 0..3: 折扣 (6pt)
+            (3, 8), // 技能 4..7: AoE + 法术吸血 (14pt)
+            (0, 8), // 强化 4..7 (12pt)
+            (4, 8), // 生存 4..7 (12pt)
+            (7, 8), // 运气 4..7 (12pt)
+            (5, 8), // 商店 4..7 (12pt)
+            (6, 8), // 折扣 4..7 (12pt)
+            (1, 8), // 相关资源 4..7 (12pt)
+            (2, 8), // 进攻 0..7 (18pt)
+        ],
+    }
+}
+
+/// Solve the optimal ordered list of nodes to click next given `lit_per_row`, `available_points`,
+/// and the active hero's `role`. Respects linear prerequisites and never exceeds `available_points`.
+pub fn solve_perk_tree(
+    place: &Place,
+    lit_per_row: [u8; 8],
+    available_points: i32,
+    total_points: Option<i32>,
+    role: Archetype,
+) -> PerkTreeOverlay {
+    let spent: i32 = lit_per_row
+        .iter()
+        .enumerate()
+        .map(|(r, &cnt)| {
+            (0..(cnt as usize).min(8))
+                .map(|c| PERK_COSTS[r][c] as i32)
+                .sum::<i32>()
+        })
+        .sum();
+
+    let mut cur = lit_per_row;
+    let mut rem = available_points.max(0);
+    let mut steps = Vec::new();
+
+    for &(row, target_cnt) in archetype_perk_milestones(role) {
+        let r = row as usize;
+        let goal = target_cnt.min(8);
+        while cur[r] < goal {
+            let c = cur[r] as usize;
+            let cost = PERK_COSTS[r][c] as i32;
+            if cost > rem {
+                break;
+            }
+            rem -= cost;
+            cur[r] += 1;
+            let is_milestone = c == 3 || c == 7;
+            let r_h = if is_milestone { 0.048 } else { 0.040 };
+            let r_w = r_h * 9.0 / 16.0;
+            let rect = mid_norm_rect(
+                place,
+                PERK_COL_X[c] - r_w * 0.5,
+                PERK_ROW_Y[r] - r_h * 0.5,
+                r_w,
+                r_h,
+            );
+            steps.push(PerkStepHighlight {
+                order: (steps.len() + 1) as u8,
+                row,
+                col: c as u8,
+                cost: cost as u8,
+                rect,
+            });
+        }
+    }
+
+    // If any leftover points remain (e.g. 1-2 pts unable to buy a 3pt milestone), fill cheapest
+    // high-priority unlockable nodes so zero points go wasted.
+    if rem > 0 {
+        'fill: loop {
+            let mut bought = false;
+            for &(row, _) in archetype_perk_milestones(role) {
+                let r = row as usize;
+                if cur[r] < 8 {
+                    let c = cur[r] as usize;
+                    let cost = PERK_COSTS[r][c] as i32;
+                    if cost <= rem {
+                        rem -= cost;
+                        cur[r] += 1;
+                        let is_milestone = c == 3 || c == 7;
+                        let r_h = if is_milestone { 0.048 } else { 0.040 };
+                        let r_w = r_h * 9.0 / 16.0;
+                        let rect = mid_norm_rect(
+                            place,
+                            PERK_COL_X[c] - r_w * 0.5,
+                            PERK_ROW_Y[r] - r_h * 0.5,
+                            r_w,
+                            r_h,
+                        );
+                        steps.push(PerkStepHighlight {
+                            order: (steps.len() + 1) as u8,
+                            row,
+                            col: c as u8,
+                            cost: cost as u8,
+                            rect,
+                        });
+                        bought = true;
+                        break;
+                    }
+                }
+            }
+            if !bought || rem <= 0 {
+                break 'fill;
+            }
+        }
+    }
+
+    PerkTreeOverlay {
+        available_points,
+        total_points,
+        spent_points: spent,
+        lit_per_row,
+        steps,
+    }
+}
+
+// ============================================================================
+// 3. In-Game Bottom HUD Q/W/E/R Skill Icon Direct Overlay Geometry
+// ============================================================================
+
+/// Compute the exact screen-normalized bounding box of a bottom HUD skill icon
+/// (`slot_index` in `0..total_slots`, `total_slots` in `4..=6`), mapped through
+/// `Place::mid_norm_to_screen` for 1080p / 2K / 4K / 21:9 / 16:10 parity.
+///
+/// Calibrated directly on real 4K captures (`3836×2156` 4-skill Windranger/Timbersaw + 5-skill Windranger):
+/// - 4-skill layout: `cx = [0.4258, 0.4597, 0.4936, 0.5275]`, `w = 0.0276`, `h = 0.0492`, `y = 0.8771`
+/// - 5-skill layout: centered at `0.4767`, `pitch = 0.03024`, `w = 0.0261`, `h = 0.0464`, `y = 0.8766`
+/// - 6-skill layout: centered at `0.4767`, `pitch = 0.0274`, `w = 0.0226`, `h = 0.0402`, `y = 0.8820`
+pub fn hud_skill_slot_rect(place: &Place, slot_index: u8, total_slots: u8) -> NormRect {
+    let n = total_slots.clamp(4, 6) as usize;
+    let idx = (slot_index as usize).min(n - 1);
+    let (cx, y, w, h) = match n {
+        4 => {
+            const CX4: [f64; 4] = [0.4258, 0.4597, 0.4936, 0.5275];
+            (CX4[idx], 0.8771, 0.0276, 0.0492)
+        }
+        5 => {
+            let pitch = 0.03024;
+            let cx0 = 0.4767 - 2.0 * pitch;
+            (cx0 + idx as f64 * pitch, 0.8766, 0.0261, 0.0464)
+        }
+        _ => {
+            let pitch = 0.0274;
+            let cx0 = 0.4767 - 2.5 * pitch;
+            (cx0 + idx as f64 * pitch, 0.8820, 0.0226, 0.0402)
+        }
+    };
+    mid_norm_rect(place, cx - w * 0.5, y, w, h)
+}
+
+#[inline]
+fn is_hud_gold_plus_pixel(r: f32, g: f32, b: f32) -> bool {
+    r > 135.0 && g > 112.0 && b < 175.0 && (r - b) > 38.0 && (g - b) > 22.0 && r >= g * 0.92
+}
+
+/// Dark brown-gold `+` cross pixel inside Dota 2's gold skill-upgrade button
+/// (prevents the vertical bar of `+` from splitting one button into two halves).
+#[inline]
+fn is_hud_dark_plus_cross_pixel(r: f32, g: f32, b: f32) -> bool {
+    r > 25.0 && r < 145.0 && g > 15.0 && g < 115.0 && b < 55.0 && (r - b) > 20.0 && r >= g * 1.05
+}
+
+/// Core deterministic pixel detector for Dota 2's bright gold `+` skill-upgrade buttons inside
+/// an arbitrary pixel ROI `(rx0..rx1, ry0..ry1)`.
+/// Returns detected button bounding boxes in `shot`-normalized `[0, 1]` coords sorted left-to-right.
+/// Runs in `< 0.2ms` at 4K.
+pub fn scan_hud_plus_buttons_in_roi(
+    shot: &Shot,
+    rx0: i32,
+    ry0: i32,
+    rx1: i32,
+    ry1: i32,
+    min_btn_w_px: i32,
+    max_btn_w_px: i32,
+    min_btn_h_px: i32,
+) -> Vec<NormRect> {
+    let x0 = rx0.clamp(0, shot.w.saturating_sub(1));
+    let x1 = rx1.clamp(x0, shot.w);
+    let y0 = ry0.clamp(0, shot.h.saturating_sub(1));
+    let y1 = ry1.clamp(y0, shot.h);
+    let roi_w = x1 - x0;
+    let roi_h = y1 - y0;
+    if roi_w < min_btn_w_px.max(8) || roi_h < min_btn_h_px.max(6) {
+        return Vec::new();
+    }
+
+    let step = ((roi_h / 48).max(1)) as usize;
+    let cols = ((roi_w as usize) + step - 1) / step;
+    let rows = ((roi_h as usize) + step - 1) / step;
+    if cols == 0 || rows == 0 {
+        return Vec::new();
+    }
+
+    // 1. Find the vertical gold band [band_r0..=band_r1] where gold `+` buttons live.
+    let mut row_gold_cols = vec![0usize; rows];
+    for (ri, yy) in (y0..y1).step_by(step).enumerate() {
+        let mut cnt = 0usize;
+        for xx in (x0..x1).step_by(step) {
+            let (r, g, b) = shot.px(xx, yy);
+            if is_hud_gold_plus_pixel(r, g, b) {
+                cnt += 1;
+            }
+        }
+        row_gold_cols[ri] = cnt;
+    }
+
+    let min_row_cols = ((min_btn_w_px as f32 / step as f32) * 0.55).ceil() as usize;
+    let mut best_r0 = 0usize;
+    let mut best_r1 = 0usize;
+    let mut best_len = 0usize;
+    let mut cur_start: Option<usize> = None;
+    for (ri, &cnt) in row_gold_cols.iter().enumerate() {
+        if cnt >= min_row_cols {
+            if cur_start.is_none() {
+                cur_start = Some(ri);
+            }
+        } else if let Some(s) = cur_start.take() {
+            let len = ri - s;
+            if len > best_len {
+                best_len = len;
+                best_r0 = s;
+                best_r1 = ri - 1;
+            }
+        }
+    }
+    if let Some(s) = cur_start {
+        let len = rows - s;
+        if len > best_len {
+            best_len = len;
+            best_r0 = s;
+            best_r1 = rows - 1;
+        }
+    }
+    let band_h_px = (best_len * step) as i32;
+    if best_len < 3 || band_h_px < min_btn_h_px {
+        return Vec::new();
+    }
+
+    // 2. Within the vertical gold band, compute per-column button fraction (gold fill OR dark `+`
+    //    cross) so the center vertical stroke of `+` never splits one button into two halves.
+    let mut col_active = vec![false; cols];
+    for (ci, xx) in (x0..x1).step_by(step).enumerate() {
+        let mut b_cnt = 0usize;
+        for ri in best_r0..=best_r1 {
+            let yy = y0 + (ri * step) as i32;
+            let (r, g, b) = shot.px(xx, yy);
+            if is_hud_gold_plus_pixel(r, g, b) || is_hud_dark_plus_cross_pixel(r, g, b) {
+                b_cnt += 1;
+            }
+        }
+        col_active[ci] = (b_cnt as f32 / best_len as f32) >= 0.45;
+    }
+
+    // Extract contiguous horizontal spans (allowing a 1-step gap for thin anti-aliased seams)
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut ci = 0usize;
+    while ci < cols {
+        if !col_active[ci] {
+            ci += 1;
+            continue;
+        }
+        let s = ci;
+        let mut e = ci;
+        ci += 1;
+        while ci < cols {
+            if col_active[ci] {
+                e = ci;
+                ci += 1;
+            } else if ci + 1 < cols && col_active[ci + 1] {
+                e = ci + 1;
+                ci += 2;
+            } else {
+                break;
+            }
+        }
+        spans.push((s, e));
+    }
+
+    let by0 = y0 + (best_r0 * step) as i32;
+    let by1 = (y0 + ((best_r1 + 1) * step) as i32).min(y1);
+    let bh = (by1 - by0).max(1);
+
+    let mut out = Vec::new();
+    for (s, e) in spans {
+        let bx0 = x0 + (s * step) as i32;
+        let bx1 = (x0 + ((e + 1) * step) as i32).min(x1);
+        let bw = bx1 - bx0;
+        if bw < min_btn_w_px || bw > max_btn_w_px {
+            continue;
+        }
+        // Verify both gold left/right flanks AND dark `+` cross center inside the button
+        // (rejects both dark brown background spans and solid yellow spell VFX).
+        let flank_w = (bw / 3).max(2);
+        let (mut fl_gold, mut fl_tot) = (0usize, 0usize);
+        let (mut fr_gold, mut fr_tot) = (0usize, 0usize);
+        for ri in best_r0..=best_r1 {
+            let yy = y0 + (ri * step) as i32;
+            for xx in (bx0..(bx0 + flank_w).min(bx1)).step_by(step) {
+                let (r, g, b) = shot.px(xx, yy);
+                if is_hud_gold_plus_pixel(r, g, b) {
+                    fl_gold += 1;
+                }
+                fl_tot += 1;
+            }
+            for xx in ((bx1 - flank_w).max(bx0)..bx1).step_by(step) {
+                let (r, g, b) = shot.px(xx, yy);
+                if is_hud_gold_plus_pixel(r, g, b) {
+                    fr_gold += 1;
+                }
+                fr_tot += 1;
+            }
+        }
+        if fl_tot == 0
+            || fr_tot == 0
+            || (fl_gold as f32 / fl_tot as f32) < 0.45
+            || (fr_gold as f32 / fr_tot as f32) < 0.45
+        {
+            continue;
+        }
+        let cx = (bx0 + bx1) / 2;
+        let cy = (by0 + by1) / 2;
+        let (cr, cg, cb) = shot.px(cx, cy);
+        let center_dark = (0.299 * cr + 0.587 * cg + 0.114 * cb) < 125.0;
+        if !center_dark {
+            continue;
+        }
+        out.push(NormRect {
+            x: bx0 as f32 / shot.w.max(1) as f32,
+            y: by0 as f32 / shot.h.max(1) as f32,
+            w: bw as f32 / shot.w.max(1) as f32,
+            h: bh as f32 / shot.h.max(1) as f32,
+        });
+    }
+    out
+}
+
+/// Fast `< 0.2ms` bottom-HUD pixel anchor detecting Dota 2's bright gold `+` upgrade buttons
+/// on a full-screen capture (`1080p / 2K / 4K / 16:10 / 21:9`).
+pub fn scan_hud_plus_buttons(shot: &Shot, place: &Place) -> Vec<NormRect> {
+    let roi = mid_norm_rect(place, 0.35, 0.815, 0.27, 0.060);
+    let rx0 = (roi.x * shot.w as f32).round() as i32;
+    let ry0 = (roi.y * shot.h as f32).round() as i32;
+    let rx1 = ((roi.x + roi.w) * shot.w as f32).round() as i32;
+    let ry1 = ((roi.y + roi.h) * shot.h as f32).round() as i32;
+    let eff_w = place.full.min(place.w()).max(1.0);
+    let min_w = (0.019 * eff_w).round().max(12.0) as i32;
+    let max_w = (0.038 * eff_w).round().max(24.0) as i32;
+    let min_h = (0.020 * shot.h as f64).round().max(8.0) as i32;
+    scan_hud_plus_buttons_in_roi(shot, rx0, ry0, rx1, ry1, min_w, max_w, min_h)
+}
+
+/// Resolve the exact `(icon_rect, plus_button_rect)` in screen-normalized `[0, 1]` coords
+/// for the recommended skill slot:
+/// - When `plus_buttons` are detected from the live HUD frame:
+///   1) Runs full multi-slot pitch fitting across `n in [4, 5, 6]` (minimizing residual sum of squares
+///      against `nom_cxs(n) + dx`, naturally handling non-adjacent combinations like `[Q, E]` 2× pitch
+///      or `[Q, R]` 3× pitch, tie-broken by `med_bw_16_9` width and GSI `total_slots`).
+///   2) Strictly requires a real detected gold `+` button at `target_cx`; if none exists (e.g.
+///      target skill cannot be upgraded right now), returns `None` to refuse blind drawing.
+/// - Only falls back to calibrated `hud_skill_slot_rect` geometry when `plus_buttons` is empty
+///   (offline/synthetic callers).
+pub fn resolve_hud_skill_rects(
+    place: &Place,
+    slot_index: u8,
+    total_slots: u8,
+    is_ultimate: bool,
+    plus_buttons: &[NormRect],
+) -> Option<(NormRect, NormRect)> {
+    let screen_w = place.w().max(1.0) as f32;
+    let screen_h = place.h().max(1.0) as f32;
+    let aspect = screen_w / screen_h;
+
+    if !plus_buttons.is_empty() {
+        let eff_16_9_w = place.full.min(place.w()).max(1.0) as f32;
+        let to_16_9 = screen_w / eff_16_9_w;
+
+        // Width-based slot preference for tie-breaking (e.g. when only 1 `+` button is visible).
+        let mut ws: Vec<f32> = plus_buttons.iter().map(|b| b.w * to_16_9).collect();
+        ws.sort_by(f32::total_cmp);
+        let med_bw_16_9 = ws[ws.len() / 2];
+        let width_pref: u8 = if med_bw_16_9 >= 0.0290 {
+            4
+        } else if med_bw_16_9 >= 0.0256 {
+            5
+        } else {
+            6
+        };
+
+        // Full multi-slot pitch fitting across n in [4, 5, 6].
+        // Evaluates candidate rigid shifts `dx = bcx - nom_cxs[k]` (within ±0.015 in 16:9 norm)
+        // so arbitrary subsets like `[Q, E]` (2× pitch) or `[Q, R]` (3× pitch) fit their exact slot count.
+        let max_dx = 0.015 / to_16_9;
+        let mut best_fit: Option<(u8, usize, f32, f32, Vec<f32>, f32)> = None; // (n, matched, rss_16_9, dx, nom_cxs, nom_pitch)
+
+        for n in [4u8, 5, 6] {
+            let nom_cxs: Vec<f32> = (0..n)
+                .map(|i| {
+                    let r = hud_skill_slot_rect(place, i, n);
+                    r.x + r.w * 0.5
+                })
+                .collect();
+            let nom_pitch = (nom_cxs[1] - nom_cxs[0]).abs().max(0.01);
+            let match_tol = nom_pitch * 0.28;
+
+            // Gather candidate rigid horizontal shifts `dx`
+            let mut cand_dxs: Vec<f32> = vec![0.0];
+            for b in plus_buttons {
+                let bcx = b.x + b.w * 0.5;
+                for &ncx in &nom_cxs {
+                    let d = bcx - ncx;
+                    if d.abs() <= max_dx {
+                        cand_dxs.push(d);
+                    }
+                }
+            }
+
+            let mut best_n_dx = (0usize, f32::INFINITY, 0.0f32);
+            for dx in cand_dxs {
+                let mut used_slots = [false; 6];
+                let mut matched = 0usize;
+                let mut rss_16_9 = 0.0f32;
+                let mut sum_err = 0.0f32;
+                let mut pairs: Vec<(usize, f32)> = Vec::new();
+                for b in plus_buttons {
+                    let bcx = b.x + b.w * 0.5;
+                    if let Some((slot_i, err)) = nom_cxs
+                        .iter()
+                        .enumerate()
+                        .filter(|&(si, _)| !used_slots[si])
+                        .map(|(si, &ncx)| (si, bcx - (ncx + dx)))
+                        .min_by(|a, c| a.1.abs().total_cmp(&c.1.abs()))
+                    {
+                        if err.abs() <= match_tol {
+                            used_slots[slot_i] = true;
+                            matched += 1;
+                            sum_err += err;
+                            pairs.push((slot_i, bcx));
+                        }
+                    }
+                }
+                if matched == 0 {
+                    continue;
+                }
+                // Refine `dx` to exact least-squares mean shift for this assignment
+                let refined_dx = (dx + sum_err / matched as f32).clamp(-max_dx, max_dx);
+                for (si, bcx) in pairs {
+                    let e16 = (bcx - (nom_cxs[si] + refined_dx)) * to_16_9;
+                    rss_16_9 += e16 * e16;
+                }
+                if matched > best_n_dx.0
+                    || (matched == best_n_dx.0 && rss_16_9 < best_n_dx.1 - 1e-9)
+                {
+                    best_n_dx = (matched, rss_16_9, refined_dx);
+                }
+            }
+
+            let (matched, rss_16_9, dx) = best_n_dx;
+            if matched == 0 {
+                continue;
+            }
+            let replace = match &best_fit {
+                None => true,
+                Some((bn, bm, brss, _, _, _)) => {
+                    let (bn, bm, brss) = (*bn, *bm, *brss);
+                    if matched != bm {
+                        matched > bm
+                    } else if (rss_16_9 - brss).abs() > 1e-6 {
+                        rss_16_9 < brss
+                    } else {
+                        // Tie-break (e.g. single `+` button where rss ≈ 0 for all n):
+                        // prefer width_pref, then GSI total_slots.
+                        let cur_key = (n == width_pref, n == total_slots);
+                        let best_key = (bn == width_pref, bn == total_slots);
+                        cur_key > best_key
+                    }
+                }
+            };
+            if replace {
+                best_fit = Some((n, matched, rss_16_9, dx, nom_cxs, nom_pitch));
+            }
+        }
+
+        let (eff_slots, _, _, dx, nom_cxs, nom_pitch) = best_fit?;
+        let idx = if is_ultimate {
+            eff_slots as usize - 1
+        } else {
+            (slot_index as usize).min(eff_slots as usize - 1)
+        };
+        let target_cx = nom_cxs[idx] + dx;
+
+        // Hard anti-blind-draw invariant: when live `+` buttons are present, ONLY draw if a real
+        // detected gold `+` button sits directly on the target slot!
+        let matched_btn = plus_buttons
+            .iter()
+            .min_by(|a, b| {
+                ((a.x + a.w * 0.5) - target_cx)
+                    .abs()
+                    .total_cmp(&((b.x + b.w * 0.5) - target_cx).abs())
+            })
+            .filter(|b| ((b.x + b.w * 0.5) - target_cx).abs() <= nom_pitch * 0.35)?;
+
+        let bcx = matched_btn.x + matched_btn.w * 0.5;
+        let icon_w = matched_btn.w * 0.883;
+        let icon_h = icon_w * aspect;
+        let gap_y = matched_btn.h * 0.39;
+        let icon_rect = NormRect {
+            x: (bcx - icon_w * 0.5).clamp(0.0, 1.0 - icon_w),
+            y: (matched_btn.y + matched_btn.h + gap_y).clamp(0.0, 1.0 - icon_h),
+            w: icon_w,
+            h: icon_h,
+        };
+        return Some((icon_rect, *matched_btn));
+    }
+
+    // Fallback: calibrated pure-GSI geometry (offline/synthetic callers with empty `plus_buttons`)
+    let eff_slots = total_slots.clamp(4, 6);
+    let idx = if is_ultimate {
+        eff_slots - 1
+    } else {
+        slot_index.min(eff_slots - 1)
+    };
+    let icon_rect = hud_skill_slot_rect(place, idx, eff_slots);
+    let plus_w = icon_rect.w * 1.132;
+    let plus_h = icon_rect.h * 0.604;
+    let gap_y = plus_h * 0.39;
+    let cx = icon_rect.x + icon_rect.w * 0.5;
+    let plus_rect = NormRect {
+        x: (cx - plus_w * 0.5).clamp(0.0, 1.0 - plus_w),
+        y: (icon_rect.y - gap_y - plus_h).max(0.0),
+        w: plus_w,
+        h: plus_h,
+    };
+    Some((icon_rect, plus_rect))
+}
+
+// ============================================================================
+// 4. In-Game 3×3 Augment Socket-Picker Modal (`选择槽孔应用这个强化至`)
+// ============================================================================
+
+/// Visual highlight style for the 3×3 socket-picker modal overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SocketPickerKind {
+    /// Bright gold frame (`BRIGHT_GOLD` 2.4px + `GOLD_FILL`) on the single best item slot.
+    BestItem,
+    /// Teal frame (`TEAL_FRAME` 2.0px + `TEAL_FILL`) on the best finished/starred item with a free socket.
+    AnySocket,
+    /// Zero cell frame; soft muted pill on the right side of the modal title bar.
+    Unusable,
+}
+
+/// Direct overlay state for Dota 2's 3×3 augment socket-picker modal.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SocketPickerOverlay {
+    pub affix_id: String,
+    pub affix_zh: String,
+    pub kind: SocketPickerKind,
+    /// Highlighted `0..9` inventory/backpack slot index (`None` when `kind == Unusable`).
+    pub target_slot: Option<u8>,
+    /// Target item ID when `target_slot` is `Some`.
+    pub target_item_id: Option<String>,
+    /// Screen-normalized `[0, 1]` rect of the highlighted 3×3 cell (or title-bar right anchor for `Unusable`).
+    pub rect: NormRect,
+    /// Compact player-facing pill text (e.g. `"推荐镶嵌 · 必选充能"`, `"任意空槽 · 优先成品"`, `"暂不建议 · ..."`).
+    pub label_zh: String,
+}
+
+/// Detect whether Dota 2's 3×3 augment socket-picker modal is currently open from OCR lines.
+/// Strictly checks the modal title ROI (`x in 0.44..=0.96, y in 0.57..=0.68`) so normal gameplay
+/// incurs zero false positives.
+pub fn is_socket_picker_modal_by_lines(lines: &[Line]) -> bool {
+    lines.iter().any(|l| {
+        if !(0.44..=0.96).contains(&l.x) || !(0.57..=0.68).contains(&l.y) {
+            return false;
+        }
+        let raw = l.raw.trim();
+        if raw.contains("选择槽孔")
+            || raw.contains("应用这个强化")
+            || (raw.contains("槽孔") && raw.contains("强化"))
+        {
+            return true;
+        }
+        let low = l.s.to_ascii_lowercase();
+        low.contains("select a socket")
+            || low.contains("apply this augment")
+            || low.contains("socket to apply")
+    })
+}
+
+/// Exact screen-normalized bounding box of cell `slot_index` (`0..9`) inside Dota 2's 3×3
+/// augment socket-picker modal (`slot0..slot5` main bag + `slot6..slot8` backpack).
+/// Calibrated directly on real 4K capture (`3836×2156`):
+/// - Cols 0..2: `x0 = 0.4776 + col * 0.1585`, `w = 0.1564`
+/// - Rows 0..2: `y0 = 0.6656 + row * 0.0593`, `h = 0.0538`
+pub fn socket_picker_cell_rect(place: &Place, slot_index: usize) -> NormRect {
+    let idx = slot_index.min(8);
+    let row = idx / 3;
+    let col = idx % 3;
+    let x = 0.4776 + col as f64 * 0.1585;
+    let y = 0.6656 + row as f64 * 0.0593;
+    mid_norm_rect(place, x, y, 0.1564, 0.0538)
+}
+
+/// Screen-normalized anchor on the right side of the socket-picker modal title bar
+/// (used ONLY for `SocketPickerKind::Unusable` soft guidance pill, cleanly left of the `×` button).
+pub fn socket_picker_title_hint_rect(place: &Place) -> NormRect {
+    mid_norm_rect(place, 0.785, 0.620, 0.145, 0.030)
+}
+
+#[inline]
+fn concise_placement_why_zh(why_zh: &str) -> &str {
+    match why_zh {
+        "属性收益最高" => "最高属性",
+        "强化主动效果" => "主动强化",
+        "主动多一次充能" => "主动充能",
+        other => other,
+    }
+}
+
+/// Resolve the single recommended highlight for Dota 2's 3×3 socket-picker modal.
+/// Strictly reuses `augment::evaluate_placement` (zero duplicate placement rules).
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_socket_picker_overlay(
+    place: &Place,
+    db: &MidwayDb,
+    board: &RecommendationBoard,
+    hero_npc: &str,
+    round: i32,
+    item_slots: &[Option<String>; 9],
+    bag_fallback: &[String],
+    has_shard: bool,
+    has_scepter: bool,
+    souvenirs: &[String],
+    used_sockets: &[(String, i32)],
+    affix_id: &str,
+    affix_zh_hint: &str,
+) -> SocketPickerOverlay {
+    // Prefer authoritative GSI `slot0..slot8`; fall back to `bag_fallback[0..9]` only when all 9 slots are None.
+    let mut eff_slots: [Option<String>; 9] = item_slots.clone();
+    if eff_slots.iter().all(|s| s.is_none()) {
+        for (i, id) in bag_fallback.iter().take(9).enumerate() {
+            eff_slots[i] = Some(id.clone());
+        }
+    }
+    let eff_bag: Vec<String> = eff_slots.iter().flatten().cloned().collect();
+
+    let affix_zh = if !affix_zh_hint.trim().is_empty() && !affix_zh_hint.contains('_') {
+        affix_zh_hint.trim().to_string()
+    } else {
+        db.affix(affix_id)
+            .map(|a| sanitize_affix_label(&a.zh))
+            .unwrap_or_else(|| "强化词条".to_string())
+    };
+
+    let aug_ctx = AugmentCtx {
+        hero_npc,
+        archetype_id: "",
+        round,
+        bag: &eff_bag,
+        has_shard,
+        has_scepter,
+        souvenirs,
+        used_sockets,
+    };
+
+    let has_free_socket = |item_id: &str| -> bool {
+        let Some(it) = db.item(item_id) else {
+            return false;
+        };
+        let used: i32 = used_sockets
+            .iter()
+            .filter(|(k, _)| k == item_id)
+            .map(|(_, c)| *c)
+            .sum();
+        it.sockets - used > 0
+    };
+
+    let starred_ids: HashSet<&str> = board
+        .core
+        .iter()
+        .chain(board.utility.iter())
+        .chain(board.other.iter())
+        .filter(|r| r.starred)
+        .map(|r| r.item_id.as_str())
+        .collect();
+
+    match evaluate_placement(db, &aug_ctx, affix_id) {
+        AugmentPlacement::BestItem { item_id, why_zh, .. } => {
+            if let Some(slot_idx) = eff_slots
+                .iter()
+                .enumerate()
+                .find_map(|(i, s)| (s.as_deref() == Some(item_id.as_str())).then_some(i))
+            {
+                let short_why = concise_placement_why_zh(why_zh);
+                SocketPickerOverlay {
+                    affix_id: affix_id.to_string(),
+                    affix_zh,
+                    kind: SocketPickerKind::BestItem,
+                    target_slot: Some(slot_idx as u8),
+                    target_item_id: Some(item_id),
+                    rect: socket_picker_cell_rect(place, slot_idx),
+                    label_zh: format!("推荐镶嵌 · {short_why}"),
+                }
+            } else {
+                SocketPickerOverlay {
+                    affix_id: affix_id.to_string(),
+                    affix_zh,
+                    kind: SocketPickerKind::Unusable,
+                    target_slot: None,
+                    target_item_id: None,
+                    rect: socket_picker_title_hint_rect(place),
+                    label_zh: "暂不建议 · 背包未见目标装".to_string(),
+                }
+            }
+        }
+        AugmentPlacement::AnySocket => {
+            // Pick the single highest-priority item with a free socket:
+            // Starred finished item > main-bag finished item > highest cost.
+            let best_slot = eff_slots
+                .iter()
+                .enumerate()
+                .filter_map(|(i, opt)| {
+                    let id = opt.as_deref()?;
+                    if !has_free_socket(id) {
+                        return None;
+                    }
+                    let it = db.item(id)?;
+                    let star_bonus = if starred_ids.contains(id) { 100_000 } else { 0 };
+                    let main_bag_bonus = if i < 6 { 10_000 } else { 0 };
+                    Some((i, id.to_string(), star_bonus + main_bag_bonus + it.cost))
+                })
+                .max_by_key(|&(_, _, score)| score);
+
+            if let Some((slot_idx, item_id, _)) = best_slot {
+                SocketPickerOverlay {
+                    affix_id: affix_id.to_string(),
+                    affix_zh,
+                    kind: SocketPickerKind::AnySocket,
+                    target_slot: Some(slot_idx as u8),
+                    target_item_id: Some(item_id),
+                    rect: socket_picker_cell_rect(place, slot_idx),
+                    label_zh: "任意空槽 · 优先成品".to_string(),
+                }
+            } else {
+                SocketPickerOverlay {
+                    affix_id: affix_id.to_string(),
+                    affix_zh,
+                    kind: SocketPickerKind::Unusable,
+                    target_slot: None,
+                    target_item_id: None,
+                    rect: socket_picker_title_hint_rect(place),
+                    label_zh: "暂不建议 · 背包暂无空镶孔".to_string(),
+                }
+            }
+        }
+        AugmentPlacement::Unusable(reason) => SocketPickerOverlay {
+            affix_id: affix_id.to_string(),
+            affix_zh,
+            kind: SocketPickerKind::Unusable,
+            target_slot: None,
+            target_item_id: None,
+            rect: socket_picker_title_hint_rect(place),
+            label_zh: format!("暂不建议 · {reason}"),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::midway::mom_place::PixelRect;
+
+    #[test]
+    fn perk_costs_sum_to_146_and_row3_col5_is_4() {
+        let total: u32 = PERK_COSTS
+            .iter()
+            .flat_map(|row| row.iter())
+            .map(|&c| c as u32)
+            .sum();
+        assert_eq!(total, 146);
+        assert_eq!(PERK_COSTS[3][5], 4);
+    }
+
+    #[test]
+    fn perk_solver_spends_27_points_respecting_prerequisites() {
+        let place = Place::with(PixelRect::new(0, 0, 1920, 1080), false);
+        // Matches pregame-perk-ref.png: Row 0 (4 lit = 6pt) + Row 1 (4 lit = 6pt) = 12pt spent, 27pt left
+        let lit = [4, 4, 0, 0, 0, 0, 0, 0];
+        let res = solve_perk_tree(&place, lit, 27, Some(39), Archetype::Physical);
+        assert_eq!(res.spent_points, 12);
+        assert_eq!(res.available_points, 27);
+        let spent_steps: i32 = res.steps.iter().map(|s| s.cost as i32).sum();
+        assert!(spent_steps <= 27, "exceeded budget: {spent_steps}");
+        assert!(spent_steps >= 25, "under-utilized 27pt budget: {spent_steps}");
+        // Verify strict prerequisite ordering
+        let mut sim = lit;
+        for step in &res.steps {
+            assert_eq!(step.col, sim[step.row as usize], "prerequisite violated at {step:?}");
+            sim[step.row as usize] += 1;
+        }
+        // Physical should complete Attack 0..3 and Luck 0..3 early
+        assert!(sim[2] >= 4, "Physical should unlock Attack milestone");
+        assert!(sim[7] >= 4, "Physical should unlock Luck milestone");
+    }
+
+    #[test]
+    fn cross_resolution_scaling_preserves_center_and_aspect() {
+        for (w, h) in [
+            (1920, 1080), // 1080p
+            (2560, 1440), // 2K
+            (3840, 2160), // 4K
+            (3440, 1440), // 21:9 ultrawide
+            (1920, 1200), // 16:10
+        ] {
+            let place = Place::with(PixelRect::new(0, 0, w, h), false);
+            for total in [4u8, 5, 6] {
+                for slot in 0..total {
+                    let r = hud_skill_slot_rect(&place, slot, total);
+                    assert!(r.x > 0.25 && r.x + r.w < 0.75, "{w}x{h} slot {slot}/{total}: {r:?}");
+                    assert!(r.y > 0.84 && r.y + r.h < 0.96, "{w}x{h} slot {slot}/{total}: {r:?}");
+                    // Pixel aspect ratio of skill icon must stay ~1:1 square across all resolutions!
+                    let px_w = r.w * w as f32;
+                    let px_h = r.h * h as f32;
+                    let ratio = px_w / px_h.max(1.0);
+                    assert!(
+                        (ratio - 1.0).abs() < 0.04,
+                        "{w}x{h} skill icon not square: {px_w:.1}x{px_h:.1} (ratio={ratio:.3})"
+                    );
+                }
+            }
+            // All 31 hero pick slots must stay strictly ordered left-to-right inside [0, 1]
+            let mut prev_x = -1.0f32;
+            for &(_, x0) in &HERO_PICK_SLOTS {
+                let r = pick_row_norm_rect(&place, x0, HERO_PICK_ROW_Y, HERO_PICK_SLOT_W, HERO_PICK_ROW_H);
+                assert!(r.x > prev_x, "hero slots out of order at {w}x{h}");
+                assert!(r.x >= 0.0 && r.x + r.w <= 1.0);
+                prev_x = r.x;
+            }
+        }
+    }
+
+    #[test]
+    fn resolve_hud_skill_rects_prefers_pixel_inferred_4_slots_over_misreported_gsi_6_slots() {
+        let place = Place::of(PixelRect::new(0, 0, 3840, 2160));
+        // Real 4-slot gold `+` buttons on Q (0.4258), W (0.4597), and R (0.5275)
+        let bw = 0.0313f32;
+        let bh = 0.0297f32;
+        let by = 0.8358f32;
+        let plus_buttons = vec![
+            NormRect { x: 0.4258 - bw * 0.5, y: by, w: bw, h: bh },
+            NormRect { x: 0.4597 - bw * 0.5, y: by, w: bw, h: bh },
+            NormRect { x: 0.5275 - bw * 0.5, y: by, w: bw, h: bh },
+        ];
+
+        // Even when GSI falsely reports `total_slots = 6` and ultimate `slot_index = 5`,
+        // pixel-inferred `eff_slots = 4` locks W (`slot 1`) -> 0.4597 and R (`is_ultimate = true`) -> 0.5275.
+        let (w_icon, _) = resolve_hud_skill_rects(&place, 1, 6, false, &plus_buttons)
+            .expect("W has matching '+' button");
+        let w_cx = w_icon.x + w_icon.w * 0.5;
+        assert!(
+            (w_cx - 0.4597).abs() < 0.001,
+            "W center should lock to 4-slot 0.4597 even with GSI total_slots=6, got {w_cx:.4}"
+        );
+
+        let (r_icon, _) = resolve_hud_skill_rects(&place, 5, 6, true, &plus_buttons)
+            .expect("R has matching '+' button");
+        let r_cx = r_icon.x + r_icon.w * 0.5;
+        assert!(
+            (r_cx - 0.5275).abs() < 0.001,
+            "R center should lock to 4-slot 0.5275 even with GSI total_slots=6/slot=5, got {r_cx:.4}"
+        );
+
+        // Single-button width inference (when only 1 `+` button is visible on R) must also lock 4 slots!
+        let (r_single, _) = resolve_hud_skill_rects(&place, 5, 6, true, &plus_buttons[2..3])
+            .expect("R single button matches");
+        let r_single_cx = r_single.x + r_single.w * 0.5;
+        assert!(
+            (r_single_cx - 0.5275).abs() < 0.001,
+            "R center should lock to 4-slot 0.5275 from single-button width, got {r_single_cx:.4}"
+        );
+    }
+
+    #[test]
+    fn resolve_hud_skill_rects_fits_snapfire_lv2_qe_double_pitch_and_refuses_blind_draw_on_missing_plus() {
+        let place = Place::of(PixelRect::new(0, 0, 3840, 2160));
+        // Real Snapfire Lv2 scenario: W is already learned (no `+`), only Q (0.4260) and E (0.4939)
+        // show gold `+` buttons (2× pitch = 0.0679). Even with a slightly narrower button width
+        // (0.0298, which would fool width-only heuristics into 5 slots!), multi-slot pitch fitting
+        // MUST infer eff_slots = 4 and lock squarely onto E (0.4939).
+        let bw = 0.0298f32;
+        let bh = 0.0290f32;
+        let by = 0.8360f32;
+        let qe_buttons = vec![
+            NormRect { x: 0.4260 - bw * 0.5, y: by, w: bw, h: bh },
+            NormRect { x: 0.4939 - bw * 0.5, y: by, w: bw, h: bh },
+        ];
+
+        let (e_icon, e_plus) = resolve_hud_skill_rects(&place, 2, 4, false, &qe_buttons)
+            .expect("E (slot 2) must match the detected E '+' button at 0.4939");
+        let e_icon_cx = e_icon.x + e_icon.w * 0.5;
+        let e_plus_cx = e_plus.x + e_plus.w * 0.5;
+        assert!(
+            (e_icon_cx - 0.4939).abs() < 0.0005 && (e_plus_cx - 0.4939).abs() < 0.0005,
+            "Snapfire Lv2 E must lock to 0.4939, got icon_cx={e_icon_cx:.4} plus_cx={e_plus_cx:.4}"
+        );
+
+        // Hard anti-blind-draw invariant: targeting W (slot 1) when ONLY Q & E have `+` buttons
+        // MUST return `None` instead of blind-drawing onto the already-learned W slot!
+        assert!(
+            resolve_hud_skill_rects(&place, 1, 4, false, &qe_buttons).is_none(),
+            "Target W with no matching '+' button must return None"
+        );
+        // Targeting R (is_ultimate = true) when only Q & E have `+` buttons MUST also return `None`!
+        assert!(
+            resolve_hud_skill_rects(&place, 3, 4, true, &qe_buttons).is_none(),
+            "Target R with no matching '+' button must return None"
+        );
+    }
+
+    #[test]
+    fn resolve_hud_skill_rects_fits_oracle_5slot_with_innate_gap_at_slot3() {
+        let place = Place::of(PixelRect::new(0, 0, 3836, 2156));
+        // Real 4K Oracle Lv1 detected gold `+` buttons on 5-slot HUD `[Q=0, W=1, E=2, gap=3, R=4]`
+        let oracle_btns = vec![
+            NormRect { x: 0.4033, y: 0.8381, w: 0.0266, h: 0.0288 },
+            NormRect { x: 0.4335, y: 0.8381, w: 0.0266, h: 0.0288 },
+            NormRect { x: 0.4638, y: 0.8381, w: 0.0334, h: 0.0288 },
+            NormRect { x: 0.5242, y: 0.8381, w: 0.0271, h: 0.0288 },
+        ];
+        // Even when GSI reports `total_slots = 4` (passive innate excluded), multi-slot pitch fit
+        // MUST infer 5-slot layout and align Q/W/E/R onto their exact gold `+` buttons!
+        let (q_icon, q_plus) = resolve_hud_skill_rects(&place, 0, 4, false, &oracle_btns)
+            .expect("Oracle Q must resolve");
+        assert!((q_plus.x - 0.4033).abs() < 0.002);
+        assert!(((q_icon.x + q_icon.w * 0.5) - (q_plus.x + q_plus.w * 0.5)).abs() < 0.001);
+
+        let (r_icon, r_plus) = resolve_hud_skill_rects(&place, 3, 4, true, &oracle_btns)
+            .expect("Oracle R must resolve to slot 4");
+        assert!((r_plus.x - 0.5242).abs() < 0.002);
+        assert!(((r_icon.x + r_icon.w * 0.5) - (r_plus.x + r_plus.w * 0.5)).abs() < 0.001);
+
+        // Single-`+` button on 5-slot Oracle (`w = 0.0266`) must still classify as 5-slot (not 6-slot!)
+        let (_, r_single_plus) = resolve_hud_skill_rects(&place, 3, 4, true, &oracle_btns[3..4])
+            .expect("Single R + button on 5-slot Oracle must resolve");
+        assert!((r_single_plus.x - 0.5242).abs() < 0.002);
+    }
+
+    #[test]
+    fn socket_picker_gsi_slots_and_placement_matrix() {
+        use crate::core::midway::mom::game::parse as parse_mom_game;
+        use crate::core::midway::recommend::build_recommendation_board;
+        use std::collections::HashMap;
+
+        // 1. GSI `slot0..slot8` exact 1:1 mapping (matches 1586733606103941122 screenshot!)
+        let gsi_json = serde_json::json!({
+            "map": { "customgamename": "dark_carnival", "game_state": "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS", "matchid": "999" },
+            "hero": { "name": "npc_dota_hero_windrunner", "level": 26, "alive": true },
+            "player": { "gold": 3520 },
+            "items": {
+                "slot0": { "name": "item_dc_boots_of_amok" },
+                "slot1": { "name": "item_dc_eye_of_the_guardian" },
+                "slot2": { "name": "item_satanic" },
+                "slot3": { "name": "item_yasha" },
+                "slot4": { "name": "empty" },
+                "slot5": { "name": "item_dc_ballista" },
+                "slot6": { "name": "empty" },
+                "slot7": { "name": "empty" },
+                "slot8": { "name": "empty" }
+            }
+        });
+        let game = parse_mom_game(&gsi_json);
+        assert_eq!(game.item_slots[0].as_deref(), Some("item_dc_boots_of_amok"));
+        assert_eq!(game.item_slots[1].as_deref(), Some("item_dc_eye_of_the_guardian"));
+        assert_eq!(game.item_slots[2].as_deref(), Some("item_satanic"));
+        assert_eq!(game.item_slots[3].as_deref(), Some("item_yasha"));
+        assert_eq!(game.item_slots[4], None);
+        assert_eq!(game.item_slots[5].as_deref(), Some("item_dc_ballista"));
+        assert_eq!(game.item_slots[6], None);
+
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("embedded midway db");
+        let place = Place::of(PixelRect::new(0, 0, 3836, 2156));
+        let bag: Vec<String> = game.item_slots.iter().flatten().cloned().collect();
+        let stars: HashSet<String> = [
+            "item_dc_ballista".to_string(),
+            "item_dc_eye_of_the_guardian".to_string(),
+            "item_satanic".to_string(),
+        ]
+        .into_iter()
+        .collect();
+        let board = build_recommendation_board(
+            &db,
+            "npc_dota_hero_windrunner",
+            Archetype::Physical,
+            &bag,
+            &stars,
+            &HashSet::new(),
+            &HashMap::new(),
+        );
+
+        // 2. `item_extra_charge` on real 1586733606103941122 inventory -> BestItem `slot5` Ballista (`必选充能`)
+        let ov_charge = resolve_socket_picker_overlay(
+            &place,
+            &db,
+            &board,
+            "npc_dota_hero_windrunner",
+            14,
+            &game.item_slots,
+            &bag,
+            false,
+            false,
+            &[],
+            &[],
+            "item_dark_carnival_affix_item_extra_charge",
+            "物品额外充能",
+        );
+        assert_eq!(ov_charge.kind, SocketPickerKind::BestItem);
+        assert_eq!(ov_charge.target_slot, Some(5));
+        assert_eq!(ov_charge.target_item_id.as_deref(), Some("item_dc_ballista"));
+        assert_eq!(ov_charge.label_zh, "推荐镶嵌 · 必选充能");
+        // Verify cell rect lands squarely on Row 1 Col 2 (`x ≈ 0.7946`, `y ≈ 0.7250`)
+        assert!((ov_charge.rect.x - 0.7946).abs() < 0.002);
+        assert!((ov_charge.rect.y - 0.7250).abs() < 0.002);
+
+        // 3. `item_active_bonus` -> BestItem on active item (Satanic `slot2`)
+        let active_slots: [Option<String>; 9] = [
+            None,
+            None,
+            Some("item_satanic".to_string()),
+            Some("item_yasha".to_string()),
+            None,
+            None,
+            None,
+            None,
+            None,
+        ];
+        let ov_active = resolve_socket_picker_overlay(
+            &place,
+            &db,
+            &board,
+            "npc_dota_hero_windrunner",
+            10,
+            &active_slots,
+            &[],
+            false,
+            false,
+            &[],
+            &[],
+            "item_dark_carnival_affix_item_active_bonus",
+            "物品主动效果加成",
+        );
+        assert_eq!(ov_active.kind, SocketPickerKind::BestItem);
+        assert_eq!(ov_active.target_slot, Some(2));
+        assert_eq!(ov_active.label_zh, "推荐镶嵌 · 主动强化");
+
+        // 4. `item_stat_bonus` -> BestItem on highest-stat non-active item (Ballista `slot5` vs Yasha `slot3`)
+        let stat_slots: [Option<String>; 9] = [
+            None,
+            None,
+            None,
+            Some("item_yasha".to_string()),
+            None,
+            Some("item_dc_ballista".to_string()),
+            None,
+            None,
+            None,
+        ];
+        let ov_stat = resolve_socket_picker_overlay(
+            &place,
+            &db,
+            &board,
+            "npc_dota_hero_windrunner",
+            10,
+            &stat_slots,
+            &[],
+            false,
+            false,
+            &[],
+            &[],
+            "item_dark_carnival_affix_item_stat_bonus",
+            "物品属性加成",
+        );
+        assert_eq!(ov_stat.kind, SocketPickerKind::BestItem);
+        assert_eq!(ov_stat.target_slot, Some(5));
+        assert_eq!(ov_stat.label_zh, "推荐镶嵌 · 最高属性");
+
+        // 5. `AnySocket` (skill augment) -> Teal frame on starred/highest-cost finished item
+        let skill_affix = db
+            .raw
+            .affixes
+            .iter()
+            .find(|a| a.hero == "npc_dota_hero_windrunner" && a.pool != "Shard" && a.pool != "Scepter")
+            .expect("windrunner skill affix exists");
+        let ov_any = resolve_socket_picker_overlay(
+            &place,
+            &db,
+            &board,
+            "npc_dota_hero_windrunner",
+            14,
+            &game.item_slots,
+            &bag,
+            false,
+            false,
+            &[],
+            &[],
+            &skill_affix.id,
+            &skill_affix.zh,
+        );
+        assert_eq!(ov_any.kind, SocketPickerKind::AnySocket);
+        assert!(ov_any.target_slot.is_some());
+        assert_eq!(ov_any.label_zh, "任意空槽 · 优先成品");
+
+        // 6. `Unusable` (Shard augment without Shard) -> zero cell frame, title hint pill
+        let shard_affix = db
+            .raw
+            .affixes
+            .iter()
+            .find(|a| a.pool == "Shard")
+            .expect("shard affix exists");
+        let ov_unusable = resolve_socket_picker_overlay(
+            &place,
+            &db,
+            &board,
+            "npc_dota_hero_windrunner",
+            10,
+            &game.item_slots,
+            &bag,
+            false,
+            false,
+            &[],
+            &[],
+            &shard_affix.id,
+            &shard_affix.zh,
+        );
+        assert_eq!(ov_unusable.kind, SocketPickerKind::Unusable);
+        assert_eq!(ov_unusable.target_slot, None);
+        assert!(ov_unusable.label_zh.starts_with("暂不建议 · "));
+
+        // 7. Modal detection: real title matches, normal gameplay does not
+        let modal_lines = vec![Line {
+            s: "SELECT A SOCKET TO APPLY THIS AUGMENT TO".into(),
+            raw: "选择槽孔应用这个强化至".into(),
+            x: 0.67,
+            y: 0.635,
+            w: 0.14,
+            h: 0.02,
+        }];
+        assert!(is_socket_picker_modal_by_lines(&modal_lines));
+        let non_modal_lines = vec![Line {
+            s: "BACKSTAGE".into(),
+            raw: "后台".into(),
+            x: 0.48,
+            y: 0.03,
+            w: 0.05,
+            h: 0.02,
+        }];
+        assert!(!is_socket_picker_modal_by_lines(&non_modal_lines));
+    }
+}

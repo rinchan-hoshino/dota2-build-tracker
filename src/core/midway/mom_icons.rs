@@ -1,0 +1,603 @@
+//! Offline icon & souvenir fingerprint matching ported from `midway-of-madness-cn`
+//! (`iconmatch.rs` + `achread.rs::row`).
+//!
+//! 100% offline, zero network calls, zero `image` crate dependency:
+//! - 186 souvenirs: pre-baked 6x6 normalized RGB fingerprints in `assets/midway_souv_fps.bin` (`FMS1`).
+//! - 199 shop items: decoded on demand from embedded `assets/midway_items.bin` (`FPA1`) via `zune-jpeg`.
+//! - 31 Midway heroes: decoded on demand from embedded `assets/hero_portraits.bin` (`FPA1`) via `zune-jpeg`.
+#![allow(dead_code)]
+
+use crate::core::atlas::PortraitAtlas;
+use crate::core::midway::data::MidwayDb;
+use crate::core::midway::mom::read::{IconHit, Line};
+use crate::core::midway::mom_place::{Shot, SOUVENIR_ROW_REF};
+use crate::core::model::MetaMatrix;
+use std::sync::OnceLock;
+use zune_jpeg::JpegDecoder;
+
+// ---- 1. Bottom-right Souvenir Row Reader (ported from achread.rs::row) ----
+
+const SOUV_N: usize = 6;
+const SOUV_LEN: usize = SOUV_N * SOUV_N * 3;
+const SOUV_KNOWN_DIST: f32 = 0.38;
+
+static SOUV_FPS_BYTES: &[u8] = include_bytes!("../../../assets/midway_souv_fps.bin");
+static SOUV_REFS: OnceLock<Vec<(String, [f32; SOUV_LEN])>> = OnceLock::new();
+
+fn souv_refs() -> &'static Vec<(String, [f32; SOUV_LEN])> {
+    SOUV_REFS.get_or_init(|| parse_souv_fps(SOUV_FPS_BYTES).unwrap_or_default())
+}
+
+fn parse_souv_fps(raw: &[u8]) -> Result<Vec<(String, [f32; SOUV_LEN])>, String> {
+    if raw.len() < 6 || &raw[0..4] != b"FMS1" {
+        return Err("invalid FMS1 souvenir fingerprint file".into());
+    }
+    let count = u16::from_le_bytes([raw[4], raw[5]]) as usize;
+    let mut off = 6usize;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        if off + 2 > raw.len() {
+            return Err("truncated FMS1 id len".into());
+        }
+        let id_len = u16::from_le_bytes([raw[off], raw[off + 1]]) as usize;
+        off += 2;
+        if off + id_len + SOUV_LEN * 4 > raw.len() {
+            return Err("truncated FMS1 entry".into());
+        }
+        let id = String::from_utf8_lossy(&raw[off..off + id_len]).into_owned();
+        off += id_len;
+        let mut fp = [0f32; SOUV_LEN];
+        for slot in &mut fp {
+            *slot = f32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]);
+            off += 4;
+        }
+        out.push((id, fp));
+    }
+    Ok(out)
+}
+
+fn sample_souv(px: impl Fn(f64, f64) -> (f32, f32, f32)) -> [f32; SOUV_LEN] {
+    let (a, b) = (0.2, 0.8);
+    let mut f = [0f32; SOUV_LEN];
+    for gy in 0..SOUV_N {
+        for gx in 0..SOUV_N {
+            let i = (gy * SOUV_N + gx) * 3;
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let u = a + (b - a) * (gx as f64 + (sx as f64 + 0.5) / 4.0) / SOUV_N as f64;
+                    let v = a + (b - a) * (gy as f64 + (sy as f64 + 0.5) / 4.0) / SOUV_N as f64;
+                    let (r, g, bl) = px(u, v);
+                    f[i] += r / 16.0;
+                    f[i + 1] += g / 16.0;
+                    f[i + 2] += bl / 16.0;
+                }
+            }
+        }
+    }
+    let m = f.iter().sum::<f32>() / SOUV_LEN as f32;
+    let sd = (f.iter().map(|x| (x - m) * (x - m)).sum::<f32>() / SOUV_LEN as f32)
+        .sqrt()
+        .max(0.5);
+    for x in &mut f {
+        *x = (*x - m) / sd;
+    }
+    f
+}
+
+fn l1_dist(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f32>() / a.len() as f32
+}
+
+/// Read the owned souvenir row from the cropped `Place::souvenirs()` shot.
+/// Returns `Vec<(id, dist, runner_up, lead)>`.
+pub fn read_souvenir_row_raw(s: &Shot) -> Vec<(String, f32, String, f32)> {
+    let refs = souv_refs();
+    if refs.len() < 2 {
+        return vec![];
+    }
+    let (kx, ky) = (s.w as f64 / SOUVENIR_ROW_REF.0, s.h as f64 / SOUVENIR_ROW_REF.1);
+    let cell = |x: f64, y: f64| {
+        let mut best = (String::new(), f32::MAX, String::new(), 0.0f32);
+        for dy in [-2.0, 0.0, 2.0] {
+            for dx in [-2.0, 0.0, 2.0] {
+                let f = sample_souv(|a, b| {
+                    s.px(
+                        ((x + dx + (a - 0.5) * 48.0) * kx) as i32,
+                        ((y + dy + (b - 0.5) * 48.0) * ky) as i32,
+                    )
+                });
+                let (mut b1, mut b2) = ((f32::MAX, 0usize), (f32::MAX, 0usize));
+                for (i, q) in refs.iter().enumerate() {
+                    let d = l1_dist(&f, &q.1);
+                    if d < b1.0 {
+                        b2 = b1;
+                        b1 = (d, i);
+                    } else if d < b2.0 {
+                        b2 = (d, i);
+                    }
+                }
+                if b1.0 < best.1 {
+                    best = (
+                        refs[b1.1].0.clone(),
+                        b1.0,
+                        refs[b2.1].0.clone(),
+                        b2.0 - b1.0,
+                    );
+                }
+            }
+        }
+        best
+    };
+
+    for n in (1..=12usize).rev() {
+        let lines = n.div_ceil(4);
+        let first = SOUVENIR_ROW_REF.0 / 2.0 - (n.min(4) - 1) as f64 * 22.0;
+        let mut out = Vec::new();
+        for i in 0..n {
+            let c = cell(
+                first + (i % 4) as f64 * 44.0,
+                SOUVENIR_ROW_REF.1 - 46.0 - (lines - 1 - i / 4) as f64 * 72.0,
+            );
+            if c.1 > SOUV_KNOWN_DIST || (c.3 > 0.005 && c.3 < 0.12) {
+                break;
+            }
+            out.push(c);
+        }
+        if out.len() == n {
+            return out;
+        }
+    }
+    vec![]
+}
+
+/// Read owned souvenir IDs from the cropped `Place::souvenirs()` shot.
+pub fn read_souvenir_row(s: &Shot) -> Vec<String> {
+    read_souvenir_row_raw(s)
+        .into_iter()
+        .map(|c| {
+            if c.3 <= 0.005 {
+                format!("{}|{}", c.0, c.2)
+            } else {
+                c.0
+            }
+        })
+        .collect()
+}
+
+// ---- 2. Shop Item & Teammate Inventory Icon Matching (ported from iconmatch.rs) ----
+
+const GX: usize = 6;
+const GY: usize = 4;
+type ItemFp = [f32; GX * GY * 3];
+
+static ITEM_ATLAS_BYTES: &[u8] = include_bytes!("../../../assets/midway_items.bin");
+static MIDWAY_DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
+static ITEM_FPS: OnceLock<Vec<(String, ItemFp)>> = OnceLock::new();
+
+fn item_grid(px: impl Fn(f64, f64) -> (f32, f32, f32)) -> ItemFp {
+    let mut f = [0f32; GX * GY * 3];
+    for gy in 0..GY {
+        for gx in 0..GX {
+            let (mut r, mut g, mut b, mut n) = (0f32, 0f32, 0f32, 0f32);
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let u = 0.10 + 0.80 * (gx as f64 + (sx as f64 + 0.5) / 4.0) / GX as f64;
+                    let v = 0.08 + 0.72 * (gy as f64 + (sy as f64 + 0.5) / 4.0) / GY as f64;
+                    let (pr, pg, pb) = px(u, v);
+                    r += pr;
+                    g += pg;
+                    b += pb;
+                    n += 1.0;
+                }
+            }
+            let i = (gy * GX + gx) * 3;
+            f[i] = r / n;
+            f[i + 1] = g / n;
+            f[i + 2] = b / n;
+        }
+    }
+    let m = f.iter().sum::<f32>() / f.len() as f32;
+    for x in &mut f {
+        *x -= m;
+    }
+    f
+}
+
+fn decode_jpeg_rgb(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
+    let mut dec = JpegDecoder::new(std::io::Cursor::new(bytes));
+    let pixels = dec.decode().ok()?;
+    let info = dec.info()?;
+    Some((info.width as usize, info.height as usize, pixels))
+}
+
+fn item_fps() -> &'static Vec<(String, ItemFp)> {
+    ITEM_FPS.get_or_init(|| {
+        let Ok(atlas) = PortraitAtlas::parse(ITEM_ATLAS_BYTES) else {
+            return vec![];
+        };
+        let Ok(db) = MidwayDb::from_json(MIDWAY_DATA_BYTES) else {
+            return vec![];
+        };
+        let mut out = Vec::with_capacity(db.raw.items.len());
+        for it in &db.raw.items {
+            let Some(jpg) = atlas.get(it.icon_id) else {
+                continue;
+            };
+            let Some((w, h, rgb)) = decode_jpeg_rgb(jpg) else {
+                continue;
+            };
+            if w == 0 || h == 0 || rgb.len() < w * h * 3 {
+                continue;
+            }
+            let fp = item_grid(|u, v| {
+                let x = ((u * w as f64) as usize).min(w - 1);
+                let y = ((v * h as f64) as usize).min(h - 1);
+                let o = (y * w + x) * 3;
+                (rgb[o] as f32, rgb[o + 1] as f32, rgb[o + 2] as f32)
+            });
+            out.push((it.id.clone(), fp));
+        }
+        out
+    })
+}
+
+fn name_like(s: &str) -> bool {
+    let letters = s.chars().filter(|c| c.is_ascii_alphabetic()).count();
+    letters >= 4
+        && !s.chars().any(|c| c.is_ascii_digit() || c == ':')
+        && s.chars().filter(|c| c.is_ascii_lowercase()).count() * 3 < letters
+}
+
+/// Match item icons inside the bottom "Craftable from inventory" (`可从物品栏合成`) strip.
+/// Each `(cx, cy)` in `craft_at` is the normalized center of a `0.086 × 0.050` craftable card
+/// in the `Place::shop()` crop; the item icon sits in the left half of that card.
+pub fn scan_craft_icons(shot: &Shot, craft_at: &[(f64, f64)]) -> Vec<Option<String>> {
+    let fps = item_fps();
+    if fps.is_empty() || craft_at.is_empty() || shot.w <= 0 || shot.h <= 0 {
+        return vec![None; craft_at.len()];
+    }
+    let (w, h) = (shot.w as f64, shot.h as f64);
+    let iw = 0.034 * w;
+    let ih = 0.043 * h;
+    let mut out = Vec::with_capacity(craft_at.len());
+    for &(cx, cy) in craft_at {
+        let mut best_overall = (f32::MAX, f32::MAX, "");
+        for dy in [-0.004, -0.002, 0.0, 0.002, 0.004] {
+            for dx in [-0.006, -0.003, 0.0, 0.003, 0.006] {
+                let x0 = (cx - 0.039 + dx) * w;
+                let y0 = (cy - 0.0215 + dy) * h;
+                if x0 < 0.0 || y0 < 0.0 || x0 + iw >= w || y0 + ih >= h {
+                    continue;
+                }
+                let fp = item_grid(|u, v| shot.px((x0 + u * iw) as i32, (y0 + v * ih) as i32));
+                if fp.iter().map(|x| x.abs()).sum::<f32>() / fp.len() as f32 <= 6.0 {
+                    continue;
+                }
+                let mut best = (f32::MAX, "");
+                let mut second = f32::MAX;
+                for (id, f) in fps.iter() {
+                    let d = l1_dist(&fp, f);
+                    if d < best.0 {
+                        if id != best.1 {
+                            second = best.0;
+                        }
+                        best = (d, id);
+                    } else if d < second && id != best.1 {
+                        second = d;
+                    }
+                }
+                if best.0 < best_overall.0 {
+                    best_overall = (best.0, second, best.1);
+                }
+            }
+        }
+        if best_overall.0 < 18.0 && best_overall.1 - best_overall.0 > 1.0 && !best_overall.2.is_empty() {
+            out.push(Some(best_overall.2.to_string()));
+        } else {
+            out.push(None);
+        }
+    }
+    out
+}
+
+/// Match item icons left of shop card titles (backup when OCR text is ambiguous).
+pub fn scan_shop_icons(shot: &Shot, lines: &[Line]) -> Vec<IconHit> {
+    let fps = item_fps();
+    if fps.is_empty() {
+        return vec![];
+    }
+    let (w, h) = (shot.w as f64, shot.h as f64);
+    let k = h / 2160.0;
+    let mut parts = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        if !name_like(&l.s) {
+            continue;
+        }
+        let (x0, y0, iw, ih) = (l.x * w - 143.0 * k, l.y * h - 13.0 * k, 125.0 * k, 91.0 * k);
+        if x0 < 0.0 || y0 < 0.0 || x0 + iw >= w || y0 + ih >= h {
+            continue;
+        }
+        let fp = item_grid(|u, v| {
+            shot.px((x0 + u * iw) as i32, (y0 + v * ih) as i32)
+        });
+        if fp.iter().map(|x| x.abs()).sum::<f32>() / fp.len() as f32 <= 6.0 {
+            continue;
+        }
+        let mut best = (f32::MAX, "");
+        let mut second = f32::MAX;
+        for (id, f) in fps.iter() {
+            let d = l1_dist(&fp, f);
+            if d < best.0 {
+                if id != best.1 {
+                    second = best.0;
+                }
+                best = (d, id);
+            } else if d < second && id != best.1 {
+                second = d;
+            }
+        }
+        if best.0 < 15.0 && second - best.0 > 2.0 {
+            parts.push(IconHit {
+                i,
+                id: best.1.to_string(),
+            });
+        }
+    }
+    parts
+}
+
+/// Match the selected unit's 6+3 inventory slots at bottom-center.
+pub fn scan_inventory(shot: &Shot) -> Vec<String> {
+    let fps = item_fps();
+    if fps.is_empty() {
+        return vec![];
+    }
+    let (w, h) = (shot.w as f64, shot.h as f64);
+    let k = h / 2160.0;
+    let cx = w / 2.0;
+    let mut out = Vec::new();
+    for slot in 0..9 {
+        let (col, row) = (slot % 3, slot / 3);
+        let x0 = cx + (294.0 + 132.0 * col as f64) * k;
+        let (y0, ih) = if row < 2 {
+            ((1885.0 + 97.5 * row as f64) * k, 91.0 * k)
+        } else {
+            (2079.0 * k, 66.0 * k)
+        };
+        let iw = 121.0 * k;
+        if x0 + iw >= w || y0 + ih >= h {
+            continue;
+        }
+        let fp = item_grid(|u, v| shot.px((x0 + u * iw) as i32, (y0 + v * ih) as i32));
+        if fp.iter().map(|x| x.abs()).sum::<f32>() / fp.len() as f32 <= 6.0 {
+            continue;
+        }
+        let mut best = (f32::MAX, "");
+        let mut second = f32::MAX;
+        for (id, f) in fps.iter() {
+            let d = l1_dist(&fp, f);
+            if d < best.0 {
+                if id != best.1 {
+                    second = best.0;
+                }
+                best = (d, id);
+            } else if d < second && id != best.1 {
+                second = d;
+            }
+        }
+        if best.0 < 15.0 && second - best.0 > 1.5 {
+            out.push(best.1.to_string());
+        }
+    }
+    out
+}
+
+// ---- 3. Top-left Teammates & Lives Detection (ported from iconmatch.rs) ----
+
+const MATE_X: [f64; 3] = [534.0, 682.0, 830.0];
+const MATE_W: f64 = 142.0;
+const MATE_H: f64 = 80.0;
+const MX: usize = 9;
+const MY: usize = 4;
+
+pub const MIDWAY_HERO_POOL: [&str; 31] = [
+    "arc_warden",
+    "axe",
+    "bex",
+    "crystal_maiden",
+    "dark_seer",
+    "dawnbreaker",
+    "dazzle",
+    "gyrocopter",
+    "hoodwink",
+    "invoker",
+    "jakiro",
+    "kez",
+    "kunkka",
+    "largo",
+    "legion_commander",
+    "lina",
+    "mars",
+    "mirana",
+    "omniknight",
+    "phoenix",
+    "pugna",
+    "queenofpain",
+    "shredder",
+    "sniper",
+    "spirit_breaker",
+    "storm_spirit",
+    "techies",
+    "troll_warlord",
+    "ursa",
+    "venomancer",
+    "void_spirit",
+];
+
+static HERO_ATLAS_BYTES: &[u8] = include_bytes!("../../../assets/hero_portraits.bin");
+static META_MATRIX_BYTES: &[u8] = include_bytes!("../../../assets/meta_matrix.json");
+
+fn mgrid(px: &dyn Fn(f64, f64) -> Option<(f32, f32, f32)>) -> Option<Vec<f32>> {
+    let mut f = Vec::with_capacity(MX * MY * 3 + 1);
+    for gy in 0..MY {
+        for gx in 0..MX {
+            let mut c = [0f32; 3];
+            for sy in 0..3 {
+                for sx in 0..3 {
+                    let (r, g, b) = px(
+                        0.08 + 0.84 * (gx as f64 + (sx as f64 + 0.5) / 3.0) / MX as f64,
+                        0.10 + 0.48 * (gy as f64 + (sy as f64 + 0.5) / 3.0) / MY as f64,
+                    )?;
+                    c[0] += r;
+                    c[1] += g;
+                    c[2] += b;
+                }
+            }
+            f.extend(c.map(|x| x / 9.0));
+        }
+    }
+    let m = f.iter().sum::<f32>() / f.len() as f32;
+    for x in &mut f {
+        *x -= m;
+    }
+    let sd = (f.iter().map(|x| x * x).sum::<f32>() / f.len() as f32)
+        .sqrt()
+        .max(1.0);
+    for x in &mut f {
+        *x /= sd;
+    }
+    f.push(sd);
+    Some(f)
+}
+
+type MateRef = (String, Vec<Vec<f32>>);
+static MATE_REFS: OnceLock<Vec<MateRef>> = OnceLock::new();
+
+fn mate_refs() -> &'static Vec<MateRef> {
+    MATE_REFS.get_or_init(|| {
+        let Ok(atlas) = PortraitAtlas::parse(HERO_ATLAS_BYTES) else {
+            return vec![];
+        };
+        let Ok(meta) = serde_json::from_slice::<MetaMatrix>(META_MATRIX_BYTES) else {
+            return vec![];
+        };
+        let mut out = Vec::new();
+        for short in MIDWAY_HERO_POOL {
+            let npc = format!("npc_dota_hero_{short}");
+            let Some(h) = meta.heroes.iter().find(|h| h.npc == npc) else {
+                continue;
+            };
+            let Some(jpg) = atlas.get(h.id) else {
+                continue;
+            };
+            let Some((iw, ih, rgb)) = decode_jpeg_rgb(jpg) else {
+                continue;
+            };
+            if iw == 0 || ih == 0 || rgb.len() < iw * ih * 3 {
+                continue;
+            }
+            let mut v = Vec::new();
+            for z in 0..5 {
+                let z = 1.0 + 0.08 * z as f64;
+                for dx in -3..=3 {
+                    for dy in -3..=3 {
+                        let f = mgrid(&|u, w| {
+                            let (x, y) = (
+                                0.5 + (u - 0.5) / z + dx as f64 * 0.03,
+                                0.5 + (w - 0.5) / z + dy as f64 * 0.03,
+                            );
+                            if !(0.0..1.0).contains(&x) || !(0.0..1.0).contains(&y) {
+                                return None;
+                            }
+                            let ix = ((x * iw as f64) as usize).min(iw - 1);
+                            let iy = ((y * ih as f64) as usize).min(ih - 1);
+                            let o = (iy * iw + ix) * 3;
+                            Some((rgb[o] as f32, rgb[o + 1] as f32, rgb[o + 2] as f32))
+                        });
+                        v.extend(f);
+                    }
+                }
+            }
+            out.push((npc, v));
+        }
+        out
+    })
+}
+
+/// Detect top-left teammates from the full 16:9 shot.
+pub fn scan_mates(s: &Shot) -> Vec<String> {
+    let k = s.h as f64 / 2160.0;
+    let refs = mate_refs();
+    let mut out = Vec::new();
+    for x0 in MATE_X {
+        let Some(f) = mgrid(&|u, v| {
+            Some(s.px(
+                ((x0 + u * MATE_W) * k) as i32,
+                ((21.0 + v * MATE_H) * k) as i32,
+            ))
+        }) else {
+            continue;
+        };
+        if f[f.len() - 1] < 10.0 {
+            continue;
+        }
+        let n = f.len() - 1;
+        let mut d: Vec<(f32, &str)> = refs
+            .iter()
+            .map(|(npc, v)| {
+                let best = v
+                    .iter()
+                    .map(|g| l1_dist(&f[..n], &g[..n]))
+                    .fold(f32::MAX, f32::min);
+                (best, npc.as_str())
+            })
+            .collect();
+        d.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if d.len() > 1 && d[0].0 < 0.42 && d[1].0 - d[0].0 > 0.12 {
+            out.push(d[0].1.to_string());
+        }
+    }
+    out
+}
+
+/// Detect red hearts (lives remaining) under player portrait at top-left.
+pub fn scan_lives(s: &Shot) -> Option<i32> {
+    let k = s.h as f64 / 2160.0;
+    let mut n = 0;
+    let mut seen = 0;
+    for x in [389.0, 422.0, 455.0] {
+        let (mut r, mut o, mut c) = (0.0, 0.0, 0.0);
+        for dy in -6..=6 {
+            for dx in -6..=6 {
+                let (a, g, b) = s.px(((x + dx as f64) * k) as i32, ((139.0 + dy as f64) * k) as i32);
+                r += a;
+                o += (g + b) / 2.0;
+                c += 1.0;
+            }
+        }
+        let (r, o) = (r / c, o / c);
+        if r > 110.0 && r > o * 1.9 {
+            n += 1;
+            seen += 1;
+        } else if r < 75.0 && o < 60.0 {
+            seen += 1;
+        }
+    }
+    if seen == 3 {
+        Some(n)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_souv_fps_and_item_fps_load_cleanly() {
+        assert_eq!(souv_refs().len(), 186);
+        assert!(item_fps().len() >= 190);
+        assert_eq!(mate_refs().len(), 31);
+    }
+}

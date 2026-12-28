@@ -1,0 +1,1422 @@
+//! Cross-platform top-bar navigation geometry, button-first hit testing,
+//! unified GSI launch-option banner visibility rules, and desktop shell / tray state machine.
+
+use crate::core::i18n::Language;
+use crate::core::model::{AppMode, OpacityPreset};
+
+/// Expanded and ultra-minimal collapsed logical DIP dimensions for Fulcrum HUD.
+pub const DRAFT_WINDOW_W: f32 = 460.0;
+pub const COLLAPSED_WINDOW_W: f32 = 184.0;
+pub const COLLAPSED_WINDOW_H: f32 = 32.0;
+pub const MIDWAY_COLLAPSED_W: f32 = 280.0;
+pub const TOP_BAR_H: f32 = 36.0;
+
+/// Official Valve Dota 2 launch option required for local Game State Integration.
+pub const GSI_LAUNCH_OPTION: &str = "-gamestateintegration";
+
+/// Cross-platform axis-aligned rectangle in DIP coordinates.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NavRect {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl NavRect {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        }
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.right <= self.left || self.bottom <= self.top
+    }
+
+    pub fn width(self) -> f32 {
+        (self.right - self.left).max(0.0)
+    }
+
+    pub fn height(self) -> f32 {
+        (self.bottom - self.top).max(0.0)
+    }
+
+    pub fn center(self) -> (f32, f32) {
+        ((self.left + self.right) * 0.5, (self.top + self.bottom) * 0.5)
+    }
+
+    pub fn contains(self, x: f32, y: f32) -> bool {
+        !self.is_empty() && x >= self.left && x <= self.right && y >= self.top && y <= self.bottom
+    }
+
+    /// Strict interior overlap check (touching edges do not count as overlap).
+    pub fn overlaps(self, other: Self) -> bool {
+        if self.is_empty() || other.is_empty() {
+            return false;
+        }
+        self.left < other.right
+            && self.right > other.left
+            && self.top < other.bottom
+            && self.bottom > other.top
+    }
+}
+
+/// Interactive actions exposed by the top header bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TopBarAction {
+    SwitchAppMode,
+    TriggerUpdate,
+    ToggleClickThrough,
+    TogglePin,
+    ToggleSettings,
+    ClearSession,
+    ToggleCollapse,
+    CloseWindow,
+    DragWindow,
+}
+
+/// Complete, non-overlapping geometry of the top header bar (expanded or collapsed).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TopBarLayout {
+    pub collapsed: bool,
+    pub width: f32,
+    pub height: f32,
+    pub sync_rect: Option<NavRect>,
+    pub btn_app_mode: Option<NavRect>,
+    pub btn_update: Option<NavRect>,
+    pub btn_click_through: Option<NavRect>,
+    pub btn_pin: Option<NavRect>,
+    pub btn_settings: Option<NavRect>,
+    pub btn_clear: Option<NavRect>,
+    pub btn_collapse: NavRect,
+    pub btn_close: Option<NavRect>,
+    /// Non-overlapping draggable segments guaranteed disjoint from every interactive button.
+    pub drag_segments: Vec<NavRect>,
+}
+
+/// Cross-platform text width estimator (DIP) for UI pills & top-bar buttons so all 10 languages
+/// allocate comfortable horizontal padding without clipping or overlap.
+pub fn estimate_ui_text_width(text: &str, font_size: f32) -> f32 {
+    let mut w = 0.0f32;
+    for ch in text.chars() {
+        let factor = if ch >= '\u{2E80}' {
+            1.02
+        } else if ch == ' ' || ch == '.' || ch == ',' || ch == '\'' || ch == 'i' || ch == 'l' || ch == 'I' || ch == '!' {
+            0.34
+        } else if ch.is_uppercase() || ch == 'm' || ch == 'w' || ch == 'M' || ch == 'W' || ch == 'Ж' || ch == 'Ш' || ch == 'Щ' || ch == 'ж' || ch == 'ш' || ch == 'щ' {
+            0.70
+        } else {
+            0.56
+        };
+        w += font_size * factor;
+    }
+    w
+}
+
+impl TopBarLayout {
+    /// Compute the expanded top-bar layout for the given `AppMode` (default `zh-CN` geometry).
+    pub fn expanded(app_mode: AppMode, has_update_badge: bool) -> Self {
+        Self::expanded_for_lang(app_mode, has_update_badge, Language::ZhCn)
+    }
+
+    /// Compute the expanded top-bar layout dynamically sized for the active `Language`,
+    /// guaranteeing comfortable padding and zero clipping/overlap across all 10 languages
+    /// while staying strictly inside `DRAFT_WINDOW_W = 460.0`.
+    pub fn expanded_for_lang(_app_mode: AppMode, has_update_badge: bool, lang: Language) -> Self {
+        use crate::core::i18n::{tr, UiKey};
+
+        let btn_y = 7.5f32;
+        let btn_h = 21.0f32;
+        let gap = 4.0f32;
+        let font_sz = if lang.is_zh() { 9.3 } else { 8.6 };
+
+        let btn_close = NavRect::new(428.0, btn_y, 22.0, btn_h);
+        let btn_collapse = NavRect::new(402.0, btn_y, 22.0, btn_h);
+        let btn_settings = NavRect::new(376.0, btn_y, 22.0, btn_h);
+
+        let pin_w = (estimate_ui_text_width(tr(lang, UiKey::PinTop), font_sz) + 10.0)
+            .clamp(32.0, 56.0)
+            .ceil();
+        let pin_left = btn_settings.left - gap - pin_w;
+        let btn_pin = NavRect::new(pin_left, btn_y, pin_w, btn_h);
+
+        let ct_w = (estimate_ui_text_width(tr(lang, UiKey::ClickThrough), font_sz) + 10.0)
+            .clamp(32.0, 52.0)
+            .ceil();
+        let ct_left = btn_pin.left - gap - ct_w;
+        let btn_click_through = NavRect::new(ct_left, btn_y, ct_w, btn_h);
+
+        let bp_w = estimate_ui_text_width(tr(lang, UiKey::ModeBp), font_sz);
+        let mw_w = estimate_ui_text_width(tr(lang, UiKey::ModeMidway), font_sz);
+        let seg_w = (bp_w.max(mw_w) + 10.0).clamp(34.0, 52.0).ceil();
+        let mode_w = seg_w * 2.0;
+        let mode_left = btn_click_through.left - gap - mode_w;
+        let btn_app_mode = NavRect::new(mode_left, btn_y, mode_w, btn_h);
+
+        // Status / Update slot strictly clamped inside x = gap_left..(btn_app_mode.left - 4.0)
+        let gap_left = if btn_app_mode.left >= 228.0 { 108.0f32 } else { 104.0f32 };
+        let gap_right = (btn_app_mode.left - gap).max(gap_left + 20.0);
+        let avail = (gap_right - gap_left).max(0.0);
+        let (sync_rect, btn_update) = if has_update_badge && avail >= 42.0 {
+            let upd_w = avail.clamp(42.0, 68.0);
+            let upd_left = (gap_right - upd_w).max(gap_left);
+            (None, Some(NavRect::new(upd_left, btn_y, upd_w, btn_h)))
+        } else if avail >= 36.0 {
+            let sync_w = avail.min(118.0);
+            (Some(NavRect::new(gap_left, 8.0, sync_w, 20.0)), None)
+        } else {
+            (None, None)
+        };
+
+        // Draggable segments cover x = 0..btn_app_mode.left without overlapping the update pill when active.
+        let mut drag_segments = Vec::new();
+        if let Some(upd) = btn_update {
+            if upd.left > 4.0 {
+                drag_segments.push(NavRect::new(0.0, 0.0, upd.left - 2.0, TOP_BAR_H));
+            }
+            let mid_left = upd.right + 2.0;
+            let mid_right = btn_app_mode.left - 2.0;
+            if mid_right > mid_left + 4.0 {
+                drag_segments.push(NavRect::new(mid_left, 0.0, mid_right - mid_left, TOP_BAR_H));
+            }
+        } else {
+            drag_segments.push(NavRect::new(0.0, 0.0, btn_app_mode.left, TOP_BAR_H));
+        }
+
+        Self {
+            collapsed: false,
+            width: DRAFT_WINDOW_W,
+            height: TOP_BAR_H,
+            sync_rect,
+            btn_app_mode: Some(btn_app_mode),
+            btn_update,
+            btn_click_through: Some(btn_click_through),
+            btn_pin: Some(btn_pin),
+            btn_settings: Some(btn_settings),
+            btn_clear: None,
+            btn_collapse,
+            btn_close: Some(btn_close),
+            drag_segments,
+        }
+    }
+
+    /// Compute the ultra-minimal collapsed strip top-bar layout (`184 × 32` DIP):
+    /// ONLY `[穿透]` (`x=98, w=36`) and `[展开]` (`x=138, w=38`), ZERO `×` and ZERO other buttons!
+    pub fn collapsed() -> Self {
+        Self::collapsed_with_strip(CollapsedStripLayout::standard())
+    }
+
+    /// Compute a collapsed strip top-bar layout from any `CollapsedStripLayout`
+    /// (supports both standard `184×32` and Mode 2 compact guide strip `280×H`).
+    pub fn collapsed_with_strip(strip: CollapsedStripLayout) -> Self {
+        Self {
+            collapsed: true,
+            width: strip.width,
+            height: strip.height,
+            sync_rect: None,
+            btn_app_mode: None,
+            btn_update: None,
+            btn_click_through: Some(strip.btn_click_through),
+            btn_pin: None,
+            btn_settings: None,
+            btn_clear: None,
+            btn_collapse: strip.btn_expand,
+            btn_close: None,
+            drag_segments: vec![strip.drag_rect],
+        }
+    }
+
+    /// Return all interactive button rectangles (used by layout invariant tests).
+    pub fn interactive_buttons(&self) -> Vec<(TopBarAction, NavRect)> {
+        let mut out = Vec::with_capacity(8);
+        if let Some(r) = self.btn_update {
+            out.push((TopBarAction::TriggerUpdate, r));
+        }
+        if let Some(r) = self.btn_app_mode {
+            out.push((TopBarAction::SwitchAppMode, r));
+        }
+        if let Some(r) = self.btn_click_through {
+            out.push((TopBarAction::ToggleClickThrough, r));
+        }
+        if let Some(r) = self.btn_pin {
+            out.push((TopBarAction::TogglePin, r));
+        }
+        if let Some(r) = self.btn_settings {
+            out.push((TopBarAction::ToggleSettings, r));
+        }
+        if let Some(r) = self.btn_clear {
+            out.push((TopBarAction::ClearSession, r));
+        }
+        out.push((TopBarAction::ToggleCollapse, self.btn_collapse));
+        if let Some(r) = self.btn_close {
+            out.push((TopBarAction::CloseWindow, r));
+        }
+        out
+    }
+
+    /// Button-first hit testing: interactive buttons ALWAYS take precedence over drag segments.
+    pub fn hit_test(&self, x: f32, y: f32) -> Option<TopBarAction> {
+        for (action, r) in self.interactive_buttons() {
+            if r.contains(x, y) {
+                return Some(action);
+            }
+        }
+        for &seg in &self.drag_segments {
+            if seg.contains(x, y) {
+                return Some(TopBarAction::DragWindow);
+            }
+        }
+        None
+    }
+}
+
+/// Ultra-minimal collapsed strip geometry (`184 × 32 DIP`, spec §7.2):
+/// Left `0..96`: icon + `FULCRUM` drag handle (transparent when click-through ON).
+/// Right `98..176`: ONLY `[穿透]` (`x=98, w=36`) + `[展开]` (`x=138, w=38`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CollapsedStripLayout {
+    pub width: f32,
+    pub height: f32,
+    pub drag_rect: NavRect,
+    pub btn_click_through: NavRect,
+    pub btn_expand: NavRect,
+    /// Optional body rectangle below the `32px` header for Mode 2 archetype combat guide text.
+    pub guide_rect: Option<NavRect>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollapsedStripAction {
+    ToggleClickThrough,
+    Expand,
+    DragWindow,
+}
+
+impl CollapsedStripLayout {
+    pub const fn standard() -> Self {
+        Self {
+            width: COLLAPSED_WINDOW_W,
+            height: COLLAPSED_WINDOW_H,
+            drag_rect: NavRect::new(0.0, 0.0, 96.0, COLLAPSED_WINDOW_H),
+            btn_click_through: NavRect::new(98.0, 6.0, 36.0, 20.0),
+            btn_expand: NavRect::new(138.0, 6.0, 38.0, 20.0),
+            guide_rect: None,
+        }
+    }
+
+    /// Mode 2 (Midway) compact combat collapsed strip (`280 DIP` wide × adaptive `84..=116 DIP` tall):
+    /// - Top row (`32px`): icon + `{hero} · {archetype}` drag handle (`0..192`) + `[穿透]` (`194..230`) + `[展开]` (`234..272`)
+    /// - Bottom body: `guide_zh` text with `10px` horizontal padding, adaptive 2..=4 lines (never clips last line).
+    pub fn midway_with_guide(guide_zh: &str) -> Self {
+        let trimmed = guide_zh.trim();
+        if trimmed.is_empty() {
+            return Self::standard();
+        }
+        // At 11.5px CJK font inside `280 - 20 - 8 = 252 DIP`, ~20 CJK chars fit safely per line.
+        let char_count = trimmed.chars().count();
+        let est_lines = char_count.div_ceil(20).clamp(2, 4);
+        let body_h = match est_lines {
+            2 => 52.0, // total 84 DIP
+            3 => 68.0, // total 100 DIP
+            _ => 84.0, // total 116 DIP
+        };
+        let total_h = COLLAPSED_WINDOW_H + body_h;
+        Self {
+            width: MIDWAY_COLLAPSED_W,
+            height: total_h,
+            drag_rect: NavRect::new(0.0, 0.0, 192.0, COLLAPSED_WINDOW_H),
+            btn_click_through: NavRect::new(194.0, 6.0, 36.0, 20.0),
+            btn_expand: NavRect::new(234.0, 6.0, 38.0, 20.0),
+            guide_rect: Some(NavRect::new(
+                10.0,
+                COLLAPSED_WINDOW_H + 4.0,
+                MIDWAY_COLLAPSED_W - 20.0,
+                body_h - 8.0,
+            )),
+        }
+    }
+
+    /// Bounding rectangle for the owned floating `ct_btn_hwnd` when click-through is ON in collapsed mode,
+    /// covering BOTH `[穿透]` and `[展开]` side-by-side (`x=98..176, y=6..26`).
+    pub const fn ct_floating_bounds(&self) -> NavRect {
+        NavRect {
+            left: self.btn_click_through.left,
+            top: self.btn_click_through.top,
+            right: self.btn_expand.right,
+            bottom: self.btn_expand.bottom,
+        }
+    }
+
+    /// Hit-test a local point inside the collapsed `ct_floating_bounds` (`0..78 × 0..20`).
+    pub fn hit_test_floating_local(&self, lx: f32, ly: f32) -> Option<CtFloatingButton> {
+        let gx = self.ct_floating_bounds().left + lx;
+        let gy = self.ct_floating_bounds().top + ly;
+        if self.btn_click_through.contains(gx, gy) {
+            Some(CtFloatingButton::ClickThrough)
+        } else if self.btn_expand.contains(gx, gy) {
+            Some(CtFloatingButton::Expand)
+        } else {
+            None
+        }
+    }
+
+    pub fn hit_test(&self, x: f32, y: f32) -> Option<CollapsedStripAction> {
+        if self.btn_click_through.contains(x, y) {
+            Some(CollapsedStripAction::ToggleClickThrough)
+        } else if self.btn_expand.contains(x, y) {
+            Some(CollapsedStripAction::Expand)
+        } else if self.drag_rect.contains(x, y) {
+            Some(CollapsedStripAction::DragWindow)
+        } else {
+            None
+        }
+    }
+}
+
+/// Interactive buttons inside the in-app `[⚙]` Settings Popover (`228 × 252 DIP`, anchored `x=220, y=40`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsPopoverAction {
+    SetOpacity(OpacityPreset),
+    SetLanguage(Language),
+    ToggleCombatAutoCollapse,
+    ResetCurrentPanel,
+    RefreshMetaData,
+    CheckOrApplyUpdate,
+    OpenAbout,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SettingsPopoverLayout {
+    pub bounds: NavRect,
+    pub btn_opacity_standard: NavRect,
+    pub btn_opacity_light: NavRect,
+    pub btn_opacity_translucent: NavRect,
+    /// Direct-click 2-column × 5-row native-name language grid (matches `Language::ALL`).
+    pub btn_langs: [NavRect; 10],
+    pub btn_combat_auto_collapse: NavRect,
+    pub btn_reset_panel: NavRect,
+    pub btn_refresh_meta: NavRect,
+    pub btn_check_update: NavRect,
+    pub btn_about: NavRect,
+}
+
+impl SettingsPopoverLayout {
+    pub const W: f32 = 228.0;
+    pub const H: f32 = 330.0;
+
+    pub const fn anchored() -> Self {
+        let x = 220.0f32;
+        let y = 40.0f32;
+        let pad = 12.0f32;
+        let inner_w = Self::W - pad * 2.0; // 204.0
+        let seg_w = 42.0f32;
+        let seg_x0 = x + Self::W - pad - seg_w * 3.0 - 4.0;
+        const fn lang_cell(x: f32, pad: f32, grid_y0: f32, idx: usize) -> NavRect {
+            let col_w = 100.0f32;
+            let col_gap = 4.0f32;
+            let row_h = 20.0f32;
+            let row_gap = 3.0f32;
+            let col = (idx % 2) as f32;
+            let row = (idx / 2) as f32;
+            NavRect::new(
+                x + pad + col * (col_w + col_gap),
+                grid_y0 + row * (row_h + row_gap),
+                col_w,
+                row_h,
+            )
+        }
+        let grid_y0 = y + 56.0;
+        Self {
+            bounds: NavRect::new(x, y, Self::W, Self::H),
+            btn_opacity_standard: NavRect::new(seg_x0, y + 12.0, seg_w, 22.0),
+            btn_opacity_light: NavRect::new(seg_x0 + seg_w + 2.0, y + 12.0, seg_w, 22.0),
+            btn_opacity_translucent: NavRect::new(
+                seg_x0 + (seg_w + 2.0) * 2.0,
+                y + 12.0,
+                seg_w,
+                22.0,
+            ),
+            btn_langs: [
+                lang_cell(x, pad, grid_y0, 0),
+                lang_cell(x, pad, grid_y0, 1),
+                lang_cell(x, pad, grid_y0, 2),
+                lang_cell(x, pad, grid_y0, 3),
+                lang_cell(x, pad, grid_y0, 4),
+                lang_cell(x, pad, grid_y0, 5),
+                lang_cell(x, pad, grid_y0, 6),
+                lang_cell(x, pad, grid_y0, 7),
+                lang_cell(x, pad, grid_y0, 8),
+                lang_cell(x, pad, grid_y0, 9),
+            ],
+            btn_combat_auto_collapse: NavRect::new(x + pad, y + 176.0, inner_w, 24.0),
+            btn_reset_panel: NavRect::new(x + pad, y + 206.0, inner_w, 24.0),
+            btn_refresh_meta: NavRect::new(x + pad, y + 236.0, inner_w, 24.0),
+            btn_check_update: NavRect::new(x + pad, y + 266.0, inner_w, 24.0),
+            btn_about: NavRect::new(x + pad, y + 296.0, inner_w, 24.0),
+        }
+    }
+
+    pub fn hit_test(&self, x: f32, y: f32) -> Option<SettingsPopoverAction> {
+        if self.btn_opacity_standard.contains(x, y) {
+            return Some(SettingsPopoverAction::SetOpacity(OpacityPreset::Standard));
+        } else if self.btn_opacity_light.contains(x, y) {
+            return Some(SettingsPopoverAction::SetOpacity(OpacityPreset::LightGlass));
+        } else if self.btn_opacity_translucent.contains(x, y) {
+            return Some(SettingsPopoverAction::SetOpacity(OpacityPreset::Translucent));
+        }
+        for (idx, r) in self.btn_langs.iter().enumerate() {
+            if r.contains(x, y) {
+                return Some(SettingsPopoverAction::SetLanguage(Language::ALL[idx]));
+            }
+        }
+        if self.btn_combat_auto_collapse.contains(x, y) {
+            Some(SettingsPopoverAction::ToggleCombatAutoCollapse)
+        } else if self.btn_reset_panel.contains(x, y) {
+            Some(SettingsPopoverAction::ResetCurrentPanel)
+        } else if self.btn_refresh_meta.contains(x, y) {
+            Some(SettingsPopoverAction::RefreshMetaData)
+        } else if self.btn_check_update.contains(x, y) {
+            Some(SettingsPopoverAction::CheckOrApplyUpdate)
+        } else if self.btn_about.contains(x, y) {
+            Some(SettingsPopoverAction::OpenAbout)
+        } else {
+            None
+        }
+    }
+}
+
+/// Interactive actions inside the minimalist open-source About & Update modal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AboutModalAction {
+    Close,
+    OpenRepo,
+    CheckOrApplyUpdate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AboutModalLayout {
+    pub bounds: NavRect,
+    pub btn_close: NavRect,
+    pub btn_repo: NavRect,
+    pub update_notes_rect: NavRect,
+    pub btn_update: NavRect,
+}
+
+impl AboutModalLayout {
+    pub const W: f32 = 344.0;
+    pub const H: f32 = 316.0;
+
+    pub const fn centered() -> Self {
+        let x = (DRAFT_WINDOW_W - Self::W) * 0.5;
+        let y = 128.0;
+        let pad = 16.0;
+        let inner_w = Self::W - pad * 2.0; // 312.0
+        Self {
+            bounds: NavRect::new(x, y, Self::W, Self::H),
+            btn_close: NavRect::new(x + Self::W - pad - 22.0, y + 12.0, 22.0, 22.0),
+            btn_repo: NavRect::new(x + pad, y + 96.0, inner_w, 22.0),
+            update_notes_rect: NavRect::new(x + pad, y + 150.0, inner_w, 60.0),
+            btn_update: NavRect::new(x + pad, y + 216.0, inner_w, 26.0),
+        }
+    }
+
+    pub fn hit_test(&self, x: f32, y: f32) -> Option<AboutModalAction> {
+        if self.btn_close.contains(x, y) {
+            Some(AboutModalAction::Close)
+        } else if self.btn_repo.contains(x, y) {
+            Some(AboutModalAction::OpenRepo)
+        } else if self.btn_update.contains(x, y) {
+            Some(AboutModalAction::CheckOrApplyUpdate)
+        } else {
+            None
+        }
+    }
+}
+
+/// Interactive scrollbar geometry & pointer drag state (shared by Mode 1 & Mode 2, spec §6.4).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ScrollbarGeometry {
+    /// 14 DIP invisible hit zone along the right edge (`w - 16 .. w - 2`).
+    pub track_hit_rect: NavRect,
+    /// Visual thumb rectangle (4 DIP wide idle, 6 DIP wide on hover/drag).
+    pub thumb_rect: NavRect,
+    pub max_scroll: f32,
+    pub visible: bool,
+}
+
+impl ScrollbarGeometry {
+    pub const HIT_ZONE_W: f32 = 14.0;
+    pub const IDLE_THUMB_W: f32 = 4.0;
+    pub const ACTIVE_THUMB_W: f32 = 6.0;
+    pub const MIN_THUMB_H: f32 = 28.0;
+
+    pub fn compute(
+        window_w: f32,
+        viewport_top: f32,
+        viewport_h: f32,
+        content_h: f32,
+        scroll_offset: f32,
+        active_or_hovered: bool,
+    ) -> Self {
+        let max_scroll = (content_h - viewport_h).max(0.0);
+        if max_scroll <= 1.0 || viewport_h <= 20.0 {
+            return Self::default();
+        }
+        let pad_v = 4.0f32;
+        let track_top = viewport_top + pad_v;
+        let track_h = (viewport_h - pad_v * 2.0).max(Self::MIN_THUMB_H);
+        let track_hit_rect = NavRect::new(
+            (window_w - 16.0).max(0.0),
+            track_top,
+            Self::HIT_ZONE_W,
+            track_h,
+        );
+        let ratio = (viewport_h / content_h.max(viewport_h)).clamp(0.05, 1.0);
+        let thumb_h = (track_h * ratio).clamp(Self::MIN_THUMB_H, track_h);
+        let travel = (track_h - thumb_h).max(1.0);
+        let frac = (scroll_offset / max_scroll).clamp(0.0, 1.0);
+        let thumb_y = track_top + frac * travel;
+        let thumb_w = if active_or_hovered {
+            Self::ACTIVE_THUMB_W
+        } else {
+            Self::IDLE_THUMB_W
+        };
+        let thumb_x = (window_w - 4.0 - thumb_w).max(0.0);
+        Self {
+            track_hit_rect,
+            thumb_rect: NavRect::new(thumb_x, thumb_y, thumb_w, thumb_h),
+            max_scroll,
+            visible: true,
+        }
+    }
+
+    /// Map a pointer Y coordinate to a clamped scroll offset (centering the thumb around `pointer_y`).
+    pub fn scroll_for_track_y(&self, pointer_y: f32) -> f32 {
+        if !self.visible || self.max_scroll <= 0.0 {
+            return 0.0;
+        }
+        let track_top = self.track_hit_rect.top;
+        let travel = (self.track_hit_rect.height() - self.thumb_rect.height()).max(1.0);
+        let target_top = (pointer_y - self.thumb_rect.height() * 0.5 - track_top).clamp(0.0, travel);
+        (target_top / travel) * self.max_scroll
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ScrollbarDragState {
+    pub dragging: bool,
+    pub hovered: bool,
+    pub grab_offset_y: f32,
+}
+
+impl ScrollbarDragState {
+    /// Handle `WM_LBUTTONDOWN` at `(x, y)`. Returns `Some(new_scroll_offset)` when the scrollbar
+    /// captures the click (thumb drag or track jump-and-drag).
+    pub fn on_lbutton_down(
+        &mut self,
+        geom: &ScrollbarGeometry,
+        x: f32,
+        y: f32,
+        current_scroll: f32,
+    ) -> Option<f32> {
+        if !geom.visible || !geom.track_hit_rect.contains(x, y) {
+            return None;
+        }
+        self.dragging = true;
+        if y >= geom.thumb_rect.top && y <= geom.thumb_rect.bottom {
+            self.grab_offset_y = y - geom.thumb_rect.top;
+            Some(current_scroll.clamp(0.0, geom.max_scroll))
+        } else {
+            self.grab_offset_y = geom.thumb_rect.height() * 0.5;
+            Some(geom.scroll_for_track_y(y))
+        }
+    }
+
+    /// Handle `WM_MOUSEMOVE` while dragging. Returns `Some(new_scroll_offset)`.
+    pub fn on_mouse_move(&mut self, geom: &ScrollbarGeometry, x: f32, y: f32) -> Option<f32> {
+        self.hovered = geom.visible && geom.track_hit_rect.contains(x, y);
+        if !self.dragging || !geom.visible {
+            return None;
+        }
+        let track_top = geom.track_hit_rect.top;
+        let travel = (geom.track_hit_rect.height() - geom.thumb_rect.height()).max(1.0);
+        let desired_thumb_top = (y - self.grab_offset_y - track_top).clamp(0.0, travel);
+        Some((desired_thumb_top / travel) * geom.max_scroll)
+    }
+
+    pub fn on_lbutton_up_or_cancel(&mut self) {
+        self.dragging = false;
+    }
+}
+
+/// Combat-only auto-collapse state machine (spec §7.1):
+/// - Auto-collapses ONLY on entering genuine combat (NEVER modeled as "only show when shop is open").
+/// - User manual `[展开]` during combat overrides auto-collapse for the rest of that fight (never fights user!).
+/// - Leaving combat auto-expands ONLY if it was auto-collapsed; manual `[—]` stays collapsed!
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CombatCollapseController {
+    pub auto_collapse_enabled: bool,
+    pub in_combat: bool,
+    pub user_manual_collapsed: bool,
+    pub combat_override_expanded: bool,
+    pub auto_collapsed: bool,
+}
+
+impl Default for CombatCollapseController {
+    fn default() -> Self {
+        Self {
+            auto_collapse_enabled: true,
+            in_combat: false,
+            user_manual_collapsed: false,
+            combat_override_expanded: false,
+            auto_collapsed: false,
+        }
+    }
+}
+
+impl CombatCollapseController {
+    /// Effective collapsed state of the main HUD window.
+    pub const fn is_collapsed(&self) -> bool {
+        self.user_manual_collapsed || (self.auto_collapsed && !self.combat_override_expanded)
+    }
+
+    /// Feed updated combat state (`true` = active battle, `false` = safe room / menu / pick / shop / reward).
+    /// Returns `true` if effective `is_collapsed()` changed.
+    pub fn on_combat_state(&mut self, now_in_combat: bool) -> bool {
+        let before = self.is_collapsed();
+        let was_in_combat = self.in_combat;
+        self.in_combat = now_in_combat;
+
+        if !was_in_combat && now_in_combat {
+            // Newly entering combat
+            self.combat_override_expanded = false;
+            if self.auto_collapse_enabled && !self.user_manual_collapsed {
+                self.auto_collapsed = true;
+            }
+        } else if was_in_combat && !now_in_combat {
+            // Leaving combat
+            self.combat_override_expanded = false;
+            if self.auto_collapsed {
+                self.auto_collapsed = false;
+            }
+        }
+        self.is_collapsed() != before
+    }
+
+    /// User clicked `[—]` to collapse manually.
+    pub fn on_manual_collapse(&mut self) -> bool {
+        let before = self.is_collapsed();
+        self.user_manual_collapsed = true;
+        self.combat_override_expanded = false;
+        self.is_collapsed() != before
+    }
+
+    /// User clicked `[展开]` to expand manually.
+    pub fn on_manual_expand(&mut self) -> bool {
+        let before = self.is_collapsed();
+        self.user_manual_collapsed = false;
+        if self.in_combat {
+            self.combat_override_expanded = true;
+            self.auto_collapsed = false;
+        } else {
+            self.auto_collapsed = false;
+            self.combat_override_expanded = false;
+        }
+        self.is_collapsed() != before
+    }
+
+    /// User toggled `战斗自动收起` inside `[⚙]` Settings Popover.
+    pub fn set_auto_collapse_enabled(&mut self, enabled: bool) -> bool {
+        let before = self.is_collapsed();
+        self.auto_collapse_enabled = enabled;
+        if !enabled && self.auto_collapsed {
+            self.auto_collapsed = false;
+        } else if enabled && self.in_combat && !self.user_manual_collapsed && !self.combat_override_expanded {
+            self.auto_collapsed = true;
+        }
+        self.is_collapsed() != before
+    }
+}
+
+/// Unified visibility rule for the `-gamestateintegration` launch-option prompt banner.
+pub fn should_show_gsi_launch_banner(gsi_connected: bool, has_gsi_launch_opt: bool) -> bool {
+    !gsi_connected && !has_gsi_launch_opt
+}
+
+/// Pure cross-platform desktop window shell state machine.
+/// Supports click-through in BOTH expanded mode (1-button floating `[穿透]`)
+/// and ultra-minimal collapsed mode (2-button floating `[穿透]` + `[展开]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowShellState {
+    pub visible: bool,
+    pub collapsed: bool,
+    pub click_through: bool,
+    pub dragging: bool,
+    pub search_active: bool,
+    pub pinned_topmost: bool,
+    pub opacity_preset: OpacityPreset,
+}
+
+impl Default for WindowShellState {
+    fn default() -> Self {
+        Self {
+            visible: true,
+            collapsed: false,
+            click_through: false,
+            dragging: false,
+            search_active: false,
+            pinned_topmost: true,
+            opacity_preset: OpacityPreset::Standard,
+        }
+    }
+}
+
+impl WindowShellState {
+    /// True when mouse events should pass straight through the main HUD to Dota 2.
+    pub fn effective_click_through(&self) -> bool {
+        self.click_through
+    }
+
+    /// Never steal foreground focus from Dota 2 on normal clicks; only allow activation when typing in search.
+    pub fn should_activate_on_mouse(&self) -> bool {
+        self.search_active
+    }
+
+    /// Toggle click-through cleanly while preserving `collapsed` state:
+    /// - Expanded mode floats 1 button (`[穿透]`) at `x=304`.
+    /// - Collapsed mode floats 2 buttons (`[穿透]` + `[展开]`) at `x=98..176`.
+    pub fn toggle_click_through(&mut self) {
+        self.click_through = !self.click_through;
+        self.dragging = false;
+        if self.click_through {
+            self.search_active = false;
+        }
+    }
+
+    /// Toggle collapsed state cleanly while preserving `click_through` state
+    /// so the 184×32 collapsed strip follows click-through seamlessly.
+    pub fn toggle_collapse(&mut self) {
+        self.collapsed = !self.collapsed;
+        self.search_active = false;
+        self.dragging = false;
+    }
+
+    /// Toggle window visibility cleanly.
+    pub fn toggle_visible(&mut self) {
+        self.visible = !self.visible;
+        if !self.visible {
+            self.search_active = false;
+            self.dragging = false;
+        }
+    }
+
+    /// Global `Alt+B` hotkey: show (and expand if collapsed), or hide if already visible & expanded.
+    pub fn on_toggle_hotkey(&mut self) {
+        if !self.visible {
+            self.visible = true;
+            self.collapsed = false;
+        } else if self.collapsed {
+            self.collapsed = false;
+        } else {
+            self.visible = false;
+            self.search_active = false;
+            self.dragging = false;
+        }
+    }
+
+    /// Secondary launch activation (`WM_APP_ACTIVATE`): always bring back visible & expanded.
+    pub fn on_activate_instance(&mut self) {
+        self.visible = true;
+        self.collapsed = false;
+        self.dragging = false;
+    }
+
+    /// GSI phase transition: auto-show when newly entering Hero Selection / Strategy; NEVER auto-collapse.
+    pub fn on_gsi_hero_selection(&mut self, newly_entered: bool) {
+        if newly_entered {
+            self.visible = true;
+        }
+    }
+}
+
+/// Buttons hosted by the owned floating `ct_btn_hwnd` when click-through is ON:
+/// - Expanded mode: 1 button (`ClickThrough` at `x=304`).
+/// - Collapsed mode: 2 buttons (`ClickThrough` + `Expand` side-by-side at `x=98..176`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CtFloatingButton {
+    ClickThrough,
+    Expand,
+}
+
+/// Pure press-release state machine for the dual-HWND `穿透` (and collapsed `[展开]`) buttons.
+/// Guarantees that clicking `穿透` on `main_hwnd` toggles ONLY on `WM_LBUTTONUP` (after LMB is released),
+/// and that `ct_btn_hwnd` ignores any stray `WM_LBUTTONUP` without a prior `WM_LBUTTONDOWN` on itself.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ClickThroughPressMachine {
+    pub main_ct_btn_pressed: bool,
+    pub ct_btn_pressed: bool,
+    pub ct_floating_pressed: Option<CtFloatingButton>,
+}
+
+impl ClickThroughPressMachine {
+    /// Call on `main_hwnd` `WM_LBUTTONDOWN` when hit-testing `TopBarAction::ToggleClickThrough`.
+    /// Returns `true` to indicate the caller should call `SetCapture(main_hwnd)`.
+    pub fn on_main_lbutton_down(&mut self) -> bool {
+        self.main_ct_btn_pressed = true;
+        true
+    }
+
+    /// Call on `main_hwnd` `WM_LBUTTONUP`.
+    /// Returns `true` iff `main_ct_btn_pressed` was armed AND the release point is inside `btn_click_through`.
+    pub fn on_main_lbutton_up(&mut self, inside_ct_btn: bool) -> bool {
+        let was_pressed = self.main_ct_btn_pressed;
+        self.main_ct_btn_pressed = false;
+        was_pressed && inside_ct_btn
+    }
+
+    /// Call on `main_hwnd` `WM_CAPTURECHANGED` / `WM_CANCELMODE`.
+    pub fn on_main_cancel(&mut self) {
+        self.main_ct_btn_pressed = false;
+    }
+
+    /// Call on `ct_btn_hwnd` `WM_LBUTTONDOWN` inside its client rect (legacy 1-button expanded mode).
+    pub fn on_ct_btn_lbutton_down(&mut self) -> bool {
+        self.ct_btn_pressed = true;
+        self.ct_floating_pressed = Some(CtFloatingButton::ClickThrough);
+        true
+    }
+
+    /// Call on `ct_btn_hwnd` `WM_LBUTTONUP` (legacy 1-button expanded mode).
+    pub fn on_ct_btn_lbutton_up(&mut self, inside_client: bool) -> bool {
+        let was_pressed = self.ct_btn_pressed;
+        self.ct_btn_pressed = false;
+        self.ct_floating_pressed = None;
+        was_pressed && inside_client
+    }
+
+    /// Call on `ct_btn_hwnd` `WM_LBUTTONDOWN` with the hit-tested floating button (1-btn expanded or 2-btn collapsed).
+    pub fn on_ct_floating_down(&mut self, btn: CtFloatingButton) -> bool {
+        self.ct_btn_pressed = true;
+        self.ct_floating_pressed = Some(btn);
+        true
+    }
+
+    /// Call on `ct_btn_hwnd` `WM_LBUTTONUP` with the release hit-tested button.
+    /// Returns `Some(btn)` iff press & release occurred on the EXACT same button.
+    pub fn on_ct_floating_up(
+        &mut self,
+        release_btn: Option<CtFloatingButton>,
+    ) -> Option<CtFloatingButton> {
+        let armed = self.ct_floating_pressed.take();
+        self.ct_btn_pressed = false;
+        match (armed, release_btn) {
+            (Some(a), Some(b)) if a == b => Some(a),
+            _ => None,
+        }
+    }
+
+    /// Call on `ct_btn_hwnd` `WM_CAPTURECHANGED` / `WM_CANCELMODE` or when hiding `ct_btn_hwnd`.
+    pub fn on_ct_btn_cancel(&mut self) {
+        self.ct_btn_pressed = false;
+        self.ct_floating_pressed = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_layout_invariants(layout: &TopBarLayout) {
+        let buttons = layout.interactive_buttons();
+        assert!(!buttons.is_empty());
+
+        for (act, r) in &buttons {
+            assert!(!r.is_empty(), "empty button rect for {act:?}");
+            assert!(
+                r.left >= 0.0
+                    && r.right <= layout.width
+                    && r.top >= 0.0
+                    && r.bottom <= layout.height,
+                "button {act:?} out of bounds: {r:?} in {}x{}",
+                layout.width,
+                layout.height
+            );
+        }
+
+        for i in 0..buttons.len() {
+            for j in (i + 1)..buttons.len() {
+                assert!(
+                    !buttons[i].1.overlaps(buttons[j].1),
+                    "buttons {:?} ({:?}) and {:?} ({:?}) overlap",
+                    buttons[i].0,
+                    buttons[i].1,
+                    buttons[j].0,
+                    buttons[j].1
+                );
+            }
+        }
+
+        for (act, br) in &buttons {
+            for dr in &layout.drag_segments {
+                assert!(
+                    !br.overlaps(*dr),
+                    "button {act:?} ({br:?}) overlaps drag segment {dr:?}"
+                );
+            }
+        }
+
+        for (act, br) in &buttons {
+            let (cx, cy) = br.center();
+            assert_eq!(
+                layout.hit_test(cx, cy),
+                Some(*act),
+                "button center for {act:?} did not resolve to itself"
+            );
+        }
+
+        for dr in &layout.drag_segments {
+            let (cx, cy) = dr.center();
+            assert_eq!(layout.hit_test(cx, cy), Some(TopBarAction::DragWindow));
+        }
+    }
+
+    #[test]
+    fn top_bar_zero_overlap_invariants_across_all_states() {
+        for has_update in [false, true] {
+            let bp = TopBarLayout::expanded(AppMode::DraftBp, has_update);
+            let midway = TopBarLayout::expanded(AppMode::Midway, has_update);
+            assert_layout_invariants(&bp);
+            assert_layout_invariants(&midway);
+
+            // Mode 1 and Mode 2 top bars MUST be 100% pixel-identical!
+            assert_eq!(bp, midway, "Mode 1 and Mode 2 TopBarLayout must be pixel-identical");
+
+            assert_eq!(
+                bp.btn_app_mode,
+                Some(NavRect::new(232.0, 7.5, 68.0, 21.0))
+            );
+            assert_eq!(
+                bp.btn_click_through,
+                Some(NavRect::new(304.0, 7.5, 32.0, 21.0))
+            );
+            assert_eq!(bp.btn_pin, Some(NavRect::new(340.0, 7.5, 32.0, 21.0)));
+            assert_eq!(bp.btn_settings, Some(NavRect::new(376.0, 7.5, 22.0, 21.0)));
+            assert_eq!(bp.btn_collapse, NavRect::new(402.0, 7.5, 22.0, 21.0));
+            assert_eq!(bp.btn_close, Some(NavRect::new(428.0, 7.5, 22.0, 21.0)));
+            assert_eq!(bp.btn_clear, None, "top bar must not contain Clear button");
+
+            if has_update {
+                let ur = bp.btn_update.expect("update btn");
+                assert!(ur.left >= 108.0 && ur.right <= 228.0);
+                let (ux, uy) = ur.center();
+                assert_eq!(bp.hit_test(ux, uy), Some(TopBarAction::TriggerUpdate));
+            } else {
+                let sr = bp.sync_rect.expect("sync rect");
+                assert!(sr.left >= 108.0 && sr.right <= 228.0);
+            }
+        }
+        let collapsed = TopBarLayout::collapsed();
+        assert_layout_invariants(&collapsed);
+        assert_eq!(collapsed.width, 184.0);
+        assert_eq!(collapsed.height, 32.0);
+        assert_eq!(collapsed.btn_close, None, "collapsed strip must NOT have close button");
+        assert_eq!(collapsed.interactive_buttons().len(), 2, "collapsed strip has ONLY [穿透] + [展开]");
+    }
+
+    #[test]
+    fn collapsed_strip_and_two_button_floating_click_through() {
+        let strip = CollapsedStripLayout::standard();
+        assert_eq!(strip.width, 184.0);
+        assert_eq!(strip.height, 32.0);
+        assert_eq!(strip.btn_click_through, NavRect::new(98.0, 6.0, 36.0, 20.0));
+        assert_eq!(strip.btn_expand, NavRect::new(138.0, 6.0, 38.0, 20.0));
+        assert!(!strip.btn_click_through.overlaps(strip.btn_expand));
+        assert!(!strip.drag_rect.overlaps(strip.btn_click_through));
+
+        let fb = strip.ct_floating_bounds();
+        assert_eq!(fb, NavRect::new(98.0, 6.0, 78.0, 20.0));
+        assert_eq!(strip.hit_test_floating_local(18.0, 10.0), Some(CtFloatingButton::ClickThrough));
+        assert_eq!(strip.hit_test_floating_local(58.0, 10.0), Some(CtFloatingButton::Expand));
+
+        let mut pm = ClickThroughPressMachine::default();
+        assert_eq!(pm.on_ct_floating_up(Some(CtFloatingButton::Expand)), None);
+        assert!(pm.on_ct_floating_down(CtFloatingButton::Expand));
+        // Dragging from Expand onto ClickThrough must NOT trigger either button
+        assert_eq!(pm.on_ct_floating_up(Some(CtFloatingButton::ClickThrough)), None);
+        // Clean press + release on Expand triggers Expand
+        assert!(pm.on_ct_floating_down(CtFloatingButton::Expand));
+        assert_eq!(
+            pm.on_ct_floating_up(Some(CtFloatingButton::Expand)),
+            Some(CtFloatingButton::Expand)
+        );
+
+        // Mode 2 collapsed combat guide strip (`280 DIP` wide, adaptive height, exact ct_floating_bounds)
+        let empty_strip = CollapsedStripLayout::midway_with_guide("   ");
+        assert_eq!(empty_strip, CollapsedStripLayout::standard());
+
+        let guide_short = "核心围绕大招爆发清场，补出冷却缩减后无限连招收割全场。";
+        let strip_m2 = CollapsedStripLayout::midway_with_guide(guide_short);
+        assert_eq!(strip_m2.width, MIDWAY_COLLAPSED_W);
+        assert!(strip_m2.height >= 84.0 && strip_m2.height <= 116.0);
+        assert!(strip_m2.guide_rect.is_some());
+        assert_eq!(strip_m2.ct_floating_bounds(), NavRect::new(194.0, 6.0, 78.0, 20.0));
+        assert_eq!(
+            strip_m2.hit_test_floating_local(18.0, 10.0),
+            Some(CtFloatingButton::ClickThrough)
+        );
+        assert_eq!(
+            strip_m2.hit_test_floating_local(58.0, 10.0),
+            Some(CtFloatingButton::Expand)
+        );
+        let tb_m2 = TopBarLayout::collapsed_with_strip(strip_m2);
+        assert_layout_invariants(&tb_m2);
+    }
+
+    #[test]
+    fn settings_popover_non_overlapping_and_hit_tests() {
+        let pop = SettingsPopoverLayout::anchored();
+        assert_eq!(
+            pop.bounds,
+            NavRect::new(220.0, 40.0, SettingsPopoverLayout::W, SettingsPopoverLayout::H)
+        );
+        let mut rects = vec![
+            pop.btn_opacity_standard,
+            pop.btn_opacity_light,
+            pop.btn_opacity_translucent,
+            pop.btn_combat_auto_collapse,
+            pop.btn_reset_panel,
+            pop.btn_refresh_meta,
+            pop.btn_check_update,
+            pop.btn_about,
+        ];
+        rects.extend_from_slice(&pop.btn_langs);
+        for r in &rects {
+            assert!(r.left >= pop.bounds.left && r.right <= pop.bounds.right);
+            assert!(r.top >= pop.bounds.top && r.bottom <= pop.bounds.bottom);
+        }
+        for i in 0..rects.len() {
+            for j in (i + 1)..rects.len() {
+                assert!(!rects[i].overlaps(rects[j]), "settings popover rows {i} and {j} overlap");
+            }
+        }
+        let (cx, cy) = pop.btn_combat_auto_collapse.center();
+        assert_eq!(pop.hit_test(cx, cy), Some(SettingsPopoverAction::ToggleCombatAutoCollapse));
+    }
+
+    #[test]
+    fn scrollbar_geometry_drag_and_track_jump() {
+        let geom = ScrollbarGeometry::compute(460.0, 100.0, 400.0, 1200.0, 0.0, false);
+        assert!(geom.visible);
+        assert_eq!(geom.max_scroll, 800.0);
+        assert_eq!(geom.track_hit_rect.width(), 14.0);
+        assert_eq!(geom.thumb_rect.width(), 4.0);
+
+        let geom_active = ScrollbarGeometry::compute(460.0, 100.0, 400.0, 1200.0, 0.0, true);
+        assert_eq!(geom_active.thumb_rect.width(), 6.0);
+
+        let mut drag = ScrollbarDragState::default();
+        // Click on thumb -> starts drag without jumping
+        let (tx, ty) = geom.thumb_rect.center();
+        let s0 = drag.on_lbutton_down(&geom, tx, ty, 0.0).expect("thumb hit");
+        assert_eq!(s0, 0.0);
+        assert!(drag.dragging);
+
+        // Drag downward -> scroll increases smoothly
+        let s1 = drag.on_mouse_move(&geom, tx, ty + 100.0).expect("dragging");
+        assert!(s1 > 100.0 && s1 <= geom.max_scroll);
+        drag.on_lbutton_up_or_cancel();
+        assert!(!drag.dragging);
+
+        // Click near bottom of track -> jumps scroll near max
+        let s_jump = drag
+            .on_lbutton_down(&geom, tx, geom.track_hit_rect.bottom - 5.0, 0.0)
+            .expect("track jump");
+        assert!(s_jump > 700.0);
+    }
+
+    #[test]
+    fn combat_collapse_controller_state_machine() {
+        let mut c = CombatCollapseController::default();
+        assert!(!c.is_collapsed());
+
+        // Entering combat auto-collapses
+        assert!(c.on_combat_state(true));
+        assert!(c.is_collapsed());
+        assert!(c.auto_collapsed);
+
+        // User manually expands during combat -> stays expanded for rest of combat!
+        assert!(c.on_manual_expand());
+        assert!(!c.is_collapsed());
+        assert!(c.combat_override_expanded);
+        assert!(!c.on_combat_state(true), "staying in combat must NOT re-collapse after user expand");
+        assert!(!c.is_collapsed());
+
+        // Leaving combat clears override, stays expanded
+        assert!(!c.on_combat_state(false));
+        assert!(!c.is_collapsed());
+        assert!(!c.combat_override_expanded);
+
+        // Next combat auto-collapses again, and leaving combat auto-expands back
+        assert!(c.on_combat_state(true));
+        assert!(c.is_collapsed());
+        assert!(c.on_combat_state(false));
+        assert!(!c.is_collapsed());
+
+        // Manual collapse outside combat stays collapsed after leaving combat!
+        assert!(c.on_manual_collapse());
+        assert!(c.is_collapsed());
+        assert!(!c.on_combat_state(true));
+        assert!(c.is_collapsed());
+        assert!(!c.on_combat_state(false), "manual collapse must NOT auto-expand on combat end");
+        assert!(c.is_collapsed());
+
+        // Disabling auto-collapse toggle expands an auto-collapsed window immediately
+        assert!(c.on_manual_expand());
+        assert!(c.on_combat_state(true));
+        assert!(c.is_collapsed());
+        assert!(c.set_auto_collapse_enabled(false));
+        assert!(!c.is_collapsed());
+    }
+
+    #[test]
+    fn click_through_press_release_prevents_bounce_back() {
+        let mut pm = ClickThroughPressMachine::default();
+        let mut shell = WindowShellState::default();
+
+        // 1. User presses LMB on main_hwnd's `穿透` button -> arms press, does NOT toggle yet.
+        assert!(pm.on_main_lbutton_down());
+        assert!(pm.main_ct_btn_pressed);
+        assert!(!shell.click_through);
+
+        // 2. If user drags off button before releasing -> no toggle.
+        assert!(!pm.on_main_lbutton_up(false));
+        assert!(!pm.main_ct_btn_pressed);
+        assert!(!shell.click_through);
+
+        // 3. User presses & releases inside main_hwnd `穿透` -> toggles ON.
+        assert!(pm.on_main_lbutton_down());
+        assert!(pm.on_main_lbutton_up(true));
+        shell.toggle_click_through();
+        assert!(shell.click_through);
+
+        // 4. Stray WM_LBUTTONUP arriving on ct_btn_hwnd WITHOUT a prior WM_LBUTTONDOWN -> MUST be ignored!
+        assert!(!pm.on_ct_btn_lbutton_up(true));
+        assert!(shell.click_through, "stray WM_LBUTTONUP must never bounce click-through off");
+
+        // 5. Real press on ct_btn_hwnd + release outside -> ignored.
+        assert!(pm.on_ct_btn_lbutton_down());
+        assert!(!pm.on_ct_btn_lbutton_up(false));
+        assert!(!pm.ct_btn_pressed);
+
+        // 6. Real press on ct_btn_hwnd + cancel/hide -> cleared, subsequent up ignored.
+        assert!(pm.on_ct_btn_lbutton_down());
+        pm.on_ct_btn_cancel();
+        assert!(!pm.on_ct_btn_lbutton_up(true));
+
+        // 7. Real press on ct_btn_hwnd + release inside -> toggles OFF.
+        assert!(pm.on_ct_btn_lbutton_down());
+        assert!(pm.on_ct_btn_lbutton_up(true));
+        shell.toggle_click_through();
+        assert!(!shell.click_through);
+    }
+
+    #[test]
+    fn gsi_launch_banner_visibility_rule() {
+        assert!(should_show_gsi_launch_banner(false, false));
+        assert!(!should_show_gsi_launch_banner(true, false));
+        assert!(!should_show_gsi_launch_banner(false, true));
+        assert!(!should_show_gsi_launch_banner(true, true));
+    }
+
+    #[test]
+    fn collapsed_strip_follows_click_through_and_hotkey_rules() {
+        let mut st = WindowShellState::default();
+        assert!(!st.effective_click_through());
+        assert!(!st.should_activate_on_mouse());
+
+        // Enable click-through
+        st.toggle_click_through();
+        assert!(st.click_through);
+        assert!(st.effective_click_through());
+
+        // Collapsing while click-through is ON preserves click-through (2-button floating strip)
+        st.toggle_collapse();
+        assert!(st.collapsed);
+        assert!(st.click_through);
+        assert!(st.effective_click_through());
+
+        // Toggling click-through OFF while collapsed keeps it collapsed
+        st.toggle_click_through();
+        assert!(!st.click_through);
+        assert!(st.collapsed);
+
+        // Expanding back
+        st.toggle_collapse();
+        assert!(!st.collapsed);
+
+        // GSI transitions never auto-collapse the window into a strip
+        st.on_gsi_hero_selection(true);
+        assert!(!st.collapsed);
+        st.on_gsi_hero_selection(false);
+        assert!(!st.collapsed);
+
+        // Hotkey Alt+B while visible & expanded hides; pressing again shows expanded
+        st.on_toggle_hotkey();
+        assert!(!st.visible);
+        assert!(!st.collapsed);
+        st.on_toggle_hotkey();
+        assert!(st.visible);
+        assert!(!st.collapsed);
+
+        // Manual collapse + Alt+B expands instead of staying stuck as a strip
+        st.toggle_collapse();
+        assert!(st.collapsed);
+        st.on_toggle_hotkey();
+        assert!(st.visible);
+        assert!(!st.collapsed);
+
+        // Toggling click-through off clears dragging
+        st.toggle_click_through();
+        assert!(st.click_through);
+        st.dragging = true;
+        st.toggle_click_through();
+        assert!(!st.click_through);
+        assert!(!st.dragging);
+
+        // Only opening search allows mouse activation
+        st.search_active = true;
+        assert!(st.should_activate_on_mouse());
+    }
+
+    #[test]
+    fn reentrant_dpi_and_hittest_never_panic_and_coalesce_deferred_reapply() {
+        use std::cell::{Cell, RefCell};
+
+        let app_cell = RefCell::new(WindowShellState::default());
+        let pending_dpi = Cell::new(false);
+        let mut posted_reapply_count = 0usize;
+        let mut applied_dpi_count = 0usize;
+
+        // Simulate outer borrow_mut (e.g. WM_MOUSEMOVE -> SetWindowPos across monitors)
+        {
+            let mut guard = app_cell.borrow_mut();
+            guard.dragging = true;
+
+            // 1. Reentrant WM_NCHITTEST / WM_MOUSEACTIVATE using try_borrow() must not panic
+            let pass_through = app_cell
+                .try_borrow()
+                .ok()
+                .map(|s| s.effective_click_through())
+                .unwrap_or(false);
+            let allow_activate = app_cell
+                .try_borrow()
+                .ok()
+                .map(|s| s.should_activate_on_mouse())
+                .unwrap_or(false);
+            assert!(!pass_through);
+            assert!(!allow_activate);
+
+            // 2. Two synchronous WM_DPICHANGED arrivals while borrowed: defer & coalesce to 1 post
+            for _ in 0..2 {
+                if app_cell.try_borrow_mut().is_ok() {
+                    applied_dpi_count += 1;
+                } else if !pending_dpi.replace(true) {
+                    posted_reapply_count += 1;
+                }
+            }
+            assert_eq!(applied_dpi_count, 0);
+            assert_eq!(posted_reapply_count, 1);
+            assert!(pending_dpi.get());
+        }
+
+        // 3. Outer borrow released -> deferred WM_APP_REAPPLY_DPI runs and applies DPI cleanly
+        pending_dpi.set(false);
+        assert!(app_cell.try_borrow_mut().is_ok());
+        applied_dpi_count += 1;
+        assert_eq!(applied_dpi_count, 1);
+        assert!(!pending_dpi.get());
+    }
+
+    #[test]
+    fn about_modal_and_settings_language_hit_tests_are_non_overlapping() {
+        let pop = SettingsPopoverLayout::anchored();
+        for (idx, &lang) in Language::ALL.iter().enumerate() {
+            let (lx, ly) = pop.btn_langs[idx].center();
+            assert_eq!(
+                pop.hit_test(lx, ly),
+                Some(SettingsPopoverAction::SetLanguage(lang))
+            );
+        }
+        let (ax, ay) = pop.btn_about.center();
+        assert_eq!(pop.hit_test(ax, ay), Some(SettingsPopoverAction::OpenAbout));
+        assert!(!pop.btn_check_update.overlaps(pop.btn_about));
+
+        let about = AboutModalLayout::centered();
+        assert!(about.bounds.left >= 0.0 && about.bounds.right <= DRAFT_WINDOW_W);
+        assert!(!about.btn_close.overlaps(about.btn_repo));
+        assert!(!about.btn_repo.overlaps(about.update_notes_rect));
+        assert!(!about.update_notes_rect.overlaps(about.btn_update));
+        let (cx, cy) = about.btn_close.center();
+        assert_eq!(about.hit_test(cx, cy), Some(AboutModalAction::Close));
+        let (rx, ry) = about.btn_repo.center();
+        assert_eq!(about.hit_test(rx, ry), Some(AboutModalAction::OpenRepo));
+        let (ux, uy) = about.btn_update.center();
+        assert_eq!(
+            about.hit_test(ux, uy),
+            Some(AboutModalAction::CheckOrApplyUpdate)
+        );
+    }
+
+    #[test]
+    fn ten_language_topbar_and_settings_no_overlap_or_overflow() {
+        use crate::core::i18n::{tr, UiKey};
+
+        for &lang in &Language::ALL {
+            let font_sz = if lang.is_zh() { 9.3 } else { 8.6 };
+            for &mode in &[AppMode::DraftBp, AppMode::Midway] {
+                for &has_upd in &[false, true] {
+                    let tb = TopBarLayout::expanded_for_lang(mode, has_upd, lang);
+                    let btns = tb.interactive_buttons();
+                    for (_, r) in &btns {
+                        assert!(
+                            r.left >= 0.0 && r.right <= DRAFT_WINDOW_W,
+                            "top-bar button overflow in {lang:?}: {r:?}"
+                        );
+                    }
+                    for i in 0..btns.len() {
+                        for j in (i + 1)..btns.len() {
+                            assert!(
+                                !btns[i].1.overlaps(btns[j].1),
+                                "top-bar overlap in {lang:?} between {:?} and {:?}",
+                                btns[i].0,
+                                btns[j].0
+                            );
+                        }
+                    }
+                    // Verify each text button has comfortable padding around its localized label
+                    let pin_r = tb.btn_pin.unwrap();
+                    assert!(
+                        pin_r.width() >= estimate_ui_text_width(tr(lang, UiKey::PinTop), font_sz) + 4.0,
+                        "PinTop too tight in {lang:?}: w={}",
+                        pin_r.width()
+                    );
+                    let ct_r = tb.btn_click_through.unwrap();
+                    assert!(
+                        ct_r.width() >= estimate_ui_text_width(tr(lang, UiKey::ClickThrough), font_sz) + 4.0,
+                        "ClickThrough too tight in {lang:?}: w={}",
+                        ct_r.width()
+                    );
+                    let mode_r = tb.btn_app_mode.unwrap();
+                    assert!(
+                        mode_r.width() * 0.5 >= estimate_ui_text_width(tr(lang, UiKey::ModeMidway), font_sz) + 4.0,
+                        "ModeMidway segment too tight in {lang:?}: half_w={}",
+                        mode_r.width() * 0.5
+                    );
+                }
+            }
+        }
+    }
+}

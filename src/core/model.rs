@@ -1,0 +1,828 @@
+use crate::core::i18n::{dim_name_i18n, hero_name, role_name_i18n, tr, Language, UiKey};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+/// 6-dimensional tactical composition vector labels:
+/// 0: 先手硬控, 1: 前排承伤, 2: 推进折塔, 3: 团战爆发, 4: 物理持续/肉山, 5: 线优抗压
+pub const DIM_NAMES: [&str; 6] = [
+    "先手硬控",
+    "前排承伤",
+    "推进折塔",
+    "团战爆发",
+    "物理/肉山",
+    "线优抗压",
+];
+
+pub const ROLE_NAMES: [&str; 5] = ["1号位", "2号位", "3号位", "4号位", "5号位"];
+
+pub fn dim_name(idx: usize, lang: Language) -> &'static str {
+    dim_name_i18n(idx, lang)
+}
+
+pub fn role_name(idx: usize, lang: Language) -> &'static str {
+    role_name_i18n(idx, lang)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MetaMatrix {
+    pub schema_version: u32,
+    pub source: String,
+    pub updated_at: String,
+    pub heroes: Vec<HeroData>,
+}
+
+impl MetaMatrix {
+    /// Ensure every hero present in `baseline` (e.g. Valve/Midway-only heroes like `id=150 贝克斯`
+    /// not yet returned by OpenDota) exists in `self.heroes`.
+    pub fn merge_missing_heroes_from(&mut self, baseline: &MetaMatrix) {
+        let mut existing_ids: HashSet<u16> = self.heroes.iter().map(|h| h.id).collect();
+        let mut existing_npcs: HashSet<String> = self
+            .heroes
+            .iter()
+            .map(|h| h.npc.to_ascii_lowercase())
+            .collect();
+        let mut added = false;
+        for h in &baseline.heroes {
+            let npc_lower = h.npc.to_ascii_lowercase();
+            if !existing_ids.contains(&h.id) && !existing_npcs.contains(&npc_lower) {
+                self.heroes.push(h.clone());
+                existing_ids.insert(h.id);
+                existing_npcs.insert(npc_lower);
+                added = true;
+            }
+        }
+        if added {
+            self.heroes.sort_by_key(|h| h.id);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HeroData {
+    pub id: u16,
+    pub npc: String,
+    pub en: String,
+    pub zh: String,
+    pub aliases: Vec<String>,
+    /// Role suitability weights for positions 1..=5 (0.0..=1.0).
+    pub roles_w: [f32; 5],
+    /// 6-dimensional tactical capability vector (0.0..=1.0).
+    pub dims: [f32; 6],
+    /// High-MMR base winrate (0.0..=1.0).
+    pub winrate: f32,
+    pub picks: u32,
+    /// Compact matchup rows: [vs_hero_id, games_played, wins]
+    pub matchups: Vec<[u32; 3]>,
+}
+
+impl HeroData {
+    pub fn display_name(&self, lang: Language) -> &str {
+        match lang {
+            Language::ZhCn | Language::ZhTw => &self.zh,
+            _ => &self.en,
+        }
+    }
+
+    pub fn localized_name(&self, lang: Language) -> String {
+        hero_name(lang, &self.npc, &self.zh, &self.en)
+    }
+}
+
+/// Fast indexed lookup wrapper around MetaMatrix.
+#[derive(Debug, Clone)]
+pub struct HeroDb {
+    pub matrix: MetaMatrix,
+    pub by_id: HashMap<u16, usize>,
+    pub by_npc: HashMap<String, u16>,
+    /// (hero_id, vs_hero_id) -> (games, wins)
+    pub matchup_map: HashMap<(u16, u16), (u32, u32)>,
+}
+
+impl HeroDb {
+    pub fn from_json(bytes: &[u8]) -> Result<Self, String> {
+        let matrix: MetaMatrix =
+            serde_json::from_slice(bytes).map_err(|e| format!("Invalid meta_matrix.json: {e}"))?;
+        Ok(Self::from_matrix(matrix))
+    }
+
+    /// Load `HeroDb` using `embedded_bytes` as the authoritative baseline:
+    /// - Only adopts `local_bytes` if it parses cleanly, has `>= 100` heroes, matches or exceeds
+    ///   `schema_version`, and its `updated_at` is not older than the embedded baseline.
+    /// - Always merges any hero present in `embedded_bytes` but missing from `local_bytes`
+    ///   (such as `id=150 贝克斯`), so stale v0.2.4 caches or OpenDota refreshes never erase portraits.
+    pub fn load_with_embedded_baseline(
+        local_bytes: Option<&[u8]>,
+        embedded_bytes: &[u8],
+    ) -> Result<Self, String> {
+        let embedded: MetaMatrix = serde_json::from_slice(embedded_bytes)
+            .map_err(|e| format!("Invalid embedded meta_matrix.json: {e}"))?;
+        if let Some(bytes) = local_bytes {
+            if let Ok(mut local) = serde_json::from_slice::<MetaMatrix>(bytes) {
+                if local.heroes.len() >= 100
+                    && local.schema_version >= embedded.schema_version
+                    && local.updated_at >= embedded.updated_at
+                {
+                    local.merge_missing_heroes_from(&embedded);
+                    return Ok(Self::from_matrix(local));
+                }
+            }
+        }
+        Ok(Self::from_matrix(embedded))
+    }
+
+    pub fn from_matrix(matrix: MetaMatrix) -> Self {
+        let mut by_id = HashMap::with_capacity(matrix.heroes.len());
+        let mut by_npc = HashMap::with_capacity(matrix.heroes.len());
+        let mut matchup_map = HashMap::with_capacity(matrix.heroes.len() * 100);
+
+        for (idx, h) in matrix.heroes.iter().enumerate() {
+            by_id.insert(h.id, idx);
+            by_npc.insert(h.npc.to_ascii_lowercase(), h.id);
+            for &[vs, games, wins] in &h.matchups {
+                matchup_map.insert((h.id, vs as u16), (games, wins));
+            }
+        }
+
+        Self {
+            matrix,
+            by_id,
+            by_npc,
+            matchup_map,
+        }
+    }
+
+    pub fn hero(&self, id: u16) -> Option<&HeroData> {
+        self.by_id.get(&id).and_then(|&i| self.matrix.heroes.get(i))
+    }
+
+    pub fn hero_id_by_npc(&self, npc: &str) -> Option<u16> {
+        let lower = npc.trim().to_ascii_lowercase();
+        if let Some(&id) = self.by_npc.get(&lower) {
+            return Some(id);
+        }
+        let prefixed = format!("npc_dota_hero_{lower}");
+        self.by_npc.get(&prefixed).copied()
+    }
+
+    pub fn matchup(&self, hero_id: u16, vs_id: u16) -> Option<(u32, u32)> {
+        if let Some(&v) = self.matchup_map.get(&(hero_id, vs_id)) {
+            return Some(v);
+        }
+        // Symmetric fallback if reverse entry exists
+        self.matchup_map
+            .get(&(vs_id, hero_id))
+            .map(|&(g, w)| (g, g.saturating_sub(w)))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Side {
+    Radiant,
+    Dire,
+}
+
+impl Side {
+    pub fn opposite(self) -> Self {
+        match self {
+            Side::Radiant => Side::Dire,
+            Side::Dire => Side::Radiant,
+        }
+    }
+
+    pub fn zh(self) -> &'static str {
+        match self {
+            Side::Radiant => "天辉",
+            Side::Dire => "夜魇",
+        }
+    }
+
+    pub fn label(self, lang: Language) -> &'static str {
+        match self {
+            Side::Radiant => tr(lang, UiKey::SideRadiant),
+            Side::Dire => tr(lang, UiKey::SideDire),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DraftMode {
+    #[default]
+    AllPick,
+    CaptainsMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DraftAction {
+    #[default]
+    Pick,
+    Ban,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SyncSource {
+    #[default]
+    Waiting,
+    GsiSpectator,
+    GsiPlayer,
+    VisionAuto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CmStep {
+    /// 1-based step index (1..=24)
+    pub step: u8,
+    /// Phase number (1..=3)
+    pub phase: u8,
+    /// true = First Pick team, false = Second Pick team
+    pub is_first_pick: bool,
+    pub action: DraftAction,
+}
+
+/// Official Valve Dota 2 Patch 7.34+ / 7.36 / 7.37 Captain's Mode 24-step sequence:
+/// - Phase 1 Bans (7 steps): First=3, Second=4 -> F-S-S-F-S-S-F
+/// - Phase 1 Picks (2 steps): First=1, Second=1 -> F-S
+/// - Phase 2 Bans (3 steps): First=2, Second=1 -> F-F-S
+/// - Phase 2 Picks (6 steps): First=3, Second=3 -> S-F-F-S-S-F
+/// - Phase 3 Bans (4 steps): First=2, Second=2 -> F-S-S-F
+/// - Phase 3 Picks (2 steps): First=1, Second=1 -> F-S
+///
+/// Total = 14 Bans (7 per team) + 10 Picks (5 per team) = 24 steps.
+pub const CM_SEQUENCE_24: [CmStep; 24] = [
+    // Phase 1 Bans (1..=7): F-S-S-F-S-S-F
+    CmStep { step: 1, phase: 1, is_first_pick: true, action: DraftAction::Ban },
+    CmStep { step: 2, phase: 1, is_first_pick: false, action: DraftAction::Ban },
+    CmStep { step: 3, phase: 1, is_first_pick: false, action: DraftAction::Ban },
+    CmStep { step: 4, phase: 1, is_first_pick: true, action: DraftAction::Ban },
+    CmStep { step: 5, phase: 1, is_first_pick: false, action: DraftAction::Ban },
+    CmStep { step: 6, phase: 1, is_first_pick: false, action: DraftAction::Ban },
+    CmStep { step: 7, phase: 1, is_first_pick: true, action: DraftAction::Ban },
+    // Phase 1 Picks (8..=9): F-S
+    CmStep { step: 8, phase: 1, is_first_pick: true, action: DraftAction::Pick },
+    CmStep { step: 9, phase: 1, is_first_pick: false, action: DraftAction::Pick },
+    // Phase 2 Bans (10..=12): F-F-S
+    CmStep { step: 10, phase: 2, is_first_pick: true, action: DraftAction::Ban },
+    CmStep { step: 11, phase: 2, is_first_pick: true, action: DraftAction::Ban },
+    CmStep { step: 12, phase: 2, is_first_pick: false, action: DraftAction::Ban },
+    // Phase 2 Picks (13..=18): S-F-F-S-S-F
+    CmStep { step: 13, phase: 2, is_first_pick: false, action: DraftAction::Pick },
+    CmStep { step: 14, phase: 2, is_first_pick: true, action: DraftAction::Pick },
+    CmStep { step: 15, phase: 2, is_first_pick: true, action: DraftAction::Pick },
+    CmStep { step: 16, phase: 2, is_first_pick: false, action: DraftAction::Pick },
+    CmStep { step: 17, phase: 2, is_first_pick: false, action: DraftAction::Pick },
+    CmStep { step: 18, phase: 2, is_first_pick: true, action: DraftAction::Pick },
+    // Phase 3 Bans (19..=22): F-S-S-F
+    CmStep { step: 19, phase: 3, is_first_pick: true, action: DraftAction::Ban },
+    CmStep { step: 20, phase: 3, is_first_pick: false, action: DraftAction::Ban },
+    CmStep { step: 21, phase: 3, is_first_pick: false, action: DraftAction::Ban },
+    CmStep { step: 22, phase: 3, is_first_pick: true, action: DraftAction::Ban },
+    // Phase 3 Picks (23..=24): F-S
+    CmStep { step: 23, phase: 3, is_first_pick: true, action: DraftAction::Pick },
+    CmStep { step: 24, phase: 3, is_first_pick: false, action: DraftAction::Pick },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveTurn {
+    pub side: Side,
+    pub action: DraftAction,
+    /// 1-based CM step number (1..=24) when in Captain's Mode
+    pub step_num: Option<u8>,
+    /// Active team remaining seconds from GSI when available
+    pub time_remaining: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotTarget {
+    RadiantPick(usize), // 0..5
+    DirePick(usize),    // 0..5
+    RadiantBan(usize),  // 0..7
+    DireBan(usize),     // 0..7
+}
+
+#[derive(Debug, Clone)]
+pub struct DraftState {
+    pub mode: DraftMode,
+    pub sync_source: SyncSource,
+    /// Player's own side when playing; None when spectating / watching DotaTV
+    pub my_side: Option<Side>,
+    /// Which team has First Pick in Captain's Mode (default Radiant)
+    pub first_pick_side: Side,
+    /// Optional manual perspective override in Spectator mode
+    pub spectator_perspective: Option<Side>,
+    /// 5 Radiant hero pick slots (0..5)
+    pub radiant_picks: [Option<u16>; 5],
+    /// 5 Dire hero pick slots (0..5)
+    pub dire_picks: [Option<u16>; 5],
+    /// Up to 7 Radiant ban slots (CM team2 bans or AP banned strip left half)
+    pub radiant_bans: [Option<u16>; 7],
+    /// Up to 7 Dire ban slots (CM team3 bans or AP banned strip right half)
+    pub dire_bans: [Option<u16>; 7],
+    /// Additional All Pick pre-game bans (overflow or non-sided bans)
+    pub extra_bans: Vec<u16>,
+    /// Live turn state pushed directly from Valve GSI `draft` block
+    pub gsi_turn: Option<ActiveTurn>,
+    /// Optional target role filter: None = Auto best open role, Some(0..5) = Pos 1..5
+    pub role_filter: Option<usize>,
+    /// Filter only locally starred comfort heroes
+    pub comfort_only: bool,
+}
+
+impl Default for DraftState {
+    fn default() -> Self {
+        Self {
+            mode: DraftMode::AllPick,
+            sync_source: SyncSource::Waiting,
+            my_side: None,
+            first_pick_side: Side::Radiant,
+            spectator_perspective: None,
+            radiant_picks: [None; 5],
+            dire_picks: [None; 5],
+            radiant_bans: [None; 7],
+            dire_bans: [None; 7],
+            extra_bans: Vec::new(),
+            gsi_turn: None,
+            role_filter: None,
+            comfort_only: false,
+        }
+    }
+}
+
+impl DraftState {
+    pub fn radiant_pick_ids(&self) -> Vec<u16> {
+        self.radiant_picks.iter().flatten().copied().collect()
+    }
+
+    pub fn dire_pick_ids(&self) -> Vec<u16> {
+        self.dire_picks.iter().flatten().copied().collect()
+    }
+
+    pub fn radiant_ban_ids(&self) -> Vec<u16> {
+        self.radiant_bans.iter().flatten().copied().collect()
+    }
+
+    pub fn dire_ban_ids(&self) -> Vec<u16> {
+        self.dire_bans.iter().flatten().copied().collect()
+    }
+
+    pub fn total_picks_and_bans(&self) -> usize {
+        self.radiant_picks.iter().flatten().count()
+            + self.dire_picks.iter().flatten().count()
+            + self.radiant_bans.iter().flatten().count()
+            + self.dire_bans.iter().flatten().count()
+    }
+
+    /// Current active turn: driven directly by Valve GSI when present,
+    /// otherwise inferred from Valve's 24-step CM sequence when in Captain's Mode.
+    pub fn current_turn(&self) -> Option<ActiveTurn> {
+        if let Some(turn) = self.gsi_turn {
+            return Some(turn);
+        }
+        if self.mode == DraftMode::CaptainsMode {
+            let done = self.total_picks_and_bans();
+            if done < CM_SEQUENCE_24.len() {
+                let s = CM_SEQUENCE_24[done];
+                let side = if s.is_first_pick {
+                    self.first_pick_side
+                } else {
+                    self.first_pick_side.opposite()
+                };
+                return Some(ActiveTurn {
+                    side,
+                    action: s.action,
+                    step_num: Some(s.step),
+                    time_remaining: None,
+                });
+            }
+        }
+        None
+    }
+
+    /// Which side's recommendations to compute:
+    /// - Explicit spectator perspective override if set
+    /// - In Spectator / CM with no `my_side`: active turn side
+    /// - In Player mode: `my_side`
+    /// - Default: Radiant
+    pub fn perspective_side(&self) -> Side {
+        if let Some(p) = self.spectator_perspective {
+            return p;
+        }
+        if let Some(my) = self.my_side {
+            return my;
+        }
+        if let Some(turn) = self.current_turn() {
+            return turn.side;
+        }
+        Side::Radiant
+    }
+
+    /// Active recommendation action (Ban vs Pick).
+    pub fn active_action(&self) -> DraftAction {
+        match self.current_turn() {
+            Some(turn) if self.mode == DraftMode::CaptainsMode => turn.action,
+            Some(turn) if self.gsi_turn.is_some() => turn.action,
+            _ => DraftAction::Pick,
+        }
+    }
+
+    pub fn picks_for(&self, side: Side) -> Vec<u16> {
+        match side {
+            Side::Radiant => self.radiant_pick_ids(),
+            Side::Dire => self.dire_pick_ids(),
+        }
+    }
+
+    pub fn ally_ids(&self) -> Vec<u16> {
+        self.picks_for(self.perspective_side())
+    }
+
+    pub fn enemy_ids(&self) -> Vec<u16> {
+        self.picks_for(self.perspective_side().opposite())
+    }
+
+    /// Strictly excludes ALL picked heroes AND ALL banned heroes (CM + AP).
+    pub fn unavailable_set(&self) -> HashSet<u16> {
+        let mut s = HashSet::new();
+        for id in self.radiant_picks.iter().flatten() {
+            s.insert(*id);
+        }
+        for id in self.dire_picks.iter().flatten() {
+            s.insert(*id);
+        }
+        for id in self.radiant_bans.iter().flatten() {
+            s.insert(*id);
+        }
+        for id in self.dire_bans.iter().flatten() {
+            s.insert(*id);
+        }
+        for &id in &self.extra_bans {
+            s.insert(id);
+        }
+        s
+    }
+
+    pub fn set_slot(&mut self, target: SlotTarget, hero_id: Option<u16>) {
+        // Prevent duplicate hero across any pick or ban slot
+        if let Some(hid) = hero_id {
+            for slot in &mut self.radiant_picks {
+                if *slot == Some(hid) {
+                    *slot = None;
+                }
+            }
+            for slot in &mut self.dire_picks {
+                if *slot == Some(hid) {
+                    *slot = None;
+                }
+            }
+            for slot in &mut self.radiant_bans {
+                if *slot == Some(hid) {
+                    *slot = None;
+                }
+            }
+            for slot in &mut self.dire_bans {
+                if *slot == Some(hid) {
+                    *slot = None;
+                }
+            }
+            self.extra_bans.retain(|&x| x != hid);
+        }
+        match target {
+            SlotTarget::RadiantPick(i) if i < 5 => self.radiant_picks[i] = hero_id,
+            SlotTarget::DirePick(i) if i < 5 => self.dire_picks[i] = hero_id,
+            SlotTarget::RadiantBan(i) if i < 7 => self.radiant_bans[i] = hero_id,
+            SlotTarget::DireBan(i) if i < 7 => self.dire_bans[i] = hero_id,
+            _ => {}
+        }
+    }
+
+    /// Add an All Pick banned hero into the first free ban slot (alternating Radiant/Dire ban strips for visual balance).
+    pub fn add_ap_ban(&mut self, hero_id: u16) {
+        if self.unavailable_set().contains(&hero_id) {
+            return;
+        }
+        let rad_cnt = self.radiant_bans.iter().flatten().count();
+        let dire_cnt = self.dire_bans.iter().flatten().count();
+        if rad_cnt <= dire_cnt {
+            if let Some(i) = self.radiant_bans.iter().position(|x| x.is_none()) {
+                self.radiant_bans[i] = Some(hero_id);
+                return;
+            }
+        }
+        if let Some(i) = self.dire_bans.iter().position(|x| x.is_none()) {
+            self.dire_bans[i] = Some(hero_id);
+            return;
+        }
+        if let Some(i) = self.radiant_bans.iter().position(|x| x.is_none()) {
+            self.radiant_bans[i] = Some(hero_id);
+            return;
+        }
+        self.extra_bans.push(hero_id);
+    }
+
+    pub fn clear(&mut self) {
+        self.radiant_picks = [None; 5];
+        self.dire_picks = [None; 5];
+        self.radiant_bans = [None; 7];
+        self.dire_bans = [None; 7];
+        self.extra_bans.clear();
+        self.gsi_turn = None;
+        self.spectator_perspective = None;
+    }
+}
+
+/// Layered surface transparency preset for DirectComposition premultiplied rendering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum OpacityPreset {
+    /// Standard high-contrast surface (~96% background).
+    #[default]
+    Standard,
+    /// Light translucent glass surface (~78% background).
+    LightGlass,
+    /// Translucent overlay surface (~62% background).
+    Translucent,
+}
+
+/// Premultiplied layered alpha profile separating window backdrop/cards from crisp foreground text & icons.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SurfaceAlphaProfile {
+    pub bg_alpha: f32,
+    pub card_alpha: f32,
+    pub well_alpha: f32,
+    pub border_alpha: f32,
+    pub foreground_alpha: f32,
+}
+
+impl OpacityPreset {
+    pub const ALL: [OpacityPreset; 3] = [
+        OpacityPreset::Standard,
+        OpacityPreset::LightGlass,
+        OpacityPreset::Translucent,
+    ];
+
+    pub fn next(self) -> Self {
+        match self {
+            OpacityPreset::Standard => OpacityPreset::LightGlass,
+            OpacityPreset::LightGlass => OpacityPreset::Translucent,
+            OpacityPreset::Translucent => OpacityPreset::Standard,
+        }
+    }
+
+    pub fn zh_label(self) -> &'static str {
+        match self {
+            OpacityPreset::Standard => "标准",
+            OpacityPreset::LightGlass => "轻透",
+            OpacityPreset::Translucent => "半透",
+        }
+    }
+
+    pub fn label(self, lang: Language) -> &'static str {
+        match self {
+            OpacityPreset::Standard => tr(lang, UiKey::OpacityStandard),
+            OpacityPreset::LightGlass => tr(lang, UiKey::OpacityLightGlass),
+            OpacityPreset::Translucent => tr(lang, UiKey::OpacityTranslucent),
+        }
+    }
+
+    pub fn zh_menu_label(self) -> &'static str {
+        match self {
+            OpacityPreset::Standard => "透明度：标准 (96%)",
+            OpacityPreset::LightGlass => "透明度：轻透 (78%)",
+            OpacityPreset::Translucent => "透明度：半透 (62%)",
+        }
+    }
+
+    /// Compute layered DirectComposition alpha values:
+    /// - Click-through mode softens backdrop to ~60-62% and cards to ~68-72% while keeping text/icons 96-100% sharp.
+    /// - Normal interactive mode honors the selected preset.
+    pub fn surface_alphas(self, click_through: bool) -> SurfaceAlphaProfile {
+        if click_through {
+            return match self {
+                OpacityPreset::Standard => SurfaceAlphaProfile {
+                    bg_alpha: 0.62,
+                    card_alpha: 0.72,
+                    well_alpha: 0.76,
+                    border_alpha: 0.90,
+                    foreground_alpha: 0.98,
+                },
+                OpacityPreset::LightGlass => SurfaceAlphaProfile {
+                    bg_alpha: 0.62,
+                    card_alpha: 0.70,
+                    well_alpha: 0.74,
+                    border_alpha: 0.88,
+                    foreground_alpha: 0.98,
+                },
+                OpacityPreset::Translucent => SurfaceAlphaProfile {
+                    bg_alpha: 0.60,
+                    card_alpha: 0.68,
+                    well_alpha: 0.72,
+                    border_alpha: 0.86,
+                    foreground_alpha: 0.96,
+                },
+            };
+        }
+        match self {
+            OpacityPreset::Standard => SurfaceAlphaProfile {
+                bg_alpha: 0.96,
+                card_alpha: 0.98,
+                well_alpha: 0.96,
+                border_alpha: 1.0,
+                foreground_alpha: 1.0,
+            },
+            OpacityPreset::LightGlass => SurfaceAlphaProfile {
+                bg_alpha: 0.78,
+                card_alpha: 0.84,
+                well_alpha: 0.86,
+                border_alpha: 0.95,
+                foreground_alpha: 1.0,
+            },
+            OpacityPreset::Translucent => SurfaceAlphaProfile {
+                bg_alpha: 0.62,
+                card_alpha: 0.70,
+                well_alpha: 0.74,
+                border_alpha: 0.90,
+                foreground_alpha: 0.98,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AppMode {
+    #[default]
+    DraftBp,
+    Midway,
+}
+
+impl AppMode {
+    pub fn zh(self) -> &'static str {
+        match self {
+            AppMode::DraftBp => "排位 BP",
+            AppMode::Midway => "迷乱奇境",
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UserPrefs {
+    pub comfort_heroes: HashSet<u16>,
+    pub window_x: Option<i32>,
+    pub window_y: Option<i32>,
+    pub pinned_topmost: bool,
+    pub collapsed: bool,
+    pub hotkey: String,
+    #[serde(default)]
+    pub click_through: bool,
+    #[serde(default)]
+    pub opacity_preset: OpacityPreset,
+    /// Per-(hero, archetype) independent Star lists for Mode 2 (Midway of Madness).
+    #[serde(default)]
+    pub midway_stars: std::collections::BTreeMap<String, Vec<String>>,
+    /// Legacy R1..=R10 early transition filler toggle kept for silent backward compatibility.
+    #[serde(default = "default_true")]
+    pub midway_early_fill: bool,
+    /// Auto-collapse to the 184×32 minimal strip when entering genuine combat (default: true).
+    #[serde(default = "default_true")]
+    pub combat_auto_collapse: bool,
+    /// UI language (`zh-CN` / `en-US`, default: `zh-CN`).
+    #[serde(default)]
+    pub language: Language,
+}
+
+impl Default for UserPrefs {
+    fn default() -> Self {
+        Self {
+            comfort_heroes: HashSet::new(),
+            window_x: None,
+            window_y: None,
+            pinned_topmost: true,
+            collapsed: false,
+            hotkey: "Alt+B".to_string(),
+            click_through: false,
+            opacity_preset: OpacityPreset::Standard,
+            midway_stars: std::collections::BTreeMap::new(),
+            midway_early_fill: true,
+            combat_auto_collapse: true,
+            language: Language::default(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cm_sequence_matches_valve_734_24_steps() {
+        assert_eq!(CM_SEQUENCE_24.len(), 24);
+        let first_bans = CM_SEQUENCE_24
+            .iter()
+            .filter(|s| s.is_first_pick && s.action == DraftAction::Ban)
+            .count();
+        let second_bans = CM_SEQUENCE_24
+            .iter()
+            .filter(|s| !s.is_first_pick && s.action == DraftAction::Ban)
+            .count();
+        let first_picks = CM_SEQUENCE_24
+            .iter()
+            .filter(|s| s.is_first_pick && s.action == DraftAction::Pick)
+            .count();
+        let second_picks = CM_SEQUENCE_24
+            .iter()
+            .filter(|s| !s.is_first_pick && s.action == DraftAction::Pick)
+            .count();
+        assert_eq!(first_bans, 7);
+        assert_eq!(second_bans, 7);
+        assert_eq!(first_picks, 5);
+        assert_eq!(second_picks, 5);
+        // Phase 1 bans: 7 steps (F-S-S-F-S-S-F)
+        assert_eq!(
+            CM_SEQUENCE_24[0..7]
+                .iter()
+                .map(|s| (s.is_first_pick, s.action))
+                .collect::<Vec<_>>(),
+            vec![
+                (true, DraftAction::Ban),
+                (false, DraftAction::Ban),
+                (false, DraftAction::Ban),
+                (true, DraftAction::Ban),
+                (false, DraftAction::Ban),
+                (false, DraftAction::Ban),
+                (true, DraftAction::Ban),
+            ]
+        );
+    }
+
+    #[test]
+    fn legacy_prefs_json_with_old_rpg_fields_deserializes_cleanly() {
+        let legacy = r#"{
+            "comfort_heroes": [11, 29],
+            "window_x": 100,
+            "window_y": 200,
+            "pinned_topmost": true,
+            "collapsed": false,
+            "hotkey": "Alt+B",
+            "app_mode": "RpgGuide",
+            "rpg_unlocked_heroes": [1, 2],
+            "rpg_difficulty_tier": 5,
+            "rpg_rescan_hotkey": "Alt+R",
+            "click_through_hotkey": "Ctrl+F9"
+        }"#;
+        let prefs: UserPrefs = serde_json::from_str(legacy).expect("legacy prefs should parse");
+        assert!(prefs.comfort_heroes.contains(&11));
+        assert!(!prefs.click_through);
+        assert_eq!(prefs.opacity_preset, OpacityPreset::Standard);
+    }
+
+    #[test]
+    fn user_prefs_roundtrip_preserves_click_through_and_opacity() {
+        let mut prefs = UserPrefs::default();
+        prefs.click_through = true;
+        prefs.opacity_preset = OpacityPreset::LightGlass;
+        prefs.comfort_heroes.insert(123);
+
+        let json = serde_json::to_string_pretty(&prefs).expect("serialize prefs");
+        let parsed: UserPrefs = serde_json::from_str(&json).expect("deserialize prefs");
+        assert_eq!(parsed, prefs);
+    }
+
+    #[test]
+    fn surface_alpha_profile_keeps_foreground_crisp_and_softens_click_through() {
+        for preset in OpacityPreset::ALL {
+            let ct = preset.surface_alphas(true);
+            assert!((0.59..=0.63).contains(&ct.bg_alpha), "click-through bg: {:?}", ct);
+            assert!((0.67..=0.73).contains(&ct.card_alpha), "click-through card: {:?}", ct);
+            assert!(ct.foreground_alpha >= 0.95, "foreground must stay crisp: {:?}", ct);
+
+            let normal = preset.surface_alphas(false);
+            assert!(normal.foreground_alpha >= 0.95);
+        }
+        assert!((OpacityPreset::Standard.surface_alphas(false).bg_alpha - 0.96).abs() < 0.01);
+        assert!((OpacityPreset::LightGlass.surface_alphas(false).bg_alpha - 0.78).abs() < 0.01);
+        assert!((OpacityPreset::Translucent.surface_alphas(false).bg_alpha - 0.62).abs() < 0.01);
+    }
+
+    #[test]
+    fn load_with_embedded_baseline_preserves_bex_150_over_stale_or_refreshed_127_cache() {
+        let embedded_bytes = include_bytes!("../../assets/meta_matrix.json");
+        let mut stale: MetaMatrix =
+            serde_json::from_slice(embedded_bytes).expect("embedded meta_matrix parses");
+        stale.heroes.retain(|h| h.id != 150);
+        assert_eq!(stale.heroes.len(), 127);
+
+        // Case 1: Older cached v0.2.4 meta_matrix.json (127 heroes, older updated_at) -> falls back to embedded 128
+        stale.updated_at = "2025-01-01T00:00:00Z".to_string();
+        let stale_json = serde_json::to_vec(&stale).unwrap();
+        let db1 = HeroDb::load_with_embedded_baseline(Some(&stale_json), embedded_bytes).unwrap();
+        assert_eq!(db1.hero_id_by_npc("npc_dota_hero_bex"), Some(150));
+        assert!(db1.matrix.heroes.len() >= 128);
+
+        // Case 2: Newer OpenDota refresh lacking Valve-only hero 150 -> merges 150 back in!
+        stale.updated_at = "2099-12-31T23:59:59Z".to_string();
+        let newer_json = serde_json::to_vec(&stale).unwrap();
+        let db2 = HeroDb::load_with_embedded_baseline(Some(&newer_json), embedded_bytes).unwrap();
+        assert_eq!(db2.hero_id_by_npc("npc_dota_hero_bex"), Some(150));
+        assert!(db2.matrix.heroes.len() >= 128);
+    }
+}
