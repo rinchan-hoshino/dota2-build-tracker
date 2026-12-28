@@ -528,6 +528,10 @@ fn archetype_i18n(arch_id: &str) -> Option<[&'static str; 8]> {
             "Fiery Soul", "Пылающая душа", "灼熱の魂", "타오르는 영혼",
             "Feurige Seele", "Âme ardente", "Alma ardiente", "Alma Flamejante",
         ],
+        "lina_magic_fiery" => [
+            "Spell Lina", "Маг-Лина", "魔法リナ", "마법 리나",
+            "Zauber-Lina", "Lina Mage", "Lina Mágica", "Lina Mágica",
+        ],
         "marci_phys_unleash" => [
             "Unleash", "Освобождение", "アンリーシュ", "해방",
             "Entfesseln", "Déchaînement", "Desatar", "Liberar",

@@ -46,6 +46,52 @@ pub fn resolve_craft_tree(
     bag: &[String],
     forced_variant: Option<usize>,
 ) -> Option<CraftTree> {
+    resolve_craft_tree_inner(db, item_id, bag, forced_variant, None)
+}
+
+/// Shop-aware craft tree resolver (Fix 11): when `shop_available` is provided, every multi-recipe
+/// node (`item_dc_vambrace`, `item_power_treads`, `item_dc_apex`, `item_dc_trident`, and recursive
+/// parents such as `item_treads_of_ermacor`) picks ONE single winning branch instead of unioning
+/// mutually exclusive branches—preferring lowest remaining gold against `bag`, then highest match
+/// score against `shop_available` (intermediate items weighted 10, leaf parts weighted 1), then
+/// deterministic variant index. Guarantees two mutually exclusive branches are NEVER highlighted
+/// simultaneously in the same shop while still catching whichever single branch appears.
+pub fn resolve_craft_tree_for_shop(
+    db: &MidwayDb,
+    item_id: &str,
+    bag: &[String],
+    forced_variant: Option<usize>,
+    shop_available: &HashSet<String>,
+) -> Option<CraftTree> {
+    resolve_craft_tree_inner(db, item_id, bag, forced_variant, Some(shop_available))
+}
+
+fn shop_branch_match_score(
+    avail: &HashSet<String>,
+    inter_ids: &HashSet<String>,
+    missing_any: &HashSet<String>,
+) -> i32 {
+    let mut score = 0i32;
+    for id in inter_ids {
+        if avail.contains(id) {
+            score += 10;
+        }
+    }
+    for id in missing_any {
+        if avail.contains(id) {
+            score += 1;
+        }
+    }
+    score
+}
+
+fn resolve_craft_tree_inner(
+    db: &MidwayDb,
+    item_id: &str,
+    bag: &[String],
+    forced_variant: Option<usize>,
+    shop_available: Option<&HashSet<String>>,
+) -> Option<CraftTree> {
     let it = db.item(item_id)?;
     let variant_count = it.recipes.len().max(1);
 
@@ -111,6 +157,7 @@ pub fn resolve_craft_tree(
 
     let mut best: Option<(
         i32,
+        i32,
         usize,
         CraftNode,
         BTreeMap<String, usize>,
@@ -127,13 +174,14 @@ pub fn resolve_craft_tree(
         let mut rem_cost = it.recipe_cost;
 
         for part_id in &it.recipes[v_idx] {
-            let (c, node) = build_node(
+            let (c, node) = build_node_inner(
                 db,
                 part_id,
                 &mut bag_rem,
                 &mut missing_leaves,
                 &mut missing_any,
                 &mut inter_ids,
+                shop_available,
             );
             rem_cost += c;
             children.push(node);
@@ -160,23 +208,56 @@ pub fn resolve_craft_tree(
             is_recipe_scroll: false,
             children,
         };
+        let match_score = shop_available
+            .map(|av| shop_branch_match_score(av, &inter_ids, &missing_any))
+            .unwrap_or(0);
 
         match &mut best {
             None => {
-                best = Some((rem_cost, v_idx, root, missing_leaves, missing_any, inter_ids));
+                best = Some((
+                    rem_cost,
+                    match_score,
+                    v_idx,
+                    root,
+                    missing_leaves,
+                    missing_any,
+                    inter_ids,
+                ));
             }
             Some(b) if rem_cost < b.0 => {
-                *b = (rem_cost, v_idx, root, missing_leaves, missing_any, inter_ids);
+                *b = (
+                    rem_cost,
+                    match_score,
+                    v_idx,
+                    root,
+                    missing_leaves,
+                    missing_any,
+                    inter_ids,
+                );
             }
             Some(b) if rem_cost == b.0 => {
-                b.4.extend(missing_any);
-                b.5.extend(inter_ids);
+                if shop_available.is_some() {
+                    if match_score > b.1 {
+                        *b = (
+                            rem_cost,
+                            match_score,
+                            v_idx,
+                            root,
+                            missing_leaves,
+                            missing_any,
+                            inter_ids,
+                        );
+                    }
+                } else {
+                    b.5.extend(missing_any);
+                    b.6.extend(inter_ids);
+                }
             }
             _ => {}
         }
     }
 
-    let (rem_cost, v_idx, root, missing_parts, missing_any_ids, intermediate_ids) = best?;
+    let (rem_cost, _score, v_idx, root, missing_parts, missing_any_ids, intermediate_ids) = best?;
     let components_ready = missing_parts.is_empty();
     let antique_wait_shop_roll =
         components_ready && it.category == ItemCategory::Antique;
@@ -197,13 +278,14 @@ pub fn resolve_craft_tree(
     })
 }
 
-fn build_node(
+fn build_node_inner(
     db: &MidwayDb,
     item_id: &str,
     bag: &mut Vec<String>,
     missing_leaves: &mut BTreeMap<String, usize>,
     missing_any: &mut HashSet<String>,
     intermediate_ids: &mut HashSet<String>,
+    shop_available: Option<&HashSet<String>>,
 ) -> (i32, CraftNode) {
     let it = db.item(item_id);
     let zh = it.map(|i| i.zh.clone()).unwrap_or_else(|| item_id.to_string());
@@ -264,9 +346,11 @@ fn build_node(
     // Unowned composite component -> record as an active intermediate recipe item.
     intermediate_ids.insert(item.id.clone());
 
-    // Choose cheapest sub-variant against current bag; union `missing_any` & `intermediate_ids`
-    // across all tied-minimum-cost variants while keeping the primary variant's craft tree.
+    // Choose cheapest sub-variant against current bag; when `shop_available` is provided, pick
+    // ONE single winning branch (by lowest remaining cost, then highest shop match score) so
+    // mutually exclusive branches are never highlighted simultaneously in the same shop.
     let mut best: Option<(
+        i32,
         i32,
         Vec<String>,
         Vec<CraftNode>,
@@ -284,13 +368,14 @@ fn build_node(
         let mut sub_cost = item.recipe_cost;
 
         for p in recipe {
-            let (c, node) = build_node(
+            let (c, node) = build_node_inner(
                 db,
                 p,
                 &mut sub_bag,
                 &mut sub_leaves,
                 &mut sub_any,
                 &mut sub_inter,
+                shop_available,
             );
             sub_cost += c;
             children.push(node);
@@ -307,23 +392,56 @@ fn build_node(
                 children: Vec::new(),
             });
         }
+        let match_score = shop_available
+            .map(|av| shop_branch_match_score(av, &sub_inter, &sub_any))
+            .unwrap_or(0);
 
         match &mut best {
             None => {
-                best = Some((sub_cost, sub_bag, children, sub_leaves, sub_any, sub_inter));
+                best = Some((
+                    sub_cost,
+                    match_score,
+                    sub_bag,
+                    children,
+                    sub_leaves,
+                    sub_any,
+                    sub_inter,
+                ));
             }
             Some(b) if sub_cost < b.0 => {
-                *b = (sub_cost, sub_bag, children, sub_leaves, sub_any, sub_inter);
+                *b = (
+                    sub_cost,
+                    match_score,
+                    sub_bag,
+                    children,
+                    sub_leaves,
+                    sub_any,
+                    sub_inter,
+                );
             }
             Some(b) if sub_cost == b.0 => {
-                b.4.extend(sub_any);
-                b.5.extend(sub_inter);
+                if shop_available.is_some() {
+                    if match_score > b.1 {
+                        *b = (
+                            sub_cost,
+                            match_score,
+                            sub_bag,
+                            children,
+                            sub_leaves,
+                            sub_any,
+                            sub_inter,
+                        );
+                    }
+                } else {
+                    b.5.extend(sub_any);
+                    b.6.extend(sub_inter);
+                }
             }
             _ => {}
         }
     }
 
-    let (sub_cost, sub_bag, children, sub_leaves, sub_any, sub_inter) = best.unwrap();
+    let (sub_cost, _score, sub_bag, children, sub_leaves, sub_any, sub_inter) = best.unwrap();
     *bag = sub_bag;
     for (k, v) in sub_leaves {
         *missing_leaves.entry(k).or_insert(0) += v;
@@ -492,5 +610,86 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn v031_fix11_shop_aware_disambiguation_never_highlights_mutually_exclusive_branches() {
+        let db = db();
+        let mk_set = |ids: &[&str]| -> HashSet<String> {
+            ids.iter().map(|s| (*s).to_string()).collect()
+        };
+
+        // 1. Empty bag + shop has BOTH Bracer & Wraith Band (or Gauntlets & Slippers) -> ONLY ONE branch!
+        for target in ["item_dc_vambrace", "item_treads_of_ermacor"] {
+            let shop_both = mk_set(&["item_bracer", "item_wraith_band"]);
+            let t = resolve_craft_tree_for_shop(&db, target, &[], None, &shop_both).unwrap();
+            let has_bracer = t.intermediate_ids.contains("item_bracer") || t.missing_any_ids.contains("item_bracer");
+            let has_wb = t.intermediate_ids.contains("item_wraith_band") || t.missing_any_ids.contains("item_wraith_band");
+            assert!(
+                has_bracer ^ has_wb,
+                "{target}: shop with both bracer & wraith_band MUST pick exactly one branch (bracer={has_bracer}, wb={has_wb})"
+            );
+
+            let shop_leaves = mk_set(&["item_gauntlets", "item_slippers"]);
+            let t2 = resolve_craft_tree_for_shop(&db, target, &[], None, &shop_leaves).unwrap();
+            let has_g = t2.missing_any_ids.contains("item_gauntlets");
+            let has_s = t2.missing_any_ids.contains("item_slippers");
+            assert!(
+                has_g ^ has_s,
+                "{target}: shop with both gauntlets & slippers MUST pick exactly one branch (g={has_g}, s={has_s})"
+            );
+
+            // 2. Empty bag + shop has ONLY Wraith Band -> selects Wraith Band!
+            let shop_only_wb = mk_set(&["item_wraith_band"]);
+            let t3 = resolve_craft_tree_for_shop(&db, target, &[], None, &shop_only_wb).unwrap();
+            assert!(t3.intermediate_ids.contains("item_wraith_band"));
+            assert!(!t3.intermediate_ids.contains("item_bracer"));
+            assert!(!t3.intermediate_ids.contains("item_null_talisman"));
+
+            // 3. Bag has 1x Circlet (shared) + shop has BOTH Bracer & Null Talisman -> ONLY ONE branch!
+            let bag_circ = vec!["item_circlet".to_string()];
+            let shop_bn = mk_set(&["item_bracer", "item_null_talisman"]);
+            let t4 = resolve_craft_tree_for_shop(&db, target, &bag_circ, None, &shop_bn).unwrap();
+            let b = t4.intermediate_ids.contains("item_bracer");
+            let n = t4.intermediate_ids.contains("item_null_talisman");
+            assert!(
+                b ^ n,
+                "{target} w/ circlet: shop with both bracer & null MUST pick exactly one branch (b={b}, n={n})"
+            );
+
+            // 4. Bag has 1x Gauntlets (exclusive) + shop has BOTH Bracer & Wraith Band -> ONLY Bracer!
+            let bag_g = vec!["item_gauntlets".to_string()];
+            let t5 = resolve_craft_tree_for_shop(&db, target, &bag_g, None, &shop_both).unwrap();
+            assert!(t5.intermediate_ids.contains("item_bracer"));
+            assert!(!t5.intermediate_ids.contains("item_wraith_band"));
+            assert!(!t5.missing_any_ids.contains("item_wraith_band"));
+        }
+
+        // 5. Power Treads: shop has BOTH Belt of Strength & Robe of the Magi -> ONLY ONE!
+        let shop_treads = mk_set(&["item_belt_of_strength", "item_robe"]);
+        let pt = resolve_craft_tree_for_shop(&db, "item_power_treads", &[], None, &shop_treads).unwrap();
+        assert!(
+            pt.missing_any_ids.contains("item_belt_of_strength") ^ pt.missing_any_ids.contains("item_robe"),
+            "Power Treads MUST NOT highlight both Belt and Robe simultaneously"
+        );
+
+        // 6. Apex: shop has BOTH Reaver & Mystic Staff -> ONLY ONE!
+        let shop_apex = mk_set(&["item_reaver", "item_mystic_staff"]);
+        let apex = resolve_craft_tree_for_shop(&db, "item_dc_apex", &[], None, &shop_apex).unwrap();
+        assert!(
+            apex.missing_any_ids.contains("item_reaver") ^ apex.missing_any_ids.contains("item_mystic_staff"),
+            "Apex MUST NOT highlight both Reaver and Mystic Staff simultaneously"
+        );
+
+        // 7. Trident: bag has Kaya + shop has BOTH Kaya & Sange and Yasha & Kaya -> ONLY ONE!
+        let bag_kaya = vec!["item_kaya".to_string()];
+        let shop_trident = mk_set(&["item_kaya_and_sange", "item_yasha_and_kaya"]);
+        let tri = resolve_craft_tree_for_shop(&db, "item_dc_trident", &bag_kaya, None, &shop_trident).unwrap();
+        let ks = tri.intermediate_ids.contains("item_kaya_and_sange") || tri.missing_any_ids.contains("item_kaya_and_sange");
+        let yk = tri.intermediate_ids.contains("item_yasha_and_kaya") || tri.missing_any_ids.contains("item_yasha_and_kaya");
+        assert!(
+            ks ^ yk,
+            "Trident w/ Kaya in bag MUST NOT highlight both Kaya&Sange and Yasha&Kaya simultaneously (ks={ks}, yk={yk})"
+        );
     }
 }

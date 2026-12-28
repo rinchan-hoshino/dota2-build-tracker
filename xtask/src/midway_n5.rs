@@ -17,8 +17,8 @@ use std::time::Duration;
 
 use flate2::read::GzDecoder;
 use fulcrum::core::midway::data::{
-    ArchItemTiming, ArchKit, ArchTransitionItem, HeroBuildArchetype, ItemCategory, MidwayData,
-    MidwayItem,
+    ArchItemStat, ArchItemTiming, ArchKit, ArchTransitionItem, Archetype, HeroBuildArchetype,
+    ItemCategory, MidwayData, MidwayItem,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -59,6 +59,169 @@ fn canonical_item_id(id: &str) -> &str {
         "item_ballista" => "item_dc_ballista",
         "item_trident" => "item_dc_trident",
         other => other,
+    }
+}
+
+fn is_magic_core_item(id: &str) -> bool {
+    matches!(
+        id,
+        "item_octarine_core"
+            | "item_bloodstone"
+            | "item_dc_spell_prism"
+            | "item_dc_quickening_charm"
+            | "item_ethereal_blade"
+            | "item_kaya_and_sange"
+            | "item_yasha_and_kaya"
+            | "item_dagon_5"
+            | "item_shivas_guard"
+            | "item_refresher"
+            | "item_dc_timeless_relic"
+            | "item_devastator"
+            | "item_ultimate_scepter"
+            | "item_wind_waker"
+            | "item_sheepstick"
+    )
+}
+
+fn is_phys_core_item(id: &str) -> bool {
+    matches!(
+        id,
+        "item_greater_crit"
+            | "item_dc_ballista"
+            | "item_satanic"
+            | "item_mjollnir"
+            | "item_butterfly"
+            | "item_monkey_king_bar"
+            | "item_skadi"
+            | "item_bloodthorn"
+            | "item_moon_shard"
+            | "item_abyssal_blade"
+            | "item_desolator"
+            | "item_silver_edge"
+            | "item_assault"
+            | "item_swift_blink"
+            | "item_hurricane_pike"
+            | "item_bfury"
+            | "item_rapier"
+            | "item_disperser"
+            | "item_hydras_breath"
+    )
+}
+
+fn kit_is_role_pure(role: &str, items: &[String]) -> bool {
+    let m = items
+        .iter()
+        .filter(|id| is_magic_core_item(canonical_item_id(id)))
+        .count();
+    let p = items
+        .iter()
+        .filter(|id| is_phys_core_item(canonical_item_id(id)))
+        .count();
+    match role {
+        "physical" => !(m >= 3 && p == 0),
+        "magic" => !(p >= 3 && m == 0),
+        _ => true,
+    }
+}
+
+/// Normalize archetype buckets & role classifications before Diff-5 streaming/baking:
+/// 1) Split Lina into `lina_phys_fiery` (物理炽魂, Physical) and `lina_magic_fiery` (法核炽魂, Magic)
+///    with clean prior seeds so pure-caster runs never pollute the physical Fiery Soul bucket.
+/// 2) Fix misclassified role labels on existing single/multi archetypes so purity guards match reality.
+fn prepare_archetype_buckets(md: &mut MidwayData) {
+    let mk_stat = |pr: f32| ArchItemStat {
+        pick_rate: pr,
+        score: 55.0,
+        eq_delta: 3.0,
+        sample_n: 500,
+    };
+    for hero in &mut md.heroes {
+        for arch in &mut hero.build_archetypes {
+            match arch.id.as_str() {
+                "invoker_magic_alacrity" => arch.role_archetype = Archetype::Magic,
+                "axe_axe_counter_helix" => arch.role_archetype = Archetype::Frontline,
+                "hoodwink_magic_sharpshooter" => arch.role_archetype = Archetype::Physical,
+                "muerta_muerta_the_calling" => arch.role_archetype = Archetype::Physical,
+                "void_spirit_void_spirit_aether" => arch.role_archetype = Archetype::Magic,
+                _ => {}
+            }
+        }
+        if hero.npc == "npc_dota_hero_lina" {
+            if let Some(phys) = hero
+                .build_archetypes
+                .iter_mut()
+                .find(|a| a.id == "lina_phys_fiery")
+            {
+                phys.role_archetype = Archetype::Physical;
+                for id in [
+                    "item_hydras_breath",
+                    "item_greater_crit",
+                    "item_satanic",
+                    "item_mjollnir",
+                    "item_dc_ballista",
+                    "item_moon_shard",
+                    "item_butterfly",
+                ] {
+                    phys.item_stats.insert(id.to_string(), mk_stat(0.65));
+                }
+                for id in [
+                    "item_octarine_core",
+                    "item_bloodstone",
+                    "item_dc_spell_prism",
+                    "item_dc_quickening_charm",
+                    "item_ethereal_blade",
+                    "item_ultimate_scepter",
+                ] {
+                    phys.item_stats.remove(id);
+                }
+            }
+            if !hero
+                .build_archetypes
+                .iter()
+                .any(|a| a.id == "lina_magic_fiery")
+            {
+                let mut magic_items = BTreeMap::new();
+                for id in [
+                    "item_octarine_core",
+                    "item_bloodstone",
+                    "item_dc_spell_prism",
+                    "item_ultimate_scepter",
+                    "item_yasha_and_kaya",
+                    "item_wind_waker",
+                    "item_dc_quickening_charm",
+                    "item_devastator",
+                    "item_kaya_and_sange",
+                    "item_ethereal_blade",
+                ] {
+                    magic_items.insert(id.to_string(), mk_stat(0.65));
+                }
+                hero.build_archetypes.push(HeroBuildArchetype {
+                    id: "lina_magic_fiery".to_string(),
+                    name_zh: "法核炽魂".to_string(),
+                    role_archetype: Archetype::Magic,
+                    win_rate: 35.0,
+                    sample_n: 0,
+                    full6_mean_wr: 55.0,
+                    full6_n: 0,
+                    kits: Vec::new(),
+                    transitions: Vec::new(),
+                    item_timings: BTreeMap::new(),
+                    opening_souvenirs: Vec::new(),
+                    opening_souvenir_wr: BTreeMap::new(),
+                    item_stats: magic_items,
+                    aug_stats: BTreeMap::new(),
+                    souv_stats: BTreeMap::new(),
+                    visitor_stats: BTreeMap::new(),
+                    lto_stats: BTreeMap::new(),
+                    skill_order: vec![
+                        "lina_dragon_slave".to_string(),
+                        "lina_light_strike_array".to_string(),
+                        "lina_fiery_soul".to_string(),
+                    ],
+                    guide_zh: "围绕玲珑心、神杖与法术古董打高频技能爆发，靠龙破斩和神灭斩清场，补血精石或风之杖拉满续航保命。".to_string(),
+                });
+            }
+        }
     }
 }
 
@@ -204,6 +367,7 @@ pub fn cmd_bake_midway_n5(repo_root: &Path, args: &[String]) -> Result<(), Strin
         fs::read_to_string(&data_path).map_err(|e| format!("read {}: {e}", data_path.display()))?;
     let mut md: MidwayData =
         serde_json::from_str(&raw_json).map_err(|e| format!("parse midway_data.json: {e}"))?;
+    prepare_archetype_buckets(&mut md);
 
     let summary = if live_fetch {
         let s = run_live_diff5_stream(&md)?;
@@ -384,7 +548,11 @@ fn build_filtered_kits(
     let mut passed: Vec<ArchKit> = sa
         .builds_6slot
         .iter()
-        .filter(|b| b.cluster_n >= min_n && b.cluster_wr >= f6wr - 2.0)
+        .filter(|b| {
+            b.cluster_n >= min_n
+                && b.cluster_wr >= f6wr - 2.0
+                && kit_is_role_pure(&sa.role, &b.canonical_items)
+        })
         .filter_map(convert)
         .collect();
 
@@ -393,9 +561,17 @@ fn build_filtered_kits(
         let mut fb: Vec<ArchKit> = sa
             .builds_6slot
             .iter()
-            .filter(|b| b.cluster_n >= 10)
+            .filter(|b| b.cluster_n >= 10 && kit_is_role_pure(&sa.role, &b.canonical_items))
             .filter_map(convert)
             .collect();
+        if fb.is_empty() {
+            fb = sa
+                .builds_6slot
+                .iter()
+                .filter(|b| kit_is_role_pure(&sa.role, &b.canonical_items))
+                .filter_map(convert)
+                .collect();
+        }
         if fb.is_empty() {
             fb = sa.builds_6slot.iter().filter_map(convert).collect();
         }
@@ -1186,19 +1362,55 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<SummaryFile, String> {
                                     target_archs.push(archs[0].0.clone());
                                 } else if !archs.is_empty() {
                                     let n_arch = archs.len() as f64;
+                                    let has_phys_arch = archs.iter().any(|a| a.2 == "physical");
+                                    let has_magic_arch = archs.iter().any(|a| a.2 == "magic");
+                                    let all_have_augs = archs.iter().all(|a| !a.4.is_empty());
+                                    let phys_cnt = final_items
+                                        .iter()
+                                        .filter(|&&it| is_phys_core_item(it))
+                                        .count();
+                                    let magic_cnt = final_items
+                                        .iter()
+                                        .filter(|&&it| is_magic_core_item(it))
+                                        .count();
                                     let mut best = 0usize;
                                     let mut best_s = f64::NEG_INFINITY;
                                     for (idx, a) in archs.iter().enumerate() {
+                                        if has_phys_arch && has_magic_arch {
+                                            if magic_cnt >= 2 && phys_cnt == 0 && a.2 == "physical" {
+                                                continue;
+                                            }
+                                            if phys_cnt >= 2 && magic_cnt == 0 && a.2 == "magic" {
+                                                continue;
+                                            }
+                                        }
                                         let mut sc = 0.0f64;
-                                        for &aug in &final_augs {
-                                            let pa = a.4.get(aug).copied().unwrap_or(0.0);
-                                            let avg = archs
-                                                .iter()
-                                                .map(|x| x.4.get(aug).copied().unwrap_or(0.0))
-                                                .sum::<f64>()
-                                                / n_arch;
-                                            if avg > 0.005 {
-                                                sc += 2.5 * ((pa + 0.01) / (avg + 0.01)).ln();
+                                        if has_phys_arch && has_magic_arch {
+                                            if magic_cnt > phys_cnt {
+                                                if a.2 == "magic" {
+                                                    sc += 4.0 * (magic_cnt - phys_cnt) as f64;
+                                                } else if a.2 == "physical" {
+                                                    sc -= 4.0 * (magic_cnt - phys_cnt) as f64;
+                                                }
+                                            } else if phys_cnt > magic_cnt {
+                                                if a.2 == "physical" {
+                                                    sc += 4.0 * (phys_cnt - magic_cnt) as f64;
+                                                } else if a.2 == "magic" {
+                                                    sc -= 4.0 * (phys_cnt - magic_cnt) as f64;
+                                                }
+                                            }
+                                        }
+                                        if all_have_augs {
+                                            for &aug in &final_augs {
+                                                let pa = a.4.get(aug).copied().unwrap_or(0.0);
+                                                let avg = archs
+                                                    .iter()
+                                                    .map(|x| x.4.get(aug).copied().unwrap_or(0.0))
+                                                    .sum::<f64>()
+                                                    / n_arch;
+                                                if avg > 0.005 {
+                                                    sc += 2.5 * ((pa + 0.01) / (avg + 0.01)).ln();
+                                                }
                                             }
                                         }
                                         for &it in &final_items {

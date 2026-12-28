@@ -962,6 +962,11 @@ impl AppState {
                 self.midway_session.clear_shop_fast();
                 dirty = true;
             }
+            if let Some(btns) = upd.fast_hud_plus {
+                if self.midway_session.apply_fast_hud_plus(btns) {
+                    dirty = true;
+                }
+            }
             if let Some(status) = upd.model_sync_status {
                 if self.model_sync_status != status {
                     self.model_sync_status = status;

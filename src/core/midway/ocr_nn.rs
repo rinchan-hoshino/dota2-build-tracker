@@ -47,6 +47,18 @@ impl Eyes {
         let boxes = self.places(s, wide)?; let out = self.texts(s, &boxes)?;
         Ok((0..self.recs.len()).map(|r| boxes.iter().zip(&out).map(|(b, t)| (b, t[r].clone())).filter(|(_, t)| !t.is_empty()).map(|(b, s)| Piece { s, x: b.x0 as f32, y: b.y0 as f32, w: b.w() as f32, h: b.h() as f32 }).collect()).collect())
     }
+    /// Same as `read`, returning `(pieces, det_ms, rec_ms, box_count)`.
+    pub fn read_profiled(&self, s: &Shot, wide: i32) -> Result<(Vec<Vec<Piece>>, f64, f64, usize), String> {
+        let t0 = std::time::Instant::now();
+        let boxes = self.places(s, wide)?;
+        let det_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let t1 = std::time::Instant::now();
+        let out = self.texts(s, &boxes)?;
+        let rec_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        let n = boxes.len();
+        let res = (0..self.recs.len()).map(|r| boxes.iter().zip(&out).map(|(b, t)| (b, t[r].clone())).filter(|(_, t)| !t.is_empty()).map(|(b, s)| Piece { s, x: b.x0 as f32, y: b.y0 as f32, w: b.w() as f32, h: b.h() as f32 }).collect()).collect();
+        Ok((res, det_ms, rec_ms, n))
+    }
     /// what stands in one place that is known, once for every reader; `at` = left, top, right, bottom
     pub fn one(&self, s: &Shot, at: [i32; 4]) -> Result<Vec<String>, String> { let r = Rect { x0: at[0].max(0), y0: at[1].max(0), x1: at[2].min(s.w), y1: at[3].min(s.h) }; if r.w() < 3 || r.h() < 3 { return Ok(vec![]); } Ok(self.texts(s, &[r])?.remove(0)) }
     fn texts(&self, s: &Shot, boxes: &[Rect]) -> Result<Vec<Vec<String>>, String> {
@@ -288,6 +300,37 @@ impl OcrReader {
             Some(t) => t.both(first, vec![]),
             None => first,
         })
+    }
+
+    /// Run full-frame detection + recognition with stage timing `(lines, det_ms, rec_ms, box_count)`.
+    pub fn lines_profiled(&self, s: &Shot) -> Result<(Vec<Line>, f64, f64, usize), String> {
+        let (w, h) = (s.w as f64, s.h as f64);
+        let r4 = |v: f64| (v * 10000.0).round() / 10000.0;
+        let line = |p: Piece| {
+            let (x, y, pw, m) = (p.x as f64, p.y as f64, p.w as f64, p.h as f64);
+            let side = (0.23 * m).min(pw / 4.0);
+            Line {
+                s: p.s,
+                x: r4((x + side) / w),
+                y: r4((y + 0.28 * m) / h),
+                w: r4((pw - 2.0 * side) / w),
+                h: r4(0.49 * m / h),
+                ..Default::default()
+            }
+        };
+        let k = if s.h > 1650 { 1.5 } else { 1.0 };
+        let (raw, det_ms, rec_ms, n) = self
+            .eyes
+            .read_profiled(s, (detect_wide(w, h) as f64 * k) as i32)?;
+        let mut v = raw
+            .into_iter()
+            .map(|v| v.into_iter().map(line).collect::<Vec<_>>());
+        let first = v.next().unwrap_or_default();
+        let translated = match &self.tongue {
+            Some(t) => t.both(first, vec![]),
+            None => first,
+        };
+        Ok((translated, det_ms, rec_ms, n))
     }
 
     fn placed(

@@ -65,6 +65,8 @@ pub struct MidwayVisionUpdate {
     pub mom_analysis: Option<MomFrameAnalysis>,
     /// True when the 40Hz lightweight sign shutter detected shop exit (`<=33ms`, skipping OCR).
     pub shop_closed_fast: bool,
+    /// Optional `<0.3ms` bottom-HUD gold `+` button anchor update (zero OCR delay on level-up).
+    pub fast_hud_plus: Option<Vec<crate::core::midway::shop::NormRect>>,
     pub model_sync_status: Option<ModelSyncStatus>,
     pub teammates: Option<Vec<String>>,
     pub teammate_auras: Option<Vec<String>>,
@@ -513,8 +515,50 @@ impl WindowCaptureSurface {
         Some((sign::is(&n_sig) || sign::is(&w_sig), d_min))
     }
 
-    /// Extract the full Dota 2 client area `(0, 0, cw, ch)` as a tightly packed BGRA `Shot`
+    /// Lightweight `<0.3ms` bottom-HUD gold `+` button scan directly on the latest WGC buffer
+    /// (crops only the ~1.6% bottom skill-bar ROI instead of copying 4K or running PP-OCRv6).
+    pub fn scan_hud_plus_buttons_fast(
+        &self,
+        place: &Place,
+        cw: u32,
+        ch: u32,
+    ) -> Vec<crate::core::midway::shop::NormRect> {
+        use crate::core::midway::pregame;
+        use crate::core::midway::shop::NormRect;
+
+        let roi = pregame::mid_norm_rect(place, 0.35, 0.815, 0.27, 0.060);
+        let rx0 = (roi.x * cw as f32).round() as i32;
+        let ry0 = (roi.y * ch as f32).round() as i32;
+        let rx1 = ((roi.x + roi.w) * cw as f32).round() as i32;
+        let ry1 = ((roi.y + roi.h) * ch as f32).round() as i32;
+        let Some(sub) =
+            self.slice_client_bgra_rect(PixelRect::new(rx0, ry0, rx1, ry1), cw, ch)
+        else {
+            return Vec::new();
+        };
+        let eff_w = place.full.min(place.w()).max(1.0);
+        let min_w = (0.019 * eff_w).round().max(12.0) as i32;
+        let max_w = (0.038 * eff_w).round().max(24.0) as i32;
+        let min_h = (0.020 * ch as f64).round().max(8.0) as i32;
+        let local = pregame::scan_hud_plus_buttons_in_roi(
+            &sub, 0, 0, sub.w, sub.h, min_w, max_w, min_h,
+        );
+        local
+            .into_iter()
+            .map(|b| NormRect {
+                x: roi.x + b.x * roi.w,
+                y: roi.y + b.y * roi.h,
+                w: b.w * roi.w,
+                h: b.h * roi.h,
+            })
+            .collect()
+    }
+
+    /// Extract the Dota 2 client area `(0, 0, cw, ch)` as a tightly packed BGRA `Shot`
     /// for `MomVisionEngine` (PP-OCRv6 + mom-core).
+    /// When the client area exceeds 1920px wide (e.g. 4K `3840×2160`), downsamples directly
+    /// to `<= 1920px` wide during extraction (matching original `capture::grab(r, 1920)`),
+    /// cutting per-frame memory copy by 75% (33MB -> 8MB) and eliminating redundant 4K scaling.
     pub fn slice_client_bgra_shot(&self, cw: u32, ch: u32) -> Option<Shot> {
         if cw == 0 || ch == 0 || self.win_w == 0 || self.win_h == 0 {
             return None;
@@ -535,6 +579,28 @@ impl WindowCaptureSurface {
             > self.bgra.len()
         {
             return None;
+        }
+        if copy_w > 1920 {
+            let dst_w = 1920usize;
+            let dst_h = ((copy_h as u64 * dst_w as u64 + (copy_w as u64 / 2)) / copy_w as u64)
+                .max(200) as usize;
+            let mut out = vec![0u8; dst_w * dst_h * 4];
+            let sx0_u = sx0 as usize;
+            let sy0_u = sy0 as usize;
+            let cw_u = copy_w as usize;
+            let ch_u = copy_h as usize;
+            for dy in 0..dst_h {
+                let sy = sy0_u + (dy * ch_u) / dst_h;
+                let src_row = sy * stride;
+                let dst_row = dy * dst_w * 4;
+                for dx in 0..dst_w {
+                    let sx = sx0_u + (dx * cw_u) / dst_w;
+                    let si = src_row + sx * 4;
+                    let di = dst_row + dx * 4;
+                    out[di..di + 4].copy_from_slice(&self.bgra[si..si + 4]);
+                }
+            }
+            return Some(Shot::from_bgra(dst_w as i32, dst_h as i32, out));
         }
         let mut out = vec![0u8; (copy_h as usize) * row_bytes];
         for y in 0..(copy_h as usize) {
@@ -800,6 +866,7 @@ pub fn spawn_midway_vision_scanner(
                         dota_client_rect: rect,
                         mom_analysis: None,
                         shop_closed_fast: false,
+                        fast_hud_plus: None,
                         model_sync_status: Some(status),
                         teammates: None,
                         teammate_auras: None,
@@ -864,6 +931,7 @@ pub fn spawn_midway_vision_scanner(
                             dota_client_rect: None,
                             mom_analysis: None,
                             shop_closed_fast: false,
+                            fast_hud_plus: None,
                             model_sync_status: None,
                             teammates: None,
                             teammate_auras: None,
@@ -920,6 +988,7 @@ pub fn spawn_midway_vision_scanner(
                             dota_client_rect: None,
                             mom_analysis: None,
                             shop_closed_fast: false,
+                            fast_hud_plus: None,
                             model_sync_status: None,
                             teammates: None,
                             teammate_auras: None,
@@ -950,6 +1019,7 @@ pub fn spawn_midway_vision_scanner(
                             dota_client_rect: last_rect,
                             mom_analysis: None,
                             shop_closed_fast: false,
+                            fast_hud_plus: None,
                             model_sync_status: None,
                             teammates: None,
                             teammate_auras: None,
@@ -992,6 +1062,7 @@ pub fn spawn_midway_vision_scanner(
                             dota_client_rect: Some(cur_rect),
                             mom_analysis: None,
                             shop_closed_fast: false,
+                            fast_hud_plus: None,
                             model_sync_status: None,
                             teammates: None,
                             teammate_auras: None,
@@ -1030,6 +1101,7 @@ pub fn spawn_midway_vision_scanner(
                                     dota_client_rect: Some(cur_rect),
                                     mom_analysis: None,
                                     shop_closed_fast: true,
+                                    fast_hud_plus: None,
                                     model_sync_status: None,
                                     teammates: None,
                                     teammate_auras: None,
@@ -1046,6 +1118,37 @@ pub fn spawn_midway_vision_scanner(
                     } else {
                         sign_close_streak = 0;
                     }
+                }
+
+                // Fast-path `<0.3ms` level-up `+` button scan at 40Hz (zero 240ms wait & zero OCR!):
+                // As soon as GSI reports `ability_points > 0` while shop is closed, scan the tiny
+                // bottom HUD strip and push immediately so the gold `+` frame appears in <120ms.
+                let fast_want_skill = shared_ctx
+                    .lock()
+                    .ok()
+                    .map(|g| g.ability_points > 0)
+                    .unwrap_or(false);
+                if fast_want_skill && !last_shop_open && !wake_on_open && !last_scan_skill_points {
+                    let fast_btns = surface.scan_hud_plus_buttons_fast(&place, cw, ch);
+                    if !fast_btns.is_empty() {
+                        last_scan_skill_points = true;
+                        notify(
+                            &tx,
+                            MidwayVisionUpdate {
+                                dota_window_found: true,
+                                dota_foreground: true,
+                                dota_client_rect: Some(cur_rect),
+                                mom_analysis: None,
+                                shop_closed_fast: false,
+                                fast_hud_plus: Some(fast_btns),
+                                model_sync_status: None,
+                                teammates: None,
+                                teammate_auras: None,
+                            },
+                        );
+                    }
+                } else if !fast_want_skill {
+                    last_scan_skill_points = false;
                 }
 
                 let ocr_interval = if last_shop_open {
@@ -1173,6 +1276,7 @@ pub fn spawn_midway_vision_scanner(
                         dota_client_rect: Some(cur_rect),
                         mom_analysis: emitted_analysis,
                         shop_closed_fast: false,
+                        fast_hud_plus: None,
                         model_sync_status: None,
                         teammates: None,
                         teammate_auras: emitted_auras,

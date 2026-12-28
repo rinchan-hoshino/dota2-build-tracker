@@ -228,6 +228,9 @@ pub enum UiKey {
     HeroRecsTitle,
     EmptyStarBanner,
     KitsSectionTitle,
+    KitFullWrPrefix,
+    KitPickPrefix,
+    WinRateShort,
     LockedCountPrefix,
     StarWholeKit,
     UnstarWholeKit,
@@ -249,6 +252,12 @@ pub enum UiKey {
     OverlayFreeReroll,
     OverlayCombinePrefix,
     OverlayPinColumn,
+    OverlayPinForLate,
+    OverlayPinnedForLate,
+    OverlaySuggestUnpin,
+    OverlayShard,
+    OverlayLtoShard,
+    OverlayCraftable,
     OverlaySkipReward,
     OverlayOccludedHint,
     OverlayAntiqueRoll,
@@ -299,6 +308,9 @@ impl UiKey {
         UiKey::HeroRecsTitle,
         UiKey::EmptyStarBanner,
         UiKey::KitsSectionTitle,
+        UiKey::KitFullWrPrefix,
+        UiKey::KitPickPrefix,
+        UiKey::WinRateShort,
         UiKey::LockedCountPrefix,
         UiKey::StarWholeKit,
         UiKey::UnstarWholeKit,
@@ -319,6 +331,12 @@ impl UiKey {
         UiKey::OverlayFreeReroll,
         UiKey::OverlayCombinePrefix,
         UiKey::OverlayPinColumn,
+        UiKey::OverlayPinForLate,
+        UiKey::OverlayPinnedForLate,
+        UiKey::OverlaySuggestUnpin,
+        UiKey::OverlayShard,
+        UiKey::OverlayLtoShard,
+        UiKey::OverlayCraftable,
         UiKey::OverlaySkipReward,
         UiKey::OverlayOccludedHint,
         UiKey::OverlayAntiqueRoll,
@@ -447,7 +465,7 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "編成バランス", "조합 밸런스", "Draft-Balance", "Équilibre", "Balance", "Equilíbrio",
         ],
         UiKey::ArchetypeLabel => [
-            "流派", "流派", "Build", "Билд", "ビルド", "빌드", "Build", "Build", "Build", "Build",
+            "流派胜率", "流派勝率", "Build WR", "Билд WR", "ビルド勝", "빌드 승률", "Build-WR", "Build WR", "Build WR", "Build WR",
         ],
         UiKey::SwitchHintPrefix => [
             "可转", "可轉", "Pivot", "Перейти", "切替", "전환", "Wechsel", "Pivot", "Cambiar", "Trocar",
@@ -465,6 +483,18 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
         UiKey::KitsSectionTitle => [
             "六件套", "六件套", "6-Slot Kits", "Сборки 6 слотов",
             "6枠ビルド", "6슬롯 세트", "6-Slot-Builds", "Builds 6 objets", "Sets de 6 objetos", "Kits 6 itens",
+        ],
+        UiKey::KitFullWrPrefix => [
+            "满装", "滿裝", "6-Slot", "6 сл.",
+            "完成", "풀템", "6-Slot", "6 obj.", "6 obj.", "6 it.",
+        ],
+        UiKey::KitPickPrefix => [
+            "占比", "佔比", "Pick", "Пик",
+            "採用", "픽률", "Wahl", "Choix", "Uso", "Uso",
+        ],
+        UiKey::WinRateShort => [
+            "胜", "勝", "WR", "Вин",
+            "勝", "승", "WR", "WR", "WR", "WR",
         ],
         UiKey::LockedCountPrefix => [
             "锁", "鎖", "Starred ", "Цели ", "登録 ", "즐겨찾기 ", "Ziele ", "Suivis ", "Fijados ", "Alvos ",
@@ -529,6 +559,24 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
         ],
         UiKey::OverlayPinColumn => [
             "锁定此列", "鎖定此列", "Pin column", "Закрепить", "列を固定", "열 고정", "Anheften", "Épingler", "Fijar", "Fixar",
+        ],
+        UiKey::OverlayPinForLate => [
+            "先锁 · 留后期", "先鎖 · 留後期", "Pin · Buy Later", "Закреп · позже", "固定・後半向け", "고정 · 후반용", "Anpinnen · später", "Épingler · plus tard", "Fijar · más tarde", "Fixar · p/ depois",
+        ],
+        UiKey::OverlayPinnedForLate => [
+            "已锁 · 留后期", "已鎖 · 留後期", "Pinned · Later", "Закрепл. · позже", "固定済・後半", "고정됨 · 후반", "Fixiert · später", "Épinglé · tard", "Fijado · tarde", "Fixado · depois",
+        ],
+        UiKey::OverlaySuggestUnpin => [
+            "建议解锁", "建議解鎖", "Unpin", "Открепить", "固定解除", "고정 해제", "Lösen", "Désépingler", "Soltar", "Desafixar",
+        ],
+        UiKey::OverlayShard => [
+            "魔晶", "魔晶", "Shard", "Шард", "シャード", "파편", "Splitter", "Éclat", "Fragmento", "Fragmento",
+        ],
+        UiKey::OverlayLtoShard => [
+            "特惠魔晶", "特惠魔晶", "Deal Shard", "Скидка Шард", "特価シャード", "특가 파편", "Angebot Splitter", "Offre Éclat", "Oferta Frag.", "Oferta Frag.",
+        ],
+        UiKey::OverlayCraftable => [
+            "可合成", "可合成", "Craft", "Собрать", "合成可", "조합 가능", "Herstellen", "Assembler", "Combinar", "Combinar",
         ],
         UiKey::OverlaySkipReward => [
             "建议跳过", "建議跳過", "Skip Offer", "Пропустить", "スキップ推奨", "건너뛰기 권장", "Überspringen", "Passer", "Omitir", "Pular",

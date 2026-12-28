@@ -9,7 +9,8 @@
 
 use crate::core::atlas::PortraitAtlas;
 use crate::core::midway::data::MidwayDb;
-use crate::core::midway::mom::read::{IconHit, Line};
+use crate::core::midway::mom::read::{IconHit, Line, Pin};
+use crate::core::midway::mom::text::norm;
 use crate::core::midway::mom_place::{Shot, SOUVENIR_ROW_REF};
 use crate::core::model::MetaMatrix;
 use std::sync::OnceLock;
@@ -291,7 +292,11 @@ pub fn scan_craft_icons(shot: &Shot, craft_at: &[(f64, f64)]) -> Vec<Option<Stri
                 }
             }
         }
-        if best_overall.0 < 18.0 && best_overall.1 - best_overall.0 > 1.0 && !best_overall.2.is_empty() {
+        let margin = best_overall.1 - best_overall.0;
+        let accepted = !best_overall.2.is_empty()
+            && ((best_overall.0 < 18.0 && margin > 1.0)
+                || (best_overall.0 < 22.0 && margin > 2.5));
+        if accepted {
             out.push(Some(best_overall.2.to_string()));
         } else {
             out.push(None);
@@ -588,6 +593,64 @@ pub fn scan_lives(s: &Shot) -> Option<i32> {
     } else {
         None
     }
+}
+
+/// Detect pinned shop columns and pinned right-side augment slot by their bright violet pin fill
+/// (1:1 ported from `midway-of-madness-cn/src/app/src/pins.rs`, extended for both EN & ZH OCR lines).
+pub fn scan_shop_pins(s: &Shot, ls: &[Line]) -> Vec<Pin> {
+    if s.w <= 0 || s.h <= 0 {
+        return Vec::new();
+    }
+    let (w, h) = (s.w as f64, s.h as f64);
+    let need = (150.0 * (h / 1125.0).powi(2)).max(20.0) as i32;
+    let violet = |x0: f64, x1: f64, y0: f64, y1: f64| {
+        let mut n = 0;
+        let ys = ((y0 * h) as i32).clamp(0, s.h - 1);
+        let ye = ((y1 * h) as i32).clamp(0, s.h - 1);
+        let xs = ((x0 * w) as i32).clamp(0, s.w - 1);
+        let xe = ((x1 * w) as i32).clamp(0, s.w - 1);
+        for y in ys..=ye {
+            for x in xs..=xe {
+                let (r, g, b) = s.px(x, y);
+                if b >= 140.0 && b - r >= 45.0 && b - g >= 60.0 {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    let mut v = Vec::new();
+    let ar = (w / h) / (16.0 / 9.0);
+    let ar = if ar > 0.2 { ar } else { 1.0 };
+    for l in ls {
+        let n = norm(&l.s);
+        let raw_t = l.raw.trim();
+        let is_total = n.starts_with("total")
+            || raw_t.starts_with("总计")
+            || raw_t.starts_with("總計")
+            || raw_t.starts_with("合计");
+        let is_augments = n == "augments"
+            || raw_t == "强化"
+            || raw_t == "強化"
+            || raw_t == "附魔";
+        if is_total && l.y > 0.19 && l.y < 0.26 {
+            let (cx, cy) = (l.x + l.w / 2.0, l.y + l.h / 2.0 - 0.0958);
+            v.push(Pin {
+                x: cx,
+                on: violet(cx - 0.025 / ar, cx + 0.025 / ar, cy - 0.02, cy + 0.02) >= need,
+                aug: false,
+            });
+        } else if is_augments && l.y < 0.20 {
+            let x = l.x + l.w;
+            let cy = l.y + l.h / 2.0;
+            v.push(Pin {
+                x,
+                on: violet(x, x + 0.0197 / ar, cy - 0.02, cy + 0.02) >= need,
+                aug: true,
+            });
+        }
+    }
+    v
 }
 
 #[cfg(test)]

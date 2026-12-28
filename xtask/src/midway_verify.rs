@@ -596,6 +596,7 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
             HighlightKind::TargetPart => C_TEAL,
             HighlightKind::HighValueAugment => Rgba([167, 139, 250, 255]),
             HighlightKind::SuggestPin | HighlightKind::EarlyFiller => C_AMBER,
+            HighlightKind::SuggestUnpin => Rgba([240, 128, 108, 255]),
         };
         canvas.stroke_rect(bx, by, bw, bh, 2, col);
         let pill_w = ((b.label_zh.chars().count() as i32) * 9 + 12).clamp(48, 128);
@@ -1356,7 +1357,7 @@ fn render_midway_overlay_exact(
         if !hint.ready_now {
             return;
         }
-        let Some((icon_nr, plus_nr)) = fulcrum::core::midway::pregame::resolve_hud_skill_rects(
+        let Some((_icon_nr, plus_nr)) = fulcrum::core::midway::pregame::resolve_hud_skill_rects(
             &place,
             hint.slot_index,
             hint.total_slots,
@@ -1365,18 +1366,12 @@ fn render_midway_overlay_exact(
         ) else {
             return;
         };
-        let rl = (icon_nr.x * w_dip).round() as i32;
-        let rt = (icon_nr.y * h_dip).round() as i32;
-        let rw = (icon_nr.w * w_dip).round().max(12.0) as i32;
-        let rh = (icon_nr.h * h_dip).round().max(12.0) as i32;
-        c.fill_rect(rl, rt, rw, rh, bright_gold_wash);
-        c.stroke_rect(rl - 2, rt - 2, rw + 4, rh + 4, 2, bright_gold);
-
         let pl_b = (plus_nr.x * w_dip).round() as i32;
         let pt_b = (plus_nr.y * h_dip).round() as i32;
         let pw_b = (plus_nr.w * w_dip).round().max(12.0) as i32;
         let ph_b = (plus_nr.h * h_dip).round().max(8.0) as i32;
-        c.stroke_rect(pl_b - 1, pt_b - 1, pw_b + 2, ph_b + 2, 2, bright_gold);
+        c.fill_rect(pl_b - 1, pt_b - 1, pw_b + 2, ph_b + 2, bright_gold_wash);
+        c.stroke_rect(pl_b - 2, pt_b - 2, pw_b + 4, ph_b + 4, 2, bright_gold);
 
         let pill_w = 50i32;
         let pill_h = 18i32;
@@ -1656,6 +1651,12 @@ fn render_midway_overlay_exact(
             HighlightKind::TargetPart => (teal_frame, teal_fill, false, 2),
             HighlightKind::HighValueAugment => (violet_frame, violet_fill, false, 2),
             HighlightKind::SuggestPin => (pin_dash_frame, pin_fill, true, 2),
+            HighlightKind::SuggestUnpin => (
+                Rgba([240, 128, 108, 240]),
+                Rgba([240, 128, 108, 28]),
+                true,
+                2,
+            ),
             HighlightKind::EarlyFiller => (amber_filler_frame, amber_filler_fill, true, 2),
         };
 
@@ -4941,7 +4942,11 @@ fn draw_n5_window2_tile(
     cv.draw_text_centered("▾", ox + pad + 202, oy + 42, 18, 30, 11.0, Rgba([150, 154, 164, 255]));
 
     // 3. Archetype strip (2-row wrap, max 3 per row — mirrors `midway_ui.rs`)
-    cv.draw_text_clipped(tr(lang, UiKey::ArchetypeLabel), ox + pad, oy + 83, 28, 9.5, Rgba([150, 154, 164, 255]));
+    let arch_lbl = tr(lang, UiKey::ArchetypeLabel);
+    let arch_lbl_w = (cv.measure_text(arch_lbl, 9.5) + 4.0).clamp(44.0, 62.0) as i32;
+    cv.draw_text_clipped(arch_lbl, ox + pad, oy + 83, arch_lbl_w, 9.5, Rgba([150, 154, 164, 255]));
+    let arch_bar_x = ox + pad + arch_lbl_w + 4;
+    let arch_bar_max_w = (460 - pad - (pad + arch_lbl_w + 4)).max(240);
     let caps = &session.visible_archetypes;
     let max_per_row = 3usize;
     let row_h = 22i32;
@@ -4957,10 +4962,10 @@ fn draw_n5_window2_tile(
         let row_y = oy + 78 + (row_idx as i32) * (row_h + row_gap);
         strip_bottom = row_y + row_h;
         let seg_count = row_caps.len().max(1) as i32;
-        let row_w = (seg_count * 134).clamp(112, 404);
+        let row_w = (seg_count * 126).clamp(112, arch_bar_max_w);
         let seg_w = (row_w - (seg_count - 1) * 2) / seg_count;
         for (idx, c) in row_caps.iter().enumerate() {
-            let sx = ox + 40 + (idx as i32) * (seg_w + 2);
+            let sx = arch_bar_x + (idx as i32) * (seg_w + 2);
             let active = c.id == session.selected_archetype_id;
             let lbl = format!("{} {:.1}%", archetype_name(lang, &c.id, &c.name_zh), c.win_rate);
             if c.is_aghanim {
@@ -5027,8 +5032,11 @@ fn draw_n5_window2_tile(
         let hy = cy + 4;
         cv.draw_text_clipped(&format!("#{}", kit_idx + 1), ox + pad + 8, hy + 3, 24, 10.0, C_BRONZE);
         let wr_col = if kit.kit.wr_delta >= 0.5 { C_WIN_POS } else { Rgba([232, 223, 206, 255]) };
-        cv.draw_text_clipped(&format!("{:.1}%", kit.kit.win_rate), ox + pad + 32, hy + 2, 50, 11.0, wr_col);
-        cv.draw_text_clipped(&format!("{:.0}%", kit.kit.pick_pct.max(1.0)), ox + pad + 84, hy + 3, 44, 9.5, Rgba([138, 141, 150, 255]));
+        let wr_lbl = format!("{} {:.1}%", tr(lang, UiKey::KitFullWrPrefix), kit.kit.win_rate);
+        let wr_w = (cv.measure_text(&wr_lbl, 11.0) + 6.0).clamp(64.0, 140.0) as i32;
+        cv.draw_text_clipped(&wr_lbl, ox + pad + 32, hy + 2, wr_w, 11.0, wr_col);
+        let pick_lbl = format!("{} {:.0}%", tr(lang, UiKey::KitPickPrefix), kit.kit.pick_pct.max(1.0));
+        cv.draw_text_clipped(&pick_lbl, ox + pad + 32 + wr_w + 8, hy + 3, 90, 9.5, Rgba([138, 141, 150, 255]));
 
         let right = ox + pad + content_w;
         let star_lbl = if kit.all_starred {
@@ -5332,5 +5340,470 @@ pub fn cmd_render_n5_ui_grid(repo_root: &Path, args: &[String]) -> Result<(), St
         h,
         hero_npc
     );
+    Ok(())
+}
+
+/// Render the 6-panel v0.3.1 hotfix verification grid (`<= 1800px` wide) covering:
+/// 1) Real 4K Lobby (图 A): 0 overlays
+/// 2) Real 4K In-Game 8×8 Perk Modal (图 B): 64-node alignment + 8 lit nodes + 30 pts + clean top-left pill
+/// 3) Real 4K Pogo Free 3-Pick (图 C): 0 skip + relative best pick
+/// 4) Real 4K Asmodeal 2-Card Trade (图 D): both cards detected with clear advice
+/// 5) Real 4K Shop (图 E): 0 SuggestPin / 0 false highlight on Fluffy Hat & Morbid Mask
+/// 6) Lina Window 2 dual archetypes (`物理炽魂` vs `法核炽魂`) + `满装/占比` labels + single-box `+` skill-up
+pub fn cmd_render_v031_verify(root: &Path, args: &[String]) -> Result<(), String> {
+    use fulcrum::core::i18n::Language;
+    use fulcrum::core::midway::mom::build::Ctx;
+    use fulcrum::core::midway::mom_engine::{
+        apply_archetype_reward_deltas, build_mom_overlay_scene_full, MomVisionEngine,
+    };
+    use fulcrum::core::midway::mom_place::Shot;
+    use fulcrum::core::midway::shop::HighlightKind;
+
+    let out_path = args
+        .first()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/Users/rin/.rin/work/fulcrum-v031-verify/verify_v031_grid.png"));
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create_dir_all: {e}"))?;
+    }
+
+    let models_dir = std::env::var("FULCRUM_MODELS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/Users/rin/.rin/work/fulcrum-v031-verify/models"));
+    let db = MidwayDb::from_json(
+        &std::fs::read(root.join("assets/midway_data.json")).map_err(|e| e.to_string())?,
+    )?;
+    let meta: fulcrum::core::model::MetaMatrix = serde_json::from_slice(
+        &std::fs::read(root.join("assets/meta_matrix.json")).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let hero_db = HeroDb::from_matrix(meta);
+    let hero_atlas_bytes =
+        std::fs::read(root.join("assets/hero_portraits.bin")).map_err(|e| e.to_string())?;
+    let hero_atlas = PortraitAtlas::parse(&hero_atlas_bytes)?;
+    let item_atlas_bytes =
+        std::fs::read(root.join("assets/midway_items.bin")).map_err(|e| e.to_string())?;
+    let item_atlas = PortraitAtlas::parse(&item_atlas_bytes)?;
+    let brand_icon = std::fs::read(root.join("assets/icon.png"))
+        .ok()
+        .and_then(|b| image::load_from_memory(&b).ok())
+        .map(|im| im.to_rgba8());
+    let engine = MomVisionEngine::load_from_dir(&models_dir)?;
+
+    let media_base = PathBuf::from("/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658");
+    let img_a_path = media_base.join("1587003777838489721/input/0-image.png");
+    let img_b_path = media_base.join("1587004291388936203/input/0-image.png");
+    let img_c_path = media_base.join("1587005627891191849/input/0-image.png");
+    let img_d_path = media_base.join("1587006247608254559/input/0-image.png");
+    let img_e_path = media_base.join("1587006361135358022/input/0-image.png");
+
+    let render_overlay_1080 = |bg: &RgbaImage,
+                               scene: &fulcrum::core::midway::shop::OverlayScene|
+     -> Result<RgbaImage, String> {
+        let dip_w = 1920u32;
+        let dip_h = 1080u32;
+        let scale = bg.width() as f32 / dip_w as f32;
+        let mut c = Canvas::new(dip_w, dip_h, C_BG_OUTER)?;
+        c.img = DynamicImage::ImageRgba8(bg.clone())
+            .resize_exact(dip_w, dip_h, FilterType::Lanczos3)
+            .to_rgba8();
+        render_midway_overlay_exact(&mut c, scene, bg.width(), bg.height(), scale);
+        Ok(c.img)
+    };
+
+    let lina_ctx = Ctx {
+        hero: "npc_dota_hero_lina".to_string(),
+        diff: 5,
+        round: 2,
+        bag: vec!["item_power_treads".to_string()],
+        gold: 349,
+        factor: 1.0,
+        cap: 9,
+        ..Default::default()
+    };
+
+    // Panel 1: Image A (Lobby) — must produce 0 overlays
+    let img_a = image::open(&img_a_path).map_err(|e| format!("open A: {e}"))?.to_rgba8();
+    let shot_a = Shot::from_rgba_scaled(img_a.width(), img_a.height(), img_a.as_raw(), 0);
+    let res_a = engine.analyze_shot_with_skill_points(&shot_a, &lina_ctx, 1.0, false)?;
+    if res_a.shop.open
+        || res_a.reward.is_some()
+        || res_a.hero_pick_scan.is_some()
+        || res_a.perk_modal_scan.is_some()
+        || res_a.socket_picker_scan.is_some()
+    {
+        return Err(format!(
+            "Panel 1 (Lobby A) MUST emit 0 overlays! shop={} reward={} hero_pick={} perk={} socket={}",
+            res_a.shop.open,
+            res_a.reward.is_some(),
+            res_a.hero_pick_scan.is_some(),
+            res_a.perk_modal_scan.is_some(),
+            res_a.socket_picker_scan.is_some()
+        ));
+    }
+    let panel1 = render_overlay_1080(&img_a, &fulcrum::core::midway::shop::OverlayScene::default())?;
+
+    // Panel 2: Image B (In-Game 8×8 Perk Modal)
+    let img_b = image::open(&img_b_path).map_err(|e| format!("open B: {e}"))?.to_rgba8();
+    let shot_b = Shot::from_rgba_scaled(img_b.width(), img_b.height(), img_b.as_raw(), 0);
+    let res_b = engine.analyze_shot_with_skill_points(&shot_b, &lina_ctx, 1.0, false)?;
+    let perk_b = res_b
+        .perk_modal_scan
+        .as_ref()
+        .ok_or("Panel 2 (In-Game 8x8 Perk Modal B) failed to detect perk modal")?;
+    let lit_sum: u32 = perk_b.lit_per_row.iter().map(|&v| v as u32).sum();
+    if perk_b.lit_per_row[0] != 4 || perk_b.lit_per_row[1] != 4 || perk_b.available_points != 30 {
+        return Err(format!(
+            "Panel 2 (Perk B) mismatch: lit={:?} (sum={}) avail={}",
+            perk_b.lit_per_row, lit_sum, perk_b.available_points
+        ));
+    }
+    let mut sess_b = MidwaySession::new(&db, BTreeMap::new(), false);
+    sess_b.select_hero(&db, "npc_dota_hero_lina");
+    sess_b.apply_mom_analysis(&db, res_b, 1000);
+    let panel2_full = render_overlay_1080(&img_b, &sess_b.overlay)?;
+    // Crop tightly around the 8x8 modal (`x: 340..1580, y: 120..880`) so 64 circles & pill are crystal-clear
+    let panel2 = image::imageops::crop_imm(&panel2_full, 340, 120, 1240, 760).to_image();
+
+    // Panel 3: Image C (Pogo free 3-pick)
+    let img_c = image::open(&img_c_path).map_err(|e| format!("open C: {e}"))?.to_rgba8();
+    let shot_c = Shot::from_rgba_scaled(img_c.width(), img_c.height(), img_c.as_raw(), 0);
+    let mut res_c = engine.analyze_shot_with_skill_points(&shot_c, &lina_ctx, 1.0, false)?;
+    let mut rew_c = res_c
+        .reward
+        .take()
+        .ok_or("Panel 3 (Pogo C) failed to detect reward")?;
+    apply_archetype_reward_deltas(&db, "npc_dota_hero_lina", "lina_phys_fiery", &mut rew_c);
+    if rew_c.skip || rew_c.pick_idx.is_none() || rew_c.cards.len() < 2 {
+        return Err(format!("Panel 3 (Pogo C) invalid reward: {:?}", rew_c));
+    }
+    let scene_c = fulcrum::core::midway::shop::OverlayScene {
+        reward: Some(rew_c.clone()),
+        ..Default::default()
+    };
+    let panel3_full = render_overlay_1080(&img_c, &scene_c)?;
+    let panel3 = image::imageops::crop_imm(&panel3_full, 360, 220, 1240, 700).to_image();
+
+    // Panel 4: Image D (Asmodeal 2-card trade)
+    let img_d = image::open(&img_d_path).map_err(|e| format!("open D: {e}"))?.to_rgba8();
+    let shot_d = Shot::from_rgba_scaled(img_d.width(), img_d.height(), img_d.as_raw(), 0);
+    let mut res_d = engine.analyze_shot_with_skill_points(&shot_d, &lina_ctx, 1.0, false)?;
+    let mut rew_d = res_d
+        .reward
+        .take()
+        .ok_or("Panel 4 (Asmodeal D) failed to detect 2-card reward")?;
+    apply_archetype_reward_deltas(&db, "npc_dota_hero_lina", "lina_phys_fiery", &mut rew_d);
+    if rew_d.cards.len() != 2 || rew_d.npc_zh != "阿斯摩蒂尔" {
+        return Err(format!("Panel 4 (Asmodeal D) unexpected reward: {:?}", rew_d));
+    }
+    let scene_d = fulcrum::core::midway::shop::OverlayScene {
+        reward: Some(rew_d.clone()),
+        ..Default::default()
+    };
+    let panel4_full = render_overlay_1080(&img_d, &scene_d)?;
+    let panel4 = image::imageops::crop_imm(&panel4_full, 460, 220, 1140, 680).to_image();
+
+    // Panel 5: Image E (Shop — 0 SuggestPin & 0 false highlight on Fluffy Hat & Morbid Mask)
+    let img_e = image::open(&img_e_path).map_err(|e| format!("open E: {e}"))?.to_rgba8();
+    let shot_e = Shot::from_rgba_scaled(img_e.width(), img_e.height(), img_e.as_raw(), 0);
+    let t_shop_e = std::time::Instant::now();
+    let res_e = engine.analyze_shot_with_skill_points(&shot_e, &lina_ctx, 1.0, false)?;
+    let shop_e_ms = t_shop_e.elapsed().as_millis();
+    println!("Panel 5 (Shop E) single-frame analysis elapsed: {shop_e_ms}ms (downsampled {}x{})", shot_e.w, shot_e.h);
+    let mut sess_e = MidwaySession::new(&db, BTreeMap::new(), false);
+    sess_e.select_hero(&db, "npc_dota_hero_lina");
+    if let Some(first_kit) = sess_e.board.kits.first().map(|k| k.kit.items.clone()) {
+        sess_e.toggle_kit_star(&db, &first_kit);
+    }
+    let scene_e = build_mom_overlay_scene_full(
+        &res_e,
+        &db,
+        &sess_e.board,
+        &lina_ctx.bag,
+        349,
+        true,
+        0,
+        None,
+        2,
+        5,
+        &[],
+        Some(2),
+    );
+    let part_pins: Vec<_> = scene_e
+        .boxes
+        .iter()
+        .filter(|b| b.kind == HighlightKind::SuggestPin && b.rect.y > 0.28)
+        .collect();
+    if !part_pins.is_empty() {
+        return Err(format!(
+            "Panel 5 (Shop E) MUST emit 0 SuggestPin on ordinary parts, got: {:?}",
+            part_pins
+        ));
+    }
+    let hv_augs: Vec<_> = scene_e
+        .boxes
+        .iter()
+        .filter(|b| b.kind == HighlightKind::HighValueAugment)
+        .collect();
+    if !hv_augs.is_empty() {
+        return Err(format!(
+            "Panel 5 (Shop E) MUST emit 0 HighValueAugment on Fluffy Hat/Morbid Mask, got: {:?}",
+            hv_augs
+        ));
+    }
+    let panel5_full = render_overlay_1080(&img_e, &scene_e)?;
+    let panel5 = image::imageops::crop_imm(&panel5_full, 280, 70, 1260, 860).to_image();
+
+    // Panel 6: Lina Window 2 (dual archetypes + `满装/占比`) + Single-Box `+` Skill-Up crop
+    let mut sess_lina = MidwaySession::new(&db, BTreeMap::new(), false);
+    sess_lina.select_hero(&db, "npc_dota_hero_lina");
+    if let Some(first_kit) = sess_lina.board.kits.first().map(|k| k.kit.items.clone()) {
+        sess_lina.toggle_kit_star(&db, &first_kit);
+    }
+    let mut win2_cv = Canvas::new(460, 600, C_BG_OUTER)?;
+    draw_n5_window2_tile(
+        &mut win2_cv,
+        0,
+        0,
+        Language::ZhCn,
+        &db,
+        &hero_db,
+        &sess_lina,
+        &hero_atlas,
+        &item_atlas,
+        brand_icon.as_ref(),
+        false,
+    );
+
+    // Also render real 4K Oracle Lv1 single-box `+` skill-up crop if fixture is present
+    let oracle_4k_path = fixture_path("v0212_oracle_skill_4k.png");
+    let skill_crop_opt = if oracle_4k_path.is_file() {
+        let oracle_rgba = image::open(&oracle_4k_path)
+            .map_err(|e| format!("open oracle 4k: {e}"))?
+            .to_rgba8();
+        let oracle_shot = Shot::from_rgba_scaled(
+            oracle_rgba.width(),
+            oracle_rgba.height(),
+            oracle_rgba.as_raw(),
+            0,
+        );
+        let oracle_ctx = Ctx {
+            hero: "npc_dota_hero_oracle".to_string(),
+            diff: 6,
+            round: 1,
+            bag: vec!["item_boots".to_string()],
+            gold: 50,
+            factor: 1.0,
+            cap: 9,
+            souvs: vec!["item_dark_carnival_relic_false_prophets_manuscripts".to_string()],
+            ..Default::default()
+        };
+        let oracle_res = engine.analyze_shot_with_skill_points(&oracle_shot, &oracle_ctx, 1.0, true)?;
+        let gsi_json = serde_json::json!({
+            "map": { "customgamename": "dark_carnival", "game_state": "DOTA_GAMERULES_STATE_PRE_GAME", "matchid": "0" },
+            "hero": { "id": 111, "name": "npc_dota_hero_oracle", "level": 1, "alive": true, "permanent_buffs": { "modifier_item_dark_carnival_relic_false_prophets_manuscripts": {} } },
+            "player": { "gold": 50 },
+            "items": { "slot0": { "name": "item_boots" } },
+            "abilities": {
+                "ability0": { "name": "oracle_fortunes_end_dc", "level": 0, "ultimate": false, "passive": false, "ability_active": true },
+                "ability1": { "name": "oracle_fates_edict_dc", "level": 0, "ultimate": false, "passive": false, "ability_active": true },
+                "ability2": { "name": "oracle_purifying_flames_dc", "level": 0, "ultimate": false, "passive": false, "ability_active": true },
+                "ability3": { "name": "oracle_prognosticate", "level": 1, "ultimate": false, "passive": true, "ability_active": true },
+                "ability4": { "name": "oracle_false_promise_dc", "level": 0, "ultimate": true, "passive": false, "ability_active": true }
+            }
+        });
+        let snap = fulcrum::core::gsi::parse_gsi_payload(gsi_json.to_string().as_bytes(), &hero_db)?;
+        let mut sess_or = MidwaySession::new(&db, BTreeMap::new(), false);
+        sess_or.apply_gsi(&db, &snap, 1000);
+        sess_or.apply_mom_analysis(&db, oracle_res, 1100);
+        let full_or = render_overlay_1080(&oracle_rgba, &sess_or.overlay)?;
+        Some(image::imageops::crop_imm(&full_or, 640, 860, 620, 220).to_image())
+    } else {
+        None
+    };
+
+    // Stitch into crisp 3×2 grid: tile_w = 576, tile_h = 360 -> total 1776 × 812 (<= 1800px wide!)
+    let tile_w = 576u32;
+    let tile_h = 360u32;
+    let pad = 12u32;
+    let hdr_h = 26u32;
+    let grid_w = tile_w * 3 + pad * 4; // 1776 <= 1800
+    let grid_h = (tile_h + hdr_h) * 2 + pad * 3; // 808
+    let mut grid = Canvas::new(grid_w, grid_h, C_BG_OUTER)?;
+
+    let place_tile = |grid: &mut Canvas, col: u32, row: u32, title: &str, img: &RgbaImage| {
+        let ox = (pad + col * (tile_w + pad)) as i32;
+        let oy = (pad + row * (tile_h + hdr_h + pad)) as i32;
+        grid.draw_text_clipped(title, ox, oy + 4, tile_w as i32, 12.0, C_BRONZE);
+        let resized = DynamicImage::ImageRgba8(img.clone())
+            .resize_exact(tile_w, tile_h, FilterType::Lanczos3)
+            .to_rgba8();
+        grid.blit_rgba(&resized, ox, oy + hdr_h as i32, tile_w, tile_h);
+        grid.stroke_rect(ox, oy + hdr_h as i32, tile_w as i32, tile_h as i32, 1, C_BRONZE_DIM);
+    };
+
+    place_tile(&mut grid, 0, 0, "1. 图A 主菜单大厅 · PASS (0 叠加层 / 0 误弹)", &panel1);
+    place_tile(&mut grid, 1, 0, "2. 图B 局内8×8升级树 · 64格精确对齐 + 8已亮 + 剩30点", &panel2);
+    place_tile(&mut grid, 2, 0, "3. 图C 波戈免费三选一 · 0跳过 + 相对比优首选", &panel3);
+    place_tile(&mut grid, 0, 1, "4. 图D 阿斯摩蒂尔2卡交易 · 准确检出2卡", &panel4);
+    place_tile(&mut grid, 1, 1, "5. 图E 商店 · 普通小件0锁列0误亮 + 中间成品正常", &panel5);
+
+    // Tile 6 composite: left = Lina Window 2 (276x360), right = single-box `+` skill-up + magic archetype preview
+    let ox6 = (pad + 2 * (tile_w + pad)) as i32;
+    let oy6 = (pad + (tile_h + hdr_h + pad)) as i32;
+    grid.draw_text_clipped(
+        "6. 莉娜物理/法核双流派 + 满装/占比标签 + 单框`+`加点",
+        ox6,
+        oy6 + 4,
+        tile_w as i32,
+        12.0,
+        C_BRONZE,
+    );
+    let body_y6 = oy6 + hdr_h as i32;
+    grid.fill_rect(ox6, body_y6, tile_w as i32, tile_h as i32, C_BG_OUTER);
+    let win2_scaled = DynamicImage::ImageRgba8(win2_cv.img)
+        .resize_exact(276, 360, FilterType::Lanczos3)
+        .to_rgba8();
+    grid.blit_rgba(&win2_scaled, ox6, body_y6, 276, 360);
+    // Right top: Lina Magic archetype preview (292x228)
+    let mut sess_lina_m = MidwaySession::new(&db, BTreeMap::new(), false);
+    sess_lina_m.select_hero(&db, "npc_dota_hero_lina");
+    sess_lina_m.select_archetype_id(&db, "lina_magic_fiery");
+    let mut win2_m_cv = Canvas::new(460, 360, C_BG_OUTER)?;
+    draw_n5_window2_tile(
+        &mut win2_m_cv,
+        0,
+        0,
+        Language::ZhCn,
+        &db,
+        &hero_db,
+        &sess_lina_m,
+        &hero_atlas,
+        &item_atlas,
+        brand_icon.as_ref(),
+        false,
+    );
+    let win2_m_scaled = DynamicImage::ImageRgba8(win2_m_cv.img)
+        .resize_exact(292, 228, FilterType::Lanczos3)
+        .to_rgba8();
+    grid.blit_rgba(&win2_m_scaled, ox6 + 282, body_y6, 292, 228);
+    // Right bottom: Single-box `+` skill-up crop (292x126)
+    if let Some(sk) = skill_crop_opt {
+        let sk_scaled = DynamicImage::ImageRgba8(sk)
+            .resize_exact(292, 126, FilterType::Lanczos3)
+            .to_rgba8();
+        grid.blit_rgba(&sk_scaled, ox6 + 282, body_y6 + 234, 292, 126);
+        grid.stroke_rect(ox6 + 282, body_y6 + 234, 292, 126, 1, C_BRONZE);
+    }
+    grid.stroke_rect(ox6, body_y6, tile_w as i32, tile_h as i32, 1, C_BRONZE_DIM);
+
+    grid.img
+        .save(&out_path)
+        .map_err(|e| format!("save {}: {e}", out_path.display()))?;
+    println!(
+        "Rendered v0.3.1 6-panel verification grid: {} ({}x{})",
+        out_path.display(),
+        grid_w,
+        grid_h
+    );
+
+    // Fix 12 & 13 real 4K Hoodwink shop regression (slot6 backpack Mithril Hammer -> Craftable Maelstrom 909g)
+    let hw_path = PathBuf::from(
+        "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1587015620489252965/input/0-image.png",
+    );
+    if hw_path.exists() {
+        let img_hw = image::open(&hw_path).map_err(|e| format!("open hw: {e}"))?.to_rgba8();
+        let shot_hw = Shot::from_rgba_scaled(img_hw.width(), img_hw.height(), img_hw.as_raw(), 0);
+        let hw_bag = vec![
+            "item_power_treads".to_string(),
+            "item_dc_ballista".to_string(),
+            "item_desolator".to_string(),
+            "item_greater_crit".to_string(),
+            "item_dragon_lance".to_string(),
+            "item_hyperstone".to_string(),
+            "item_mithril_hammer".to_string(),
+            "item_gloves".to_string(),
+        ];
+        let hw_ctx = Ctx {
+            hero: "npc_dota_hero_hoodwink".to_string(),
+            diff: 5,
+            round: 9,
+            bag: hw_bag.clone(),
+            gold: 982,
+            factor: 1.0,
+            cap: 9,
+            ..Default::default()
+        };
+        let t_hw = std::time::Instant::now();
+        let res_hw = engine.analyze_shot_with_skill_points(&shot_hw, &hw_ctx, 1.0, false)?;
+        let hw_ms = t_hw.elapsed().as_millis();
+        let mut sess_hw = MidwaySession::new(&db, BTreeMap::new(), false);
+        sess_hw.select_hero(&db, "npc_dota_hero_hoodwink");
+        sess_hw.select_archetype_id(&db, "hoodwink_phys_acorn");
+        if let Some(mj_kit) = sess_hw
+            .board
+            .kits
+            .iter()
+            .find(|k| k.kit.items.iter().any(|id| id == "item_mjollnir"))
+            .map(|k| k.kit.items.clone())
+        {
+            sess_hw.toggle_kit_star(&db, &mj_kit);
+        }
+        let scene_hw = build_mom_overlay_scene_full(
+            &res_hw,
+            &db,
+            &sess_hw.board,
+            &hw_bag,
+            982,
+            true,
+            0,
+            None,
+            9,
+            5,
+            &[],
+            Some(3),
+        );
+        println!(
+            "Hoodwink 4K craft test ({hw_ms}ms): craft={:?} craft_ids={:?} boxes={:?}",
+            res_hw.shop.craft, res_hw.shop.craft_ids, scene_hw.boxes
+        );
+        let has_maelstrom_craft = scene_hw.boxes.iter().any(|b| {
+            b.kind == HighlightKind::TargetFinished
+                && b.label_zh == "可合成"
+                && b.sub_label_zh
+                    .as_deref()
+                    .is_some_and(|s| s.contains("漩涡") && s.contains("909g"))
+        });
+        if !has_maelstrom_craft {
+            return Err(format!(
+                "Hoodwink 4K craft test FAILED: missing craftable Maelstrom 909g box! craft={:?} craft_ids={:?} boxes={:?}",
+                res_hw.shop.craft, res_hw.shop.craft_ids, scene_hw.boxes
+            ));
+        }
+        let has_false_blades_of_attack = scene_hw.boxes.iter().any(|b| {
+            b.kind != HighlightKind::TargetFinished
+                && b.sub_label_zh
+                    .as_deref()
+                    .is_some_and(|s| s.contains("攻击之爪") || s.contains("智力"))
+        });
+        if has_false_blades_of_attack {
+            return Err(format!(
+                "Hoodwink 4K craft test FAILED: false highlight on Blades of Attack / cursed augment! boxes={:?}",
+                scene_hw.boxes
+            ));
+        }
+        let hw_full = render_overlay_1080(&img_hw, &scene_hw)?;
+        let hw_out = out_path.parent().unwrap().join("verify_v031_hoodwink_craft.png");
+        let hw_scaled = DynamicImage::ImageRgba8(hw_full)
+            .resize(1600, 900, FilterType::Lanczos3)
+            .to_rgba8();
+        hw_scaled
+            .save(&hw_out)
+            .map_err(|e| format!("save {}: {e}", hw_out.display()))?;
+        println!(
+            "Rendered Fix 12/13 Hoodwink 4K verification: {} (1600x900)",
+            hw_out.display()
+        );
+    }
     Ok(())
 }

@@ -269,8 +269,9 @@ pub fn evaluate_augment(
         );
 
     let t_idx = (tier as usize).min(4);
+    let arch_aug_pts = db.arch_aug_win_points(ctx.hero_npc, ctx.archetype_id, short);
     let points = AUGMENT_BASE_POINTS
-        + db.arch_aug_win_points(ctx.hero_npc, ctx.archetype_id, short)
+        + arch_aug_pts
         + TIER_POINTS[t_idx]
         + if has_penalty { ELDRITCH_PENALTY_POINTS } else { 0.0 }
         + if is_passive_charge_synergy { 4.5 } else { 0.0 };
@@ -291,7 +292,11 @@ pub fn evaluate_augment(
     let is_high_value = if is_passive_charge_synergy {
         true
     } else if is_part_attachment {
-        if is_target_part {
+        // Attached augments on shop parts must be at least Rare/Purple (tier >= 3),
+        // free of Eldritch penalty, and genuinely positive for the active hero/archetype.
+        if tier < 3 || has_penalty || arch_aug_pts <= 0.0 {
+            false
+        } else if is_target_part {
             points >= 1.8 && pts_per_1000g >= bar
         } else {
             // Non-target shop part carrying a strong augment: must beat gold bar AND have strong absolute points.

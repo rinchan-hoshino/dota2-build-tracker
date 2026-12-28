@@ -20,7 +20,7 @@ use crate::core::midway::archetype::{
 use crate::core::midway::augment::AugmentCtx;
 use crate::core::midway::data::{Archetype, MidwayDb, MidwayHero};
 use crate::core::midway::mom_engine::{
-    apply_archetype_reward_deltas, build_mom_overlay_scene_full, embedded_mom_data_zh,
+    apply_archetype_reward_deltas_with_ctx, build_mom_overlay_scene_full, embedded_mom_data_zh,
     recommend_skill_up_gsi_for_arch, CombatDebounce, MidwayCaptureCtx, MomFrameAnalysis,
     RewardOverlayState, SkillUpHint,
 };
@@ -142,6 +142,9 @@ pub struct MidwaySession {
     /// Legacy early transition filler toggle (disabled in v0.2.5 UI).
     pub early_fill_enabled: bool,
     pub phase: GamePhase,
+    /// True once at least one live Valve GSI snapshot has been received in this session.
+    /// Allows suppressing all pregame/in-game overlays whenever GSI explicitly reports `Idle` / `PostGame`.
+    pub gsi_ever_seen: bool,
     pub hero_pick_recs: Vec<HeroPickRec>,
     /// True when the user clicked a hero card or picker during HeroSelection to preview builds.
     pub manual_hero_preview: bool,
@@ -223,6 +226,7 @@ impl MidwaySession {
             other_category: OtherCategory::from_archetype(arch),
             early_fill_enabled,
             phase: GamePhase::Idle,
+            gsi_ever_seen: false,
             hero_pick_recs: Vec::new(),
             manual_hero_preview: false,
             in_combat: false,
@@ -425,6 +429,26 @@ impl MidwaySession {
         db.build_archetype(&self.hero_npc, &self.selected_archetype_id)
             .map(|a| a.name_zh.as_str())
             .unwrap_or_else(|| self.selected_archetype.zh())
+    }
+
+    /// Fast-path `<0.3ms` bottom-HUD gold `+` button update (bypasses full-frame OCR so leveling up
+    /// lights up the single `+` skill-up box within ~100ms instead of waiting for the next OCR cycle).
+    pub fn apply_fast_hud_plus(&mut self, btns: Vec<crate::core::midway::shop::NormRect>) -> bool {
+        if !self.live_match_active
+            || self.overlay.shop_open
+            || self.reward.is_some()
+            || self.skill_hint.is_none()
+        {
+            return false;
+        }
+        if btns.is_empty() || btns == self.last_hud_plus_buttons {
+            return false;
+        }
+        self.last_hud_plus_buttons = btns.clone();
+        self.hud_plus_miss_streak = 0;
+        self.overlay.skill_hint = self.skill_hint.clone();
+        self.overlay.hud_plus_buttons = btns;
+        true
     }
 
     /// Fast shutter exit: immediately clear shop boxes when the 40Hz sign shutter detects shop closed.
@@ -634,6 +658,7 @@ impl MidwaySession {
     {
         let prev_phase = self.phase;
         self.phase = snap.phase;
+        self.gsi_ever_seen = true;
         if let Some(ref hero_npc) = snap.my_hero_npc {
             if let Some(h) = db.hero(hero_npc) {
                 if self.hero_npc != h.npc {
@@ -797,6 +822,15 @@ impl MidwaySession {
         mut analysis: MomFrameAnalysis,
         now_ms: u64,
     ) {
+        // Defense-in-depth lobby gate: when Valve GSI explicitly reports Idle (main menu lobby)
+        // or PostGame, suppress all pregame/in-game modal & HUD overlays (0 false triggers in lobby).
+        if self.gsi_ever_seen && matches!(self.phase, GamePhase::Idle | GamePhase::PostGame) {
+            analysis.hero_pick_scan = None;
+            analysis.perk_modal_scan = None;
+            analysis.socket_picker_scan = None;
+            analysis.reward = None;
+            analysis.hud_plus_buttons.clear();
+        }
         if !self.live_match_active
             || self.skill_hint.is_none()
             || analysis.shop.open
@@ -860,6 +894,15 @@ impl MidwaySession {
             self.teammates = analysis.mates.clone();
         }
         // Never let OCR shop.gold overwrite authoritative Valve GSI gold when live_match_active == true.
+        // Defense-in-depth lobby gate: when Valve GSI explicitly reports Idle (main menu lobby)
+        // or PostGame, suppress all pregame/in-game modal & HUD overlays (0 false triggers in lobby).
+        if self.gsi_ever_seen && matches!(self.phase, GamePhase::Idle | GamePhase::PostGame) {
+            analysis.hero_pick_scan = None;
+            analysis.perk_modal_scan = None;
+            analysis.socket_picker_scan = None;
+            analysis.reward = None;
+            analysis.hud_plus_buttons.clear();
+        }
         if !self.live_match_active {
             if let Some(g) = analysis.shop.gold {
                 self.gold = g;
@@ -1097,15 +1140,24 @@ impl MidwaySession {
         );
 
         if let Some(ref mut rew) = self.reward {
-            apply_archetype_reward_deltas(db, &self.hero_npc, &self.selected_archetype_id, rew);
+            apply_archetype_reward_deltas_with_ctx(
+                db,
+                &self.hero_npc,
+                &self.selected_archetype_id,
+                &self.bag,
+                &stars,
+                rew,
+            );
         }
 
         if let Some(ref mut analysis) = self.last_mom_analysis {
             if let Some(ref mut rew) = analysis.reward {
-                apply_archetype_reward_deltas(
+                apply_archetype_reward_deltas_with_ctx(
                     db,
                     &self.hero_npc,
                     &self.selected_archetype_id,
+                    &self.bag,
+                    &stars,
                     rew,
                 );
             }
@@ -3556,5 +3608,187 @@ mod tests {
         sess.reset_match_overrides(&db, 3000);
         assert!(!sess.round_confirmed);
         assert!(!sess.rubick_stage1_seen);
+    }
+
+    #[test]
+    fn all_31_heroes_archetype_kits_role_purity_and_lina_dual_split() {
+        const DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
+        let db = MidwayDb::from_json(DATA_BYTES).expect("baked midway_data.json must parse");
+
+        let is_magic_core = |id: &str| {
+            matches!(
+                id,
+                "item_octarine_core"
+                    | "item_bloodstone"
+                    | "item_dc_spell_prism"
+                    | "item_dc_quickening_charm"
+                    | "item_ethereal_blade"
+                    | "item_kaya_and_sange"
+                    | "item_yasha_and_kaya"
+                    | "item_dagon_5"
+                    | "item_shivas_guard"
+                    | "item_refresher"
+                    | "item_dc_timeless_relic"
+                    | "item_devastator"
+                    | "item_ultimate_scepter"
+                    | "item_wind_waker"
+                    | "item_sheepstick"
+            )
+        };
+        let is_phys_core = |id: &str| {
+            matches!(
+                id,
+                "item_greater_crit"
+                    | "item_dc_ballista"
+                    | "item_satanic"
+                    | "item_mjollnir"
+                    | "item_butterfly"
+                    | "item_monkey_king_bar"
+                    | "item_skadi"
+                    | "item_bloodthorn"
+                    | "item_moon_shard"
+                    | "item_abyssal_blade"
+                    | "item_desolator"
+                    | "item_silver_edge"
+                    | "item_assault"
+                    | "item_swift_blink"
+                    | "item_hurricane_pike"
+                    | "item_bfury"
+                    | "item_rapier"
+                    | "item_disperser"
+                    | "item_hydras_breath"
+            )
+        };
+
+        // 1. Lina must have both physical (`lina_phys_fiery`) and magic (`lina_magic_fiery`) archetypes cleanly separated
+        let lina = db
+            .hero("npc_dota_hero_lina")
+            .expect("Lina must exist in midway_data.json");
+        let lina_phys = lina
+            .build_archetypes
+            .iter()
+            .find(|a| a.id == "lina_phys_fiery")
+            .expect("Lina must have lina_phys_fiery");
+        let lina_magic = lina
+            .build_archetypes
+            .iter()
+            .find(|a| a.id == "lina_magic_fiery")
+            .expect("Lina must have lina_magic_fiery");
+        assert_eq!(lina_phys.role_archetype, Archetype::Physical);
+        assert_eq!(lina_magic.role_archetype, Archetype::Magic);
+        assert!(!lina_phys.kits.is_empty() && lina_phys.sample_n > 500);
+        assert!(!lina_magic.kits.is_empty() && lina_magic.sample_n > 500);
+
+        // 2. Across ALL 31 heroes and ALL build archetypes, enforce hard role-purity invariant
+        assert_eq!(db.raw.heroes.len(), 31);
+        for hero in &db.raw.heroes {
+            for arch in &hero.build_archetypes {
+                for kit in &arch.kits {
+                    let m = kit.items.iter().filter(|i| is_magic_core(i)).count();
+                    let p = kit.items.iter().filter(|i| is_phys_core(i)).count();
+                    if arch.role_archetype == Archetype::Physical {
+                        assert!(
+                            !(m >= 3 && p == 0),
+                            "Pure magic kit {:?} polluted physical archetype {}/{}",
+                            kit.items,
+                            hero.short,
+                            arch.id
+                        );
+                    } else if arch.role_archetype == Archetype::Magic {
+                        assert!(
+                            !(p >= 3 && m == 0),
+                            "Pure physical kit {:?} polluted magic archetype {}/{}",
+                            kit.items,
+                            hero.short,
+                            arch.id
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn v031_asmodeal_gold_trade_doozy_amplifier_and_part_augment_gate() {
+        use crate::core::midway::augment::{evaluate_augment, AugmentCtx};
+        use crate::core::midway::mom::{advise, build::Ctx, read::{Line, Screen}};
+        use crate::core::midway::mom_engine::{
+            apply_archetype_reward_deltas, embedded_mom_data_zh, reward_to_overlay,
+        };
+        use crate::core::midway::mom_place::{PixelRect, Place};
+
+        const DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
+        let db = MidwayDb::from_json(DATA_BYTES).expect("baked midway_data.json must parse");
+        let mom_data = embedded_mom_data_zh();
+
+        // 1. Asmodeal 2-card Chinese trade ("阿斯摩蒂尔" / "金色" / "用生命栏位换取800金钱。" / "离开")
+        let sc_asmo = Screen {
+            ar: 16.0 / 9.0,
+            lines: vec![
+                Line { s: "Asmodeal".into(), raw: "阿斯摩蒂尔".into(), x: 0.32, y: 0.32, w: 0.08, h: 0.02 },
+                Line { s: "GOLD".into(), raw: "金色".into(), x: 0.50, y: 0.415, w: 0.04, h: 0.02 },
+                Line { s: "用生命栏位换取800金钱。".into(), raw: "用生命栏位换取800金钱。".into(), x: 0.47, y: 0.445, w: 0.09, h: 0.02 },
+                Line { s: "LEAVE".into(), raw: "离开".into(), x: 0.64, y: 0.420, w: 0.04, h: 0.02 },
+            ],
+            icons: Vec::new(),
+            pins: Vec::new(),
+        };
+        let ctx_lina = Ctx {
+            hero: "npc_dota_hero_lina".into(),
+            diff: 5,
+            round: 2,
+            gold: 2500,
+            ..Default::default()
+        };
+        let raw_r = advise::reward(mom_data, &sc_asmo, &ctx_lina)
+            .expect("Asmodeal 2-card Chinese gold trade must be detected");
+        assert_eq!(raw_r.npc, "Asmodeal");
+        assert_eq!(raw_r.opts.len(), 2);
+        let mut ov = reward_to_overlay(&raw_r, &Place::of(PixelRect::new(0, 0, 3840, 2160)));
+        assert_eq!(ov.npc_zh, "阿斯摩蒂尔");
+        apply_archetype_reward_deltas(&db, "npc_dota_hero_lina", "lina_phys_fiery", &mut ov);
+        assert_eq!(ov.cards.len(), 2);
+
+        // 2. Doozy Augment Amplifier with empty GSI `c.augs` must NOT be penalized to -1.0 ("few augments")
+        let sc_doozy = Screen {
+            ar: 16.0 / 9.0,
+            lines: vec![
+                Line { s: "AUGMENT AMPLIFIER".into(), raw: "强化增幅器".into(), x: 0.48, y: 0.41, w: 0.10, h: 0.02 },
+                Line { s: "1000".into(), raw: "1000".into(), x: 0.51, y: 0.44, w: 0.03, h: 0.02 },
+                Line { s: "LEAVE".into(), raw: "离开".into(), x: 0.64, y: 0.41, w: 0.04, h: 0.02 },
+            ],
+            icons: Vec::new(),
+            pins: Vec::new(),
+        };
+        let r_doozy = advise::reward(mom_data, &sc_doozy, &ctx_lina)
+            .expect("Doozy 2-card amplifier must be detected");
+        let amp = r_doozy.opts.iter().find(|o| o.id == "amplifier").expect("amplifier option");
+        assert!(
+            !amp.why.contains("few augments") && !amp.why.contains("强化太少"),
+            "empty GSI augs must not falsely penalize Doozy Amplifier: {:?}",
+            amp
+        );
+
+        // 3. Part-attached augments: Blue Eldritch (tier=2, has_penalty=true) & Green Common (tier=1)
+        // must NEVER trigger is_high_value
+        let bag = vec!["item_power_treads".to_string()];
+        let actx = AugmentCtx {
+            hero_npc: "npc_dota_hero_lina",
+            archetype_id: "lina_phys_fiery",
+            round: 2,
+            bag: &bag,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &[],
+            used_sockets: &[],
+        };
+        let blue_eldritch = evaluate_augment(
+            &db, &actx, "lina_dragon_slave_AbilityCooldown", 2, true, 750, true, false,
+        );
+        assert!(!blue_eldritch.is_high_value, "blue eldritch part augment must not highlight");
+        let green_common = evaluate_augment(
+            &db, &actx, "lina_light_strike_array_AbilityCooldown", 1, false, 1150, true, false,
+        );
+        assert!(!green_common.is_high_value, "green common part augment must not highlight");
     }
 }

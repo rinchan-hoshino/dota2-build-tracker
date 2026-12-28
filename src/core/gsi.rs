@@ -87,8 +87,8 @@ pub fn generate_gsi_cfg(port: u16) -> String {
 {{
     "uri"           "http://127.0.0.1:{port}/gsi"
     "timeout"       "5.0"
-    "buffer"        "0.1"
-    "throttle"      "0.2"
+    "buffer"        "0.05"
+    "throttle"      "0.1"
     "heartbeat"     "15.0"
     "data"
     {{
@@ -228,8 +228,9 @@ pub fn parse_gsi_payload(json_bytes: &[u8], db: &HeroDb) -> Result<GsiSnapshot, 
     let mut items = Vec::new();
     if let Some(item_obj) = v.get("items").and_then(|x| x.as_object()) {
         for slot_key in [
-            "slot0", "slot1", "slot2", "slot3", "slot4", "slot5", "backpack0", "backpack1",
-            "backpack2", "stash0", "stash1", "stash2", "stash3", "stash4", "stash5",
+            "slot0", "slot1", "slot2", "slot3", "slot4", "slot5", "slot6", "slot7", "slot8",
+            "backpack0", "backpack1", "backpack2", "stash0", "stash1", "stash2", "stash3",
+            "stash4", "stash5",
         ] {
             if let Some(name) = item_obj
                 .get(slot_key)
@@ -626,5 +627,31 @@ mod tests {
         let cfg = r#""570" { "LaunchOptions" "-novid -gamestateintegration" }"#;
         assert!(has_gsi_launch_option(cfg));
         assert!(!has_gsi_launch_option(r#""570" { "LaunchOptions" "-novid" }"#));
+    }
+
+    #[test]
+    fn parses_slot6_to_slot8_backpack_and_stash_for_craft_detection() {
+        let db = test_db();
+        let payload = br#"{
+            "map": { "game_state": "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS", "customgamename": "dark_carnival" },
+            "hero": { "name": "npc_dota_hero_hoodwink", "id": 123, "aghanims_shard": false },
+            "player": { "gold": 982 },
+            "items": {
+                "slot0": { "name": "item_power_treads" },
+                "slot1": { "name": "item_dc_ballista" },
+                "slot2": { "name": "item_desolator" },
+                "slot3": { "name": "item_greater_crit" },
+                "slot4": { "name": "item_dragon_lance" },
+                "slot5": { "name": "item_hyperstone" },
+                "slot6": { "name": "item_mithril_hammer" },
+                "slot7": { "name": "empty" },
+                "slot8": { "name": "empty" },
+                "stash0": { "name": "item_gloves" }
+            }
+        }"#;
+        let snap = parse_gsi_payload(payload, &db).unwrap();
+        assert_eq!(snap.items.len(), 8, "must read all 8 items across slot0..8 + stash0..5, got {:?}", snap.items);
+        assert!(snap.items.contains(&"item_mithril_hammer".to_string()), "slot6 backpack mithril hammer must be read");
+        assert!(snap.items.contains(&"item_gloves".to_string()), "stash0 gloves must be read");
     }
 }

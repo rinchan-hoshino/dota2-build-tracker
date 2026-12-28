@@ -469,14 +469,18 @@ fn render_midway_expanded(
     }
 
     // 3. Archetype Strip
+    let arch_lbl = tr(lang, UiKey::ArchetypeLabel);
+    let arch_lbl_w = (gfx.measure_text(arch_lbl, &f_sm, 120.0).0 + 4.0).clamp(44.0, 62.0);
     draw_text_simple(
         dc,
         gfx,
-        tr(lang, UiKey::ArchetypeLabel),
+        arch_lbl,
         &f_sm,
-        rect(PAD, 78.0, 28.0, 22.0),
+        rect(PAD, 78.0, arch_lbl_w, 22.0),
         TEXT_ASH,
     );
+    let arch_bar_x = PAD + arch_lbl_w + 4.0;
+    let arch_bar_max_w = (460.0 - PAD - arch_bar_x).max(240.0);
     let caps = &st.session.visible_archetypes;
     let arch_labels: Vec<String> = caps
         .iter()
@@ -509,7 +513,7 @@ fn render_midway_expanded(
             .collect();
         let row_y = 78.0 + (row_idx as f32) * (row_h + row_gap);
         strip_bottom = row_y + row_h;
-        let row_w = ((row_labels.len().max(1) as f32) * 134.0).clamp(112.0, 404.0);
+        let row_w = ((row_labels.len().max(1) as f32) * 126.0).clamp(112.0, arch_bar_max_w);
         let row_active = if active_arch_idx >= chunk_start && active_arch_idx < chunk_end {
             active_arch_idx - chunk_start
         } else {
@@ -518,7 +522,7 @@ fn render_midway_expanded(
         let arch_rects = ui_chrome::draw_segmented_bar(
             dc,
             gfx,
-            rect(40.0, row_y, row_w, row_h),
+            rect(arch_bar_x, row_y, row_w, row_h),
             &row_labels,
             row_active,
             alpha,
@@ -1292,7 +1296,7 @@ fn draw_kit_card_and_drawer(
             if kit.all_starred || is_expanded { 1.1 } else { 0.9 },
         );
 
-        // Card Header Row (`y + 4, h = 18`): `#N` rank + Diff-5 WR% + pick% | `[★/☆ 全套]` + `[▾/▴]`
+        // Card Header Row (`y + 4, h = 18`): `#N` rank + `满装 XX.X%` + `占比 X%` | `[★/☆ 全套]` + `[▾/▴]`
         let hdr_y = cy + 4.0;
         let rank_lbl = format!("#{}", kit_idx + 1);
         draw_text_simple(
@@ -1303,7 +1307,8 @@ fn draw_kit_card_and_drawer(
             rect(LEFT_COL_X + 8.0, hdr_y, 24.0, 18.0),
             BRONZE_GOLD,
         );
-        let wr_lbl = format!("{:.1}%", kit.kit.win_rate);
+        let wr_lbl = format!("{} {:.1}%", tr(lang, UiKey::KitFullWrPrefix), kit.kit.win_rate);
+        let wr_w = (gfx.measure_text(&wr_lbl, f_card_title, 180.0).0 + 6.0).clamp(64.0, 140.0);
         let wr_col = if kit.kit.wr_delta >= 0.5 {
             WIN_POS
         } else {
@@ -1314,16 +1319,22 @@ fn draw_kit_card_and_drawer(
             gfx,
             &wr_lbl,
             f_card_title,
-            rect(LEFT_COL_X + 32.0, hdr_y, 50.0, 18.0),
+            rect(LEFT_COL_X + 32.0, hdr_y, wr_w, 18.0),
             wr_col,
         );
-        let pick_lbl = format!("{:.0}%", kit.kit.pick_pct.max(1.0));
+        let pick_lbl = format!(
+            "{} {:.0}%",
+            tr(lang, UiKey::KitPickPrefix),
+            kit.kit.pick_pct.max(1.0)
+        );
+        let pick_x = LEFT_COL_X + 32.0 + wr_w + 8.0;
+        let pick_w = ((LEFT_COL_X + CONTENT_W - 88.0) - pick_x).max(48.0);
         draw_text_simple(
             dc,
             gfx,
             &pick_lbl,
             f_sm,
-            rect(LEFT_COL_X + 84.0, hdr_y, 44.0, 18.0),
+            rect(pick_x, hdr_y, pick_w, 18.0),
             TEXT_ASH,
         );
 
@@ -1990,7 +2001,16 @@ fn draw_compact_item_card(
         );
     } else {
         let tenths = rounded_win_points_tenths(rec.win_points);
-        let wp_lbl = format_win_points(rec.win_points);
+        let wp_lbl = if rec.in_native_pool {
+            format!(
+                "{} {}",
+                tr(lang, UiKey::WinRateShort),
+                format_win_points(rec.win_points)
+            )
+        } else {
+            format_win_points(rec.win_points)
+        };
+        let wp_w = if rec.in_native_pool { 72.0 } else { 44.0 };
         let wp_col = if !rec.in_native_pool {
             TEXT_ASH
         } else if tenths > 0 {
@@ -2003,7 +2023,7 @@ fn draw_compact_item_card(
             gfx,
             &wp_lbl,
             f_sm_bold,
-            rect(x + 46.0, y + 22.0, 44.0, 16.0),
+            rect(x + 46.0, y + 22.0, wp_w, 16.0),
             wp_col,
         );
 

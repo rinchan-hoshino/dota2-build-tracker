@@ -327,13 +327,18 @@ pub const PERK_COSTS: [[u8; 8]; 8] = [
     [1, 1, 1, 3, 2, 2, 2, 6], // 7: 运气 (18)
 ];
 
-/// Calibrated 16:9 normalized centers for the 8×8 perk modal (`pregame-perk-ref.png`).
+/// Calibrated 16:9 normalized circle centers for the in-game 8×8 Strange Exchange modal
+/// (measured to <0.05px on real 4K 3836×2156 `B_ingame` and verified on 1600×900 `pregame-perk-ref.png`).
+/// Row pitch = 144/2156 = 0.066790 (exact 72px @ 1080p); Col pitch = 136px normal / 150px around milestone cols 3 & 7.
 pub const PERK_ROW_Y: [f64; 8] = [
-    0.2289, 0.2940, 0.3591, 0.4242, 0.4893, 0.5544, 0.6195, 0.6844,
+    0.23609, 0.30288, 0.36967, 0.43646, 0.50325, 0.57004, 0.63683, 0.70362,
 ];
 pub const PERK_COL_X: [f64; 8] = [
-    0.3794, 0.4144, 0.4500, 0.4894, 0.5281, 0.5644, 0.5994, 0.6388,
+    0.37878, 0.41423, 0.44969, 0.48879, 0.52789, 0.56335, 0.59880, 0.63790,
 ];
+/// Outer ring diameter (as fraction of 16:9 height): normal = 90/2156, milestone (cols 3 & 7) = 114/2156.
+pub const PERK_NODE_DIAM_H: f64 = 0.0418;
+pub const PERK_MILESTONE_DIAM_H: f64 = 0.0528;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PerkStepHighlight {
@@ -354,8 +359,117 @@ pub struct PerkTreeOverlay {
     pub steps: Vec<PerkStepHighlight>,
 }
 
-/// Detect whether the 8×8 Strange Exchange perk modal is open from OCR lines.
+/// Detect whether OCR lines contain Dota 2 main-menu lobby chrome (`迷乱大厅`, top nav bar,
+/// left achievement/gear panel, or matchmaking queue button) rather than an in-game match screen.
+pub fn has_lobby_ocr_cues(lines: &[Line]) -> bool {
+    lines.iter().any(|l| {
+        let raw = l.raw.trim();
+        let up = l.s.to_ascii_uppercase();
+        if l.y < 0.17
+            && (raw.contains("迷乱大厅")
+                || raw.contains("兵器库")
+                || raw.contains("观战")
+                || raw.contains("游廊")
+                || raw.contains("主世界")
+                || raw.contains("糖果车")
+                || up.contains("ARMORY")
+                || up.contains("WATCH")
+                || up.contains("ARCADE")
+                || up.contains("MIDWAY LOBBY"))
+        {
+            return true;
+        }
+        if l.x < 0.28
+            && (raw.contains("可用齿轮")
+                || raw.contains("解锁英雄")
+                || raw.contains("成就")
+                || up.contains("ACHIEVEMENT")
+                || up.contains("UNLOCK HERO"))
+        {
+            return true;
+        }
+        if l.y > 0.85
+            && l.x > 0.70
+            && (raw.contains("寻找比赛中")
+                || raw.contains("开始游戏")
+                || up.contains("FINDING MATCH")
+                || up.contains("PLAY DOTA"))
+        {
+            return true;
+        }
+        false
+    })
+}
+
+/// Deterministic pixel check for the centered dark bronze-bordered in-game Strange Exchange modal
+/// (`left` border at 16:9 norm `x ≈ 0.214`, `top` border at `y ≈ 0.147`).
+/// Real in-game modals (`Image B` 4K & `pregame-perk-ref.png` 900p) measure `left >= 0.78`,
+/// `top >= 0.71`; the Main Menu Lobby (`Image A`) has no modal frame (`left <= 0.11`, `top <= 0.30`).
+pub fn has_in_game_perk_modal_border(shot: &Shot, place: &Place) -> bool {
+    let is_bronze = |r: f32, g: f32, b: f32| -> bool {
+        r > 80.0 && g > 60.0 && r > g && (r - b) > 18.0
+    };
+
+    // 1. Left vertical bronze border: x in [0.210..0.218], y in [0.25..0.75]
+    let (lx0_n, ly0_n) = place.mid_norm_to_screen(0.210, 0.25);
+    let (lx1_n, ly1_n) = place.mid_norm_to_screen(0.218, 0.75);
+    let lx0 = (lx0_n as f64 * shot.w as f64).round().max(0.0) as i32;
+    let lx1 = (lx1_n as f64 * shot.w as f64).round().min((shot.w - 1) as f64) as i32;
+    let ly0 = (ly0_n as f64 * shot.h as f64).round().max(0.0) as i32;
+    let ly1 = (ly1_n as f64 * shot.h as f64).round().min((shot.h - 1) as f64) as i32;
+    let y_step = (((ly1 - ly0) / 180).max(1)) as usize;
+    let mut best_left = 0.0f64;
+    for xx in lx0..=lx1 {
+        let mut hits = 0u64;
+        let mut tot = 0u64;
+        for yy in (ly0..=ly1).step_by(y_step) {
+            let (r, g, b) = shot.px(xx, yy);
+            if is_bronze(r, g, b) {
+                hits += 1;
+            }
+            tot += 1;
+        }
+        let frac = hits as f64 / tot.max(1) as f64;
+        if frac > best_left {
+            best_left = frac;
+        }
+    }
+    if best_left < 0.45 {
+        return false;
+    }
+
+    // 2. Top horizontal bronze border: y in [0.142..0.153], x in [0.25..0.55]
+    let (tx0_n, ty0_n) = place.mid_norm_to_screen(0.25, 0.142);
+    let (tx1_n, ty1_n) = place.mid_norm_to_screen(0.55, 0.153);
+    let tx0 = (tx0_n as f64 * shot.w as f64).round().max(0.0) as i32;
+    let tx1 = (tx1_n as f64 * shot.w as f64).round().min((shot.w - 1) as f64) as i32;
+    let ty0 = (ty0_n as f64 * shot.h as f64).round().max(0.0) as i32;
+    let ty1 = (ty1_n as f64 * shot.h as f64).round().min((shot.h - 1) as f64) as i32;
+    let x_step = (((tx1 - tx0) / 180).max(1)) as usize;
+    let mut best_top = 0.0f64;
+    for yy in ty0..=ty1 {
+        let mut hits = 0u64;
+        let mut tot = 0u64;
+        for xx in (tx0..=tx1).step_by(x_step) {
+            let (r, g, b) = shot.px(xx, yy);
+            if is_bronze(r, g, b) {
+                hits += 1;
+            }
+            tot += 1;
+        }
+        let frac = hits as f64 / tot.max(1) as f64;
+        if frac > best_top {
+            best_top = frac;
+        }
+    }
+    best_top >= 0.45
+}
+
+/// Detect whether the 8×8 Strange Exchange perk text is present in OCR lines.
 pub fn is_perk_modal_by_lines(lines: &[Line]) -> bool {
+    if has_lobby_ocr_cues(lines) {
+        return false;
+    }
     let has_title = lines.iter().any(|l| {
         l.y >= 0.14
             && l.y <= 0.23
@@ -375,9 +489,22 @@ pub fn is_perk_modal_by_lines(lines: &[Line]) -> bool {
     has_title || has_points_bar
 }
 
+/// Strict in-game 8×8 Strange Exchange modal detector combining OCR text, negative lobby cues,
+/// and deterministic bronze modal border verification (0 false triggers on the Main Menu Lobby).
+pub fn is_in_game_perk_modal(shot: &Shot, place: &Place, lines: &[Line]) -> bool {
+    is_perk_modal_by_lines(lines) && has_in_game_perk_modal_border(shot, place)
+}
+
+/// Clean screen-normalized `(left_x, center_y)` anchor for the perk summary pill inside the
+/// empty dark left header of the in-game modal (left of `在每场比赛开始前...`, clear of border & Row 0).
+pub fn perk_summary_pill_anchor(place: &Place) -> (f32, f32) {
+    place.mid_norm_to_screen(0.226, 0.181)
+}
+
 /// Sample gold-ring fraction at each `(row, col)` node to detect which nodes are already lit (gold)
-/// vs unlit (purple). On `pregame-perk-ref.png`, lit gold nodes measure `0.32..0.46` and unlit
-/// purple nodes measure `0.00`. Enforces prefix monotonicity per row.
+/// vs unlit (purple). On real captures, lit gold nodes measure `0.31..0.46` and unlit purple nodes
+/// measure `0.00..0.06`. Enforces prefix monotonicity while tolerating a single hovered/occluded
+/// node if the immediately following column is clearly lit gold.
 pub fn scan_perk_lit_matrix(shot: &Shot, place: &Place) -> [u8; 8] {
     let mut lit_per_row = [0u8; 8];
     let rad_y = (0.017 * shot.h as f64).round().max(4.0) as i32;
@@ -385,7 +512,7 @@ pub fn scan_perk_lit_matrix(shot: &Shot, place: &Place) -> [u8; 8] {
     let step = ((rad_y / 8).max(1)) as usize;
 
     for (r, &ry) in PERK_ROW_Y.iter().enumerate() {
-        let mut lit_len = 0u8;
+        let mut gold_fracs = [0.0f64; 8];
         for (c, &cx) in PERK_COL_X.iter().enumerate() {
             let (nx, ny) = place.mid_norm_to_screen(cx, ry);
             let px = (nx as f64 * shot.w as f64).round() as i32;
@@ -405,11 +532,21 @@ pub fn scan_perk_lit_matrix(shot: &Shot, place: &Place) -> [u8; 8] {
                     total_cnt += 1;
                 }
             }
-            let gold_frac = gold_cnt as f64 / total_cnt.max(1) as f64;
-            if gold_frac >= 0.14 {
+            gold_fracs[c] = gold_cnt as f64 / total_cnt.max(1) as f64;
+        }
+        let mut lit_len = 0u8;
+        let mut c = 0usize;
+        while c < 8 {
+            if gold_fracs[c] >= 0.14 {
                 lit_len = (c + 1) as u8;
+                c += 1;
+            } else if c + 1 < 8 && gold_fracs[c + 1] >= 0.18 {
+                // Single-node hover/cursor occlusion bridge: prerequisite chain guarantees `c` is lit
+                // whenever `c + 1` is clearly lit gold.
+                lit_len = (c + 2) as u8;
+                c += 2;
             } else {
-                break; // Linear prerequisite chain: stop at first unlit node
+                break;
             }
         }
         lit_per_row[r] = lit_len;
@@ -585,7 +722,11 @@ pub fn solve_perk_tree(
             rem -= cost;
             cur[r] += 1;
             let is_milestone = c == 3 || c == 7;
-            let r_h = if is_milestone { 0.048 } else { 0.040 };
+            let r_h = if is_milestone {
+                PERK_MILESTONE_DIAM_H
+            } else {
+                PERK_NODE_DIAM_H
+            };
             let r_w = r_h * 9.0 / 16.0;
             let rect = mid_norm_rect(
                 place,

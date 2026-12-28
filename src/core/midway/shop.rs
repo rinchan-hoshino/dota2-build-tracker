@@ -128,6 +128,8 @@ pub enum HighlightKind {
     TargetPart,
     /// Target item or part that player cannot afford yet -> suggest Pin (dashed frame + lock).
     SuggestPin,
+    /// Already-pinned column or augment slot that is no longer needed (owned / unstarred / obsolete) -> suggest Unpin.
+    SuggestUnpin,
     /// High-value augment (either standalone or attached to a shop part card) -> Violet solid frame.
     HighValueAugment,
     /// R1..=R10 early transition filler (soft amber dashed frame, ONLY when 0 core/star hit).
@@ -281,31 +283,6 @@ pub fn match_shop_item_target(
     None
 }
 
-/// Multiset check: returns `true` iff `bag` actually contains every non-scroll ingredient
-/// for at least one recipe in `recipes` (preventing duplicate-component or same-price collisions,
-/// e.g. 550g Dragon Lance vs Sange/Yasha/Kaya in the bottom `可从物品栏合成` strip).
-pub fn bag_satisfies_any_recipe(bag: &[String], recipes: &[Vec<String>]) -> bool {
-    if recipes.is_empty() {
-        return false;
-    }
-    let mut bag_counts: HashMap<&str, usize> = HashMap::new();
-    for b in bag {
-        *bag_counts.entry(b.as_str()).or_insert(0) += 1;
-    }
-    recipes.iter().any(|rec| {
-        let mut need: HashMap<&str, usize> = HashMap::new();
-        for p in rec {
-            if !p.starts_with("item_recipe_") {
-                *need.entry(p.as_str()).or_insert(0) += 1;
-            }
-        }
-        !need.is_empty()
-            && need
-                .iter()
-                .all(|(k, &cnt)| bag_counts.get(k).copied().unwrap_or(0) >= cnt)
-    })
-}
-
 pub fn derive_active_targets(board: &RecommendationBoard, _auto_core_top_k: usize) -> ActiveTargets {
     let mut out = ActiveTargets::default();
     let mut seen = HashSet::new();
@@ -359,6 +336,87 @@ pub fn derive_active_targets(board: &RecommendationBoard, _auto_core_top_k: usiz
     }
 
     // 3. Starred items in Core / Utility / Other pools
+    for item in board
+        .core
+        .iter()
+        .chain(board.utility.iter())
+        .chain(board.other.iter())
+        .filter(|r| r.starred)
+    {
+        add_target(&item.item_id, &item.zh, item.category, &item.craft);
+    }
+
+    out
+}
+
+/// Shop-aware active target derivation (Fix 11): re-resolves every starred target against the
+/// current `bag` and `shop_available` item set via `resolve_craft_tree_for_shop`, guaranteeing
+/// mutually exclusive multi-recipe branches (Vambrace / Power Treads / Apex / Trident / Ermacor)
+/// never highlight two incompatible branches in the same shop.
+pub fn derive_active_targets_for_shop(
+    board: &RecommendationBoard,
+    db: &MidwayDb,
+    bag: &[String],
+    shop_available: &HashSet<String>,
+) -> ActiveTargets {
+    let mut out = ActiveTargets::default();
+    let mut seen = HashSet::new();
+
+    let mut add_target = |item_id: &str,
+                          zh: &str,
+                          category: ItemCategory,
+                          fallback_craft: &crate::core::midway::recipe::CraftTree| {
+        if fallback_craft.completed || !seen.insert(item_id.to_string()) {
+            return;
+        }
+        let resolved = crate::core::midway::recipe::resolve_craft_tree_for_shop(
+            db,
+            item_id,
+            bag,
+            None,
+            shop_available,
+        );
+        let craft = resolved.as_ref().unwrap_or(fallback_craft);
+        if craft.completed {
+            return;
+        }
+        let is_antique = category == ItemCategory::Antique;
+        out.finished
+            .insert(item_id.to_string(), (zh.to_string(), is_antique));
+        if craft.antique_wait_shop_roll {
+            out.antique_ready_to_roll.push(zh.to_string());
+        }
+        for inter_id in &craft.intermediate_ids {
+            let entry = out.intermediate_finished.entry(inter_id.clone()).or_default();
+            if !entry.iter().any(|p| p == zh) {
+                entry.push(zh.to_string());
+            }
+        }
+        for part_id in &craft.missing_any_ids {
+            let entry = out.missing_parts.entry(part_id.clone()).or_default();
+            if !entry.iter().any(|p| p == zh) {
+                entry.push(zh.to_string());
+            }
+        }
+    };
+
+    for kit in &board.kits {
+        for slot in &kit.slots {
+            if slot.starred {
+                add_target(&slot.item_id, &slot.zh, slot.category, &slot.craft);
+            }
+        }
+    }
+    for tr_item in &board.transitions {
+        if tr_item.starred {
+            add_target(
+                &tr_item.transition.item_id,
+                &tr_item.zh,
+                tr_item.category,
+                &tr_item.craft,
+            );
+        }
+    }
     for item in board
         .core
         .iter()
@@ -722,19 +780,8 @@ impl ShopStabilizer {
                                 label_zh: target_hint,
                                 sub_label_zh: sub_label,
                             });
-                        } else if !is_final_shop && !col.pinned {
-                            // Ordinary unaffordable parts NEVER trigger SuggestPin; only pin if carrying a high-value augment.
-                            if let Some(ae) = aug_eval.filter(|ae| ae.is_high_value) {
-                                any_primary_hit = true;
-                                boxes.push(OverlayBox {
-                                    rect: part.rect,
-                                    kind: HighlightKind::SuggestPin,
-                                    is_antique: false,
-                                    label_zh: ae.badge_zh,
-                                    sub_label_zh: Some(ae.affix_zh),
-                                });
-                            }
                         }
+                        // Ordinary unaffordable parts NEVER trigger SuggestPin (matches original plan.rs).
                         continue;
                     }
                 }
@@ -746,15 +793,6 @@ impl ShopStabilizer {
                         boxes.push(OverlayBox {
                             rect: part.rect,
                             kind: HighlightKind::HighValueAugment,
-                            is_antique: false,
-                            label_zh: ae.badge_zh,
-                            sub_label_zh: Some(ae.affix_zh),
-                        });
-                    } else if !is_final_shop && !col.pinned {
-                        any_primary_hit = true;
-                        boxes.push(OverlayBox {
-                            rect: part.rect,
-                            kind: HighlightKind::SuggestPin,
                             is_antique: false,
                             label_zh: ae.badge_zh,
                             sub_label_zh: Some(ae.affix_zh),

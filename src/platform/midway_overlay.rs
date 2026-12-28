@@ -57,6 +57,9 @@ const VIOLET_FILL: D2D1_COLOR_F = rgba(167, 139, 250, 0.13);
 const PIN_DASH_FRAME: D2D1_COLOR_F = rgba(196, 162, 98, 0.86);
 const PIN_FILL: D2D1_COLOR_F = rgba(24, 22, 18, 0.22);
 
+const UNPIN_DASH_FRAME: D2D1_COLOR_F = rgba(240, 128, 108, 0.94); // soft coral-amber unpin warning
+const UNPIN_FILL: D2D1_COLOR_F = rgba(240, 128, 108, 0.11);
+
 const AMBER_FILLER_FRAME: D2D1_COLOR_F = rgba(216, 168, 86, 0.78);
 const REROLL_HALO: D2D1_COLOR_F = rgba(184, 151, 88, 0.92); // #B89758
 const REROLL_WASH: D2D1_COLOR_F = rgba(184, 151, 88, 0.16);
@@ -457,13 +460,20 @@ fn render_perk_tree_overlay(
         return;
     }
 
-    // Compact summary pill above the 8×8 perk grid
+    // Compact summary pill inside the modal's empty left header (left of title, clear of bronze border & Row 0)
     if tree.available_points > 0 {
         let lbl = format!("剩余 {} 点 · 按 1→{} 顺序点亮", tree.available_points, tree.steps.len());
         let pw = (lbl.chars().count() as f32 * 9.5 + 24.0).clamp(180.0, 320.0);
         let ph = 24.0f32;
-        let left = ((w_dip - pw) * 0.5).max(8.0);
-        let top = (h_dip * 0.145).max(12.0);
+        let place = Place::of(PixelRect::new(
+            0,
+            0,
+            w_dip.round().max(1.0) as i32,
+            h_dip.round().max(1.0) as i32,
+        ));
+        let (ax, ay) = crate::core::midway::pregame::perk_summary_pill_anchor(&place);
+        let left = (ax * w_dip).clamp(8.0, (w_dip - pw - 8.0).max(8.0));
+        let top = (ay * h_dip - ph * 0.5).clamp(12.0, (h_dip - ph - 8.0).max(12.0));
         let pill = D2D_RECT_F {
             left,
             top,
@@ -484,7 +494,7 @@ fn render_perk_tree_overlay(
         };
         let cx = (r.left + r.right) * 0.5;
         let cy = (r.top + r.bottom) * 0.5;
-        let rad = ((r.right - r.left).min(r.bottom - r.top) * 0.52).max(10.0);
+        let rad = ((r.right - r.left).min(r.bottom - r.top) * 0.505).max(10.0);
 
         // Dark outer contrast halo + bright gold ring
         stroke_circle(dc, cx, cy, rad + 2.0, DARK_HALO, 1.6);
@@ -576,9 +586,9 @@ fn render_socket_picker_overlay(
     }
 }
 
-/// Direct bottom-HUD Q/W/E/R skill icon highlight (`ability_points > 0` ONLY; 0 points = zero drawing).
-/// Anchors to live-detected Dota 2 gold `+` buttons when available, highlights both the target skill
-/// icon and its `+` button, and places `↑ 加点` cleanly ABOVE the `+` button (zero occlusion).
+/// Direct bottom-HUD Q/W/E/R skill-up highlight (`ability_points > 0` ONLY; 0 points = zero drawing).
+/// Anchors to live-detected Dota 2 gold `+` buttons when available, highlights ONLY the single
+/// clickable gold `+` button (matching original single-box design) and places `↑ 加点` cleanly ABOVE it.
 #[allow(clippy::too_many_arguments)]
 fn render_skill_up_direct(
     dc: &ID2D1DeviceContext,
@@ -594,7 +604,7 @@ fn render_skill_up_direct(
     if !hint.ready_now {
         return;
     }
-    let Some((icon_nr, plus_nr)) = resolve_hud_skill_rects(
+    let Some((_icon_nr, plus_nr)) = resolve_hud_skill_rects(
         place,
         hint.slot_index,
         hint.total_slots,
@@ -603,29 +613,16 @@ fn render_skill_up_direct(
     ) else {
         return;
     };
-    let r = D2D_RECT_F {
-        left: icon_nr.x * w_dip,
-        top: icon_nr.y * h_dip,
-        right: (icon_nr.x + icon_nr.w) * w_dip,
-        bottom: (icon_nr.y + icon_nr.h) * h_dip,
-    };
-    let outer = D2D_RECT_F {
-        left: r.left - 1.5,
-        top: r.top - 1.5,
-        right: r.right + 1.5,
-        bottom: r.bottom + 1.5,
-    };
-    fill_rect(dc, r, BRIGHT_GOLD_WASH);
-    stroke_rect(dc, outer, BRIGHT_GOLD, 2.4);
 
-    // Subtle crisp outer highlight around the matching gold `+` upgrade button above the skill icon
+    // Single crisp gold frame around the clickable `+` upgrade button above the skill icon
     let pr = D2D_RECT_F {
-        left: plus_nr.x * w_dip - 1.0,
-        top: plus_nr.y * h_dip - 1.0,
-        right: (plus_nr.x + plus_nr.w) * w_dip + 1.0,
-        bottom: (plus_nr.y + plus_nr.h) * h_dip + 1.0,
+        left: plus_nr.x * w_dip - 1.5,
+        top: plus_nr.y * h_dip - 1.5,
+        right: (plus_nr.x + plus_nr.w) * w_dip + 1.5,
+        bottom: (plus_nr.y + plus_nr.h) * h_dip + 1.5,
     };
-    stroke_rect(dc, pr, BRIGHT_GOLD, 2.0);
+    fill_rect(dc, pr, BRIGHT_GOLD_WASH);
+    stroke_rect(dc, pr, BRIGHT_GOLD, 2.2);
 
     // Compact `↑ 加点` tag strictly ABOVE the gold `+` button top edge (never covers `+` or `Q/W/E/R`!)
     let skill_lbl = tr(lang, UiKey::OverlaySkillUp);
@@ -728,6 +725,7 @@ pub fn render_midway_overlay(
             HighlightKind::TargetPart => (TEAL_FRAME, TEAL_FILL, false, 2.0),
             HighlightKind::HighValueAugment => (VIOLET_FRAME, VIOLET_FILL, false, 2.2),
             HighlightKind::SuggestPin => (PIN_DASH_FRAME, PIN_FILL, true, 2.0),
+            HighlightKind::SuggestUnpin => (UNPIN_DASH_FRAME, UNPIN_FILL, true, 2.0),
             HighlightKind::EarlyFiller => (AMBER_FILLER_FRAME, rgba(216, 168, 86, 0.08), true, 1.6),
         };
 
@@ -738,8 +736,26 @@ pub fn render_midway_overlay(
             stroke_rect(dc, r, frame_col, stroke_w);
         }
 
-        // Top tag pill aligned inside/above the top edge of the box
-        let pill_w = (b.label_zh.chars().count() as f32 * 10.5 + 16.0).clamp(56.0, 210.0);
+        // Top tag pill aligned inside/above the top edge of the box (localized for 10 languages)
+        let owned_disp_label: String;
+        let disp_label: &str = if let Some(rest) = b.label_zh.strip_prefix("特惠魔晶 ") {
+            owned_disp_label = format!("{} {rest}", tr(lang, UiKey::OverlayLtoShard));
+            &owned_disp_label
+        } else if let Some(rest) = b.label_zh.strip_prefix("魔晶 ") {
+            owned_disp_label = format!("{} {rest}", tr(lang, UiKey::OverlayShard));
+            &owned_disp_label
+        } else {
+            match b.label_zh.as_str() {
+                "锁定此列" => tr(lang, UiKey::OverlayPinColumn),
+                "先锁 · 留后期" => tr(lang, UiKey::OverlayPinForLate),
+                "已锁 · 留后期" => tr(lang, UiKey::OverlayPinnedForLate),
+                "建议解锁" => tr(lang, UiKey::OverlaySuggestUnpin),
+                "可合成" => tr(lang, UiKey::OverlayCraftable),
+                "魔晶" => tr(lang, UiKey::OverlayShard),
+                other => other,
+            }
+        };
+        let pill_w = (disp_label.chars().count() as f32 * 10.5 + 16.0).clamp(56.0, 210.0);
         let pill_h = 19.0f32;
         let pill = D2D_RECT_F {
             left: r.left,
@@ -750,7 +766,7 @@ pub fn render_midway_overlay(
         let pill_bg = if b.is_antique { ANTIQUE_BADGE_BG } else { PILL_BG };
         fill_chamfer_rect(dc, gfx, pill, 3.0, pill_bg);
         stroke_rect(dc, pill, frame_col, 1.0);
-        draw_text_simple(dc, gfx, &b.label_zh, &f_bold, pill, frame_col);
+        draw_text_simple(dc, gfx, disp_label, &f_bold, pill, frame_col);
 
         // Optional secondary pill: placed INSIDE bottom-right corner of the box (never overflows
         // below `r.bottom` onto the next card's top border!).

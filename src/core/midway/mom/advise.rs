@@ -142,29 +142,48 @@ pub fn reward(d: &Data, sc: &Screen, c: &Ctx) -> Option<Reward> {
             }
         }
     }
-    // Pogo's augment tools
+    // Pogo's augment tools (zero-cost free 3-pick; Upgrader & Cleanser are storable consumables!)
     let tool = |n: &str| ls.iter().find(|l| close(&l.0, n).is_some()).map(|l| l.1);
     let t = [("random_affix", "Random Augment", tool("randomaugment")), ("buy", "Augment Upgrader", tool("augmentupgrader")), ("buy_cleanse_tool", "Augment Cleanser", tool("augmentcleanser"))];
     if t.iter().filter(|x| x.2.is_some()).count() >= 2 {
         let curse = c.augs.iter().any(|a| a.id.contains("eldritch")); let mut o = Vec::new();
-        for (k, name, l) in t { let Some(l) = l else { continue }; let mut v = measured(d, "ScrollDealer", k, &c.hero).map(|m| m.0).unwrap_or(0.0); let mut why = "";
-            if k == "buy" && c.augs.is_empty() { v = -6.0; why = "you have no augment to upgrade"; } else if k == "buy" { why = "raises an augment by one rarity"; } else if k == "buy_cleanse_tool" { if curse { v += 6.0; why = "removes a weakness you carry"; } else { v = -7.0; why = "you have no weakness to remove"; } } else if c.augs.is_empty() { why = "a first augment"; } o.push(mk(k, d.tr(name), v, d.tr(why), l)); }
+        for (k, name, l) in t {
+            let Some(l) = l else { continue };
+            let mut v = measured(d, "ScrollDealer", k, &c.hero).map(|m| m.0).unwrap_or(0.0);
+            let why = if k == "buy" {
+                "raises an augment by one rarity"
+            } else if k == "buy_cleanse_tool" {
+                if curse { v += 6.0; }
+                "removes a weakness you carry"
+            } else if c.augs.is_empty() {
+                "a first augment"
+            } else {
+                ""
+            };
+            o.push(mk(k, d.tr(name), v, d.tr(why), l));
+        }
         return done("Pogo", o);
     }
     // Asmodeal trades a life for an item
-    if let Some(leave) = ls.iter().find(|l| l.0 == "leave") { if has("maxlife") || has("fleamarket") || has("odeal") {
+    let has_raw = |t: &str| sc.lines.iter().any(|l| l.raw.contains(t));
+    let is_asmodeal_ctx = has("maxlife")
+        || has("fleamarket")
+        || has("odeal")
+        || has_raw("生命栏位")
+        || has_raw("阿斯摩蒂尔");
+    if let Some(leave) = ls.iter().find(|l| l.0 == "leave") { if is_asmodeal_ctx {
         let mut o = vec![mk("leave", d.tr("Leave"), 0.0, d.tr("keep your life"), leave.1)];
-        for (n, l) in ls.iter().filter(|l| (l.1.y - leave.1.y).abs() < 0.015 && l.0 != "leave") { if let Some(id) = find(n, d.names.iter().map(|(a, b)| (a.as_str(), b.as_str()))) {
+        for (n, l) in ls.iter().filter(|l| (l.1.y - leave.1.y).abs() < 0.025 && l.0 != "leave") { if let Some(id) = find(n, d.names.iter().map(|(a, b)| (a.as_str(), b.as_str()))) {
             let v = if id == "item_dark_carnival_unwavering_condition" { measured(d, "LifeBroker", "trade_unwavering_condition", &c.hero).map(|m| m.0).unwrap_or(-3.0) } else { d.item_points(&c.hero, id, c.diff) + d.cost(id) as f64 / 1000.0 * 0.8 - tune::LIFE_POINTS[1] }; o.push(mk(id, d.name(id), v, d.tr("costs 1 max life"), l)); } }
         if o.len() > 1 { return done("Asmodeal", o); }
     } }
     // two traders whose offers have a price, a life or gold; walking away costs nothing
     if let Some(leave) = ls.iter().find(|l| l.0 == "leave") {
         let mut o = vec![mk("leave", d.tr("Leave"), 0.0, String::new(), leave.1)]; let mut who = "Asmodeal"; let price = |l: &Line| ls_price(sc, l);
-        for (n, l) in &ls { if n == "gold" && title(&l.s) && (l.y - leave.1.y).abs() < 0.015 && has("maxlife") { o.push(mk("gold", d.tr("Gold"), measured(d, "LifeBroker", "trade_gold", &c.hero).map(|m| m.0).unwrap_or(-0.5), d.tr("costs 1 max life"), l)); }
+        for (n, l) in &ls { if n == "gold" && title(&l.s) && (l.y - leave.1.y).abs() < 0.025 && is_asmodeal_ctx { o.push(mk("gold", d.tr("Gold"), measured(d, "LifeBroker", "trade_gold", &c.hero).map(|m| m.0).unwrap_or(-0.5), d.tr("costs 1 max life"), l)); }
             else if n.contains("hexedbargain") && title(&l.s) { let m = measured(d, "LifeBroker", "trade_shop_discount", &c.hero).unwrap_or((0.0, 0.0)); o.push(mk("hexed", d.tr("Hexed Bargain"), m.0, d.tr("cheaper shops, costs 1 max life"), l)); }
             else if n.contains("itemcharge") && title(&l.s) { who = "Doozy"; o.push(mk("charge", d.tr("Item charge"), measured(d, "Doozy", "item_extra_charge", &c.hero).map(|m| m.0).unwrap_or(-1.0), String::new(), l)); }
-            else if n.contains("augmentamplifier") && title(&l.s) && !o.iter().any(|x| x.id == "amplifier") { who = "Doozy"; let p = price(l); let ok = p > 0 && p <= c.gold && c.augs.len() >= 3; o.push(mk("amplifier", d.tr("Augment Amplifier"), if ok { measured(d, "Doozy", "universal_amplifier", &c.hero).map(|m| m.0).unwrap_or(0.0) } else { -1.0 }, if ok { d.say("makes your {n} augments stronger", &[("n", &c.augs.len().to_string())]) } else if p > c.gold { d.tr("you can't pay it") } else { d.tr("you have few augments") }, l)); } }
+            else if n.contains("augmentamplifier") && title(&l.s) && !o.iter().any(|x| x.id == "amplifier") { who = "Doozy"; let p = price(l); let enough_augs = c.augs.is_empty() || c.augs.len() >= 3; let ok = p > 0 && p <= c.gold && enough_augs; o.push(mk("amplifier", d.tr("Augment Amplifier"), if ok { measured(d, "Doozy", "universal_amplifier", &c.hero).map(|m| m.0).unwrap_or(0.0) } else { -1.0 }, if ok { if c.augs.is_empty() { d.tr("makes your augments stronger") } else { d.say("makes your {n} augments stronger", &[("n", &c.augs.len().to_string())]) } } else if p > c.gold { d.tr("you can't pay it") } else { d.tr("you have few augments") }, l)); } }
         if o.len() > 1 { return done(who, o); }
     }
     // a service for gold or an item, the chest and the egg

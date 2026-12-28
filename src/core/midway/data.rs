@@ -771,6 +771,70 @@ impl MidwayDb {
             .and_then(|a| a.item_timings.get(item_id))
     }
 
+    /// Empirical cross-archetype average timing for `item_id` across all Diff-5 hero archetypes.
+    pub fn global_item_timing(&self, item_id: &str) -> Option<ArchItemTiming> {
+        let mut n = 0usize;
+        let (mut p25_sum, mut p50_sum, mut p75_sum) = (0.0f32, 0.0f32, 0.0f32);
+        let (mut early_sum, mut mid_sum, mut late_sum) = (0.0f32, 0.0f32, 0.0f32);
+        for h in &self.raw.heroes {
+            for a in &h.build_archetypes {
+                if let Some(t) = a.item_timings.get(item_id) {
+                    n += 1;
+                    p25_sum += t.p25_round as f32;
+                    p50_sum += t.p50_round as f32;
+                    p75_sum += t.p75_round as f32;
+                    early_sum += t.early_wr;
+                    mid_sum += t.mid_wr;
+                    late_sum += t.late_wr;
+                }
+            }
+        }
+        if n == 0 {
+            return None;
+        }
+        let nf = n as f32;
+        Some(ArchItemTiming {
+            p25_round: (p25_sum / nf).round().clamp(1.0, 15.0) as u8,
+            p50_round: (p50_sum / nf).round().clamp(1.0, 15.0) as u8,
+            p75_round: (p75_sum / nf).round().clamp(1.0, 15.0) as u8,
+            early_wr: early_sum / nf,
+            mid_wr: mid_sum / nf,
+            late_wr: late_sum / nf,
+        })
+    }
+
+    /// Data-driven gate for late-scaling antiques (e.g. Ballista, Watcher's Gaze, Arcanist's Armor):
+    /// returns `true` ONLY when empirical Diff-5 `item_timings` proves BOTH:
+    /// 1. Global cross-archetype consensus confirms the item is genuinely late-scaling
+    ///    (`global.p50_round >= 10 && global.late_wr >= global.early_wr + 2.0`, immune to small-n
+    ///    single-archetype noise such as 7-game Devil's Will samples), AND
+    /// 2. Current `round` (`1..14`) is clearly earlier than the effective archetype/global power spike
+    ///    (`eff_p50 >= 10 && round + 2 < eff_p50`).
+    /// Early-spike antiques (e.g. Devil's Will `early_wr > late_wr`, Treads of Ermacor / Force Boots `p50 <= 9`)
+    /// always return `false` and continue prompting immediate purchase.
+    pub fn is_early_for_late_antique(
+        &self,
+        hero_npc: &str,
+        arch_id: &str,
+        item_id: &str,
+        round: i32,
+    ) -> bool {
+        if round <= 0 || round >= 14 {
+            return false;
+        }
+        let Some(global) = self.global_item_timing(item_id) else {
+            return false;
+        };
+        if global.p50_round < 10 || global.late_wr < global.early_wr + 2.0 {
+            return false;
+        }
+        let eff_p50 = self
+            .arch_item_timing(hero_npc, arch_id, item_id)
+            .map(|t| t.p50_round)
+            .unwrap_or(global.p50_round);
+        eff_p50 >= 10 && round + 2 < eff_p50 as i32
+    }
+
     /// Archetype-conditioned Diff-5 visitor option win-rate delta (`"Npc:option"`).
     pub fn arch_visitor_delta(
         &self,

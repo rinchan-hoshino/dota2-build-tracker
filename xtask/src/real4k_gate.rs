@@ -115,6 +115,46 @@ fn load_png_as_shot(path: &Path) -> Result<Shot, String> {
     Ok(Shot::from_rgba_scaled(w, h, img.as_raw(), 0))
 }
 
+/// Profile pure in-memory single-frame latency across all sub-stages in `--release` mode.
+pub fn cmd_bench_frame(_repo_root: &Path, args: &[String]) -> Result<(), String> {
+    let models_dir = default_models_src();
+    let t0 = Instant::now();
+    let engine = MomVisionEngine::load_from_dir(&models_dir)?;
+    println!("Models loaded & warmed in {:.1}ms", t0.elapsed().as_secs_f64() * 1000.0);
+
+    let targets: Vec<(String, PathBuf, &str, bool)> = if args.is_empty() {
+        vec![
+            ("v029_timber_eul_4k".into(), fixture_path(V029_TIMBER_EUL_4K_PNG), "npc_dota_hero_shredder", false),
+            ("hoodwink_4k".into(), PathBuf::from("/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1587015620489252965/input/0-image.png"), "npc_dota_hero_hoodwink", false),
+            ("oracle_skill_4k".into(), fixture_path(V0212_ORACLE_SKILL_4K_PNG), "npc_dota_hero_oracle", true),
+        ]
+    } else {
+        args.iter()
+            .map(|p| (p.clone(), PathBuf::from(p), "npc_dota_hero_hoodwink", true))
+            .collect()
+    };
+
+    for (label, path, hero, scan_plus) in targets {
+        let shot = load_png_as_shot(&path)?;
+        let ctx = Ctx {
+            hero: hero.to_string(),
+            diff: 5,
+            round: 7,
+            gold: 2000,
+            factor: 1.0,
+            cap: 9,
+            ..Default::default()
+        };
+        // Cold pass (new shop text, OCR rec cache miss) + warm pass (steady-state OCR rec cache hit)
+        let r1 = engine.profile_shot_breakdown(&shot, &ctx, 1.0, scan_plus)?;
+        let r2 = engine.profile_shot_breakdown(&shot, &ctx, 1.0, scan_plus)?;
+        println!("[{label}] ({}x{})", shot.w, shot.h);
+        println!("  pass1 (cold rec): {r1}");
+        println!("  pass2 (warm rec): {r2}");
+    }
+    Ok(())
+}
+
 /// Hard verification gate on the owner's two actual 4K Chinese Dota 2 screenshots:
 /// 1) 4K Chinese Shop PNG (`1586639284524290170/input/0-image.png`)
 /// 2) 4K Chinese Crumpy Souvenir PNG (`1586638717731479665/input/0-image.png`)
@@ -721,9 +761,19 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
             timber_eul_res.shop.open, timber_eul_res.shop.unread
         ));
     }
-    if !timber_eul_res.shop.cols.iter().any(|c| c.id == "item_cyclone") {
+    let eul_col = timber_eul_res
+        .shop
+        .cols
+        .iter()
+        .find(|c| c.id == "item_cyclone")
+        .ok_or_else(|| {
+            format!(
+                "FAIL: Timbersaw 7g Eul's 4K PNG did not recognize item_cyclone (EUL的神圣法杖)! cols={timber2_cols:?}"
+            )
+        })?;
+    if eul_col.pinned != Some(true) {
         return Err(format!(
-            "FAIL: Timbersaw 7g Eul's 4K PNG did not recognize item_cyclone (EUL的神圣法杖)! cols={timber2_cols:?}"
+            "FAIL: Timbersaw 7g Eul's 4K PNG must detect pinned=Some(true) on item_cyclone via scan_shop_pins! cols={timber2_cols:?}"
         ));
     }
     let eul_stars: HashSet<String> = ["item_wind_waker".to_string()].into_iter().collect();
@@ -736,9 +786,29 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         &HashSet::new(),
         &HashMap::new(),
     );
-    let eul_overlay =
+    // 7a. On the real screenshot where Eul's is ALREADY pinned, Wind Waker starred -> 0 duplicate SuggestPin & 0 false SuggestUnpin!
+    let eul_overlay_pinned =
         engine.build_overlay_scene(&timber_eul_res, &db, &eul_board, &[], 7, true, 0, None);
-    println!("  Timbersaw 7g Eul's overlay boxes: {:?}", eul_overlay.boxes);
+    println!("  Timbersaw 7g Eul's (real pinned) overlay boxes: {:?}", eul_overlay_pinned.boxes);
+    if eul_overlay_pinned
+        .boxes
+        .iter()
+        .any(|b| b.kind == fulcrum::core::midway::shop::HighlightKind::SuggestUnpin)
+    {
+        return Err(format!(
+            "FAIL: Timbersaw 7g Eul's (pinned & needed for Wind Waker) must NEVER emit SuggestUnpin; got: {:?}",
+            eul_overlay_pinned.boxes
+        ));
+    }
+    // 7b. If Eul's were unpinned, it MUST emit SuggestPin '锁定此列' / '合→风之杖'!
+    let mut timber_eul_unpinned = timber_eul_res.clone();
+    for c in &mut timber_eul_unpinned.shop.cols {
+        if c.id == "item_cyclone" {
+            c.pinned = Some(false);
+        }
+    }
+    let eul_overlay =
+        engine.build_overlay_scene(&timber_eul_unpinned, &db, &eul_board, &[], 7, true, 0, None);
     let has_eul_pin = eul_overlay.boxes.iter().any(|b| {
         b.kind == fulcrum::core::midway::shop::HighlightKind::SuggestPin
             && b.label_zh == "锁定此列"
@@ -748,8 +818,38 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
     });
     if !has_eul_pin {
         return Err(format!(
-            "FAIL: Timbersaw 7g Eul's overlay missing SuggestPin '锁定此列' / '合→风之杖'; got: {:?}",
+            "FAIL: Timbersaw 7g Eul's (unpinned) overlay missing SuggestPin '锁定此列' / '合→风之杖'; got: {:?}",
             eul_overlay.boxes
+        ));
+    }
+    // 7c. On the real pinned screenshot with Wind Waker already owned in bag -> MUST emit SuggestUnpin '建议解锁'!
+    let eul_owned_bag = vec!["item_wind_waker".to_string()];
+    let eul_owned_board = build_recommendation_board(
+        &db,
+        "npc_dota_hero_shredder",
+        Archetype::Magic,
+        &eul_owned_bag,
+        &eul_stars,
+        &HashSet::new(),
+        &HashMap::new(),
+    );
+    let eul_unpin_overlay = engine.build_overlay_scene(
+        &timber_eul_res,
+        &db,
+        &eul_owned_board,
+        &eul_owned_bag,
+        7,
+        true,
+        0,
+        None,
+    );
+    if !eul_unpin_overlay.boxes.iter().any(|b| {
+        b.kind == fulcrum::core::midway::shop::HighlightKind::SuggestUnpin
+            && b.label_zh == "建议解锁"
+    }) {
+        return Err(format!(
+            "FAIL: Timbersaw 7g Eul's (real pinned, Wind Waker owned) must emit SuggestUnpin '建议解锁'; got: {:?}",
+            eul_unpin_overlay.boxes
         ));
     }
 
@@ -970,31 +1070,52 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
             wr_scene.boxes
         ));
     }
-    // Anti-collision negative check: removing Blade of Alacrity must NOT falsely match Sange/Yasha/Dragon Lance!
-    let wr_missing_bag = vec!["item_belt_of_strength".to_string()];
-    let wr_missing_board = build_recommendation_board(
+    // Fix 12b check: stale/delayed GSI bag omitting Blade of Alacrity MUST STILL trust the visually
+    // recognized Dragon Lance icon in the craftable strip, while unrecognized `craft_ids=[None]` must never guess.
+    let wr_stale_bag = vec!["item_belt_of_strength".to_string()];
+    let wr_stale_board = build_recommendation_board(
         &db,
         "npc_dota_hero_windrunner",
         Archetype::Physical,
-        &wr_missing_bag,
+        &wr_stale_bag,
         &wr_stars,
         &HashSet::new(),
         &HashMap::new(),
     );
-    let wr_missing_scene = engine.build_overlay_scene(
+    let wr_stale_scene = engine.build_overlay_scene(
         &wr_craft_res,
         &db,
-        &wr_missing_board,
-        &wr_missing_bag,
+        &wr_stale_board,
+        &wr_stale_bag,
         719,
         true,
         0,
         None,
     );
-    if wr_missing_scene.boxes.iter().any(|b| b.label_zh == "可合成") {
+    if !wr_stale_scene.boxes.iter().any(|b| {
+        b.label_zh == "可合成" && b.sub_label_zh.as_deref() == Some("魔龙枪 合→弩炮 · 550g")
+    }) {
         return Err(format!(
-            "FAIL: Windranger missing-ingredient bag falsely matched 550g craftable item: {:?}",
-            wr_missing_scene.boxes
+            "FAIL: Fix 12b stale GSI bag must still trust visually recognized Dragon Lance icon: {:?}",
+            wr_stale_scene.boxes
+        ));
+    }
+    let mut wr_no_icon_res = wr_craft_res.clone();
+    wr_no_icon_res.shop.craft_ids = vec![None; wr_no_icon_res.shop.craft_at.len()];
+    let wr_no_icon_scene = engine.build_overlay_scene(
+        &wr_no_icon_res,
+        &db,
+        &wr_stale_board,
+        &wr_stale_bag,
+        719,
+        true,
+        0,
+        None,
+    );
+    if wr_no_icon_scene.boxes.iter().any(|b| b.label_zh == "可合成") {
+        return Err(format!(
+            "FAIL: Fix 12b unrecognized craft icon (`None`) must NEVER guess by price: {:?}",
+            wr_no_icon_scene.boxes
         ));
     }
 
