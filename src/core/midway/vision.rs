@@ -948,6 +948,7 @@ mod tests {
             team_auras: vec![],
             overlaps: vec![],
             neutral_archetypes: vec![],
+            augment_item_synergy: BTreeMap::new(),
         });
 
         assert_eq!(

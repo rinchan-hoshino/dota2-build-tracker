@@ -7,7 +7,7 @@ A free, open-source, native Windows overlay for Dota 2 supporting **Ranked Draft
 - **No login, no Steam ID required**: extract and run.
 - **Strictly read-only**: relies only on Valve's official local Game State Integration (GSI) and passive window capture. Never reads game memory, never injects DLLs, never simulates mouse or keyboard input.
 - **Open-source and auditable**: full source code under the MIT License, with Ed25519-signed updates distributed through GitHub Releases.
-- **10 Official Dota 2 Languages**: switch directly in the `[⚙]` settings menu between `简体中文`, `繁體中文`, `English`, `Русский`, `日本語`, `한국어`, `Deutsch`, `Français`, `Español`, and `Português`.
+- **10 Official Dota 2 Languages**: automatically detects your OS language on first launch (falling back to English), or switch anytime in the `[⚙]` settings menu (`Follow System`, `English`, `Deutsch`, `Español`, `Français`, `Português (Brasil)`, `Русский`, `简体中文`, `繁體中文`, `日本語`, `한국어`).
 
 ## Features
 
@@ -34,7 +34,7 @@ A free, open-source, native Windows overlay for Dota 2 supporting **Ranked Draft
 
 ## Quick Start
 
-1. Download `Fulcrum-v0.3.1-win64-portable.zip` from [GitHub Releases](https://github.com/rinchan-hoshino/fulcrum/releases).
+1. Download `Fulcrum-v0.3.2-win64-portable.zip` from [GitHub Releases](https://github.com/rinchan-hoshino/fulcrum/releases).
 2. Extract the folder anywhere and run `fulcrum.exe`.
 3. Add `-gamestateintegration` to your Dota 2 Steam launch options (Steam → Library → right-click Dota 2 → Properties → Launch Options) so Valve's local GSI can send live match state to Fulcrum.
 4. Press `Alt+B` at any time to hide or show the overlay.

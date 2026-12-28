@@ -107,6 +107,20 @@ pub struct ArchItemTiming {
     pub late_wr: f32,
 }
 
+/// Empirical `(augment x item)` socket synergy baked from weighted Diff 5..=8 regular runs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AugmentItemSynergy {
+    pub item_id: String,
+    /// Weighted clear win rate (%) when this augment is socketed on `item_id`.
+    pub win_rate: f32,
+    /// Win-rate delta vs this augment's overall average win rate (percentage points).
+    pub wr_delta: f32,
+    /// Share of all sockets of this augment placed on `item_id` (`0.0..=100.0`).
+    pub pick_pct: f32,
+    /// Raw unweighted socket sample count.
+    pub sample_n: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HeroBuildArchetype {
     /// Stable slug ID (e.g. `"kunkka_magic_ship"`, `"hoodwink_phys_acorn"`).
@@ -350,6 +364,9 @@ pub struct MidwayData {
     /// Cross-hero high-winrate neutral souvenir build archetypes (e.g. Keen Beacon turrets).
     #[serde(default)]
     pub neutral_archetypes: Vec<NeutralBuildArchetype>,
+    /// Empirical `(augment_short -> compatible items)` synergy table for `Item`-pool augments.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub augment_item_synergy: BTreeMap<String, Vec<AugmentItemSynergy>>,
 }
 
 /// Fast indexed runtime database for Mode 2 (Midway of Madness).
@@ -862,5 +879,29 @@ impl MidwayDb {
         }
         self.build_archetype(hero_npc, arch_id)
             .and_then(|a| a.lto_stats.get(item_id).copied())
+    }
+
+    /// Empirical `(augment x item)` synergy entries for an `Item`-pool affix short ID.
+    pub fn augment_item_synergies(&self, affix_short: &str) -> &[AugmentItemSynergy] {
+        let short = affix_short
+            .trim()
+            .trim_start_matches("item_dark_carnival_affix_");
+        self.raw
+            .augment_item_synergy
+            .get(short)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// Empirical synergy entry for a specific `(affix_short, item_id)` pair.
+    pub fn augment_item_synergy(
+        &self,
+        affix_short: &str,
+        item_id: &str,
+    ) -> Option<&AugmentItemSynergy> {
+        let canonical = self.item(item_id).map(|i| i.id.as_str()).unwrap_or(item_id);
+        self.augment_item_synergies(affix_short)
+            .iter()
+            .find(|e| e.item_id == canonical)
     }
 }

@@ -196,12 +196,17 @@ impl AppState {
         self.render();
     }
 
+    fn lang(&self) -> crate::core::i18n::Language {
+        self.prefs.resolved_language()
+    }
+
     fn sync_midway_overlay(&mut self) {
         let active = self.app_mode == AppMode::Midway && self.dota_foreground;
+        let lang = self.lang();
         if let Some(ref mut ov) = self.midway_overlay {
             ov.sync_and_render(
                 &self.gfx,
-                self.prefs.language,
+                lang,
                 active,
                 self.dota_client_rect,
                 &self.midway_session.overlay,
@@ -219,7 +224,7 @@ impl AppState {
             &self.draft,
             &self.prefs.comfort_heroes,
             5,
-            self.prefs.language,
+            self.lang(),
         );
         if self.shell.search_active {
             let ex = self.draft.unavailable_set();
@@ -339,7 +344,8 @@ impl AppState {
                     db: &self.db,
                     draft: &self.draft,
                     report: &self.report,
-                    lang: self.prefs.language,
+                    lang: self.lang(),
+                    lang_pref: self.prefs.language,
                     collapsed: self.shell.collapsed,
                     pinned_topmost: self.shell.pinned_topmost,
                     click_through: self.shell.click_through,
@@ -370,7 +376,8 @@ impl AppState {
                     hero_db: &self.db,
                     db: &self.midway_db,
                     session: &self.midway_session,
-                    lang: self.prefs.language,
+                    lang: self.lang(),
+                    lang_pref: self.prefs.language,
                     collapsed: self.shell.collapsed,
                     pinned_topmost: self.shell.pinned_topmost,
                     click_through: self.shell.click_through,
@@ -406,8 +413,8 @@ impl AppState {
     }
 
     fn sync_click_through_windows(&mut self) {
-        // Spec §7.2: BOTH expanded (`1` button `[穿透]` at x=304) AND collapsed (`2` buttons
-        // `[穿透]` + `[展开]` at x=98..176) follow click-through seamlessly!
+        // Both expanded AND collapsed modes expose ONLY the single `[穿透]` toggle button via `ct_btn_hwnd`;
+        // every other pixel (including `[展开]` / `[收起]`, title bar, and body) is 100% click-through.
         let active_ct = self.shell.visible && self.shell.effective_click_through();
         unsafe {
             let cur = GetWindowLongW(self.hwnd, GWL_EXSTYLE);
@@ -438,7 +445,7 @@ impl AppState {
                     let target_rect = if self.shell.collapsed {
                         Some(self.current_collapsed_strip().ct_floating_bounds())
                     } else {
-                        TopBarLayout::expanded_for_lang(self.app_mode, false, self.prefs.language)
+                        TopBarLayout::expanded_for_lang(self.app_mode, false, self.lang())
                             .btn_click_through
                     };
                     if let Some(btn) = target_rect {
@@ -659,9 +666,9 @@ impl AppState {
                 SettingsPopoverAction::SetOpacity(preset) => {
                     self.set_opacity_preset(preset);
                 }
-                SettingsPopoverAction::SetLanguage(lang) => {
-                    if self.prefs.language != lang {
-                        self.prefs.language = lang;
+                SettingsPopoverAction::SetLanguagePref(pref) => {
+                    if self.prefs.language != pref {
+                        self.prefs.language = pref;
                         save_prefs(&self.prefs);
                         self.recompute();
                         self.sync_midway_overlay();
@@ -863,14 +870,8 @@ impl AppState {
         self.render();
     }
 
-    fn expand_from_collapsed(&mut self) {
-        if self.shell.collapsed {
-            self.toggle_collapse();
-        }
-    }
-
     fn trigger_meta_refresh(&mut self) {
-        self.status_toast = Some(self.prefs.language.pick("刷新中...", "Refreshing...").into());
+        self.status_toast = Some(self.lang().pick("刷新中...", "Refreshing...").into());
         self.render();
         let base = self.db.matrix.clone();
         let tx = self.meta_tx.clone();
@@ -1214,11 +1215,11 @@ impl AppState {
                     }
                     let _ = save_local_matrix(&new_matrix);
                     self.db = Arc::new(HeroDb::from_matrix(new_matrix));
-                    self.status_toast = Some(self.prefs.language.pick("已更新", "Updated").into());
+                    self.status_toast = Some(self.lang().pick("已更新", "Updated").into());
                     self.recompute();
                 }
                 Err(_) => {
-                    self.status_toast = Some(self.prefs.language.pick("离线包", "Offline").into());
+                    self.status_toast = Some(self.lang().pick("离线包", "Offline").into());
                 }
             }
             self.render();
@@ -1236,12 +1237,12 @@ impl AppState {
                 received: 0,
                 total: manifest.exe_size,
             };
-            self.status_toast = Some(self.prefs.language.pick("下载更新中", "Downloading update").into());
+            self.status_toast = Some(self.lang().pick("下载更新中", "Downloading update").into());
             self.render();
             spawn_update_download(hwnd_raw, tx, manifest);
         } else {
             self.update_state = UpdateState::Checking;
-            self.status_toast = Some(self.prefs.language.pick("检查更新中", "Checking updates").into());
+            self.status_toast = Some(self.lang().pick("检查更新中", "Checking updates").into());
             self.render();
             spawn_update_check(hwnd_raw, tx, 0, false);
         }
@@ -1257,8 +1258,7 @@ impl AppState {
                         self.update_state = UpdateState::Available(manifest);
                         if !silent {
                             self.status_toast = Some(
-                                self.prefs
-                                    .language
+                                self.lang()
                                     .pick("发现新版本", "Update available")
                                     .into(),
                             );
@@ -1270,8 +1270,7 @@ impl AppState {
                         } else {
                             self.update_state = UpdateState::UpToDate;
                             self.status_toast = Some(
-                                self.prefs
-                                    .language
+                                self.lang()
                                     .pick("已是最新版本", "Up to date")
                                     .into(),
                             );
@@ -1292,8 +1291,7 @@ impl AppState {
                 UpdateEvent::ReadyToInstall(staged_path) => {
                     self.update_state = UpdateState::Installing;
                     self.status_toast = Some(
-                        self.prefs
-                            .language
+                        self.lang()
                             .pick("正在更新重启", "Installing & restarting")
                             .into(),
                     );
@@ -2166,7 +2164,6 @@ unsafe extern "system" fn ct_btn_wndproc(
                         if let Some(app) = guard.as_mut() {
                             match btn {
                                 CtFloatingButton::ClickThrough => app.toggle_click_through(),
-                                CtFloatingButton::Expand => app.expand_from_collapsed(),
                             }
                         }
                     }
@@ -2503,7 +2500,7 @@ pub fn run_app() -> Result<(), String> {
     spawn_update_check(hwnd.0 as isize, update_tx.clone(), 1_500, true);
 
     let draft = DraftState::default();
-    let report = recommend_i18n(&db, &draft, &prefs.comfort_heroes, 5, prefs.language);
+    let report = recommend_i18n(&db, &draft, &prefs.comfort_heroes, 5, prefs.resolved_language());
     let initial_model_status = if resolve_models_dir().is_some() {
         ModelSyncStatus::Ready
     } else {
@@ -2673,6 +2670,7 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             draft: &cm_draft,
             report: &cm_report,
             lang: Language::ZhCn,
+            lang_pref: crate::core::i18n::LanguagePref::Fixed(Language::ZhCn),
             collapsed: false,
             pinned_topmost: true,
             click_through: false,
@@ -2736,6 +2734,7 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             draft: &ap_draft,
             report: &ap_report,
             lang: Language::ZhCn,
+            lang_pref: crate::core::i18n::LanguagePref::Fixed(Language::ZhCn),
             collapsed: false,
             pinned_topmost: true,
             click_through: false,
@@ -2777,6 +2776,7 @@ fn run_demo_capture(out_dir: &PathBuf) -> Result<(), String> {
             draft: &cm_draft,
             report: &cm_report,
             lang: Language::ZhCn,
+            lang_pref: crate::core::i18n::LanguagePref::Fixed(Language::ZhCn),
             collapsed: true,
             pinned_topmost: true,
             click_through: false,

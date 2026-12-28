@@ -1,6 +1,6 @@
 use crate::core::engine::DraftReport;
 use crate::core::gsi::GamePhase;
-use crate::core::i18n::Language;
+use crate::core::i18n::{Language, LanguagePref};
 use crate::core::model::{
     role_name, AppMode, DraftAction, DraftMode, DraftState, HeroDb, OpacityPreset, Side,
     SlotTarget, SyncSource,
@@ -62,6 +62,7 @@ pub struct UiRenderState<'a> {
     pub draft: &'a DraftState,
     pub report: &'a DraftReport,
     pub lang: Language,
+    pub lang_pref: LanguagePref,
     pub collapsed: bool,
     pub pinned_topmost: bool,
     pub click_through: bool,
@@ -1327,6 +1328,7 @@ fn render_expanded(
             dc,
             gfx,
             lang,
+            st.lang_pref,
             st.opacity_preset,
             st.combat_auto_collapse,
             st.update_state,

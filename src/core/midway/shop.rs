@@ -162,6 +162,9 @@ pub struct OverlayScene {
     pub reroll_label_zh: String,
     /// True if any column remained occluded for >1.5s.
     pub occluded_hint: bool,
+    /// True when shop is cleanly read (`unread == 0`), user has starred targets,
+    /// yet 0 boxes & 0 reroll hint apply -> subtle `本轮无目标 · 建议攒钱` pill.
+    pub save_gold_hint: bool,
     pub boxes: Vec<OverlayBox>,
     /// Hero selection Top 3 floating badges (empty outside hero pick).
     pub hero_pick_recs: Vec<HeroPickRec>,
@@ -178,6 +181,8 @@ pub struct OverlayScene {
     /// Live-detected Dota 2 bottom-HUD gold `+` skill-upgrade buttons in screen-normalized `[0, 1]` coords
     /// (populated only when `ability_points > 0` and shop/reward are closed; empty falls back to calibrated geometry).
     pub hud_plus_buttons: Vec<NormRect>,
+    /// Subtle non-intrusive notice when a 2-round visitor (e.g. Ditto) is holding an item (`访客寄存 · {item_zh}`).
+    pub held_visitor_notice_zh: Option<String>,
 }
 
 /// Active highlight targets derived strictly from the owner's v0.2.8 Star-only tracking rules:
@@ -814,15 +819,41 @@ impl ShopStabilizer {
                 false,
                 false,
             );
-            if ae.is_high_value && (offer.price <= 0 || gold >= offer.price) {
-                any_primary_hit = true;
-                boxes.push(OverlayBox {
-                    rect: offer.rect,
-                    kind: HighlightKind::HighValueAugment,
-                    is_antique: false,
-                    label_zh: ae.badge_zh,
-                    sub_label_zh: Some(ae.affix_zh),
-                });
+            if ae.is_high_value {
+                if offer.price <= 0 || gold >= offer.price {
+                    any_primary_hit = true;
+                    boxes.push(OverlayBox {
+                        rect: offer.rect,
+                        kind: HighlightKind::HighValueAugment,
+                        is_antique: false,
+                        label_zh: ae.badge_zh,
+                        sub_label_zh: Some(ae.affix_zh),
+                    });
+                } else if round < 14 {
+                    let gap = offer.price - gold;
+                    let sub = match &ae.placement {
+                        crate::core::midway::augment::AugmentPlacement::BestItem { item_zh, .. } => {
+                            format!("装入 {item_zh} · 差 {gap}g")
+                        }
+                        crate::core::midway::augment::AugmentPlacement::BestComponent {
+                            component_zh,
+                            final_item_zh,
+                            ..
+                        } => format!("先装 {component_zh} (→{final_item_zh}) · 差 {gap}g"),
+                        crate::core::midway::augment::AugmentPlacement::ReserveForStarred {
+                            item_zh,
+                            ..
+                        } => format!("锁定留给 {item_zh} · 差 {gap}g"),
+                        _ => format!("差 {gap}g"),
+                    };
+                    boxes.push(OverlayBox {
+                        rect: offer.rect,
+                        kind: HighlightKind::SuggestPin,
+                        is_antique: false,
+                        label_zh: "锁定".to_string(),
+                        sub_label_zh: Some(sub),
+                    });
+                }
             }
         }
 
@@ -894,6 +925,10 @@ impl ShopStabilizer {
             reroll_rect: frame.reroll_rect,
             reroll_label_zh,
             occluded_hint: !is_strictly_locked && self.is_occluded_long(now_ms),
+            save_gold_hint: is_strictly_locked
+                && !no_starred_targets
+                && boxes.is_empty()
+                && !show_reroll_hint,
             boxes,
             hero_pick_recs: Vec::new(),
             hero_pick_grid: None,
@@ -902,6 +937,7 @@ impl ShopStabilizer {
             socket_picker: None,
             skill_hint: None,
             hud_plus_buttons: Vec::new(),
+            held_visitor_notice_zh: None,
         }
     }
 }

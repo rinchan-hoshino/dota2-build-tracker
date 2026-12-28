@@ -390,7 +390,7 @@ fn npc_zh_label(npc: &str) -> &'static str {
         "Door Prize" => "入场奖品",
         "Pogo" => "波戈",
         "Asmodeal" | "Life Broker" => "阿斯摩蒂尔",
-        "Doozy" => "杜齐",
+        "Doozy" => "超绝蛙",
         "Recycleseus" => "回收怪",
         "Smitty" => "斯密蒂",
         "Ditto" => "迪托",
@@ -450,23 +450,62 @@ fn finalize_reward_overlay(reward: &mut RewardOverlayState) {
         }
     }
 
-    let mut best_idx = None;
-    let mut best_score = f32::NEG_INFINITY;
+    if is_free_pick {
+        let mut best_idx = None;
+        let mut best_score = f32::NEG_INFINITY;
+        for (idx, c) in reward.cards.iter().enumerate() {
+            if c.win_delta > best_score {
+                best_score = c.win_delta;
+                best_idx = Some(idx);
+            }
+        }
+        reward.skip = false;
+        reward.pick_idx = best_idx;
+        reward.skip_reason_zh = None;
+        return;
+    }
+
+    // Costly / optional visitor: NEVER highlight `leave` as a green `+0.0%` winner!
+    // Evaluate only real non-leave options; if a multi-option visitor like Doozy has missing/unrecognized
+    // cards (`non_leave_cnt < 2`), refuse to blindly recommend leaving.
+    let mut best_non_leave_idx = None;
+    let mut best_non_leave_score = f32::NEG_INFINITY;
+    let mut non_leave_cnt = 0usize;
     for (idx, c) in reward.cards.iter().enumerate() {
-        if c.win_delta > best_score {
-            best_score = c.win_delta;
-            best_idx = Some(idx);
+        if c.id == "leave" {
+            continue;
+        }
+        non_leave_cnt += 1;
+        if c.win_delta > best_non_leave_score {
+            best_non_leave_score = c.win_delta;
+            best_non_leave_idx = Some(idx);
         }
     }
 
-    let skip = !is_free_pick && !has_leave && best_score < -0.15;
-    reward.skip = skip;
-    reward.pick_idx = if skip { None } else { best_idx };
-    reward.skip_reason_zh = if skip {
-        Some("本轮负收益 建议跳过".to_string())
+    if best_non_leave_idx.is_some()
+        && (best_non_leave_score > 0.0 || (!has_leave && best_non_leave_score >= -0.15))
+    {
+        reward.skip = false;
+        reward.pick_idx = best_non_leave_idx;
+        reward.skip_reason_zh = None;
+    } else if has_leave && reward.npc_en == "Doozy" && non_leave_cnt < 2 {
+        // Unrecognized card guard: never blindly push Leave when a Doozy card failed OCR.
+        reward.skip = false;
+        reward.pick_idx = None;
+        reward.skip_reason_zh = None;
+    } else if best_non_leave_score < -0.15 {
+        reward.skip = true;
+        reward.pick_idx = None;
+        reward.skip_reason_zh = Some(if has_leave {
+            "本轮建议离开".to_string()
+        } else {
+            "本轮负收益 建议跳过".to_string()
+        });
     } else {
-        None
-    };
+        reward.skip = false;
+        reward.pick_idx = None;
+        reward.skip_reason_zh = None;
+    }
 }
 
 /// Convert `mom::advise::Reward` into `RewardOverlayState` with 16:9-to-screen normalized coords.
@@ -567,6 +606,7 @@ pub fn apply_archetype_reward_deltas_with_ctx(
                     archetype_id: arch_id,
                     round: 7,
                     bag,
+                    starred_targets: &[],
                     has_shard: false,
                     has_scepter: false,
                     souvenirs: &[],
@@ -639,7 +679,16 @@ pub fn apply_archetype_reward_deltas_with_ctx(
                 });
         }
         if let Some(d) = delta {
-            card.win_delta = d;
+            // Pure positive paid Doozy Augment Amplifier (`card.win_delta > 0.0` means affordable + enough augs):
+            // never let noisy negative selection-bias drag it below +0.5% and lose to Leave (0.0%).
+            if dialog_npc == "Doozy"
+                && (card.id == "amplifier" || card.id == "universal_amplifier")
+                && card.win_delta > 0.0
+            {
+                card.win_delta = d.max(0.5);
+            } else {
+                card.win_delta = d;
+            }
             updated_any = true;
         }
     }
@@ -746,18 +795,32 @@ impl MomVisionEngine {
         let mut shop = read::read(self.data, &screen, &ctx.hero, &ctx.bag, last_factor);
         let round = round_of(&screen);
 
-        // Filter out purchased / dimmed Limited-Time Offer (LTO) cards by measuring actual pixel luminance
-        // on the full-resolution shot (unpurchased LTO: mean_lum ~43, max_lum ~246;
-        // purchased greyed-out LTO: mean_lum ~20, max_lum ~99).
+        // Unified purchased/dimmed card filter for fixed non-scrolling right-side `shop.offers`
+        // (covers BOTH `offer.lto == false` standalone Augment cards and `offer.lto == true` LTO cards).
+        // Never applied to left-side `shop.cols` parts because those live in a scrollable container
+        // whose bottom fade-out gradient naturally darkens buyable bottom parts.
         if shop.open {
             if !shop.craft_at.is_empty() {
                 shop.craft_ids = scan_craft_icons(&norm_shot, &shop.craft_at);
             }
             shop.offers.retain(|offer| {
-                if !offer.lto {
+                if offer.price <= 0 {
                     return true;
                 }
-                !is_lto_card_dimmed(full_shot, &place, offer.x, offer.y)
+                let (y0, y1) = if offer.lto {
+                    (offer.y - 0.01, offer.y + 0.075)
+                } else {
+                    ((offer.y - 0.01).max(0.13), (offer.y + 0.125).min(0.295))
+                };
+                !is_shop_card_purchased_dimmed(
+                    full_shot,
+                    &place,
+                    offer.x - 0.055,
+                    y0,
+                    offer.x + 0.055,
+                    y1,
+                    offer.lto,
+                )
             });
         }
 
@@ -1011,17 +1074,36 @@ impl MomVisionEngine {
     }
 }
 
-/// Detect whether a Limited-Time Offer (LTO) card in the shop has already been purchased and greyed out.
-fn is_lto_card_dimmed(full_shot: &Shot, place: &Place, offer_x: f64, offer_y: f64) -> bool {
-    let (cx, cy) = place.shop_norm_to_screen(offer_x, offer_y);
-    let x0 = ((cx - 0.06) * full_shot.w as f32).max(0.0) as i32;
-    let x1 = ((cx + 0.06) * full_shot.w as f32).min(full_shot.w as f32) as i32;
-    let y0 = ((cy - 0.01) * full_shot.h as f32).max(0.0) as i32;
-    let y1 = ((cy + 0.06) * full_shot.h as f32).min(full_shot.h as f32) as i32;
+/// Unified purchased/dimmed shop card detector for fixed non-scrolling right-side `shop.offers`
+/// (both standalone Augment cards and LTO cards, `price > 0` only).
+///
+/// Unpurchased cards always render either bright-gold price/coin pixels (`r > 165.0 && g > 125.0 && b < 95.0`)
+/// or bright-red unaffordable price pixels (`r > 165.0 && g < 90.0 && b < 90.0`), typically `0.4%..4.2%`.
+/// Purchased cards are darkened by the game (~0.4x), extinguishing both bright-gold and bright-red
+/// pixels to `0.00%`.
+fn is_shop_card_purchased_dimmed(
+    full_shot: &Shot,
+    place: &Place,
+    sx0: f64,
+    sy0: f64,
+    sx1: f64,
+    sy1: f64,
+    is_lto: bool,
+) -> bool {
+    if full_shot.w < 320 || full_shot.h < 180 {
+        return false;
+    }
+    let (nx0, ny0) = place.shop_norm_to_screen(sx0, sy0);
+    let (nx1, ny1) = place.shop_norm_to_screen(sx1, sy1);
+    let x0 = (nx0 * full_shot.w as f32).max(0.0) as i32;
+    let x1 = (nx1 * full_shot.w as f32).min(full_shot.w as f32) as i32;
+    let y0 = (ny0 * full_shot.h as f32).max(0.0) as i32;
+    let y1 = (ny1 * full_shot.h as f32).min(full_shot.h as f32) as i32;
     if x1 <= x0 || y1 <= y0 {
         return false;
     }
     let (mut sum_l, mut max_l, mut cnt) = (0.0f64, 0.0f64, 0u64);
+    let (mut warm_gold, mut warm_red) = (0u64, 0u64);
     let step = ((full_shot.h / 540).max(1)) as usize;
     for yy in (y0..y1).step_by(step) {
         for xx in (x0..x1).step_by(step) {
@@ -1031,6 +1113,11 @@ fn is_lto_card_dimmed(full_shot: &Shot, place: &Place, offer_x: f64, offer_y: f6
             if lum > max_l {
                 max_l = lum;
             }
+            if r > 165.0 && g > 125.0 && b < 95.0 {
+                warm_gold += 1;
+            } else if r > 165.0 && g < 90.0 && b < 90.0 {
+                warm_red += 1;
+            }
             cnt += 1;
         }
     }
@@ -1038,7 +1125,14 @@ fn is_lto_card_dimmed(full_shot: &Shot, place: &Place, offer_x: f64, offer_y: f6
         return false;
     }
     let mean_lum = sum_l / cnt as f64;
-    mean_lum < 26.0 || max_l < 145.0
+    let gold_pct = warm_gold as f64 / cnt as f64;
+    let red_pct = warm_red as f64 / cnt as f64;
+    let no_bright_price = gold_pct < 0.0008 && red_pct < 0.0015;
+    if is_lto {
+        (no_bright_price && mean_lum < 48.0) || mean_lum < 26.0 || max_l < 145.0
+    } else {
+        no_bright_price && mean_lum < 55.0
+    }
 }
 
 fn bare_skill_name(s: &str) -> &str {
@@ -1394,6 +1488,7 @@ pub fn build_mom_overlay_scene_full(
                 reroll_rect: None,
                 reroll_label_zh: String::new(),
                 occluded_hint: false,
+                save_gold_hint: false,
                 boxes: Vec::new(),
                 hero_pick_recs: Vec::new(),
                 hero_pick_grid,
@@ -1406,6 +1501,7 @@ pub fn build_mom_overlay_scene_full(
                 } else {
                     Vec::new()
                 },
+                held_visitor_notice_zh: None,
             };
         }
 
@@ -1450,11 +1546,25 @@ pub fn build_mom_overlay_scene_full(
             shop.gold.unwrap_or(gold)
         };
         let has_shard = analysis.has_shard || bag_set.contains("item_aghanims_shard");
+        let mut starred_targets: Vec<String> = Vec::new();
+        for kit in &board.kits {
+            for sl in &kit.slots {
+                if sl.starred && !starred_targets.iter().any(|x| x == &sl.item_id) {
+                    starred_targets.push(sl.item_id.clone());
+                }
+            }
+        }
+        for it in board.core.iter().chain(board.utility.iter()).chain(board.other.iter()) {
+            if it.starred && !starred_targets.iter().any(|x| x == &it.item_id) {
+                starred_targets.push(it.item_id.clone());
+            }
+        }
         let aug_ctx = AugmentCtx {
             hero_npc: &board.hero_npc,
             archetype_id: &board.archetype_id,
             round: eff_round,
             bag,
+            starred_targets: &starred_targets,
             has_shard,
             has_scepter: analysis.has_scepter || bag_set.contains("item_ultimate_scepter"),
             souvenirs: &analysis.souvenirs,
@@ -1664,6 +1774,9 @@ pub fn build_mom_overlay_scene_full(
                                         } else {
                                             format!("装入 {item_zh}")
                                         }
+                                    }
+                                    AugmentPlacement::ReserveForStarred { item_zh, .. } => {
+                                        format!("留给 {item_zh}")
                                     }
                                     _ => format!("高价值强化 +{:.1}%", eval.points),
                                 };
@@ -1903,31 +2016,105 @@ pub fn build_mom_overlay_scene_full(
                 if eval.is_high_value && (offer.price <= 0 || eff_gold >= offer.price || !is_final_shop) {
                     any_aug_offer_needed = true;
                 }
-                if eval.is_high_value && (offer.price <= 0 || eff_gold >= offer.price) {
-                    let is_mandatory_charge = matches!(
-                        &eval.placement,
-                        AugmentPlacement::BestItem { why_zh, .. } if *why_zh == "必选充能"
-                    );
-                    if is_mandatory_charge {
-                        has_mandatory_buy = true;
-                    }
-                    let label = match &eval.placement {
-                        AugmentPlacement::BestItem { item_zh, why_zh, .. } => {
-                            if *why_zh == "必选充能" {
-                                format!("必选充能→{item_zh}")
-                            } else {
-                                format!("装入 {item_zh}")
-                            }
+                if eval.is_high_value {
+                    if offer.price <= 0 || eff_gold >= offer.price {
+                        let is_mandatory_charge = matches!(
+                            &eval.placement,
+                            AugmentPlacement::BestItem { why_zh, .. } if *why_zh == "必选充能"
+                        );
+                        if is_mandatory_charge {
+                            has_mandatory_buy = true;
                         }
-                        _ => format!("高价值强化 +{:.1}%", eval.points),
-                    };
-                    boxes.push(OverlayBox {
-                        rect,
-                        kind: HighlightKind::HighValueAugment,
-                        is_antique: false,
-                        label_zh: label,
-                        sub_label_zh: Some(eval.affix_zh),
-                    });
+                        let label = match &eval.placement {
+                            AugmentPlacement::BestItem { item_zh, why_zh, .. } => {
+                                if *why_zh == "必选充能" {
+                                    format!("必选充能→{item_zh}")
+                                } else {
+                                    format!("装入 {item_zh}")
+                                }
+                            }
+                            AugmentPlacement::BestComponent {
+                                component_zh,
+                                final_item_zh,
+                                ..
+                            } => format!("先装 {component_zh} (→{final_item_zh})"),
+                            AugmentPlacement::ReserveForStarred { item_zh, .. } => {
+                                format!("买下留给 {item_zh}")
+                            }
+                            _ => format!("高价值强化 +{:.1}%", eval.points),
+                        };
+                        boxes.push(OverlayBox {
+                            rect,
+                            kind: HighlightKind::HighValueAugment,
+                            is_antique: false,
+                            label_zh: label,
+                            sub_label_zh: Some(eval.affix_zh),
+                        });
+                    } else if !is_final_shop {
+                        // P1-1: Tighten right-side unaffordable standalone Augment SuggestPin gate so
+                        // ordinary T1/T2 augments (e.g. 1000g Uncommon) never spam SuggestPin or block
+                        // the pure save-gold pill (`本轮无目标 · 建议攒钱`).
+                        // Pin ONLY genuinely scarce high-value augments:
+                        // 1) Passive-charge synergy (`必选充能`), OR
+                        // 2) Legendary T4 (`offer.tier >= 4`), OR
+                        // 3) Clean Rare T3 (`offer.tier >= 3 && pen.is_none()`) with positive archetype data
+                        //    AND an immediate bag/component target (`BestItem`/`BestComponent`).
+                        let is_passive_charge = matches!(
+                            &eval.placement,
+                            AugmentPlacement::BestItem { why_zh, .. }
+                                | AugmentPlacement::BestComponent { why_zh, .. }
+                                | AugmentPlacement::ReserveForStarred { why_zh, .. }
+                                if *why_zh == "必选充能"
+                        );
+                        let arch_pts = db.arch_aug_win_points(
+                            &board.hero_npc,
+                            &board.archetype_id,
+                            &offer.id,
+                        );
+                        let worthy_pin = is_passive_charge
+                            || offer.tier >= 4
+                            || (offer.tier >= 3
+                                && offer.pen.is_none()
+                                && arch_pts > 0.0
+                                && matches!(
+                                    &eval.placement,
+                                    AugmentPlacement::BestItem { .. }
+                                        | AugmentPlacement::BestComponent { .. }
+                                ));
+                        if worthy_pin {
+                            let already_pinned = shop.aug_pin == Some(true);
+                            let gap = offer.price - eff_gold;
+                            let sub = match &eval.placement {
+                                AugmentPlacement::BestItem { item_zh, .. } => {
+                                    format!("装入 {item_zh} · 差 {gap}g")
+                                }
+                                AugmentPlacement::BestComponent {
+                                    component_zh,
+                                    final_item_zh,
+                                    ..
+                                } => format!("先装 {component_zh} (→{final_item_zh}) · 差 {gap}g"),
+                                AugmentPlacement::ReserveForStarred { item_zh, .. } => {
+                                    if already_pinned {
+                                        format!("留给 {item_zh} · 差 {gap}g")
+                                    } else {
+                                        format!("锁定留给 {item_zh} · 差 {gap}g")
+                                    }
+                                }
+                                _ => format!("差 {gap}g"),
+                            };
+                            boxes.push(OverlayBox {
+                                rect,
+                                kind: HighlightKind::SuggestPin,
+                                is_antique: false,
+                                label_zh: if already_pinned {
+                                    "已锁".to_string()
+                                } else {
+                                    "锁定".to_string()
+                                },
+                                sub_label_zh: Some(sub),
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -2005,6 +2192,10 @@ pub fn build_mom_overlay_scene_full(
             reroll_rect,
             reroll_label_zh,
             occluded_hint,
+            save_gold_hint: shop.unread == 0
+                && !no_starred_targets
+                && boxes.is_empty()
+                && !show_reroll_hint,
             boxes,
             hero_pick_recs: Vec::new(),
             hero_pick_grid: None,
@@ -2015,6 +2206,7 @@ pub fn build_mom_overlay_scene_full(
             // the shop's bottom gold bar or `刷新商店` button.
             skill_hint: None,
             hud_plus_buttons: Vec::new(),
+            held_visitor_notice_zh: None,
         }
 }
 

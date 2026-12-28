@@ -528,6 +528,7 @@ fn render_socket_picker_overlay(
     w_dip: f32,
     h_dip: f32,
     f_sub: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    lang: Language,
 ) {
     let r = D2D_RECT_F {
         left: picker.rect.x * w_dip,
@@ -536,7 +537,19 @@ fn render_socket_picker_overlay(
         bottom: (picker.rect.y + picker.rect.h) * h_dip,
     };
 
-    let pill_w = (picker.label_zh.chars().count() as f32 * 10.2 + 16.0).clamp(86.0, 210.0);
+    let disp_picker_label: &str = match picker.label_zh.as_str() {
+        "先装入 · 合成自动继承" => tr(lang, UiKey::OverlayPreSocketInherit),
+        "先留着 · 等出目标装再装" => tr(lang, UiKey::OverlayReserveForItem),
+        other if lang != Language::ZhCn && other.starts_with("先留着 · 等出") => {
+            tr(lang, UiKey::OverlayReserveForItem)
+        }
+        other if lang != Language::ZhCn && other.starts_with("先装入 · 继承给") => {
+            tr(lang, UiKey::OverlayPreSocketInherit)
+        }
+        other => other,
+    };
+
+    let pill_w = (disp_picker_label.chars().count() as f32 * 10.2 + 16.0).clamp(86.0, 220.0);
     let pill_h = 19.0f32;
 
     match picker.kind {
@@ -553,7 +566,7 @@ fn render_socket_picker_overlay(
             };
             fill_chamfer_rect(dc, gfx, pill, 2.5, REWARD_CARD_BG);
             stroke_rect(dc, pill, BRIGHT_GOLD, 1.2);
-            draw_text_simple(dc, gfx, &picker.label_zh, f_sub, pill, BRIGHT_GOLD);
+            draw_text_simple(dc, gfx, disp_picker_label, f_sub, pill, BRIGHT_GOLD);
         }
         SocketPickerKind::AnySocket => {
             fill_rect(dc, r, TEAL_FILL);
@@ -568,7 +581,7 @@ fn render_socket_picker_overlay(
             };
             fill_chamfer_rect(dc, gfx, pill, 2.5, REWARD_CARD_BG);
             stroke_rect(dc, pill, TEAL_FRAME, 1.1);
-            draw_text_simple(dc, gfx, &picker.label_zh, f_sub, pill, TEAL_FRAME);
+            draw_text_simple(dc, gfx, disp_picker_label, f_sub, pill, TEAL_FRAME);
         }
         SocketPickerKind::Unusable => {
             let left = r.left.clamp(4.0, (w_dip - pill_w - 4.0).max(4.0));
@@ -581,7 +594,7 @@ fn render_socket_picker_overlay(
             };
             fill_chamfer_rect(dc, gfx, pill, 2.5, PILL_BG);
             stroke_rect(dc, pill, BRONZE_MUTED_BORDER, 1.0);
-            draw_text_simple(dc, gfx, &picker.label_zh, f_sub, pill, TEXT_MUTED);
+            draw_text_simple(dc, gfx, disp_picker_label, f_sub, pill, TEXT_MUTED);
         }
     }
 }
@@ -691,7 +704,7 @@ pub fn render_midway_overlay(
             return;
         }
         if let Some(ref picker) = scene.socket_picker {
-            render_socket_picker_overlay(dc, gfx, picker, w_dip, h_dip, &f_sub);
+            render_socket_picker_overlay(dc, gfx, picker, w_dip, h_dip, &f_sub, lang);
             return;
         }
         // Pure-GSI Skill-Up direct highlight on bottom HUD Q/W/E/R icon (`ability_points > 0` only)
@@ -747,6 +760,8 @@ pub fn render_midway_overlay(
         } else {
             match b.label_zh.as_str() {
                 "锁定此列" => tr(lang, UiKey::OverlayPinColumn),
+                "锁定" => tr(lang, UiKey::OverlayPin),
+                "已锁" => tr(lang, UiKey::OverlayPinned),
                 "先锁 · 留后期" => tr(lang, UiKey::OverlayPinForLate),
                 "已锁 · 留后期" => tr(lang, UiKey::OverlayPinnedForLate),
                 "建议解锁" => tr(lang, UiKey::OverlaySuggestUnpin),
@@ -768,8 +783,8 @@ pub fn render_midway_overlay(
         stroke_rect(dc, pill, frame_col, 1.0);
         draw_text_simple(dc, gfx, disp_label, &f_bold, pill, frame_col);
 
-        // Optional secondary pill: placed INSIDE bottom-right corner of the box (never overflows
-        // below `r.bottom` onto the next card's top border!).
+        // Optional secondary pill: placed cleanly on the TOP border (beside the main pill) or
+        // top-right inside edge so it NEVER covers the card's bottom price (`2,400`, `总计: 2,875`)!
         if let Some(ref raw_sub) = b.sub_label_zh {
             let clean_sub = if raw_sub.contains('_') {
                 crate::core::midway::augment::sanitize_affix_label(raw_sub)
@@ -780,11 +795,21 @@ pub fn render_midway_overlay(
             let box_w = (r.right - r.left).max(40.0);
             let sub_w = (sub.chars().count() as f32 * 9.0 + 12.0).clamp(48.0, (box_w - 6.0).max(48.0));
             let sub_h = 17.0f32;
+            let fits_top_row = pill.right + 4.0 + sub_w <= r.right;
+            let sub_top = if fits_top_row {
+                (r.top - sub_h - 2.0).max(4.0)
+            } else {
+                r.top + 3.0
+            };
             let sub_r = D2D_RECT_F {
-                left: (r.right - sub_w - 3.0).max(r.left + 3.0),
-                top: (r.bottom - sub_h - 3.0).max(r.top + 3.0),
-                right: r.right - 3.0,
-                bottom: r.bottom - 3.0,
+                left: if fits_top_row {
+                    (r.right - sub_w).max(pill.right + 4.0)
+                } else {
+                    (r.right - sub_w - 3.0).max(r.left + 3.0)
+                },
+                top: sub_top,
+                right: if fits_top_row { r.right } else { r.right - 3.0 },
+                bottom: sub_top + sub_h,
             };
             let sub_col = if sub.contains("强化") {
                 VIOLET_FRAME
@@ -920,5 +945,69 @@ pub fn render_midway_overlay(
             tip,
             BRIGHT_GOLD,
         );
+    }
+
+    // 5d. Subtle visitor item-custody pill (`访客寄存 · {item}`, localized prefix, zero round tags)
+    if let Some(ref notice) = scene.held_visitor_notice_zh {
+        let localized_notice = if let Some(rest) = notice.strip_prefix("访客寄存") {
+            format!("{}{rest}", tr(lang, UiKey::OverlayVisitorCustody))
+        } else {
+            notice.clone()
+        };
+        let anchor = shop_norm_to_dip_rect(
+            &place,
+            NormRect {
+                x: 0.72,
+                y: 0.082,
+                w: 0.16,
+                h: 0.024,
+            },
+            w_dip,
+            h_dip,
+        );
+        let pill_w = (localized_notice.chars().count() as f32 * 10.0 + 20.0).clamp(112.0, 240.0);
+        let pill_h = 22.0f32;
+        let left = anchor.left.clamp(8.0, (w_dip - pill_w - 8.0).max(8.0));
+        let top = anchor.top.max(8.0);
+        let tip = D2D_RECT_F {
+            left,
+            top,
+            right: left + pill_w,
+            bottom: top + pill_h,
+        };
+        fill_chamfer_rect(dc, gfx, tip, 3.0, PILL_BG);
+        stroke_rect(dc, tip, GOLD_FRAME, 1.1);
+        draw_text_simple(dc, gfx, &localized_notice, &f_bold, tip, GOLD_FRAME);
+    }
+
+    // 5e. Clean empty-shop save-gold pill (`本轮无目标 · 建议攒钱`) centered right above the bottom gold/reroll bar
+    //     ONLY when shop is cleanly read (`unread == 0`), user has starred targets, 0 boxes & 0 reroll hint.
+    if scene.save_gold_hint {
+        let anchor = shop_norm_to_dip_rect(
+            &place,
+            NormRect {
+                x: 0.40,
+                y: 0.774,
+                w: 0.20,
+                h: 0.024,
+            },
+            w_dip,
+            h_dip,
+        );
+        let save_lbl = tr(lang, UiKey::OverlaySaveGold);
+        let pill_w = (save_lbl.chars().count() as f32 * 9.5 + 24.0).clamp(150.0, 260.0);
+        let pill_h = 22.0f32;
+        let cx = (anchor.left + anchor.right) * 0.5;
+        let left = (cx - pill_w * 0.5).clamp(8.0, (w_dip - pill_w - 8.0).max(8.0));
+        let top = anchor.top.max(8.0);
+        let tip = D2D_RECT_F {
+            left,
+            top,
+            right: left + pill_w,
+            bottom: top + pill_h,
+        };
+        fill_chamfer_rect(dc, gfx, tip, 3.0, PILL_BG);
+        stroke_rect(dc, tip, PIN_DASH_FRAME, 1.0);
+        draw_text_simple(dc, gfx, save_lbl, &f_sub, tip, TEXT_MUTED);
     }
 }

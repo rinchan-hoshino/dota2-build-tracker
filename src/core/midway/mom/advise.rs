@@ -182,8 +182,44 @@ pub fn reward(d: &Data, sc: &Screen, c: &Ctx) -> Option<Reward> {
         let mut o = vec![mk("leave", d.tr("Leave"), 0.0, String::new(), leave.1)]; let mut who = "Asmodeal"; let price = |l: &Line| ls_price(sc, l);
         for (n, l) in &ls { if n == "gold" && title(&l.s) && (l.y - leave.1.y).abs() < 0.025 && is_asmodeal_ctx { o.push(mk("gold", d.tr("Gold"), measured(d, "LifeBroker", "trade_gold", &c.hero).map(|m| m.0).unwrap_or(-0.5), d.tr("costs 1 max life"), l)); }
             else if n.contains("hexedbargain") && title(&l.s) { let m = measured(d, "LifeBroker", "trade_shop_discount", &c.hero).unwrap_or((0.0, 0.0)); o.push(mk("hexed", d.tr("Hexed Bargain"), m.0, d.tr("cheaper shops, costs 1 max life"), l)); }
-            else if n.contains("itemcharge") && title(&l.s) { who = "Doozy"; o.push(mk("charge", d.tr("Item charge"), measured(d, "Doozy", "item_extra_charge", &c.hero).map(|m| m.0).unwrap_or(-1.0), String::new(), l)); }
-            else if n.contains("augmentamplifier") && title(&l.s) && !o.iter().any(|x| x.id == "amplifier") { who = "Doozy"; let p = price(l); let enough_augs = c.augs.is_empty() || c.augs.len() >= 3; let ok = p > 0 && p <= c.gold && enough_augs; o.push(mk("amplifier", d.tr("Augment Amplifier"), if ok { measured(d, "Doozy", "universal_amplifier", &c.hero).map(|m| m.0).unwrap_or(0.0) } else { -1.0 }, if ok { if c.augs.is_empty() { d.tr("makes your augments stronger") } else { d.say("makes your {n} augments stronger", &[("n", &c.augs.len().to_string())]) } } else if p > c.gold { d.tr("you can't pay it") } else { d.tr("you have few augments") }, l)); } }
+            else if n.contains("itemcharge") && title(&l.s) {
+                who = "Doozy";
+                let p = price(l);
+                let ok = p == 0 || p <= c.gold;
+                let sc_val = if ok {
+                    measured(d, "Doozy", "item_extra_charge", &c.hero).map(|m| m.0).unwrap_or(0.5)
+                } else {
+                    -3.0
+                };
+                let why = if ok { String::new() } else { d.tr("you can't pay it") };
+                o.push(mk("charge", d.tr("Item charge"), sc_val, why, l));
+            }
+            else if n.contains("augmentamplifier") && title(&l.s) && !o.iter().any(|x| x.id == "amplifier") {
+                who = "Doozy";
+                let p = price(l);
+                let enough_augs = c.augs.is_empty() || c.augs.len() >= 3;
+                let ok = p > 0 && p <= c.gold && enough_augs;
+                let sc_val = if ok {
+                    measured(d, "Doozy", "universal_amplifier", &c.hero)
+                        .map(|m| m.0)
+                        .unwrap_or(0.5)
+                        .max(0.5)
+                } else {
+                    -1.0
+                };
+                let why = if ok {
+                    if c.augs.is_empty() {
+                        d.tr("makes your augments stronger")
+                    } else {
+                        d.say("makes your {n} augments stronger", &[("n", &c.augs.len().to_string())])
+                    }
+                } else if p > c.gold {
+                    d.tr("you can't pay it")
+                } else {
+                    d.tr("you have few augments")
+                };
+                o.push(mk("amplifier", d.tr("Augment Amplifier"), sc_val, why, l));
+            } }
         if o.len() > 1 { return done(who, o); }
     }
     // a service for gold or an item, the chest and the egg

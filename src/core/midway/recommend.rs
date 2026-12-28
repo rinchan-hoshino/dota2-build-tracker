@@ -185,6 +185,16 @@ pub struct RecommendedTransitionItem {
     pub craft: CraftTree,
 }
 
+/// An item temporarily held by a 2-round item-custody visitor (e.g. Ditto).
+/// Treated as temporarily owned for shop recommendations so neither the item nor its parts are re-bought.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldVisitorItem {
+    pub item_id: String,
+    pub item_zh: String,
+    pub taken_round: i32,
+    pub expire_round: i32,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecommendationBoard {
     pub hero_npc: String,
@@ -624,10 +634,48 @@ pub fn build_recommendation_board_for_archetype(
         .collect();
 
     // ---- 5. Build Diff-5 shop-buyable transition items (default unstarred) ----
-    let transitions: Vec<RecommendedTransitionItem> = db
-        .arch_transitions(hero_npc, arch_id)
+    // Exclude any item that is already a target or recursive intermediate/base component
+    // of the currently starred build (or top 6-slot kit if nothing is starred yet),
+    // so crafting ingredients of the active 6-slot kit never duplicate in `过渡装`.
+    let raw_transitions = db.arch_transitions(hero_npc, arch_id);
+    let transition_id_set: HashSet<&str> = raw_transitions
+        .iter()
+        .map(|t| t.item_id.as_str())
+        .collect();
+    let mut active_kit_tree: HashSet<String> = HashSet::new();
+    fn collect_recipe_tree_ids(db: &MidwayDb, item_id: &str, out: &mut HashSet<String>) {
+        if !out.insert(item_id.to_string()) {
+            return;
+        }
+        if let Some(it) = db.item(item_id) {
+            for recipe in &it.recipes {
+                for ing in recipe {
+                    collect_recipe_tree_ids(db, ing, out);
+                }
+            }
+        }
+    }
+    let non_trans_stars: Vec<&str> = starred_ids
+        .iter()
+        .map(|s| s.as_str())
+        .filter(|id| !transition_id_set.contains(id))
+        .collect();
+    if !non_trans_stars.is_empty() {
+        for id in non_trans_stars {
+            collect_recipe_tree_ids(db, id, &mut active_kit_tree);
+        }
+    } else if let Some(top_kit) = kits.first() {
+        for slot in &top_kit.slots {
+            collect_recipe_tree_ids(db, &slot.item_id, &mut active_kit_tree);
+        }
+    }
+
+    let transitions: Vec<RecommendedTransitionItem> = raw_transitions
         .iter()
         .filter_map(|t| {
+            if active_kit_tree.contains(&t.item_id) {
+                return None;
+            }
             let it = db.item(&t.item_id)?;
             if it.category == ItemCategory::Special || it.icon_id == 0 {
                 return None;
@@ -1071,10 +1119,10 @@ mod tests {
                 );
             }
             for (idx, a) in h.build_archetypes.iter().enumerate() {
-                // Any non-top archetype must satisfy Diff-5 pruning rule
+                // Any non-top archetype must satisfy Diff 5..=8 weighted pruning rule
                 if idx > 0 {
                     assert!(
-                        a.win_rate >= 25.0,
+                        a.win_rate >= 20.0,
                         "Weak non-top archetype {} ({:.1}%) should be hidden",
                         a.id,
                         a.win_rate

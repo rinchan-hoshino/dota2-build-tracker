@@ -17,8 +17,8 @@ use std::time::Duration;
 
 use flate2::read::GzDecoder;
 use fulcrum::core::midway::data::{
-    ArchItemStat, ArchItemTiming, ArchKit, ArchTransitionItem, Archetype, HeroBuildArchetype,
-    ItemCategory, MidwayData, MidwayItem,
+    ArchItemStat, ArchItemTiming, ArchKit, ArchTransitionItem, Archetype, AugmentItemSynergy,
+    HeroBuildArchetype, ItemCategory, MidwayData, MidwayItem,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -28,6 +28,66 @@ const RELEASE_API_URL: &str =
 const ITEM_IDS_URL: &str =
     "https://raw.githubusercontent.com/madonchik123/dc-build-brain/main/data/item_ids.json";
 const WORKER_THREADS: usize = 8;
+
+/// Max item cost eligible for early/mid transition recommendations (excludes 4700g Radiance, late core items).
+const MAX_TRANSITION_COST: i32 = 3200;
+/// Minimum hero offer multiplier in `offers.json` for a transition item to be considered native/shop-reachable.
+const MIN_TRANSITION_HERO_MULT: f64 = 0.5;
+
+/// Integer weight scale (x10) for Diff 5..=8 weighted regular pool:
+/// Diff 5 -> 1.0x (10), Diff 6 -> 2.0x (20), Diff 7 -> 2.5x (25), Diff 8 -> 3.0x (30).
+/// Diff 9+ is strictly excluded from regular pool.
+fn difficulty_weight_x10(diff: i32) -> Option<u64> {
+    match diff {
+        5 => Some(10),
+        6 => Some(20),
+        7 => Some(25),
+        8 => Some(30),
+        _ => None,
+    }
+}
+
+struct OffersPool {
+    raw: serde_json::Value,
+}
+
+impl OffersPool {
+    fn load(repo_root: &Path) -> Result<Self, String> {
+        let p = repo_root
+            .join("src")
+            .join("core")
+            .join("midway")
+            .join("mom_data")
+            .join("offers.json");
+        let text = fs::read_to_string(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
+        let raw: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("parse offers.json: {e}"))?;
+        Ok(Self { raw })
+    }
+
+    /// Hero-specific offer multiplier from `offers.json` (`1.0` if hero override absent).
+    fn hero_mult(&self, hero_npc: &str, item_id: &str) -> f64 {
+        self.raw["hero"][hero_npc][item_id]
+            .as_f64()
+            .unwrap_or(1.0)
+    }
+
+    /// Maximum shop offer rate across early/mid round groups (R1..=R9, indices 1..=3).
+    fn early_mid_rate(&self, item_id: &str) -> f64 {
+        let rate = &self.raw["rate"][item_id];
+        let mut best = 0.0f64;
+        for row_idx in 0..2 {
+            for grp in 1..=3 {
+                if let Some(v) = rate[row_idx][grp].as_f64() {
+                    if v > best {
+                        best = v;
+                    }
+                }
+            }
+        }
+        best
+    }
+}
 
 const REL_PREFIX: &str = "item_dark_carnival_relic_";
 const AUG_PREFIX: &str = "item_dark_carnival_affix_";
@@ -234,9 +294,23 @@ fn sanitize_zh_copy(s: &str) -> String {
 
 // ==================== Summary JSON Schema ====================
 
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct StreamStats {
+    #[serde(default)]
+    regular_matches_by_diff: [u64; 4], // [d5, d6, d7, d8]
+    #[serde(default)]
+    agha_filtered_by_diff: [u64; 4],   // [d5, d6, d7, d8]
+    #[serde(default)]
+    skipped_diff9_plus: u64,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 struct SummaryFile {
+    #[serde(default)]
+    stream_stats: StreamStats,
     archetypes: BTreeMap<String, SummaryArch>,
+    #[serde(default)]
+    augment_item_synergy: BTreeMap<String, Vec<AugmentItemSynergy>>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -282,8 +356,11 @@ struct SummaryKit {
 #[derive(Debug, Deserialize, Serialize)]
 struct SummaryTransition {
     item: String,
-    delta_r8: f64,
+    #[serde(alias = "delta_r8")]
+    delta_pct: f64,
     replace_rate_pct: f64,
+    #[serde(default)]
+    pick_share_pct: f64,
     buy_p50: u8,
     sell_p50: u8,
     n: u32,
@@ -361,12 +438,47 @@ pub fn cmd_bake_midway_n5(repo_root: &Path, args: &[String]) -> Result<(), Strin
         }
     }
 
+    let offers = OffersPool::load(repo_root)?;
     let data_path = repo_root.join("assets").join("midway_data.json");
     let before_bytes = fs::metadata(&data_path).map(|m| m.len()).unwrap_or(0);
     let raw_json =
         fs::read_to_string(&data_path).map_err(|e| format!("read {}: {e}", data_path.display()))?;
     let mut md: MidwayData =
         serde_json::from_str(&raw_json).map_err(|e| format!("parse midway_data.json: {e}"))?;
+
+    // Snapshot representative heroes BEFORE baking for clean before/after comparison.
+    let rep_heroes = [
+        "npc_dota_hero_axe",
+        "npc_dota_hero_crystal_maiden",
+        "npc_dota_hero_troll_warlord",
+        "npc_dota_hero_venomancer",
+        "npc_dota_hero_lina",
+    ];
+    let before_snap: Vec<(String, Vec<(String, f32, u32, Vec<String>, Vec<String>)>)> = rep_heroes
+        .iter()
+        .filter_map(|&npc| {
+            let h = md.heroes.iter().find(|x| x.npc == npc)?;
+            let archs = h
+                .build_archetypes
+                .iter()
+                .map(|a| {
+                    let top_kit = a
+                        .kits
+                        .first()
+                        .map(|k| k.items.to_vec())
+                        .unwrap_or_default();
+                    let trans = a
+                        .transitions
+                        .iter()
+                        .map(|t| t.item_id.clone())
+                        .collect();
+                    (a.id.clone(), a.win_rate, a.sample_n, top_kit, trans)
+                })
+                .collect();
+            Some((h.zh.clone(), archs))
+        })
+        .collect();
+
     prepare_archetype_buckets(&mut md);
 
     let summary = if live_fetch {
@@ -377,7 +489,7 @@ pub fn cmd_bake_midway_n5(repo_root: &Path, args: &[String]) -> Result<(), Strin
         let s_json = serde_json::to_string_pretty(&s).map_err(|e| e.to_string())?;
         fs::write(&summary_path, s_json)
             .map_err(|e| format!("write {}: {e}", summary_path.display()))?;
-        println!("Wrote live Diff-5 summary to {}", summary_path.display());
+        println!("Wrote live Diff 5..=8 summary to {}", summary_path.display());
         s
     } else {
         let s_raw = fs::read_to_string(&summary_path)
@@ -386,7 +498,8 @@ pub fn cmd_bake_midway_n5(repo_root: &Path, args: &[String]) -> Result<(), Strin
             .map_err(|e| format!("parse summary {}: {e}", summary_path.display()))?
     };
 
-    let report = apply_diff5_to_midway_data(&mut md, &summary)?;
+    let report = apply_diff5_to_midway_data(&mut md, &summary, &offers)?;
+    md.augment_item_synergy = summary.augment_item_synergy.clone();
 
     // Sanitize all Chinese player-facing copy (0 semicolons, 0 em-dashes)
     for it in &mut md.items {
@@ -408,14 +521,33 @@ pub fn cmd_bake_midway_n5(repo_root: &Path, args: &[String]) -> Result<(), Strin
         .map_err(|e| format!("write {}: {e}", data_path.display()))?;
     let after_bytes = out_json.len() as u64;
 
+    let ss = &summary.stream_stats;
+    let total_reg: u64 = ss.regular_matches_by_diff.iter().sum();
+    let total_agha: u64 = ss.agha_filtered_by_diff.iter().sum();
     println!(
-        "=== Diff-5 Bake Complete ===\n\
+        "=== Diff 5..=8 Weighted Bake Complete ===\n\
+         Regular pool matches (d5=1x, d6=2x, d7=2.5x, d8=3x): {} (d5={}, d6={}, d7={}, d8={})\n\
+         Filtered Rubick Aghanim matches (d6..=8 -> aghanim:<hero>): {} (d6={}, d7={}, d8={})\n\
+         Skipped Diff 9+ matches: {}\n\
+         Augment x Item synergy affixes baked: {} (total pairs: {})\n\
          Heroes: {} (all >= 1 archetype)\n\
          Hero archetypes kept: {} | hidden: {}\n\
          Neutral archetypes kept: {}\n\
          Total 6-slot kits retained: {} (hero: {}, neutral: {}, sole-fallbacks: {})\n\
          Total transition items retained: {}\n\
          assets/midway_data.json: {:.1} KB -> {:.1} KB ({:+.1} KB)",
+        total_reg,
+        ss.regular_matches_by_diff[0],
+        ss.regular_matches_by_diff[1],
+        ss.regular_matches_by_diff[2],
+        ss.regular_matches_by_diff[3],
+        total_agha,
+        ss.agha_filtered_by_diff[1],
+        ss.agha_filtered_by_diff[2],
+        ss.agha_filtered_by_diff[3],
+        ss.skipped_diff9_plus,
+        md.augment_item_synergy.len(),
+        md.augment_item_synergy.values().map(|v| v.len()).sum::<usize>(),
         md.heroes.len(),
         report.hero_archs_kept,
         report.hidden_archs.len(),
@@ -431,9 +563,83 @@ pub fn cmd_bake_midway_n5(repo_root: &Path, args: &[String]) -> Result<(), Strin
     );
     for h in &report.hidden_archs {
         println!(
-            "  HIDDEN: {} | {} ({}) diff5_wr={:.1}% (hero_base={:.1}%, n={})",
+            "  HIDDEN: {} | {} ({}) wr={:.1}% (hero_base={:.1}%, n={})",
             h.hero_npc, h.arch_id, h.name_zh, h.diff5_wr, h.hero_base_wr, h.sample_n
         );
+    }
+
+    let item_zh_map: HashMap<&str, &str> = md
+        .items
+        .iter()
+        .map(|i| (i.id.as_str(), i.zh.as_str()))
+        .collect();
+    let fmt_items = |ids: &[String]| -> String {
+        ids.iter()
+            .map(|id| item_zh_map.get(id.as_str()).copied().unwrap_or(id.as_str()))
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    println!("\n=== Representative Heroes Before -> After ===");
+    for (idx, &npc) in rep_heroes.iter().enumerate() {
+        if let Some(h) = md.heroes.iter().find(|x| x.npc == npc) {
+            println!("  [{}]", h.zh);
+            if let Some((_, b_archs)) = before_snap.get(idx) {
+                for (aid, wr, n, kit, trans) in b_archs {
+                    println!(
+                        "    BEFORE {:24} wr={:5.1}% n={:5} | kit=[{}] | trans=[{}]",
+                        aid,
+                        wr,
+                        n,
+                        fmt_items(kit),
+                        fmt_items(trans)
+                    );
+                }
+            }
+            for a in &h.build_archetypes {
+                let kit: Vec<String> = a.kits.first().map(|k| k.items.to_vec()).unwrap_or_default();
+                let trans_detail: Vec<String> = a
+                    .transitions
+                    .iter()
+                    .map(|t| {
+                        let zh = item_zh_map
+                            .get(t.item_id.as_str())
+                            .copied()
+                            .unwrap_or(&t.item_id);
+                        format!(
+                            "{zh}({:+.1}%,rep={:.0}%,R{}->R{},n={})",
+                            t.delta_pct, t.replace_rate, t.buy_p50_round, t.sell_p50_round, t.sample_n
+                        )
+                    })
+                    .collect();
+                println!(
+                    "    AFTER  {:24} wr={:5.1}% n={:5} | kit=[{}] | trans=[{}]",
+                    a.id,
+                    a.win_rate,
+                    a.sample_n,
+                    fmt_items(&kit),
+                    trans_detail.join(", ")
+                );
+            }
+        }
+    }
+    println!("\n=== Augment x Item Synergy Top Preview ===");
+    for key in ["item_active_bonus", "item_stat_bonus", "item_extra_charge"] {
+        if let Some(list) = md.augment_item_synergy.get(key) {
+            let top: Vec<String> = list
+                .iter()
+                .take(8)
+                .map(|e| {
+                    let zh = item_zh_map.get(e.item_id.as_str()).copied().unwrap_or(&e.item_id);
+                    format!("{zh}(wr={:.1}%,d={:+.1}%,p={:.1}%,n={})", e.win_rate, e.wr_delta, e.pick_pct, e.sample_n)
+                })
+                .collect();
+            let arcane = list
+                .iter()
+                .find(|e| e.item_id == "item_arcane_boots")
+                .map(|e| format!("arcane(wr={:.1}%,d={:+.1}%,p={:.1}%,n={})", e.win_rate, e.wr_delta, e.pick_pct, e.sample_n))
+                .unwrap_or_else(|| "arcane=none".to_string());
+            println!("  {key}: {} | {arcane}", top.join(", "));
+        }
     }
 
     Ok(())
@@ -597,10 +803,32 @@ fn build_filtered_kits(
     (passed, used_fallback)
 }
 
-fn build_filtered_transitions(
-    sa: &SummaryArch,
+fn collect_recursive_components(
+    item_id: &str,
     item_map: &HashMap<&str, &MidwayItem>,
+    out: &mut HashSet<String>,
+) {
+    let cid = canonical_item_id(item_id);
+    if !out.insert(cid.to_string()) {
+        return;
+    }
+    if let Some(it) = item_map.get(cid) {
+        for recipe in &it.recipes {
+            for ing in recipe {
+                collect_recursive_components(ing, item_map, out);
+            }
+        }
+    }
+}
+
+fn build_filtered_transitions(
+    hero_npc: &str,
+    sa: &SummaryArch,
+    top_kit_tree: &HashSet<String>,
+    item_map: &HashMap<&str, &MidwayItem>,
+    offers: &OffersPool,
 ) -> Vec<ArchTransitionItem> {
+    let is_hero_specific = !hero_npc.is_empty() && hero_npc != "neutral";
     let mut out: Vec<ArchTransitionItem> = sa
         .transitions
         .iter()
@@ -610,12 +838,67 @@ fn build_filtered_transitions(
             if !is_valid_shop_equipment(it) {
                 return None;
             }
-            if t.delta_r8 <= 0.0 || t.n < 30 {
+            // Exclude permanent core items AND all recursive intermediate/base components
+            // of this archetype's top 6-slot kit so crafting ingredients never duplicate as transitions.
+            if top_kit_tree.contains(cid) {
+                return None;
+            }
+            // Role-purity gate: never leak strictly-Physical items (e.g. Mask of Madness) into Magic
+            // archetypes, nor strictly-Magic items into Physical archetypes.
+            match sa.role.as_str() {
+                "magic" => {
+                    let is_strictly_phys = it.core_archetypes.contains(&Archetype::Physical)
+                        && !it.core_archetypes.contains(&Archetype::Magic)
+                        && !it.utility_archetypes.contains(&Archetype::Magic);
+                    if is_strictly_phys {
+                        return None;
+                    }
+                }
+                "physical" => {
+                    let is_strictly_magic = it.core_archetypes.contains(&Archetype::Magic)
+                        && !it.core_archetypes.contains(&Archetype::Physical)
+                        && !it.utility_archetypes.contains(&Archetype::Physical);
+                    if is_strictly_magic {
+                        return None;
+                    }
+                }
+                _ => {}
+            }
+            // Early/mid transition cost & category gate: exclude Antiques and expensive late-game cores (e.g. 4700g Radiance).
+            if it.category == ItemCategory::Antique || it.cost > MAX_TRANSITION_COST {
+                return None;
+            }
+            // Native shop pool gate: item must be genuinely offerable in early/mid shop for this hero.
+            if offers.early_mid_rate(cid) <= 0.0 {
+                return None;
+            }
+            if is_hero_specific {
+                let is_native = it.heroes.is_empty() || it.heroes.iter().any(|h| h == hero_npc);
+                if !is_native {
+                    return None;
+                }
+                if offers.hero_mult(hero_npc, cid) < MIN_TRANSITION_HERO_MULT {
+                    return None;
+                }
+            }
+            // Unbiased transition authenticity & positive-delta gates:
+            // - median buy round <= 7
+            // - late-game (max_round >= 11) replace rate >= 40%
+            // - genuine archetype presence: n >= 40 and pick_share >= 1.5%
+            // - strictly positive unbiased WR delta vs matched buy-round baseline
+            let rounded_delta = (t.delta_pct as f32 * 10.0).round() / 10.0;
+            if t.buy_p50 == 0
+                || t.buy_p50 > 7
+                || t.replace_rate_pct < 40.0
+                || t.n < 40
+                || t.pick_share_pct < 1.5
+                || rounded_delta <= 0.0
+            {
                 return None;
             }
             Some(ArchTransitionItem {
                 item_id: cid.to_string(),
-                delta_pct: (t.delta_r8 as f32 * 10.0).round() / 10.0,
+                delta_pct: rounded_delta,
                 replace_rate: (t.replace_rate_pct as f32 * 10.0).round() / 10.0,
                 buy_p50_round: t.buy_p50,
                 sell_p50_round: t.sell_p50,
@@ -700,6 +983,7 @@ fn merge_dialogs_and_scrolls(
 fn apply_diff5_to_midway_data(
     md: &mut MidwayData,
     summary: &SummaryFile,
+    offers: &OffersPool,
 ) -> Result<BakeReport, String> {
     let item_clone = md.items.clone();
     let item_map: HashMap<&str, &MidwayItem> =
@@ -731,9 +1015,15 @@ fn apply_diff5_to_midway_data(
                 if fb {
                     report.fallback_kits += 1;
                 }
+                let mut top_kit_tree = HashSet::new();
+                if let Some(first_kit) = kits.first() {
+                    for id in &first_kit.items {
+                        collect_recursive_components(id, &item_map, &mut top_kit_tree);
+                    }
+                }
+                arch.transitions =
+                    build_filtered_transitions(&hero.npc, sa, &top_kit_tree, &item_map, offers);
                 arch.kits = kits;
-
-                arch.transitions = build_filtered_transitions(sa, &item_map);
                 arch.item_timings = build_timings(sa, &item_map);
 
                 // Update opening skill order from top Diff-5 winning 3-skill opening while keeping tail
@@ -790,11 +1080,12 @@ fn apply_diff5_to_midway_data(
                 .then_with(|| b.sample_n.cmp(&a.sample_n))
         });
 
-        // Apply Owner pruning rule (`2 隐藏`), preserving hard invariant >= 1 highest-WR archetype
+        // Apply Owner pruning rule (`2 隐藏`), calibrated for Diff 5..=8 weighted clear rates,
+        // preserving hard invariant >= 1 highest-WR archetype
         let mut kept = Vec::new();
         for (idx, arch) in hero.build_archetypes.drain(..).enumerate() {
             let should_hide =
-                arch.win_rate < 25.0 || (arch.win_rate < hero_base_wr - 12.0 && arch.win_rate < 30.0);
+                arch.win_rate < 20.0 || (arch.win_rate < hero_base_wr - 12.0 && arch.win_rate < 26.0);
             if should_hide && idx > 0 {
                 report.hidden_archs.push(HiddenArchInfo {
                     hero_npc: hero.npc.clone(),
@@ -832,7 +1123,14 @@ fn apply_diff5_to_midway_data(
             if fb {
                 report.fallback_kits += 1;
             }
-            let transitions = build_filtered_transitions(sa, &item_map);
+            let mut top_kit_tree = HashSet::new();
+            if let Some(first_kit) = kits.first() {
+                for id in &first_kit.items {
+                    collect_recursive_components(id, &item_map, &mut top_kit_tree);
+                }
+            }
+            let transitions =
+                build_filtered_transitions(&hero.npc, sa, &top_kit_tree, &item_map, offers);
             let item_timings = build_timings(sa, &item_map);
             let mut skill_order = default_skills;
             if let Some(best_sk) = sa.skill3.iter().filter(|s| s.n >= 10).max_by(|a, b| {
@@ -931,9 +1229,15 @@ fn apply_diff5_to_midway_data(
                 report.fallback_kits += 1;
             }
             report.neutral_kits += kits.len();
+            let mut top_kit_tree = HashSet::new();
+            if let Some(first_kit) = kits.first() {
+                for id in &first_kit.items {
+                    collect_recursive_components(id, &item_map, &mut top_kit_tree);
+                }
+            }
+            narch.transitions =
+                build_filtered_transitions("neutral", sa, &top_kit_tree, &item_map, offers);
             narch.kits = kits;
-
-            narch.transitions = build_filtered_transitions(sa, &item_map);
             report.total_transitions += narch.transitions.len();
             narch.item_timings = build_timings(sa, &item_map);
 
@@ -1078,29 +1382,40 @@ impl RawDialogOpt {
     }
 }
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, Copy)]
 struct WinStat {
-    wins: u64,
-    total: u64,
+    wins_w: u64,
+    total_w: u64,
+    raw_total: u64,
 }
 impl WinStat {
-    fn add(&mut self, win: bool) {
-        self.total += 1;
+    fn add_w(&mut self, win: bool, w: u64) {
+        self.total_w += w;
+        self.raw_total += 1;
         if win {
-            self.wins += 1;
+            self.wins_w += w;
         }
     }
     fn wr(&self) -> f64 {
-        if self.total == 0 {
+        if self.total_w == 0 {
             0.0
         } else {
-            self.wins as f64 * 100.0 / self.total as f64
+            self.wins_w as f64 * 100.0 / self.total_w as f64
         }
     }
     fn merge(&mut self, o: &Self) {
-        self.wins += o.wins;
-        self.total += o.total;
+        self.wins_w += o.wins_w;
+        self.total_w += o.total_w;
+        self.raw_total += o.raw_total;
     }
+}
+
+#[derive(Default)]
+struct WorkerOut {
+    archs: HashMap<String, LiveArchAgg>,
+    aug_totals: HashMap<String, WinStat>,
+    aug_item_stats: HashMap<(String, String), WinStat>,
+    stats: StreamStats,
 }
 
 #[derive(Default, Clone)]
@@ -1116,12 +1431,33 @@ impl OfferStat {
 }
 
 #[derive(Default)]
+struct LiveTransitionAgg {
+    all_holders: WinStat,
+    buy_hist_all: [u64; 16],
+    late_holders_w: u64,
+    late_replaced_w: u64,
+    sell_hist_replaced: [u64; 16],
+}
+
+impl LiveTransitionAgg {
+    fn merge(&mut self, o: &Self) {
+        self.all_holders.merge(&o.all_holders);
+        self.late_holders_w += o.late_holders_w;
+        self.late_replaced_w += o.late_replaced_w;
+        for i in 0..16 {
+            self.buy_hist_all[i] += o.buy_hist_all[i];
+            self.sell_hist_replaced[i] += o.sell_hist_replaced[i];
+        }
+    }
+}
+
+#[derive(Default)]
 struct LiveArchAgg {
     total: WinStat,
-    r8: WinStat,
+    round_reached: [WinStat; 16],
     six_slot: WinStat,
     builds_6slot: HashMap<Vec<String>, WinStat>,
-    transitions: HashMap<String, (WinStat, u64, [u64; 16], [u64; 16])>,
+    transitions: HashMap<String, LiveTransitionAgg>,
     item_timings: HashMap<String, ([u64; 16], WinStat, WinStat, WinStat)>,
     skill3: HashMap<String, WinStat>,
     dialogs: HashMap<(String, String), OfferStat>,
@@ -1132,22 +1468,15 @@ struct LiveArchAgg {
 impl LiveArchAgg {
     fn merge(&mut self, o: Self) {
         self.total.merge(&o.total);
-        self.r8.merge(&o.r8);
+        for i in 0..16 {
+            self.round_reached[i].merge(&o.round_reached[i]);
+        }
         self.six_slot.merge(&o.six_slot);
         for (k, v) in o.builds_6slot {
             self.builds_6slot.entry(k).or_default().merge(&v);
         }
-        for (k, (ws, eo, bh, sh)) in o.transitions {
-            let e = self
-                .transitions
-                .entry(k)
-                .or_insert_with(|| (WinStat::default(), 0, [0; 16], [0; 16]));
-            e.0.merge(&ws);
-            e.1 += eo;
-            for i in 0..16 {
-                e.2[i] += bh[i];
-                e.3[i] += sh[i];
-            }
+        for (k, tr) in o.transitions {
+            self.transitions.entry(k).or_default().merge(&tr);
         }
         for (k, (fh, er, md, lt)) in o.item_timings {
             let e = self.item_timings.entry(k).or_insert_with(|| {
@@ -1221,7 +1550,11 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<SummaryFile, String> {
         .into_iter()
         .filter(|a| a.name.ends_with(".jsonl.gz"))
         .collect();
-    println!("Live Diff-5 streaming {} shards ({} threads)...", assets.len(), WORKER_THREADS);
+    println!(
+        "Live Diff 5..=8 weighted streaming {} shards ({} threads)...",
+        assets.len(),
+        WORKER_THREADS
+    );
 
     // Precompute lookup maps
     let finished_set: HashSet<String> = md
@@ -1229,6 +1562,18 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<SummaryFile, String> {
         .iter()
         .filter(|it| it.is_boots || it.category == ItemCategory::Antique || (!it.recipes.is_empty() && it.cost >= 1400))
         .map(|it| it.id.clone())
+        .collect();
+    let valid_shop_items: HashSet<String> = md
+        .items
+        .iter()
+        .filter(|it| is_valid_shop_equipment(it))
+        .map(|it| it.id.clone())
+        .collect();
+    let item_pool_affixes: HashSet<String> = md
+        .affixes
+        .iter()
+        .filter(|a| a.pool == "Item")
+        .map(|a| a.short.clone())
         .collect();
     let hero_archs: HashMap<String, Vec<(String, String, String, HashMap<String, f64>, HashMap<String, f64>)>> = md
         .heroes
@@ -1264,6 +1609,8 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<SummaryFile, String> {
     let queue = Arc::new(Mutex::new(VecDeque::from(assets)));
     let seen_matches = Arc::new(Mutex::new(HashSet::<String>::new()));
     let finished_set = Arc::new(finished_set);
+    let valid_shop_items = Arc::new(valid_shop_items);
+    let item_pool_affixes = Arc::new(item_pool_affixes);
     let hero_archs = Arc::new(hero_archs);
     let item_ids = Arc::new(item_ids);
 
@@ -1272,11 +1619,13 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<SummaryFile, String> {
         let q = Arc::clone(&queue);
         let seen = Arc::clone(&seen_matches);
         let fin = Arc::clone(&finished_set);
+        let vsi = Arc::clone(&valid_shop_items);
+        let ipa = Arc::clone(&item_pool_affixes);
         let ha = Arc::clone(&hero_archs);
         let iids = Arc::clone(&item_ids);
         let ag = agent.clone();
-        handles.push(thread::spawn(move || -> HashMap<String, LiveArchAgg> {
-            let mut local: HashMap<String, LiveArchAgg> = HashMap::new();
+        handles.push(thread::spawn(move || -> WorkerOut {
+            let mut out = WorkerOut::default();
             loop {
                 let asset = { q.lock().unwrap().pop_front() };
                 let Some(asset) = asset else { break };
@@ -1299,32 +1648,48 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<SummaryFile, String> {
                     let Ok(m) = serde_json::from_str::<RawMatch>(line) else {
                         continue;
                     };
-                    let is_diff5 = m.difficulty == Some(5);
-                    let is_agha_run = m.difficulty.is_some_and(|d| d >= 6)
+                    let Some(diff) = m.difficulty else {
+                        continue;
+                    };
+                    if diff >= 9 {
+                        out.stats.skipped_diff9_plus += 1;
+                        continue;
+                    }
+                    let Some(weight) = difficulty_weight_x10(diff) else {
+                        continue;
+                    };
+                    let mid = m.match_id.to_string();
+                    if !mid.is_empty() && !seen.lock().unwrap().insert(mid) {
+                        continue;
+                    }
+                    let is_agha_run = diff >= 6
                         && m.players.iter().any(|pl| {
                             pl.dialogs.iter().any(|d| {
                                 d.npc == "Rubick"
                                     && (d.round == Some(1)
                                         || d.offered.iter().any(|o| {
-                                            o.key().as_deref() == Some("give_item")
+                                            matches!(
+                                                o.key().as_deref(),
+                                                Some("give_item")
+                                                    | Some("buy_item_dark_carnival_tome_of_aghanim")
+                                            )
                                         })
-                                        || d.picked
-                                            .as_ref()
-                                            .and_then(|o| o.key())
-                                            .as_deref()
-                                            == Some("give_item"))
+                                        || matches!(
+                                            d.picked.as_ref().and_then(|o| o.key()).as_deref(),
+                                            Some("give_item")
+                                                | Some("buy_item_dark_carnival_tome_of_aghanim")
+                                        ))
                             }) || pl.rounds.values().any(|r| {
                                 r.items
                                     .iter()
                                     .any(|it| it.item == "item_dark_carnival_tome_of_aghanim")
                             })
                         });
-                    if !is_diff5 && !is_agha_run {
-                        continue;
-                    }
-                    let mid = m.match_id.to_string();
-                    if !mid.is_empty() && !seen.lock().unwrap().insert(mid) {
-                        continue;
+                    let diff_idx = (diff - 5) as usize;
+                    if is_agha_run {
+                        out.stats.agha_filtered_by_diff[diff_idx] += 1;
+                    } else {
+                        out.stats.regular_matches_by_diff[diff_idx] += 1;
                     }
                     let win = m.winner == Some(2);
                     for p in &m.players {
@@ -1349,7 +1714,34 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<SummaryFile, String> {
                             .map(|r| r.trim_start_matches(REL_PREFIX))
                             .collect();
 
-                        // Classify target archetypes (Diff-5 regular/neutral vs Diff-6+ Aghanim route)
+                        // Record real (item_id x augment_id) socket synergy on regular Diff 5..=8 runs
+                        if !is_agha_run {
+                            for slot_item in &fs_st.items {
+                                let cid = canonical_item_id(slot_item.item.as_str());
+                                if !vsi.contains(cid) {
+                                    continue;
+                                }
+                                for sk in &slot_item.sockets {
+                                    let Some(raw_aug) = sk.augment.as_deref() else {
+                                        continue;
+                                    };
+                                    let aug_short = raw_aug.trim_start_matches(AUG_PREFIX);
+                                    if !ipa.contains(aug_short) {
+                                        continue;
+                                    }
+                                    out.aug_totals
+                                        .entry(aug_short.to_string())
+                                        .or_default()
+                                        .add_w(win, weight);
+                                    out.aug_item_stats
+                                        .entry((aug_short.to_string(), cid.to_string()))
+                                        .or_default()
+                                        .add_w(win, weight);
+                                }
+                            }
+                        }
+
+                        // Classify target archetypes (Diff 5..=8 regular/neutral vs Diff 6..=8 Aghanim route)
                         let mut target_archs = Vec::new();
                         if is_agha_run {
                             let hshort = p.hero.trim_start_matches("npc_dota_hero_");
@@ -1473,30 +1865,33 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<SummaryFile, String> {
                         let final_set: HashSet<&str> = final_items.iter().copied().collect();
 
                         for aid in &target_archs {
-                            let agg = local.entry(aid.clone()).or_default();
-                            agg.total.add(win);
-                            if m.max_round >= 8 {
-                                agg.r8.add(win);
+                            let agg = out.archs.entry(aid.clone()).or_default();
+                            agg.total.add_w(win, weight);
+                            let max_r = (m.max_round as usize).min(15);
+                            for r in 0..=max_r {
+                                agg.round_reached[r].add_w(win, weight);
                             }
                             if is_full6 {
-                                agg.six_slot.add(win);
+                                agg.six_slot.add_w(win, weight);
                                 agg.builds_6slot
                                     .entry(fin6.clone())
                                     .or_default()
-                                    .add(win);
+                                    .add_w(win, weight);
                             }
-                            if m.max_round >= 8 {
-                                for (it, &fr) in &first_r {
-                                    if fr <= 9 {
-                                        let lr = last_r.get(it).copied().unwrap_or(fr);
-                                        let entry = agg.transitions.entry(it.clone()).or_insert_with(
-                                            || (WinStat::default(), 0, [0; 16], [0; 16]),
-                                        );
-                                        entry.1 += 1;
+                            // Unbiased early-item tracking (zero future peeking):
+                            // Every match that bought `it` at fr <= 7 is counted in `all_holders`
+                            // regardless of win/loss, survival round, or whether sold later.
+                            for (it, &fr) in &first_r {
+                                if fr <= 7 {
+                                    let lr = last_r.get(it).copied().unwrap_or(fr);
+                                    let entry = agg.transitions.entry(it.clone()).or_default();
+                                    entry.all_holders.add_w(win, weight);
+                                    entry.buy_hist_all[fr as usize] += weight;
+                                    if m.max_round >= 11 {
+                                        entry.late_holders_w += weight;
                                         if !final_set.contains(it.as_str()) {
-                                            entry.0.add(win);
-                                            entry.2[fr as usize] += 1;
-                                            entry.3[lr as usize] += 1;
+                                            entry.late_replaced_w += weight;
+                                            entry.sell_hist_replaced[lr as usize] += weight;
                                         }
                                     }
                                 }
@@ -1506,14 +1901,14 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<SummaryFile, String> {
                                     let e = agg.item_timings.entry(it.clone()).or_insert_with(|| {
                                         ([0; 16], WinStat::default(), WinStat::default(), WinStat::default())
                                     });
-                                    e.0[fr as usize] += 1;
+                                    e.0[fr as usize] += weight;
                                     if m.max_round >= 11 {
                                         if fr <= 7 {
-                                            e.1.add(win);
+                                            e.1.add_w(win, weight);
                                         } else if fr <= 10 {
-                                            e.2.add(win);
+                                            e.2.add_w(win, weight);
                                         } else {
-                                            e.3.add(win);
+                                            e.3.add_w(win, weight);
                                         }
                                     }
                                 }
@@ -1523,7 +1918,7 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<SummaryFile, String> {
                                     "{} -> {} -> {}",
                                     p.skill_order[0], p.skill_order[1], p.skill_order[2]
                                 );
-                                agg.skill3.entry(sk).or_default().add(win);
+                                agg.skill3.entry(sk).or_default().add_w(win, weight);
                             }
                             for d in &p.dialogs {
                                 let picked_key = d.picked.as_ref().and_then(|x| x.key());
@@ -1538,9 +1933,9 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<SummaryFile, String> {
                                         .entry((d.npc.clone(), k.clone()))
                                         .or_default();
                                     if picked_key.as_deref() == Some(k.as_str()) {
-                                        st.bought.add(win);
+                                        st.bought.add_w(win, weight);
                                     } else {
-                                        st.not_bought.add(win);
+                                        st.not_bought.add_w(win, weight);
                                     }
                                 }
                             }
@@ -1560,9 +1955,9 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<SummaryFile, String> {
                                         if let Some(name) = iids.get(x) {
                                             let st = agg.scrolls.entry(name.clone()).or_default();
                                             if bought_sc.contains(x) {
-                                                st.bought.add(win);
+                                                st.bought.add_w(win, weight);
                                             } else {
-                                                st.not_bought.add(win);
+                                                st.not_bought.add_w(win, weight);
                                             }
                                         }
                                     }
@@ -1577,9 +1972,9 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<SummaryFile, String> {
                                     if let Some(name) = iids.get(x) {
                                         let st = agg.lto.entry(name.clone()).or_default();
                                         if bought_lto.contains(x) {
-                                            st.bought.add(win);
+                                            st.bought.add_w(win, weight);
                                         } else {
-                                            st.not_bought.add(win);
+                                            st.not_bought.add_w(win, weight);
                                         }
                                     }
                                 }
@@ -1588,16 +1983,30 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<SummaryFile, String> {
                     }
                 }
             }
-            local
+            out
         }));
     }
 
     let mut merged: HashMap<String, LiveArchAgg> = HashMap::new();
+    let mut merged_aug_totals: HashMap<String, WinStat> = HashMap::new();
+    let mut merged_aug_items: HashMap<(String, String), WinStat> = HashMap::new();
+    let mut stream_stats = StreamStats::default();
     for h in handles {
         let local = h.join().map_err(|_| "worker thread panicked".to_string())?;
-        for (k, v) in local {
+        for (k, v) in local.archs {
             merged.entry(k).or_default().merge(v);
         }
+        for (k, v) in local.aug_totals {
+            merged_aug_totals.entry(k).or_default().merge(&v);
+        }
+        for (k, v) in local.aug_item_stats {
+            merged_aug_items.entry(k).or_default().merge(&v);
+        }
+        for i in 0..4 {
+            stream_stats.regular_matches_by_diff[i] += local.stats.regular_matches_by_diff[i];
+            stream_stats.agha_filtered_by_diff[i] += local.stats.agha_filtered_by_diff[i];
+        }
+        stream_stats.skipped_diff9_plus += local.stats.skipped_diff9_plus;
     }
 
     // Build SummaryFile from merged live aggregates
@@ -1632,12 +2041,13 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<SummaryFile, String> {
             .get(&aid)
             .cloned()
             .unwrap_or_else(|| ("unknown".into(), aid.clone(), "physical".into()));
-        let f6n = agg.six_slot.total as u32;
+        let f6n = agg.six_slot.raw_total as u32;
+        let f6w = agg.six_slot.total_w;
         let f6wr = agg.six_slot.wr();
 
-        // 4/6 overlap clustering
+        // 4/6 overlap clustering (weighted priority, raw_total for sample counts)
         let mut variants: Vec<(Vec<String>, WinStat)> = agg.builds_6slot.into_iter().collect();
-        variants.sort_by(|a, b| b.1.total.cmp(&a.1.total));
+        variants.sort_by(|a, b| b.1.total_w.cmp(&a.1.total_w));
         let mut clusters: Vec<(Vec<String>, WinStat, HashMap<String, u64>)> = Vec::new();
         for (items, st) in variants {
             let mut best_c = None;
@@ -1653,14 +2063,14 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<SummaryFile, String> {
                 let rep = clusters[ci].0.clone();
                 for it in &items {
                     if !rep.contains(it) {
-                        *clusters[ci].2.entry(it.clone()).or_insert(0) += st.total;
+                        *clusters[ci].2.entry(it.clone()).or_insert(0) += st.total_w;
                     }
                 }
             } else {
                 clusters.push((items, st, HashMap::new()));
             }
         }
-        clusters.sort_by(|a, b| b.1.total.cmp(&a.1.total));
+        clusters.sort_by(|a, b| b.1.total_w.cmp(&a.1.total_w));
         let builds_6slot: Vec<SummaryKit> = clusters
             .into_iter()
             .take(16)
@@ -1671,34 +2081,57 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<SummaryFile, String> {
                 let wr = st.wr();
                 SummaryKit {
                     canonical_items: rep,
-                    cluster_n: st.total as u32,
+                    cluster_n: st.raw_total as u32,
                     cluster_wr: wr,
-                    share_pct: if f6n > 0 { st.total as f64 * 100.0 / f6n as f64 } else { 0.0 },
+                    share_pct: if f6w > 0 { st.total_w as f64 * 100.0 / f6w as f64 } else { 0.0 },
                     wr_delta_vs_arch_6slot: wr - f6wr,
                     flex_swaps,
                 }
             })
             .collect();
 
-        let r8_wr = agg.r8.wr();
+        let agg_total_w = agg.total.total_w;
         let transitions: Vec<SummaryTransition> = agg
             .transitions
             .into_iter()
-            .filter(|(_, (ws, eo, _, _))| ws.total >= 30 && *eo > 0)
-            .map(|(it, (ws, eo, bh, sh))| SummaryTransition {
-                item: it,
-                delta_r8: ws.wr() - r8_wr,
-                replace_rate_pct: ws.total as f64 * 100.0 / eo as f64,
-                buy_p50: hist_percentile(&bh, 0.5),
-                sell_p50: hist_percentile(&sh, 0.5),
-                n: ws.total as u32,
+            .filter(|(_, tr)| tr.all_holders.raw_total >= 40 && agg_total_w > 0)
+            .map(|(it, tr)| {
+                let mut buy_w_sum = 0u64;
+                let mut base_wr_weighted = 0.0f64;
+                for r in 0..=7 {
+                    let w = tr.buy_hist_all[r];
+                    if w > 0 {
+                        buy_w_sum += w;
+                        base_wr_weighted += (w as f64) * agg.round_reached[r].wr();
+                    }
+                }
+                let matched_baseline_wr = if buy_w_sum > 0 {
+                    base_wr_weighted / buy_w_sum as f64
+                } else {
+                    agg.total.wr()
+                };
+                let replace_rate_pct = if tr.late_holders_w > 0 {
+                    tr.late_replaced_w as f64 * 100.0 / tr.late_holders_w as f64
+                } else {
+                    0.0
+                };
+                let pick_share_pct = tr.all_holders.total_w as f64 * 100.0 / agg_total_w as f64;
+                SummaryTransition {
+                    item: it,
+                    delta_pct: tr.all_holders.wr() - matched_baseline_wr,
+                    replace_rate_pct,
+                    pick_share_pct,
+                    buy_p50: hist_percentile(&tr.buy_hist_all, 0.5),
+                    sell_p50: hist_percentile(&tr.sell_hist_replaced, 0.5),
+                    n: tr.all_holders.raw_total as u32,
+                }
             })
             .collect();
 
         let item_timings: Vec<SummaryTiming> = agg
             .item_timings
             .into_iter()
-            .filter(|(_, (fh, _, _, _))| fh.iter().sum::<u64>() >= 20)
+            .filter(|(_, (fh, _, _, _))| fh.iter().sum::<u64>() >= 200)
             .map(|(it, (fh, er, md_s, lt))| SummaryTiming {
                 item: it,
                 p25: hist_percentile(&fh, 0.25),
@@ -1715,7 +2148,7 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<SummaryFile, String> {
             .into_iter()
             .map(|(order, ws)| SummarySkill3 {
                 order,
-                n: ws.total as u32,
+                n: ws.raw_total as u32,
                 wr: ws.wr(),
             })
             .collect();
@@ -1725,35 +2158,35 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<SummaryFile, String> {
         let dialogs: Vec<SummaryDialog> = agg
             .dialogs
             .into_iter()
-            .filter(|(_, st)| st.bought.total >= 15 && st.not_bought.total >= 15)
+            .filter(|(_, st)| st.bought.raw_total >= 15 && st.not_bought.raw_total >= 15)
             .map(|((npc, option), st)| SummaryDialog {
                 npc,
                 option,
                 delta: st.bought.wr() - st.not_bought.wr(),
-                picked_n: st.bought.total as u32,
-                not_picked_n: st.not_bought.total as u32,
+                picked_n: st.bought.raw_total as u32,
+                not_picked_n: st.not_bought.raw_total as u32,
             })
             .collect();
 
         let scrolls: Vec<SummaryScroll> = agg
             .scrolls
             .into_iter()
-            .filter(|(_, st)| st.bought.total >= 15 && st.not_bought.total >= 15)
+            .filter(|(_, st)| st.bought.raw_total >= 15 && st.not_bought.raw_total >= 15)
             .map(|(affix, st)| SummaryScroll {
                 affix,
                 delta: st.bought.wr() - st.not_bought.wr(),
-                bought_n: st.bought.total as u32,
+                bought_n: st.bought.raw_total as u32,
             })
             .collect();
 
         let lto: Vec<SummaryLto> = agg
             .lto
             .into_iter()
-            .filter(|(_, st)| st.bought.total >= 15 && st.not_bought.total >= 15)
+            .filter(|(_, st)| st.bought.raw_total >= 15 && st.not_bought.raw_total >= 15)
             .map(|(item, st)| SummaryLto {
                 item,
                 delta: st.bought.wr() - st.not_bought.wr(),
-                bought_n: st.bought.total as u32,
+                bought_n: st.bought.raw_total as u32,
             })
             .collect();
 
@@ -1763,7 +2196,7 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<SummaryFile, String> {
                 hero,
                 name_zh,
                 role,
-                n: agg.total.total as u32,
+                n: agg.total.raw_total as u32,
                 wr: agg.total.wr(),
                 six_slot_n: f6n,
                 six_slot_wr: f6wr,
@@ -1778,7 +2211,56 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<SummaryFile, String> {
         );
     }
 
+    // Build compact empirical `(augment_short -> compatible items)` synergy table
+    let mut augment_item_synergy: BTreeMap<String, Vec<AugmentItemSynergy>> = BTreeMap::new();
+    let mut grouped_aug_items: BTreeMap<String, Vec<(String, WinStat)>> = BTreeMap::new();
+    for ((aug_short, item_id), st) in merged_aug_items {
+        if st.raw_total >= 30 {
+            grouped_aug_items
+                .entry(aug_short)
+                .or_default()
+                .push((item_id, st));
+        }
+    }
+    for (aug_short, entries) in grouped_aug_items {
+        let Some(tot) = merged_aug_totals.get(&aug_short) else {
+            continue;
+        };
+        if tot.total_w == 0 {
+            continue;
+        }
+        let base_wr = tot.wr();
+        let mut list: Vec<AugmentItemSynergy> = entries
+            .into_iter()
+            .map(|(item_id, st)| {
+                let wr = st.wr();
+                let pick_pct = st.total_w as f64 * 100.0 / tot.total_w as f64;
+                AugmentItemSynergy {
+                    item_id,
+                    win_rate: (wr as f32 * 10.0).round() / 10.0,
+                    wr_delta: ((wr - base_wr) as f32 * 10.0).round() / 10.0,
+                    pick_pct: (pick_pct as f32 * 100.0).round() / 100.0,
+                    sample_n: st.raw_total as u32,
+                }
+            })
+            .collect();
+        // Sort by empirical synergy quality: win-rate delta weighted by adoption confidence
+        list.sort_by(|a, b| {
+            let sa = a.wr_delta + (a.pick_pct.min(10.0) * 0.4);
+            let sb = b.wr_delta + (b.pick_pct.min(10.0) * 0.4);
+            sb.partial_cmp(&sa)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| b.sample_n.cmp(&a.sample_n))
+        });
+        list.truncate(45);
+        if !list.is_empty() {
+            augment_item_synergy.insert(aug_short, list);
+        }
+    }
+
     Ok(SummaryFile {
+        stream_stats,
         archetypes: out_archs,
+        augment_item_synergy,
     })
 }

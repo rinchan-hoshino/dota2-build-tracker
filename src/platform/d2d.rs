@@ -877,106 +877,28 @@ impl ClickThroughBtnRenderer {
         };
 
         self.target.begin_frame();
-        if !collapsed {
-            let is_hov = hovered_btn == Some(CtFloatingButton::ClickThrough);
-            let r = D2D_RECT_F {
-                left: 0.5,
-                top: 0.5,
-                right: (dip_w - 0.5).max(1.0),
-                bottom: (dip_h - 0.5).max(1.0),
-            };
-            let bg = if is_hov {
-                theme::BG_SLATE_HOVER
-            } else {
-                theme::BRONZE_WELL
-            };
-            let fg = if is_hov {
-                theme::TEXT_IVORY
-            } else {
-                theme::BRONZE_GOLD
-            };
-            fill_chamfer_rect(&self.target.dc, gfx, r, 2.5, bg);
-            stroke_chamfer_rect(&self.target.dc, gfx, r, 2.5, theme::BRONZE_GOLD, 1.1);
-            draw_text_simple(&self.target.dc, gfx, "穿透", &fmt, r, fg);
+        // Both expanded and collapsed click-through modes host strictly the single `[穿透]` button.
+        let _ = collapsed;
+        let is_hov = hovered_btn == Some(CtFloatingButton::ClickThrough);
+        let r = D2D_RECT_F {
+            left: 0.5,
+            top: 0.5,
+            right: (dip_w - 0.5).max(1.0),
+            bottom: (dip_h - 0.5).max(1.0),
+        };
+        let bg = if is_hov {
+            theme::BG_SLATE_HOVER
         } else {
-            // Collapsed strip click-through floating HWND (`78 × 20` DIP):
-            // Left button `[穿透]` (`0..36`), right button `[展开]` (`40..78`).
-            let ct_hov = hovered_btn == Some(CtFloatingButton::ClickThrough);
-            let exp_hov = hovered_btn == Some(CtFloatingButton::Expand);
-
-            let r_ct = D2D_RECT_F {
-                left: 0.5,
-                top: 0.5,
-                right: 35.5f32.min(dip_w - 1.0),
-                bottom: (dip_h - 0.5).max(1.0),
-            };
-            fill_chamfer_rect(
-                &self.target.dc,
-                gfx,
-                r_ct,
-                2.5,
-                if ct_hov {
-                    theme::BG_SLATE_HOVER
-                } else {
-                    theme::BRONZE_WELL
-                },
-            );
-            stroke_chamfer_rect(&self.target.dc, gfx, r_ct, 2.5, theme::BRONZE_GOLD, 1.0);
-            draw_text_simple(
-                &self.target.dc,
-                gfx,
-                "穿透",
-                &fmt,
-                r_ct,
-                if ct_hov {
-                    theme::TEXT_IVORY
-                } else {
-                    theme::BRONZE_GOLD
-                },
-            );
-
-            let r_exp = D2D_RECT_F {
-                left: 40.5f32.min(dip_w - 2.0),
-                top: 0.5,
-                right: (dip_w - 0.5).max(42.0),
-                bottom: (dip_h - 0.5).max(1.0),
-            };
-            fill_chamfer_rect(
-                &self.target.dc,
-                gfx,
-                r_exp,
-                2.5,
-                if exp_hov {
-                    theme::BG_SLATE_HOVER
-                } else {
-                    theme::BG_SLATE_2
-                },
-            );
-            stroke_chamfer_rect(
-                &self.target.dc,
-                gfx,
-                r_exp,
-                2.5,
-                if exp_hov {
-                    theme::BRONZE_GOLD
-                } else {
-                    theme::BRONZE_DIM
-                },
-                1.0,
-            );
-            draw_text_simple(
-                &self.target.dc,
-                gfx,
-                "展开",
-                &fmt,
-                r_exp,
-                if exp_hov {
-                    theme::BRONZE_GOLD
-                } else {
-                    theme::TEXT_IVORY
-                },
-            );
-        }
+            theme::BRONZE_WELL
+        };
+        let fg = if is_hov {
+            theme::TEXT_IVORY
+        } else {
+            theme::BRONZE_GOLD
+        };
+        fill_chamfer_rect(&self.target.dc, gfx, r, 2.5, bg);
+        stroke_chamfer_rect(&self.target.dc, gfx, r, 2.5, theme::BRONZE_GOLD, 1.1);
+        draw_text_simple(&self.target.dc, gfx, "穿透", &fmt, r, fg);
         self.target.end_frame(gfx);
     }
 }

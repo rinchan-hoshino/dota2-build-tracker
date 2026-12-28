@@ -281,6 +281,13 @@ impl Tongue {
         // names and the visitors' cards; the wear of the reader shows most in the small words, so those come after
         let small = ["owned", "augments", "lives", "max_lives", "rarity_uncommon", "rarity_common", "rarity_rare", "rarity_legendary", "rarity_eldritch"].iter().filter_map(|w| self.ui.get(*w)).map(|x| (&x.0, &x.1));
         if let Some((_, en)) = self.names.iter().find(|n| n.0 == k) { return Some(shout(en)); }
+        // Match visitor card titles BEFORE the `stat` (`+`) guard so titles starting with `+`
+        // (such as Doozy's `+1 物品充能强化` -> `+1 ITEM CHARGE AUGMENT`) are never skipped!
+        if !s.contains([':', '：']) {
+            if let Some((_, en)) = Self::best(&k, self.cards.iter().map(|c| (&c.0, &c.1))) {
+                return Some(shout(en));
+            }
+        }
         let stat = s.contains([':', '：', '+', '＋']); if !stat || k.len() > 12 { if let Some((_, en)) = Self::best(&k, self.names.iter().map(|c| (&c.0, &c.1)).chain(self.cards.iter().map(|c| (&c.0, &c.1))).chain(small)) { return Some(shout(en)); } }
         if let Some(t) = self.stat(s) { return Some(t); }
         if k.starts_with(self.w("progress")) && s.contains('/') { return Some(format!("Progress {}", after(self.w("progress").len()).trim_start_matches([':', '：', ' ']))); }

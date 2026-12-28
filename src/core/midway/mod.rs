@@ -25,8 +25,8 @@ use crate::core::midway::mom_engine::{
     RewardOverlayState, SkillUpHint,
 };
 use crate::core::midway::recommend::{
-    build_recommendation_board_for_archetype, recommend_hero_picks_with_ids, HeroPickRec,
-    OtherCategory, RecommendationBoard,
+    build_recommendation_board_for_archetype, recommend_hero_picks_with_ids, HeldVisitorItem,
+    HeroPickRec, OtherCategory, RecommendationBoard,
 };
 use crate::core::midway::shop::{
     NormRect, OverlayScene, RawShopFrame, ShopStabilizer, StabilityState,
@@ -63,6 +63,20 @@ pub fn is_rubick_visitor_name(name: &str) -> bool {
 fn has_tome_of_aghanim_in_bag(bag: &[String], slots: &[Option<String>; 9]) -> bool {
     const TOME: &str = "item_dark_carnival_tome_of_aghanim";
     bag.iter().any(|id| id == TOME) || slots.iter().any(|s| s.as_deref() == Some(TOME))
+}
+
+fn has_scroll_of_aghanim_in_bag(bag: &[String], slots: &[Option<String>; 9]) -> bool {
+    const SCROLL: &str = "item_dark_carnival_scroll_of_aghanim";
+    bag.iter().any(|id| id == SCROLL) || slots.iter().any(|s| s.as_deref() == Some(SCROLL))
+}
+
+/// Check whether an OCR/localized visitor name refers to Ditto (2-round item-custody visitor).
+pub fn is_ditto_visitor_name(name: &str) -> bool {
+    let lower = name.trim().to_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    lower == "ditto" || lower.contains("ditto") || lower.contains("迪托")
 }
 
 /// Non-intrusive mid-run suggestion banner (`可转 <流派短名> <XX.X%>` + `×`).
@@ -127,6 +141,24 @@ pub struct MidwaySession {
     /// True once Stage 1 Rubick is detected (or Tome of Aghanim is held in bag),
     /// surfacing the optional manual-click Aghanim archetype capsule without auto-switching.
     pub rubick_stage1_seen: bool,
+    /// Items temporarily held by a 2-round custody visitor (e.g. Ditto).
+    /// Treated as temporarily owned for shop recommendations; auto-cleared on return, expiry, or new match.
+    pub held_visitor_items: Vec<HeldVisitorItem>,
+    /// Round when a Ditto visitor popup was observed (arms automatic GSI bag-removal capture).
+    ditto_armed_round: Option<i32>,
+    /// Previous live GSI bag & gold for detecting Ditto custody handover & Rubick Tome/Scroll consumption.
+    prev_gsi_bag: Vec<String>,
+    prev_gsi_gold: i32,
+    prev_gsi_has_shard: bool,
+    prev_gsi_has_scepter: bool,
+    /// Active round ceiling for temporary Aghanim's Shard granted by Rubick's Scroll of Aghanim (3 stages).
+    pub temp_shard_until_round: Option<i32>,
+    /// Active round ceiling for temporary Aghanim's Scepter granted by Rubick's Tome of Aghanim (3 stages).
+    pub temp_scepter_until_round: Option<i32>,
+    /// Round when any Rubick visitor dialog was observed.
+    rubick_dialog_seen_round: Option<i32>,
+    rubick_tome_seen_in_bag: bool,
+    rubick_scroll_seen_in_bag: bool,
     /// Observed remaining team lives (forwarded into `mom::build::Ctx.lives`).
     pub lives: Option<i32>,
     /// Multi-recipe variant override per item_id.
@@ -218,6 +250,17 @@ impl MidwaySession {
             dismissed_switch_hints: HashSet::new(),
             visible_archetypes: Vec::new(),
             rubick_stage1_seen: false,
+            held_visitor_items: Vec::new(),
+            ditto_armed_round: None,
+            prev_gsi_bag: Vec::new(),
+            prev_gsi_gold: 600,
+            prev_gsi_has_shard: false,
+            prev_gsi_has_scepter: false,
+            temp_shard_until_round: None,
+            temp_scepter_until_round: None,
+            rubick_dialog_seen_round: None,
+            rubick_tome_seen_in_bag: false,
+            rubick_scroll_seen_in_bag: false,
             lives: None,
             forced_variants: HashMap::new(),
             expanded_items: HashSet::new(),
@@ -491,6 +534,14 @@ impl MidwaySession {
                 self.opening_auto_switched = false;
                 self.round_confirmed = false;
                 self.rubick_stage1_seen = false;
+                self.held_visitor_items.clear();
+                self.ditto_armed_round = None;
+                self.prev_gsi_bag.clear();
+                self.temp_shard_until_round = None;
+                self.temp_scepter_until_round = None;
+                self.rubick_dialog_seen_round = None;
+                self.rubick_tome_seen_in_bag = false;
+                self.rubick_scroll_seen_in_bag = false;
                 self.switch_hint = None;
                 self.dismissed_switch_hints.clear();
                 self.expanded_items.clear();
@@ -602,6 +653,17 @@ impl MidwaySession {
         self.manual_archetype_locked = false;
         self.opening_auto_switched = false;
         self.rubick_stage1_seen = false;
+        self.held_visitor_items.clear();
+        self.ditto_armed_round = None;
+        self.prev_gsi_bag.clear();
+        self.prev_gsi_gold = 600;
+        self.prev_gsi_has_shard = false;
+        self.prev_gsi_has_scepter = false;
+        self.temp_shard_until_round = None;
+        self.temp_scepter_until_round = None;
+        self.rubick_dialog_seen_round = None;
+        self.rubick_tome_seen_in_bag = false;
+        self.rubick_scroll_seen_in_bag = false;
         self.switch_hint = None;
         self.dismissed_switch_hints.clear();
         self.selected_archetype_id = db
@@ -621,6 +683,98 @@ impl MidwaySession {
         self.last_mom_analysis = None;
         self.stabilizer.reset();
         self.recompute(db, now_ms);
+    }
+
+    /// Record an item temporarily held by a 2-round custody visitor (e.g. Ditto).
+    /// Auto-expires after `taken_round + 2` or as soon as the item returns to the player's bag.
+    pub fn record_visitor_held_item(&mut self, db: &MidwayDb, item_id: &str, taken_round: i32) {
+        let canonical = db.item(item_id).map(|i| i.id.as_str()).unwrap_or(item_id);
+        let item_zh = db
+            .item(canonical)
+            .map(|i| i.zh.clone())
+            .unwrap_or_else(|| canonical.to_string());
+        if let Some(existing) = self
+            .held_visitor_items
+            .iter_mut()
+            .find(|h| h.item_id == canonical)
+        {
+            existing.taken_round = taken_round;
+            existing.expire_round = taken_round + 2;
+        } else {
+            self.held_visitor_items.push(HeldVisitorItem {
+                item_id: canonical.to_string(),
+                item_zh,
+                taken_round,
+                expire_round: taken_round + 2,
+            });
+        }
+    }
+
+    /// Auto-clear visitor-held items once returned into `self.bag` or expired past `expire_round`.
+    pub fn reconcile_held_visitor_items(&mut self) {
+        let bag = &self.bag;
+        let round = self.round;
+        let round_confirmed = self.round_confirmed;
+        self.held_visitor_items.retain(|h| {
+            let returned = bag.iter().any(|b| b == &h.item_id);
+            let expired = round_confirmed && round > h.expire_round;
+            !returned && !expired
+        });
+    }
+
+    /// Pure player-facing notice for visitor item custody (strictly `访客寄存 · {item_zh}`, zero round tags).
+    pub fn held_visitor_notice_zh(&self) -> Option<String> {
+        if self.held_visitor_items.is_empty() {
+            return None;
+        }
+        let names: Vec<&str> = self
+            .held_visitor_items
+            .iter()
+            .map(|h| h.item_zh.as_str())
+            .collect();
+        Some(format!("访客寄存 · {}", names.join("、")))
+    }
+
+    /// Combined bag for shop recommendation / craft-tree ownership checks:
+    /// includes real GSI bag plus temporarily visitor-held items so the shop never re-recommends
+    /// buying a held item or its components while Ditto is holding it.
+    pub fn effective_bag_with_held(&self) -> Vec<String> {
+        let mut out = self.bag.clone();
+        for h in &self.held_visitor_items {
+            if !out.iter().any(|b| b == &h.item_id) {
+                out.push(h.item_id.clone());
+            }
+        }
+        out
+    }
+
+    /// True while Rubick's temporary Aghanim's Shard (Scroll of Aghanim, exactly 3 rounds: `r, r+1, r+2`) is active.
+    pub fn is_temp_shard_active(&self) -> bool {
+        self.has_shard
+            && self
+                .temp_shard_until_round
+                .is_some_and(|until| !self.round_confirmed || self.round < until)
+    }
+
+    /// True while Rubick's temporary Aghanim's Scepter (Tome of Aghanim, exactly 3 rounds: `r, r+1, r+2`) is active
+    /// and the player does not hold a permanent `item_ultimate_scepter`.
+    pub fn is_temp_scepter_active(&self) -> bool {
+        self.has_scepter
+            && !self.bag.iter().any(|b| b == "item_ultimate_scepter")
+            && self
+                .temp_scepter_until_round
+                .is_some_and(|until| !self.round_confirmed || self.round < until)
+    }
+
+    /// Permanent Shard ownership for shop gating: Rubick's temporary Shard NEVER blocks permanent Shard buys.
+    pub fn has_permanent_shard(&self) -> bool {
+        self.has_shard && !self.is_temp_shard_active()
+    }
+
+    /// Permanent Scepter ownership for shop gating: Rubick's temporary Scepter NEVER blocks permanent Scepter buys.
+    pub fn has_permanent_scepter(&self) -> bool {
+        (self.has_scepter && !self.is_temp_scepter_active())
+            || self.bag.iter().any(|b| b == "item_ultimate_scepter")
     }
 
     pub fn apply_teammates(&mut self, db: &MidwayDb, mates: Vec<String>, now_ms: u64) {
@@ -683,15 +837,109 @@ impl MidwaySession {
         // displays real gold & craft-cost diffs. Idle / HeroSelection / StrategyTime / PostGame
         // MUST stay `live_match_active == false` so default starting 600g never leaks into hero pick!
         if snap.phase == GamePhase::InGame {
+            let prev_bag = std::mem::take(&mut self.prev_gsi_bag);
+            let prev_gold = self.prev_gsi_gold;
+            let prev_had_shard = self.prev_gsi_has_shard;
+            let prev_had_scepter = self.prev_gsi_has_scepter;
+
             self.live_match_active = true;
             if let Some(g) = snap.gold {
                 self.gold = g;
             }
             self.bag = snap.items.clone();
             self.item_slots = snap.mom_game.item_slots.clone();
-            if has_tome_of_aghanim_in_bag(&self.bag, &self.item_slots) {
+            let has_tome_now = has_tome_of_aghanim_in_bag(&self.bag, &self.item_slots);
+            let has_scroll_now = has_scroll_of_aghanim_in_bag(&self.bag, &self.item_slots);
+            if has_tome_now {
                 self.rubick_stage1_seen = true;
+                self.rubick_tome_seen_in_bag = true;
             }
+            if has_scroll_now {
+                self.rubick_scroll_seen_in_bag = true;
+            }
+
+            let shop_open = self
+                .last_mom_analysis
+                .as_ref()
+                .is_some_and(|a| a.shop.open);
+
+            // Detect 2-round item-custody handover (Ditto): while armed in the same round,
+            // a socketed finished item disappears from bag without a gold gain (not scrapped/sold)
+            // and without crafting a new finished item.
+            if let Some(armed_r) = self.ditto_armed_round {
+                if !shop_open && (self.round - armed_r).abs() <= 1 && self.gold <= prev_gold {
+                    let removed: Vec<&String> = prev_bag
+                        .iter()
+                        .filter(|old_id| {
+                            !self.bag.iter().any(|cur| cur == *old_id)
+                                && db.item(old_id).is_some_and(|it| it.sockets > 0 && it.cost >= 1000)
+                        })
+                        .collect();
+                    let added_finished = self.bag.iter().any(|cur| {
+                        !prev_bag.iter().any(|old| old == cur)
+                            && db.item(cur).is_some_and(|it| it.sockets > 0)
+                    });
+                    if removed.len() == 1 && !added_finished {
+                        let taken_id = removed[0].clone();
+                        let r = self.round;
+                        self.record_visitor_held_item(db, &taken_id, r);
+                        self.ditto_armed_round = None;
+                    }
+                } else if self.round > armed_r + 1 {
+                    self.ditto_armed_round = None;
+                }
+            }
+
+            // Detect Rubick temporary Aghanim's Shard (Scroll of Aghanim consumed -> 3 stages)
+            let prev_had_scroll = prev_bag
+                .iter()
+                .any(|id| id == "item_dark_carnival_scroll_of_aghanim");
+            let recent_rubick = self
+                .rubick_dialog_seen_round
+                .is_some_and(|r| (self.round - r).abs() <= 1);
+            if snap.has_shard && !prev_had_shard {
+                if (prev_had_scroll && !has_scroll_now)
+                    || (!shop_open && (self.rubick_scroll_seen_in_bag || recent_rubick))
+                {
+                    self.temp_shard_until_round = Some(self.round + 3);
+                    self.rubick_scroll_seen_in_bag = false;
+                }
+            } else if !snap.has_shard {
+                self.temp_shard_until_round = None;
+            } else if self.temp_shard_until_round.is_some() {
+                // P1-2: If the player buys a permanent Aghanim's Shard while Rubick's temp Shard
+                // is active (either briefly visible in bag as `item_aghanims_shard` or consumed in
+                // shop for ~1400g with unchanged bag), immediately clear the temporary marker.
+                let gold_spent = self.prev_gsi_gold - snap.gold.unwrap_or(self.prev_gsi_gold);
+                let bought_perm_shard = self.bag.iter().any(|b| b == "item_aghanims_shard")
+                    || (shop_open
+                        && (1300..=1500).contains(&gold_spent)
+                        && self.bag == prev_bag);
+                if bought_perm_shard {
+                    self.temp_shard_until_round = None;
+                }
+            }
+
+            // Detect Rubick temporary Aghanim's Scepter (Tome of Aghanim consumed -> 3 stages)
+            let prev_had_tome = prev_bag
+                .iter()
+                .any(|id| id == "item_dark_carnival_tome_of_aghanim");
+            let owns_perm_scepter = self.bag.iter().any(|id| id == "item_ultimate_scepter");
+            if snap.has_scepter && !prev_had_scepter && !owns_perm_scepter {
+                if (prev_had_tome && !has_tome_now)
+                    || (!shop_open && (self.rubick_tome_seen_in_bag || recent_rubick))
+                {
+                    self.temp_scepter_until_round = Some(self.round + 3);
+                }
+            } else if !snap.has_scepter || owns_perm_scepter {
+                self.temp_scepter_until_round = None;
+            }
+
+            self.reconcile_held_visitor_items();
+            self.prev_gsi_bag = self.bag.clone();
+            self.prev_gsi_gold = self.gold;
+            self.prev_gsi_has_shard = snap.has_shard;
+            self.prev_gsi_has_scepter = snap.has_scepter;
         } else {
             self.live_match_active = false;
             if matches!(
@@ -702,6 +950,14 @@ impl MidwaySession {
                 self.item_slots = Default::default();
                 self.round_confirmed = false;
                 self.rubick_stage1_seen = false;
+                self.held_visitor_items.clear();
+                self.ditto_armed_round = None;
+                self.prev_gsi_bag.clear();
+                self.temp_shard_until_round = None;
+                self.temp_scepter_until_round = None;
+                self.rubick_dialog_seen_round = None;
+                self.rubick_tome_seen_in_bag = false;
+                self.rubick_scroll_seen_in_bag = false;
             }
         }
         self.has_shard = snap.has_shard;
@@ -855,6 +1111,33 @@ impl MidwaySession {
         }
         if let Some((r, _)) = analysis.round {
             self.apply_detected_round(db, r, now_ms);
+            self.reconcile_held_visitor_items();
+        }
+        // Detect Ditto (2-round item custody visitor) & Rubick dialog sightings
+        let saw_ditto = analysis
+            .reward
+            .as_ref()
+            .is_some_and(|r| is_ditto_visitor_name(&r.npc_en) || is_ditto_visitor_name(&r.npc_zh))
+            || analysis
+                .raw_reward
+                .as_ref()
+                .is_some_and(|r| is_ditto_visitor_name(&r.npc));
+        if saw_ditto {
+            self.ditto_armed_round = Some(self.round);
+        }
+        let saw_any_rubick = analysis.reward.as_ref().is_some_and(|r| {
+            is_rubick_visitor_name(&r.npc_en)
+                || is_rubick_visitor_name(&r.npc_zh)
+                || r.cards.iter().any(|c| {
+                    c.id == "buy_item_dark_carnival_tome_of_aghanim"
+                        || c.id == "buy_item_dark_carnival_scroll_of_aghanim"
+                })
+        }) || analysis
+            .raw_reward
+            .as_ref()
+            .is_some_and(|r| is_rubick_visitor_name(&r.npc));
+        if saw_any_rubick {
+            self.rubick_dialog_seen_round = Some(self.round);
         }
         // Stage 1 Rubick detection:
         // - Primary: Rubick visitor with confirmed/frame stage <= 2 (prevents false trigger when
@@ -1128,12 +1411,13 @@ impl MidwaySession {
         self.refresh_archetypes_and_transitions(db);
 
         let stars = self.current_stars();
+        let effective_bag = self.effective_bag_with_held();
         self.board = build_recommendation_board_for_archetype(
             db,
             &self.hero_npc,
             self.selected_archetype,
             &self.selected_archetype_id,
-            &self.bag,
+            &effective_bag,
             &stars,
             &self.teammate_auras,
             &self.forced_variants,
@@ -1150,6 +1434,10 @@ impl MidwaySession {
             );
         }
 
+        let perm_shard = self.has_permanent_shard();
+        let perm_scepter = self.has_permanent_scepter();
+        let held_notice = self.held_visitor_notice_zh();
+
         if let Some(ref mut analysis) = self.last_mom_analysis {
             if let Some(ref mut rew) = analysis.reward {
                 apply_archetype_reward_deltas_with_ctx(
@@ -1164,8 +1452,16 @@ impl MidwaySession {
             if self.item_slots.iter().any(|s| s.is_some()) {
                 analysis.item_slots = self.item_slots.clone();
             }
-            analysis.has_shard = self.has_shard;
-            analysis.has_scepter = self.has_scepter;
+            // If shop is actively offering permanent Aghanim's Shard, a live GSI `has_shard` is
+            // temporary (e.g. Rubick's Scroll of Aghanim) and MUST NEVER block permanent Shard buy!
+            let shop_offers_shard = analysis.shop.open
+                && analysis
+                    .shop
+                    .offers
+                    .iter()
+                    .any(|o| o.id == "item_aghanims_shard");
+            analysis.has_shard = if shop_offers_shard { false } else { perm_shard };
+            analysis.has_scepter = perm_scepter;
             let unread_elapsed = self
                 .unread_since_ms
                 .map(|t0| now_ms.saturating_sub(t0))
@@ -1174,7 +1470,7 @@ impl MidwaySession {
                 analysis,
                 db,
                 &self.board,
-                &self.bag,
+                &effective_bag,
                 self.gold,
                 self.live_match_active,
                 unread_elapsed,
@@ -1184,14 +1480,17 @@ impl MidwaySession {
                 &self.estimated_used_sockets,
                 self.lives,
             );
+            self.overlay.held_visitor_notice_zh = held_notice;
         } else {
+            let star_vec: Vec<String> = stars.iter().cloned().collect();
             let aug_ctx = AugmentCtx {
                 hero_npc: &self.hero_npc,
                 archetype_id: &self.selected_archetype_id,
                 round: self.round,
                 bag: &self.bag,
-                has_shard: self.has_shard,
-                has_scepter: self.has_scepter,
+                starred_targets: &star_vec,
+                has_shard: perm_shard,
+                has_scepter: perm_scepter,
                 souvenirs: &self.souvenirs,
                 used_sockets: &self.estimated_used_sockets,
             };
@@ -1205,6 +1504,7 @@ impl MidwaySession {
                 now_ms,
                 Vec::new(),
             );
+            self.overlay.held_visitor_notice_zh = held_notice;
             if !self.overlay.shop_open {
                 self.overlay.reward = self.reward.clone();
                 if self.live_match_active && self.reward.is_none() && !self.last_hud_plus_buttons.is_empty() {
@@ -1586,6 +1886,7 @@ mod tests {
             }],
             overlaps: vec![],
             neutral_archetypes: vec![],
+            augment_item_synergy: BTreeMap::new(),
         };
         MidwayDb::from_data(data)
     }
@@ -2071,6 +2372,7 @@ mod tests {
             archetype_id: "",
             round: 4,
             bag: &[],
+            starred_targets: &[],
             has_shard: false,
             has_scepter: false,
             souvenirs: &[],
@@ -2247,6 +2549,7 @@ mod tests {
             archetype_id: &sess.selected_archetype_id,
             round: sess.round,
             bag: &sess.bag,
+            starred_targets: &[],
             has_shard: false,
             has_scepter: false,
             souvenirs: &[],
@@ -2264,6 +2567,7 @@ mod tests {
             archetype_id: &sess.selected_archetype_id,
             round: sess.round,
             bag: &sess.bag,
+            starred_targets: &[],
             has_shard: false,
             has_scepter: false,
             souvenirs: &[],
@@ -2555,9 +2859,9 @@ mod tests {
                 check_name(&h.short, &a.name_zh);
                 if idx > 0 {
                     assert!(
-                        a.win_rate >= 25.0
-                            && !(a.win_rate < hero_base_wr - 12.0 && a.win_rate < 30.0),
-                        "hero {} non-default archetype {} ({:.1}% vs base {:.1}%) violates Diff-5 weak filter",
+                        a.win_rate >= 20.0
+                            && !(a.win_rate < hero_base_wr - 12.0 && a.win_rate < 26.0),
+                        "hero {} non-default archetype {} ({:.1}% vs base {:.1}%) violates Diff 5..=8 weak filter",
                         h.short,
                         a.name_zh,
                         a.win_rate,
@@ -3158,28 +3462,49 @@ mod tests {
         assert_eq!(sess_ov.current_stars().len(), 1);
 
         // 4. P0 #1: Archetype skill_order drives recommend_skill_up_gsi_for_arch
+        let mom_data = embedded_mom_data_zh();
         let (sk_hero, sk_a, sk_b) = db
             .raw
             .heroes
             .iter()
             .find_map(|h| {
+                let skills_arr = mom_data.skills.get(&h.npc)?.get("o")?.as_array()?;
+                let mut uniq: Vec<&str> = Vec::new();
+                for v in skills_arr {
+                    if let Some(s) = v.as_str() {
+                        if !uniq.contains(&s) && uniq.len() < 4 {
+                            uniq.push(s);
+                        }
+                    }
+                }
+                if uniq.len() < 4 {
+                    return None;
+                }
+                let basic = &uniq[0..3];
                 for i in 0..h.build_archetypes.len() {
                     for j in (i + 1)..h.build_archetypes.len() {
-                        let oa = &h.build_archetypes[i].skill_order;
-                        let ob = &h.build_archetypes[j].skill_order;
-                        if !oa.is_empty() && !ob.is_empty() && oa[0] != ob[0] {
-                            return Some((
-                                h.npc.clone(),
-                                h.build_archetypes[i].clone(),
-                                h.build_archetypes[j].clone(),
-                            ));
+                        let fa = h.build_archetypes[i]
+                            .skill_order
+                            .iter()
+                            .find(|s| basic.contains(&s.as_str()));
+                        let fb = h.build_archetypes[j]
+                            .skill_order
+                            .iter()
+                            .find(|s| basic.contains(&s.as_str()));
+                        if let (Some(a0), Some(b0)) = (fa, fb) {
+                            if a0 != b0 {
+                                return Some((
+                                    h.npc.clone(),
+                                    h.build_archetypes[i].clone(),
+                                    h.build_archetypes[j].clone(),
+                                ));
+                            }
                         }
                     }
                 }
                 None
             })
             .expect("must have hero with two archetypes having distinct Lv1 skill_order");
-        let mom_data = embedded_mom_data_zh();
         let gsi_skills: Vec<Skill> = mom_data.skills[&sk_hero]["o"]
             .as_array()
             .unwrap()
@@ -3283,6 +3608,7 @@ mod tests {
                                     archetype_id: &a.id,
                                     round: 6,
                                     bag: &bag,
+                                    starred_targets: &[],
                                     has_shard: false,
                                     has_scepter: false,
                                     souvenirs: &[],
@@ -3777,6 +4103,7 @@ mod tests {
             archetype_id: "lina_phys_fiery",
             round: 2,
             bag: &bag,
+            starred_targets: &[],
             has_shard: false,
             has_scepter: false,
             souvenirs: &[],
@@ -3790,5 +4117,463 @@ mod tests {
             &db, &actx, "lina_light_strike_array_AbilityCooldown", 1, false, 1150, true, false,
         );
         assert!(!green_common.is_high_value, "green common part augment must not highlight");
+    }
+
+    #[test]
+    fn v032_unbiased_transitions_and_no_kit_component_duplication() {
+        const DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
+        let db = MidwayDb::from_json(DATA_BYTES).expect("baked midway_data.json must parse");
+
+        // 1. Venomancer transitions must exclude non-native / expensive / off-role items
+        let banned_venom = [
+            "item_pipe",
+            "item_consecrated_wraps",
+            "item_blink",
+            "item_radiance",
+            "item_mask_of_madness",
+        ];
+        let venom = db.hero("npc_dota_hero_venomancer").expect("venomancer");
+        for arch in &venom.build_archetypes {
+            for tr in &arch.transitions {
+                assert!(
+                    !banned_venom.contains(&tr.item_id.as_str()),
+                    "Venomancer arch {} leaked banned transition {}: {:?}",
+                    arch.id,
+                    tr.item_id,
+                    tr
+                );
+                assert!(
+                    tr.delta_pct > 0.0 && tr.delta_pct < 25.0,
+                    "Venomancer arch {} transition {} has implausible delta_pct={}",
+                    arch.id,
+                    tr.item_id,
+                    tr.delta_pct
+                );
+                assert!(
+                    tr.buy_p50_round >= 1 && tr.buy_p50_round <= 7,
+                    "Venomancer arch {} transition {} buy_p50={} out of range",
+                    arch.id,
+                    tr.item_id,
+                    tr.buy_p50_round
+                );
+                assert!(tr.replace_rate >= 40.0 && tr.sample_n >= 40);
+                assert!(
+                    db.is_native_to_hero(&tr.item_id, "npc_dota_hero_venomancer"),
+                    "Venomancer transition {} not in native pool",
+                    tr.item_id
+                );
+            }
+        }
+
+        // 2. Across all 31 heroes, no transition item has survivorship spike >= 25% or cost > 3200
+        for hero in &db.raw.heroes {
+            for arch in &hero.build_archetypes {
+                for tr in &arch.transitions {
+                    let it = db.item(&tr.item_id).expect("transition item must exist");
+                    assert!(it.cost <= 3200, "expensive transition {} ({}g)", it.id, it.cost);
+                    assert_ne!(it.category, ItemCategory::Antique);
+                    assert!(
+                        tr.delta_pct > 0.0 && tr.delta_pct < 25.0,
+                        "hero {} arch {} transition {} delta_pct={} out of unbiased range",
+                        hero.short,
+                        arch.id,
+                        tr.item_id,
+                        tr.delta_pct
+                    );
+                }
+            }
+        }
+
+        // 3. Dawnbreaker Kit #1 starred: crafting components (Phase Boots / Desolator / Demon Edge)
+        // must NEVER duplicate in `board.transitions`.
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
+        sess.select_hero(&db, "npc_dota_hero_dawnbreaker");
+        if let Some(kit0) = sess.board.kits.first().map(|k| k.kit.items.clone()) {
+            sess.toggle_kit_star(&db, &kit0);
+            let mut kit_tree = HashSet::new();
+            for id in &kit0 {
+                kit_tree.insert(id.clone());
+                crate::core::midway::augment::collect_recipe_components(&db, id, &mut kit_tree);
+            }
+            for tr in &sess.board.transitions {
+                assert!(
+                    !kit_tree.contains(&tr.transition.item_id),
+                    "Dawnbreaker transition {} duplicates a recursive component of starred kit {:?}",
+                    tr.transition.item_id,
+                    kit0
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn v032_augment_3tier_global_best_component_inheritance_and_suggest_pin() {
+        use crate::core::midway::augment::{evaluate_augment, evaluate_placement, AugmentCtx, AugmentPlacement};
+        use crate::core::midway::mom::read::{Offer, ShopRead};
+        use crate::core::midway::mom_engine::{build_mom_overlay_scene_full, CombatSignal};
+        use crate::core::midway::mom_place::{PixelRect, Place};
+        use crate::core::midway::pregame::{resolve_socket_picker_overlay, SocketPickerKind};
+        use crate::core::midway::shop::HighlightKind;
+
+        const DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
+        let db = MidwayDb::from_json(DATA_BYTES).expect("baked midway_data.json must parse");
+
+        // 1. 3-tier global-best + component inheritance:
+        // Starred: Greater Crit + Assault + Satanic + Echo Sabre
+        // Bag: Echo Sabre (slot0), Boots (slot1), Claymore (slot2, component of Satanic!)
+        let starred = vec![
+            "item_greater_crit".to_string(),
+            "item_assault".to_string(),
+            "item_satanic".to_string(),
+            "item_echo_sabre".to_string(),
+        ];
+        let bag_with_comp = vec![
+            "item_echo_sabre".to_string(),
+            "item_boots".to_string(),
+            "item_claymore".to_string(),
+        ];
+        let ctx_comp = AugmentCtx {
+            hero_npc: "npc_dota_hero_dawnbreaker",
+            archetype_id: "",
+            round: 4,
+            bag: &bag_with_comp,
+            starred_targets: &starred,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &[],
+            used_sockets: &[],
+        };
+
+        // 1a. item_extra_charge -> Tier 1 BestItem on Echo Sabre
+        let p_charge = evaluate_placement(&db, &ctx_comp, "item_extra_charge");
+        assert!(
+            matches!(&p_charge, AugmentPlacement::BestItem { item_id, .. } if item_id == "item_echo_sabre"),
+            "item_extra_charge must target Echo Sabre: {:?}",
+            p_charge
+        );
+
+        // 1b. item_active_bonus -> globally picks Satanic, finds Claymore in bag -> Tier 2 BestComponent!
+        let p_active_comp = evaluate_placement(&db, &ctx_comp, "item_active_bonus");
+        assert!(
+            matches!(
+                &p_active_comp,
+                AugmentPlacement::BestComponent { component_id, final_item_id, .. }
+                if component_id == "item_claymore" && final_item_id == "item_satanic"
+            ),
+            "item_active_bonus must inherit via Claymore -> Satanic: {:?}",
+            p_active_comp
+        );
+
+        // 1c. Without Claymore in bag -> Tier 3 ReserveForStarred (NEVER falls back to Echo Sabre!)
+        let bag_no_comp = vec!["item_echo_sabre".to_string(), "item_boots".to_string()];
+        let ctx_no_comp = AugmentCtx {
+            bag: &bag_no_comp,
+            ..ctx_comp
+        };
+        let p_active_res = evaluate_placement(&db, &ctx_no_comp, "item_active_bonus");
+        assert!(
+            matches!(&p_active_res, AugmentPlacement::ReserveForStarred { item_id, .. } if item_id == "item_satanic"),
+            "without Satanic component, must ReserveForStarred(Satanic), never Echo Sabre: {:?}",
+            p_active_res
+        );
+
+        // 1d. 3x3 socket picker modal mirrors Tier 2 (`先装入 · 继承给撒旦之邪力`) & Tier 3 (`先留着 · 等出撒旦之邪力再装`)
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
+        sess.select_hero(&db, "npc_dota_hero_dawnbreaker");
+        for id in &starred {
+            sess.toggle_star(&db, id);
+        }
+        let place = Place::of(PixelRect::new(0, 0, 3840, 2160));
+        let mut slots_comp: [Option<String>; 9] = Default::default();
+        slots_comp[0] = Some("item_echo_sabre".to_string());
+        slots_comp[1] = Some("item_boots".to_string());
+        slots_comp[2] = Some("item_claymore".to_string());
+        let sp_comp = resolve_socket_picker_overlay(
+            &place,
+            &db,
+            &sess.board,
+            "npc_dota_hero_dawnbreaker",
+            4,
+            &slots_comp,
+            &bag_with_comp,
+            false,
+            false,
+            &[],
+            &[],
+            "item_active_bonus",
+            "主动技能加成",
+        );
+        assert_eq!(sp_comp.kind, SocketPickerKind::BestItem);
+        assert_eq!(sp_comp.target_slot, Some(2));
+        assert!(sp_comp.label_zh.contains("继承给"), "unexpected label: {}", sp_comp.label_zh);
+
+        let mut slots_no_comp: [Option<String>; 9] = Default::default();
+        slots_no_comp[0] = Some("item_echo_sabre".to_string());
+        slots_no_comp[1] = Some("item_boots".to_string());
+        let sp_res = resolve_socket_picker_overlay(
+            &place,
+            &db,
+            &sess.board,
+            "npc_dota_hero_dawnbreaker",
+            4,
+            &slots_no_comp,
+            &bag_no_comp,
+            false,
+            false,
+            &[],
+            &[],
+            "item_active_bonus",
+            "主动技能加成",
+        );
+        assert_eq!(sp_res.kind, SocketPickerKind::Unusable);
+        assert_eq!(sp_res.target_slot, None);
+        assert!(sp_res.label_zh.contains("先留着"), "unexpected label: {}", sp_res.label_zh);
+
+        // 2. Right-side unaffordable 2400g legendary `item_active_bonus` at 205g on Venomancer
+        // with Arcane Boots in bag -> emits SuggestPin targeting starred item, NEVER Arcane Boots!
+        let mut vsess = MidwaySession::new(&db, BTreeMap::new(), false);
+        vsess.select_hero(&db, "npc_dota_hero_venomancer");
+        if let Some(k0) = vsess.board.kits.first().map(|k| k.kit.items.clone()) {
+            vsess.toggle_kit_star(&db, &k0);
+        }
+        let vbag = vec![
+            "item_arcane_boots".to_string(),
+            "item_veil_of_discord".to_string(),
+            "item_kaya".to_string(),
+        ];
+        let mut shop = ShopRead::default();
+        shop.open = true;
+        shop.gold = Some(205);
+        shop.offers.push(Offer {
+            id: "item_dark_carnival_affix_item_active_bonus".to_string(),
+            tier: 4,
+            price: 2400,
+            was: 2400,
+            pen: None,
+            x: 0.78,
+            y: 0.20,
+            lto: false,
+            sure: true,
+        });
+        let analysis = MomFrameAnalysis {
+            shop,
+            raw_reward: None,
+            reward: None,
+            hero_pick_scan: None,
+            perk_modal_scan: None,
+            socket_picker_scan: None,
+            item_slots: Default::default(),
+            has_shard: false,
+            has_scepter: false,
+            has_live_frame: true,
+            souvenirs: Vec::new(),
+            mates: Vec::new(),
+            lives: Some(3),
+            teammate_inv: Vec::new(),
+            round: Some((7, false)),
+            in_combat: false,
+            combat_signal: CombatSignal::ExplicitSafe,
+            hero_from_screen: None,
+            screen_lines: Vec::new(),
+            hud_plus_buttons: Vec::new(),
+        };
+        let scene = build_mom_overlay_scene_full(
+            &analysis,
+            &db,
+            &vsess.board,
+            &vbag,
+            205,
+            true,
+            0,
+            None,
+            7,
+            6,
+            &[],
+            Some(3),
+        );
+        let pin_box = scene
+            .boxes
+            .iter()
+            .find(|b| b.kind == HighlightKind::SuggestPin)
+            .expect("unaffordable 2400g legendary item_active_bonus at 205g must emit SuggestPin");
+        let sub = pin_box.sub_label_zh.as_deref().unwrap_or("");
+        assert!(
+            !sub.contains("秘法鞋"),
+            "SuggestPin must NEVER recommend Arcane Boots: {:?}",
+            pin_box
+        );
+        assert!(
+            sub.contains("留给") || sub.contains("装入") || sub.contains("先装"),
+            "SuggestPin sub_label must name target item: {:?}",
+            pin_box
+        );
+        // Verify Arcane Boots is never recommended by evaluate_augment either
+        let v_eval = evaluate_augment(
+            &db,
+            &AugmentCtx {
+                hero_npc: "npc_dota_hero_venomancer",
+                archetype_id: &vsess.selected_archetype_id,
+                round: 7,
+                bag: &vbag,
+                starred_targets: &vsess.board.kits[0].kit.items,
+                has_shard: false,
+                has_scepter: false,
+                souvenirs: &[],
+                used_sockets: &[],
+            },
+            "item_active_bonus",
+            4,
+            false,
+            2400,
+            false,
+            false,
+        );
+        assert!(v_eval.is_high_value);
+        assert!(!v_eval.badge_zh.contains("秘法鞋"));
+    }
+
+    #[test]
+    fn v032_ditto_visitor_custody_and_rubick_temp_shard_scepter() {
+        use crate::core::midway::mom::read::ShopRead;
+        use crate::core::midway::mom_engine::{CombatSignal, RewardCardOverlay, RewardOverlayState};
+
+        const DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
+        let db = MidwayDb::from_json(DATA_BYTES).expect("baked midway_data.json must parse");
+
+        let mk_gsi = |items: Vec<String>, gold: i32, has_shard: bool, has_scepter: bool, match_id: &str| GsiSnapshot {
+            phase: GamePhase::InGame,
+            my_side: None,
+            my_hero_id: None,
+            my_hero_npc: Some("npc_dota_hero_dawnbreaker".to_string()),
+            custom_game_name: Some("dark_carnival".to_string()),
+            match_id: Some(match_id.to_string()),
+            gold: Some(gold),
+            items,
+            has_shard,
+            has_scepter,
+            is_spectator: false,
+            draft: None,
+            spectator_radiant_heroes: [None; 5],
+            spectator_dire_heroes: [None; 5],
+            mom_game: crate::core::midway::mom::game::Game::default(),
+            raw_state: "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string(),
+        };
+
+        // 1. Ditto 2-round item custody
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
+        sess.round = 5;
+        sess.apply_gsi(
+            &db,
+            &mk_gsi(vec!["item_satanic".to_string(), "item_boots".to_string()], 800, false, false, "m1"),
+            1000,
+        );
+        sess.toggle_star(&db, "item_satanic");
+
+        // Observe Ditto visitor popup
+        let ditto_analysis = MomFrameAnalysis {
+            shop: ShopRead::default(),
+            raw_reward: None,
+            reward: Some(RewardOverlayState {
+                npc_en: "Ditto".to_string(),
+                npc_zh: "迪托".to_string(),
+                cards: vec![RewardCardOverlay {
+                    id: "give".to_string(),
+                    name_zh: "寄存物品".to_string(),
+                    x: 0.5,
+                    y: 0.5,
+                    card_w: 0.145,
+                    win_delta: 0.0,
+                    why_zh: String::new(),
+                }],
+                pick_idx: Some(0),
+                skip: false,
+                skip_reason_zh: None,
+            }),
+            hero_pick_scan: None,
+            perk_modal_scan: None,
+            socket_picker_scan: None,
+            item_slots: Default::default(),
+            has_shard: false,
+            has_scepter: false,
+            has_live_frame: true,
+            souvenirs: Vec::new(),
+            mates: Vec::new(),
+            lives: Some(3),
+            teammate_inv: Vec::new(),
+            round: Some((5, false)),
+            in_combat: false,
+            combat_signal: CombatSignal::ExplicitSafe,
+            hero_from_screen: None,
+            screen_lines: Vec::new(),
+            hud_plus_buttons: Vec::new(),
+        };
+        sess.apply_mom_analysis(&db, ditto_analysis, 1100);
+
+        // Next GSI tick: Satanic disappears from bag with unchanged gold (handed to Ditto, not sold)
+        sess.apply_gsi(
+            &db,
+            &mk_gsi(vec!["item_boots".to_string()], 800, false, false, "m1"),
+            1200,
+        );
+        assert_eq!(sess.held_visitor_items.len(), 1);
+        assert_eq!(sess.held_visitor_items[0].item_id, "item_satanic");
+        assert_eq!(
+            sess.held_visitor_notice_zh().as_deref(),
+            Some("访客寄存 · 撒旦之邪力")
+        );
+        // ActiveTargets must NOT recommend re-buying Satanic while held by Ditto!
+        assert!(
+            sess.effective_bag_with_held().iter().any(|id| id == "item_satanic"),
+            "effective_bag_with_held must include Ditto-held item"
+        );
+        let active = crate::core::midway::shop::derive_active_targets(&sess.board, 0);
+        assert!(
+            !active.finished.contains_key("item_satanic"),
+            "held item must be treated as owned and not re-recommended"
+        );
+
+        // Returning Satanic to bag immediately clears custody
+        sess.apply_gsi(
+            &db,
+            &mk_gsi(vec!["item_satanic".to_string(), "item_boots".to_string()], 800, false, false, "m1"),
+            2000,
+        );
+        assert!(sess.held_visitor_items.is_empty());
+        assert!(sess.held_visitor_notice_zh().is_none());
+
+        // 2. Rubick temporary Shard (Scroll of Aghanim) / Scepter (Tome of Aghanim)
+        // must NOT block permanent Shard/Scepter purchases in shop!
+        let mut rsess = MidwaySession::new(&db, BTreeMap::new(), false);
+        rsess.round = 3;
+        rsess.apply_gsi(
+            &db,
+            &mk_gsi(
+                vec![
+                    "item_dark_carnival_scroll_of_aghanim".to_string(),
+                    "item_dark_carnival_tome_of_aghanim".to_string(),
+                ],
+                1500,
+                false,
+                false,
+                "m2",
+            ),
+            1000,
+        );
+        // Player consumes Scroll & Tome -> GSI reports has_shard=true & has_scepter=true with unchanged gold
+        rsess.apply_gsi(&db, &mk_gsi(vec![], 1500, true, true, "m2"), 1500);
+        assert!(rsess.temp_shard_until_round.is_some());
+        assert!(rsess.temp_scepter_until_round.is_some());
+        assert!(
+            !rsess.has_permanent_shard(),
+            "Rubick temp Shard must not count as permanent Shard"
+        );
+        assert!(
+            !rsess.has_permanent_scepter(),
+            "Rubick temp Scepter must not count as permanent Scepter"
+        );
+        // New match clears both
+        rsess.apply_gsi(&db, &mk_gsi(vec![], 600, false, false, "m3"), 3000);
+        assert!(rsess.temp_shard_until_round.is_none());
+        assert!(rsess.temp_scepter_until_round.is_none());
     }
 }

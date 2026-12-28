@@ -1679,7 +1679,8 @@ fn render_midway_overlay_exact(
         c.stroke_rect(px, py, pw, ph, 1, frame_col);
         c.draw_text_centered(&b.label_zh, px, py, pw, ph, 11.0, frame_col);
 
-        // Optional secondary pill: strictly INSIDE bottom-right corner of the box
+        // Optional secondary pill: placed cleanly on the TOP border (beside the main pill) or
+        // top-right inside edge so it NEVER covers the card's bottom price (`2,400`, `总计: 2,875`)!
         if let Some(ref raw_sub) = b.sub_label_zh {
             let clean_sub = if raw_sub.contains('_') {
                 fulcrum::core::midway::augment::sanitize_affix_label(raw_sub)
@@ -1691,9 +1692,23 @@ fn render_midway_overlay_exact(
             let sub_w =
                 (sub.chars().count() as f32 * 9.0 + 12.0).clamp(48.0, (box_w - 6.0).max(48.0));
             let sub_h = 17.0f32;
-            let sl = (rr - sub_w - 3.0).max(rl + 3.0).round() as i32;
-            let st = (rb - sub_h - 3.0).max(rt + 3.0).round() as i32;
-            let sw = ((rr - 3.0) - sl as f32).round().max(32.0) as i32;
+            let pill_right = (px + pw) as f32;
+            let fits_top_row = pill_right + 4.0 + sub_w <= rr;
+            let sl = if fits_top_row {
+                (rr - sub_w).max(pill_right + 4.0).round() as i32
+            } else {
+                (rr - sub_w - 3.0).max(rl + 3.0).round() as i32
+            };
+            let st = if fits_top_row {
+                (rt - sub_h - 2.0).max(4.0).round() as i32
+            } else {
+                (rt + 3.0).round() as i32
+            };
+            let sw = if fits_top_row {
+                (rr - sl as f32).round().max(32.0) as i32
+            } else {
+                ((rr - 3.0) - sl as f32).round().max(32.0) as i32
+            };
             let sh = sub_h.round() as i32;
             let sub_col = if sub.contains("强化") {
                 violet_frame
@@ -1779,6 +1794,34 @@ fn render_midway_overlay_exact(
             11.5,
             bright_gold,
         );
+    }
+
+    // 4d. Visitor item-custody pill (`访客寄存 · {item_zh}`)
+    if let Some(ref notice) = scene.held_visitor_notice_zh {
+        let (x0, y0) = place.shop_norm_to_screen(0.72, 0.082);
+        let pill_w = (notice.chars().count() as i32 * 11 + 20).clamp(118, 230);
+        let pill_h = 22;
+        let lx = (x0 * w_dip).round() as i32;
+        let lx = lx.clamp(8, (w_dip as i32 - pill_w - 8).max(8));
+        let ty = (y0 * h_dip).max(8.0).round() as i32;
+        c.fill_rect(lx, ty, pill_w, pill_h, pill_bg);
+        c.stroke_rect(lx, ty, pill_w, pill_h, 1, gold_frame);
+        c.draw_text_centered(notice, lx, ty, pill_w, pill_h, 10.5, gold_frame);
+    }
+
+    // 4e. Clean empty-shop save-gold pill (`本轮无目标 · 建议攒钱`) centered above bottom gold/reroll bar
+    if scene.save_gold_hint {
+        let (x0, y0) = place.shop_norm_to_screen(0.40, 0.774);
+        let (x1, _) = place.shop_norm_to_screen(0.60, 0.774);
+        let lbl = "本轮无目标 · 建议攒钱";
+        let pill_w = 186;
+        let pill_h = 22;
+        let cx = ((x0 + x1) * 0.5 * w_dip).round() as i32;
+        let lx = (cx - pill_w / 2).clamp(8, (w_dip as i32 - pill_w - 8).max(8));
+        let ty = (y0 * h_dip).max(8.0).round() as i32;
+        c.fill_rect(lx, ty, pill_w, pill_h, pill_bg);
+        c.stroke_rect(lx, ty, pill_w, pill_h, 1, pin_dash_frame);
+        c.draw_text_centered(lbl, lx, ty, pill_w, pill_h, 10.2, text_muted);
     }
 }
 
@@ -5210,7 +5253,16 @@ fn draw_n5_window2_tile(
         }
 
         cv.draw_text_clipped(tr(lang, UiKey::LanguageLabel), px0 + 12, py0 + 40, 120, 9.5, Rgba([150, 154, 164, 255]));
-        for (idx, &l) in Language::ALL.iter().enumerate() {
+        draw_chip_box(
+            cv,
+            ox + pop.btn_lang_auto.left as i32,
+            oy + pop.btn_lang_auto.top as i32,
+            pop.btn_lang_auto.width() as i32,
+            pop.btn_lang_auto.height() as i32,
+            tr(lang, UiKey::LanguageFollowSystem),
+            true,
+        );
+        for (idx, &l) in Language::DISPLAY_ORDER.iter().enumerate() {
             let r = pop.btn_langs[idx];
             draw_chip_box(
                 cv,
@@ -5219,7 +5271,7 @@ fn draw_n5_window2_tile(
                 r.width() as i32,
                 r.height() as i32,
                 l.native_label(),
-                lang == l,
+                false,
             );
         }
 
@@ -5362,14 +5414,14 @@ pub fn cmd_render_v031_verify(root: &Path, args: &[String]) -> Result<(), String
     let out_path = args
         .first()
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/Users/rin/.rin/work/fulcrum-v031-verify/verify_v031_grid.png"));
+        .unwrap_or_else(|| PathBuf::from("target/verify/v031/verify_v031_grid.png"));
     if let Some(parent) = out_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("create_dir_all: {e}"))?;
     }
 
     let models_dir = std::env::var("FULCRUM_MODELS_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("/Users/rin/.rin/work/fulcrum-v031-verify/models"));
+        .unwrap_or_else(|_| root.join("models"));
     let db = MidwayDb::from_json(
         &std::fs::read(root.join("assets/midway_data.json")).map_err(|e| e.to_string())?,
     )?;
@@ -5390,12 +5442,14 @@ pub fn cmd_render_v031_verify(root: &Path, args: &[String]) -> Result<(), String
         .map(|im| im.to_rgba8());
     let engine = MomVisionEngine::load_from_dir(&models_dir)?;
 
-    let media_base = PathBuf::from("/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658");
-    let img_a_path = media_base.join("1587003777838489721/input/0-image.png");
-    let img_b_path = media_base.join("1587004291388936203/input/0-image.png");
-    let img_c_path = media_base.join("1587005627891191849/input/0-image.png");
-    let img_d_path = media_base.join("1587006247608254559/input/0-image.png");
-    let img_e_path = media_base.join("1587006361135358022/input/0-image.png");
+    let media_base = std::env::var("FULCRUM_VERIFY_FIXTURES_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("target/verify_fixtures"));
+    let img_a_path = media_base.join("v031_case_a.png");
+    let img_b_path = media_base.join("v031_case_b.png");
+    let img_c_path = media_base.join("v031_case_c.png");
+    let img_d_path = media_base.join("v031_case_d.png");
+    let img_e_path = media_base.join("v031_case_e.png");
 
     let render_overlay_1080 = |bg: &RgbaImage,
                                scene: &fulcrum::core::midway::shop::OverlayScene|
@@ -5708,9 +5762,7 @@ pub fn cmd_render_v031_verify(root: &Path, args: &[String]) -> Result<(), String
     );
 
     // Fix 12 & 13 real 4K Hoodwink shop regression (slot6 backpack Mithril Hammer -> Craftable Maelstrom 909g)
-    let hw_path = PathBuf::from(
-        "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1587015620489252965/input/0-image.png",
-    );
+    let hw_path = media_base.join("v031_hoodwink_4k.png");
     if hw_path.exists() {
         let img_hw = image::open(&hw_path).map_err(|e| format!("open hw: {e}"))?.to_rgba8();
         let shot_hw = Shot::from_rgba_scaled(img_hw.width(), img_hw.height(), img_hw.as_raw(), 0);
@@ -5805,5 +5857,452 @@ pub fn cmd_render_v031_verify(root: &Path, args: &[String]) -> Result<(), String
             hw_out.display()
         );
     }
+    Ok(())
+}
+
+/// Render the v0.3.2 4-panel verification grid (`<= 1800px` wide) to
+/// `<out-dir>/verify_v032_grid.png`:
+/// 1) Real 4K Venomancer Shop (205g -> right-side 2400g legendary `item_active_bonus` SuggestPin, 0 Arcane Boots)
+/// 2) Real 4K Dawnbreaker Shop (1-2 678g -> clean empty shop `本轮无目标 · 建议攒钱` pill)
+/// 3) Real 4K Dawnbreaker Shop (2-3 1750g -> purchased-dimmed right Augment filter + scroll-faded parts)
+/// 4) Real 4K Dawnbreaker Grand Finale Doozy (4424g -> Echo Sabre charge synergy + pure Chinese Augment Amplifier)
+pub fn cmd_render_v032_verify(root: &Path, args: &[String]) -> Result<(), String> {
+    use fulcrum::core::midway::mom::build::Ctx;
+    use fulcrum::core::midway::mom_engine::{build_mom_overlay_scene_full, MomVisionEngine};
+    use fulcrum::core::midway::mom_place::Shot;
+    use fulcrum::core::midway::shop::HighlightKind;
+
+    let out_path = args
+        .first()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("target/verify/v032/verify_v032_grid.png"));
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create_dir_all: {e}"))?;
+    }
+
+    let fixtures_dir = std::env::var("FULCRUM_VERIFY_FIXTURES_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("target/verify_fixtures"));
+
+    let models_dir = std::env::var("FULCRUM_MODELS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| root.join("models"));
+    let db = MidwayDb::from_json(
+        &std::fs::read(root.join("assets/midway_data.json")).map_err(|e| e.to_string())?,
+    )?;
+    let engine = MomVisionEngine::load_from_dir(&models_dir)?;
+
+    let render_overlay_1080 = |bg: &RgbaImage,
+                               scene: &fulcrum::core::midway::shop::OverlayScene|
+     -> Result<RgbaImage, String> {
+        let dip_w = 1920u32;
+        let dip_h = 1080u32;
+        let scale = bg.width() as f32 / dip_w as f32;
+        let mut c = Canvas::new(dip_w, dip_h, C_BG_OUTER)?;
+        c.img = DynamicImage::ImageRgba8(bg.clone())
+            .resize_exact(dip_w, dip_h, FilterType::Lanczos3)
+            .to_rgba8();
+        render_midway_overlay_exact(&mut c, scene, bg.width(), bg.height(), scale);
+        Ok(c.img)
+    };
+
+    // Panel 1: Real 4K Venomancer Shop (205g, right-side 2400g legendary item_active_bonus -> SuggestPin, 0 Arcane Boots!)
+    let venom_path = fixtures_dir.join("v032_venomancer_4k.png");
+    let img_v = image::open(&venom_path)
+        .map_err(|e| format!("open venom 4k: {e}"))?
+        .to_rgba8();
+    let shot_v = Shot::from_rgba_scaled(img_v.width(), img_v.height(), img_v.as_raw(), 0);
+    let v_bag = vec![
+        "item_arcane_boots".to_string(),
+        "item_veil_of_discord".to_string(),
+        "item_kaya".to_string(),
+        "item_wind_lace".to_string(),
+        "item_blade_of_alacrity".to_string(),
+    ];
+    let v_ctx = Ctx {
+        hero: "npc_dota_hero_venomancer".to_string(),
+        diff: 6,
+        round: 8,
+        bag: v_bag.clone(),
+        gold: 205,
+        factor: 1.0,
+        cap: 9,
+        ..Default::default()
+    };
+    let res_v = engine.analyze_shot_with_skill_points(&shot_v, &v_ctx, 1.0, false)?;
+    let mut sess_v = MidwaySession::new(&db, BTreeMap::new(), false);
+    sess_v.select_hero(&db, "npc_dota_hero_venomancer");
+    if let Some(k0) = sess_v.board.kits.first().map(|k| k.kit.items.clone()) {
+        sess_v.toggle_kit_star(&db, &k0);
+    }
+    let scene_v = build_mom_overlay_scene_full(
+        &res_v,
+        &db,
+        &sess_v.board,
+        &v_bag,
+        205,
+        true,
+        0,
+        None,
+        8,
+        6,
+        &[],
+        Some(3),
+    );
+    println!("=== [1/3] Venomancer 4K (205g) ===");
+    println!(
+        "  transitions: {:?}",
+        sess_v
+            .board
+            .transitions
+            .iter()
+            .map(|t| format!("{} (+{:.1}%)", t.zh, t.transition.delta_pct))
+            .collect::<Vec<_>>()
+    );
+    println!(
+        "  unread={} aug_pin={:?} cols={} offers={:?}",
+        res_v.shop.unread, res_v.shop.aug_pin, res_v.shop.cols.len(), res_v.shop.offers
+    );
+    for (ci, c) in res_v.shop.cols.iter().enumerate() {
+        println!(
+            "    col[{ci}]: id={:?} total={} pinned={:?} parts={:?}",
+            c.id, c.total, c.pinned, c.parts
+        );
+    }
+    println!("  boxes={:?}", scene_v.boxes);
+    let aug_pin = scene_v
+        .boxes
+        .iter()
+        .find(|b| b.kind == HighlightKind::SuggestPin && b.rect.x > 0.62)
+        .ok_or_else(|| {
+            format!(
+                "Venomancer 4K FAILED: missing right-side SuggestPin for 2400g item_active_bonus! boxes={:?}",
+                scene_v.boxes
+            )
+        })?;
+    let aug_sub = aug_pin.sub_label_zh.as_deref().unwrap_or("");
+    if aug_sub.contains("秘法鞋") {
+        return Err(format!("Venomancer 4K FAILED: leaked 秘法鞋 in SuggestPin: {:?}", aug_pin));
+    }
+    if !(aug_sub.contains("留给") || aug_sub.contains("装入") || aug_sub.contains("先装")) {
+        return Err(format!("Venomancer 4K FAILED: missing target item in SuggestPin: {:?}", aug_pin));
+    }
+    let panel1_full = render_overlay_1080(&img_v, &scene_v)?;
+    let panel1 = image::imageops::crop_imm(&panel1_full, 280, 70, 1280, 860).to_image();
+
+    // Panel 2: Real 4K Dawnbreaker Shop (1-2 678g -> clean empty shop `本轮无目标 · 建议攒钱`)
+    let db_path = fixtures_dir.join("v032_dawnbreaker_1_2_4k.png");
+    let img_d = image::open(&db_path)
+        .map_err(|e| format!("open dawnbreaker 4k: {e}"))?
+        .to_rgba8();
+    let shot_d = Shot::from_rgba_scaled(img_d.width(), img_d.height(), img_d.as_raw(), 0);
+    let d_bag = vec![
+        "item_boots".to_string(),
+        "item_dark_carnival_tome_of_aghanim".to_string(),
+    ];
+    let d_ctx = Ctx {
+        hero: "npc_dota_hero_dawnbreaker".to_string(),
+        diff: 6,
+        round: 2,
+        bag: d_bag.clone(),
+        gold: 678,
+        factor: 1.0,
+        cap: 9,
+        ..Default::default()
+    };
+    let res_d = engine.analyze_shot_with_skill_points(&shot_d, &d_ctx, 1.0, false)?;
+    let mut sess_d = MidwaySession::new(&db, BTreeMap::new(), false);
+    sess_d.select_hero(&db, "npc_dota_hero_dawnbreaker");
+    if let Some(k0) = sess_d.board.kits.first().map(|k| k.kit.items.clone()) {
+        sess_d.toggle_kit_star(&db, &k0);
+    }
+    let scene_d = build_mom_overlay_scene_full(
+        &res_d,
+        &db,
+        &sess_d.board,
+        &d_bag,
+        678,
+        true,
+        0,
+        None,
+        2,
+        6,
+        &[],
+        Some(3),
+    );
+    println!("=== [2/3] Dawnbreaker 4K (1-2 678g) ===");
+    println!(
+        "  transitions: {:?}",
+        sess_d
+            .board
+            .transitions
+            .iter()
+            .map(|t| format!("{} (+{:.1}%)", t.zh, t.transition.delta_pct))
+            .collect::<Vec<_>>()
+    );
+    println!(
+        "  unread={} aug_pin={:?} cols={} offers={:?} save_gold_hint={}",
+        res_d.shop.unread, res_d.shop.aug_pin, res_d.shop.cols.len(), res_d.shop.offers, scene_d.save_gold_hint
+    );
+    for (ci, c) in res_d.shop.cols.iter().enumerate() {
+        println!(
+            "    col[{ci}]: id={:?} total={} pinned={:?} parts={:?}",
+            c.id, c.total, c.pinned, c.parts
+        );
+    }
+    println!("  boxes={:?}", scene_d.boxes);
+    if res_d.shop.offers.is_empty() {
+        return Err("Dawnbreaker 1-2 678g FAILED: unpurchased right-side offers were falsely filtered as dimmed!".to_string());
+    }
+    if !scene_d.save_gold_hint || !scene_d.boxes.is_empty() {
+        return Err(format!(
+            "Dawnbreaker 1-2 678g FAILED: expected clean empty shop with save_gold_hint=true and 0 boxes (T2 Uncommon 1000g must NOT SuggestPin), got save_gold_hint={} boxes={:?}",
+            scene_d.save_gold_hint, scene_d.boxes
+        ));
+    }
+    let panel2_full = render_overlay_1080(&img_d, &scene_d)?;
+    let panel2 = image::imageops::crop_imm(&panel2_full, 280, 70, 1280, 860).to_image();
+
+    // Panel 3: Real 4K Dawnbreaker 2-3 (1750g) — purchased right-side Augment (`物品主动技能 500`)
+    // MUST be filtered (0 right-side highlight), while all 4+ unpurchased column parts
+    // (铁意头盔 975, 食人魔之斧 1000, 玄冥盾牌 675, and scroll-faded 攻击之爪 560) MUST stay highlighted!
+    let db23_path = fixtures_dir.join("v032_dawnbreaker_2_3_4k.png");
+    let img_d23 = image::open(&db23_path)
+        .map_err(|e| format!("open dawnbreaker 2-3 4k: {e}"))?
+        .to_rgba8();
+    let shot_d23 = Shot::from_rgba_scaled(img_d23.width(), img_d23.height(), img_d23.as_raw(), 0);
+    let d23_bag = vec![
+        "item_phase_boots".to_string(),
+        "item_desolator".to_string(),
+        "item_armlet".to_string(),
+        "item_oblivion_staff".to_string(),
+        "item_broadsword".to_string(),
+    ];
+    let d23_ctx = Ctx {
+        hero: "npc_dota_hero_dawnbreaker".to_string(),
+        diff: 7,
+        round: 8,
+        bag: d23_bag.clone(),
+        gold: 1750,
+        factor: 1.0,
+        cap: 9,
+        ..Default::default()
+    };
+    let res_d23 = engine.analyze_shot_with_skill_points(&shot_d23, &d23_ctx, 1.0, false)?;
+    let scene_d23 = build_mom_overlay_scene_full(
+        &res_d23,
+        &db,
+        &sess_d.board,
+        &d23_bag,
+        1750,
+        true,
+        0,
+        None,
+        8,
+        7,
+        &[],
+        Some(3),
+    );
+    println!("=== [3/4] Dawnbreaker 4K (2-3 1750g) ===");
+    println!(
+        "  unread={} aug_pin={:?} cols={} offers={:?} craft_ids={:?}",
+        res_d23.shop.unread, res_d23.shop.aug_pin, res_d23.shop.cols.len(), res_d23.shop.offers, res_d23.shop.craft_ids
+    );
+    for (ci, c) in res_d23.shop.cols.iter().enumerate() {
+        println!(
+            "    col[{ci}]: id={:?} total={} pinned={:?} parts={:?}",
+            c.id, c.total, c.pinned, c.parts
+        );
+    }
+    println!("  boxes={:?}", scene_d23.boxes);
+    let right_aug_boxes: Vec<_> = scene_d23
+        .boxes
+        .iter()
+        .filter(|b| b.rect.x > 0.62 && b.rect.y < 0.30)
+        .collect();
+    if !right_aug_boxes.is_empty() {
+        return Err(format!(
+            "Dawnbreaker 2-3 1750g FAILED: purchased dimmed right-side Augment was NOT filtered! boxes={:?}",
+            right_aug_boxes
+        ));
+    }
+    let col_part_boxes: Vec<_> = scene_d23
+        .boxes
+        .iter()
+        .filter(|b| b.rect.x < 0.62 && b.kind == HighlightKind::TargetPart)
+        .collect();
+    if col_part_boxes.len() < 4 {
+        return Err(format!(
+            "Dawnbreaker 2-3 1750g FAILED: expected >= 4 highlighted column parts (incl. scroll-faded Blades of Attack 560), got {}: {:?}",
+            col_part_boxes.len(),
+            col_part_boxes
+        ));
+    }
+    let panel3_full = render_overlay_1080(&img_d23, &scene_d23)?;
+    let panel3 = image::imageops::crop_imm(&panel3_full, 280, 70, 1280, 860).to_image();
+
+    // Panel 4: Real 4K Dawnbreaker Grand Finale Doozy (`超绝蛙`, 4424g, holding Echo Sabre in bag!)
+    // - Card 1 `+1 物品充能强化` MUST be recognized & highlighted #1 (`必选充能→回音战刃`)!
+    // - Card 2 `强化增幅` MUST be clean Chinese (zero English leak like `makes your augments`) & positive!
+    // - Card 3 `离开` MUST NOT be highlighted as `pick_idx`!
+    let doozy_path = fixtures_dir.join("v032_dawnbreaker_doozy_4k.png");
+    let img_dz = image::open(&doozy_path)
+        .map_err(|e| format!("open dawnbreaker doozy 4k: {e}"))?
+        .to_rgba8();
+    let shot_dz = Shot::from_rgba_scaled(img_dz.width(), img_dz.height(), img_dz.as_raw(), 0);
+    let dz_bag = vec![
+        "item_phase_boots".to_string(),
+        "item_echo_sabre".to_string(),
+        "item_watchers_gaze".to_string(),
+        "item_assault".to_string(),
+        "item_satanic".to_string(),
+        "item_greater_crit".to_string(),
+    ];
+    let dz_ctx = Ctx {
+        hero: "npc_dota_hero_dawnbreaker".to_string(),
+        diff: 7,
+        round: 14,
+        bag: dz_bag.clone(),
+        gold: 4424,
+        factor: 1.0,
+        cap: 9,
+        ..Default::default()
+    };
+    let mut res_dz = engine.analyze_shot_with_skill_points(&shot_dz, &dz_ctx, 1.0, false)?;
+    let starred_set: std::collections::HashSet<String> = sess_d
+        .board
+        .kits
+        .first()
+        .map(|k| k.kit.items.iter().cloned().collect())
+        .unwrap_or_default();
+    if let Some(ref mut rew) = res_dz.reward {
+        fulcrum::core::midway::mom_engine::apply_archetype_reward_deltas_with_ctx(
+            &db,
+            "npc_dota_hero_dawnbreaker",
+            &sess_d.selected_archetype_id,
+            &dz_bag,
+            &starred_set,
+            rew,
+        );
+    }
+    println!("=== [4/4] Dawnbreaker 4K Grand Finale Doozy (4424g, Echo Sabre in bag) ===");
+    println!("  reward={:?}", res_dz.reward);
+    let dz_rew = res_dz
+        .reward
+        .as_ref()
+        .ok_or_else(|| "Dawnbreaker Doozy 4K FAILED: reward was None!".to_string())?;
+    let charge_idx = dz_rew
+        .cards
+        .iter()
+        .position(|c| c.id == "charge")
+        .ok_or_else(|| format!("Dawnbreaker Doozy 4K FAILED: Card 1 (+1 物品充能强化) missed! cards={:?}", dz_rew.cards))?;
+    if dz_rew.pick_idx != Some(charge_idx) {
+        return Err(format!(
+            "Dawnbreaker Doozy 4K FAILED: expected pick_idx=Some({charge_idx}) for Echo Sabre charge synergy, got {:?} (skip={})",
+            dz_rew.pick_idx, dz_rew.skip
+        ));
+    }
+    if !dz_rew.cards[charge_idx].why_zh.contains("回音战刃") {
+        return Err(format!(
+            "Dawnbreaker Doozy 4K FAILED: charge card why_zh missing 回音战刃: {:?}",
+            dz_rew.cards[charge_idx]
+        ));
+    }
+    if let Some(amp) = dz_rew.cards.iter().find(|c| c.id == "amplifier") {
+        if amp.why_zh.chars().any(|ch| ch.is_ascii_alphabetic()) {
+            return Err(format!(
+                "Dawnbreaker Doozy 4K FAILED: amplifier card leaked English text: {:?}",
+                amp
+            ));
+        }
+        if amp.win_delta <= 0.0 {
+            return Err(format!(
+                "Dawnbreaker Doozy 4K FAILED: affordable pure-positive amplifier scored <= 0: {:?}",
+                amp
+            ));
+        }
+    } else {
+        return Err(format!("Dawnbreaker Doozy 4K FAILED: missing amplifier card! cards={:?}", dz_rew.cards));
+    }
+    if let Some(leave_idx) = dz_rew.cards.iter().position(|c| c.id == "leave") {
+        if dz_rew.pick_idx == Some(leave_idx) {
+            return Err("Dawnbreaker Doozy 4K FAILED: Leave card was highlighted as winner!".to_string());
+        }
+    }
+    let scene_dz = build_mom_overlay_scene_full(
+        &res_dz,
+        &db,
+        &sess_d.board,
+        &dz_bag,
+        4424,
+        true,
+        0,
+        None,
+        14,
+        7,
+        &[],
+        Some(3),
+    );
+    let panel4_full = render_overlay_1080(&img_dz, &scene_dz)?;
+    let panel4 = image::imageops::crop_imm(&panel4_full, 280, 220, 1280, 640).to_image();
+
+    // Assemble 2×2 grid: tile_w = 840, tile_h = 540 -> total 1716 × 1168 (<= 1800px wide!)
+    let tile_w = 840u32;
+    let tile_h = 540u32;
+    let pad = 12u32;
+    let hdr_h = 26u32;
+    let grid_w = tile_w * 2 + pad * 3; // 1716 <= 1800
+    let grid_h = (tile_h + hdr_h) * 2 + pad * 3; // 1168
+    let mut grid = Canvas::new(grid_w, grid_h, C_BG_OUTER)?;
+
+    let place_tile = |grid: &mut Canvas, col: u32, row: u32, title: &str, img: &RgbaImage| {
+        let ox = (pad + col * (tile_w + pad)) as i32;
+        let oy = (pad + row * (tile_h + hdr_h + pad)) as i32;
+        grid.draw_text_clipped(title, ox, oy + 4, tile_w as i32, 12.5, C_BRONZE);
+        let resized = DynamicImage::ImageRgba8(img.clone())
+            .resize_exact(tile_w, tile_h, FilterType::Lanczos3)
+            .to_rgba8();
+        grid.blit_rgba(&resized, ox, oy + hdr_h as i32, tile_w, tile_h);
+        grid.stroke_rect(ox, oy + hdr_h as i32, tile_w as i32, tile_h as i32, 1, C_BRONZE_DIM);
+    };
+
+    place_tile(
+        &mut grid,
+        0,
+        0,
+        "1. 剧毒 4K (205g) · 右侧2400g传说已锁 + 留给秘术师铠甲 (不遮挡价格)",
+        &panel1,
+    );
+    place_tile(
+        &mut grid,
+        1,
+        0,
+        "2. 破晓辰星 1-2 (678g) · 纯攒钱空商店胶囊 (本轮无目标 · 建议攒钱)",
+        &panel2,
+    );
+    place_tile(
+        &mut grid,
+        0,
+        1,
+        "3. 破晓辰星 2-3 (1750g) · 右上已购压暗零高亮 + 底部阴影攻击之爪仍高亮",
+        &panel3,
+    );
+    place_tile(
+        &mut grid,
+        1,
+        1,
+        "4. 破晓辰星盛大终场 超绝蛙 (4424g) · 充能命中回音战刃 / 增幅纯中文 / 离开零高亮",
+        &panel4,
+    );
+
+    grid.img
+        .save(&out_path)
+        .map_err(|e| format!("save {}: {e}", out_path.display()))?;
+    println!(
+        "Rendered v0.3.2 4-panel verification grid: {} ({}x{})",
+        out_path.display(),
+        grid_w,
+        grid_h
+    );
     Ok(())
 }

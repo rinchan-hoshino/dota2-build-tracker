@@ -1,7 +1,7 @@
 //! Cross-platform top-bar navigation geometry, button-first hit testing,
 //! unified GSI launch-option banner visibility rules, and desktop shell / tray state machine.
 
-use crate::core::i18n::Language;
+use crate::core::i18n::{Language, LanguagePref};
 use crate::core::model::{AppMode, OpacityPreset};
 
 /// Expanded and ultra-minimal collapsed logical DIP dimensions for Fulcrum HUD.
@@ -339,25 +339,19 @@ impl CollapsedStripLayout {
         }
     }
 
-    /// Bounding rectangle for the owned floating `ct_btn_hwnd` when click-through is ON in collapsed mode,
-    /// covering BOTH `[穿透]` and `[展开]` side-by-side (`x=98..176, y=6..26`).
+    /// Bounding rectangle for the owned floating `ct_btn_hwnd` when click-through is ON in collapsed mode.
+    /// Strictly covers ONLY `[穿透]` (`btn_click_through`), NEVER `[展开]`: while click-through is ON,
+    /// the entire window including `[展开]` is 100% click-through so clicking the game never expands it.
     pub const fn ct_floating_bounds(&self) -> NavRect {
-        NavRect {
-            left: self.btn_click_through.left,
-            top: self.btn_click_through.top,
-            right: self.btn_expand.right,
-            bottom: self.btn_expand.bottom,
-        }
+        self.btn_click_through
     }
 
-    /// Hit-test a local point inside the collapsed `ct_floating_bounds` (`0..78 × 0..20`).
+    /// Hit-test a local point inside the collapsed `ct_floating_bounds` (`btn_click_through` ONLY).
     pub fn hit_test_floating_local(&self, lx: f32, ly: f32) -> Option<CtFloatingButton> {
         let gx = self.ct_floating_bounds().left + lx;
         let gy = self.ct_floating_bounds().top + ly;
         if self.btn_click_through.contains(gx, gy) {
             Some(CtFloatingButton::ClickThrough)
-        } else if self.btn_expand.contains(gx, gy) {
-            Some(CtFloatingButton::Expand)
         } else {
             None
         }
@@ -376,11 +370,11 @@ impl CollapsedStripLayout {
     }
 }
 
-/// Interactive buttons inside the in-app `[⚙]` Settings Popover (`228 × 252 DIP`, anchored `x=220, y=40`).
+/// Interactive buttons inside the in-app `[⚙]` Settings Popover (`248 × 356 DIP`, anchored `x=200, y=40`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsPopoverAction {
     SetOpacity(OpacityPreset),
-    SetLanguage(Language),
+    SetLanguagePref(LanguagePref),
     ToggleCombatAutoCollapse,
     ResetCurrentPanel,
     RefreshMetaData,
@@ -394,7 +388,9 @@ pub struct SettingsPopoverLayout {
     pub btn_opacity_standard: NavRect,
     pub btn_opacity_light: NavRect,
     pub btn_opacity_translucent: NavRect,
-    /// Direct-click 2-column × 5-row native-name language grid (matches `Language::ALL`).
+    /// Full-width "Follow System" language button above the 2×5 grid.
+    pub btn_lang_auto: NavRect,
+    /// Direct-click 2-column × 5-row native-name language grid (matches `Language::DISPLAY_ORDER`).
     pub btn_langs: [NavRect; 10],
     pub btn_combat_auto_collapse: NavRect,
     pub btn_reset_panel: NavRect,
@@ -404,18 +400,18 @@ pub struct SettingsPopoverLayout {
 }
 
 impl SettingsPopoverLayout {
-    pub const W: f32 = 228.0;
-    pub const H: f32 = 330.0;
+    pub const W: f32 = 248.0;
+    pub const H: f32 = 356.0;
 
     pub const fn anchored() -> Self {
-        let x = 220.0f32;
+        let x = 200.0f32;
         let y = 40.0f32;
         let pad = 12.0f32;
-        let inner_w = Self::W - pad * 2.0; // 204.0
-        let seg_w = 42.0f32;
+        let inner_w = Self::W - pad * 2.0; // 224.0
+        let seg_w = 46.0f32;
         let seg_x0 = x + Self::W - pad - seg_w * 3.0 - 4.0;
         const fn lang_cell(x: f32, pad: f32, grid_y0: f32, idx: usize) -> NavRect {
-            let col_w = 100.0f32;
+            let col_w = 110.0f32;
             let col_gap = 4.0f32;
             let row_h = 20.0f32;
             let row_gap = 3.0f32;
@@ -428,7 +424,8 @@ impl SettingsPopoverLayout {
                 row_h,
             )
         }
-        let grid_y0 = y + 56.0;
+        let auto_y = y + 56.0;
+        let grid_y0 = y + 81.0;
         Self {
             bounds: NavRect::new(x, y, Self::W, Self::H),
             btn_opacity_standard: NavRect::new(seg_x0, y + 12.0, seg_w, 22.0),
@@ -439,6 +436,7 @@ impl SettingsPopoverLayout {
                 seg_w,
                 22.0,
             ),
+            btn_lang_auto: NavRect::new(x + pad, auto_y, inner_w, 21.0),
             btn_langs: [
                 lang_cell(x, pad, grid_y0, 0),
                 lang_cell(x, pad, grid_y0, 1),
@@ -451,11 +449,11 @@ impl SettingsPopoverLayout {
                 lang_cell(x, pad, grid_y0, 8),
                 lang_cell(x, pad, grid_y0, 9),
             ],
-            btn_combat_auto_collapse: NavRect::new(x + pad, y + 176.0, inner_w, 24.0),
-            btn_reset_panel: NavRect::new(x + pad, y + 206.0, inner_w, 24.0),
-            btn_refresh_meta: NavRect::new(x + pad, y + 236.0, inner_w, 24.0),
-            btn_check_update: NavRect::new(x + pad, y + 266.0, inner_w, 24.0),
-            btn_about: NavRect::new(x + pad, y + 296.0, inner_w, 24.0),
+            btn_combat_auto_collapse: NavRect::new(x + pad, y + 201.0, inner_w, 24.0),
+            btn_reset_panel: NavRect::new(x + pad, y + 231.0, inner_w, 24.0),
+            btn_refresh_meta: NavRect::new(x + pad, y + 261.0, inner_w, 24.0),
+            btn_check_update: NavRect::new(x + pad, y + 291.0, inner_w, 24.0),
+            btn_about: NavRect::new(x + pad, y + 321.0, inner_w, 24.0),
         }
     }
 
@@ -467,9 +465,14 @@ impl SettingsPopoverLayout {
         } else if self.btn_opacity_translucent.contains(x, y) {
             return Some(SettingsPopoverAction::SetOpacity(OpacityPreset::Translucent));
         }
+        if self.btn_lang_auto.contains(x, y) {
+            return Some(SettingsPopoverAction::SetLanguagePref(LanguagePref::Auto));
+        }
         for (idx, r) in self.btn_langs.iter().enumerate() {
             if r.contains(x, y) {
-                return Some(SettingsPopoverAction::SetLanguage(Language::ALL[idx]));
+                return Some(SettingsPopoverAction::SetLanguagePref(LanguagePref::Fixed(
+                    Language::DISPLAY_ORDER[idx],
+                )));
             }
         }
         if self.btn_combat_auto_collapse.contains(x, y) {
@@ -786,8 +789,8 @@ impl WindowShellState {
     }
 
     /// Toggle click-through cleanly while preserving `collapsed` state:
-    /// - Expanded mode floats 1 button (`[穿透]`) at `x=304`.
-    /// - Collapsed mode floats 2 buttons (`[穿透]` + `[展开]`) at `x=98..176`.
+    /// - Both expanded and collapsed modes float ONLY the single `[穿透]` button so `[展开]`
+    ///   and the rest of the window stay 100% click-through whenever click-through is enabled.
     pub fn toggle_click_through(&mut self) {
         self.click_through = !self.click_through;
         self.dragging = false;
@@ -842,13 +845,12 @@ impl WindowShellState {
     }
 }
 
-/// Buttons hosted by the owned floating `ct_btn_hwnd` when click-through is ON:
-/// - Expanded mode: 1 button (`ClickThrough` at `x=304`).
-/// - Collapsed mode: 2 buttons (`ClickThrough` + `Expand` side-by-side at `x=98..176`).
+/// Button hosted by the owned floating `ct_btn_hwnd` when click-through is ON:
+/// ALWAYS strictly the single `[穿透]` toggle button in BOTH expanded and collapsed modes.
+/// `[展开]` is intentionally excluded so click-through mode is 100% pass-through everywhere else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CtFloatingButton {
     ClickThrough,
-    Expand,
 }
 
 /// Pure press-release state machine for the dual-HWND `穿透` (and collapsed `[展开]`) buttons.
@@ -1027,7 +1029,7 @@ mod tests {
     }
 
     #[test]
-    fn collapsed_strip_and_two_button_floating_click_through() {
+    fn collapsed_strip_click_through_blocks_expand_and_allows_unpin() {
         let strip = CollapsedStripLayout::standard();
         assert_eq!(strip.width, 184.0);
         assert_eq!(strip.height, 32.0);
@@ -1036,24 +1038,27 @@ mod tests {
         assert!(!strip.btn_click_through.overlaps(strip.btn_expand));
         assert!(!strip.drag_rect.overlaps(strip.btn_click_through));
 
+        // While click-through is ON in collapsed mode, ct_floating_bounds covers ONLY [穿透], NEVER [展开]!
         let fb = strip.ct_floating_bounds();
-        assert_eq!(fb, NavRect::new(98.0, 6.0, 78.0, 20.0));
+        assert_eq!(fb, strip.btn_click_through);
+        assert!(!fb.overlaps(strip.btn_expand), "ct_floating_bounds must NEVER cover [展开]");
         assert_eq!(strip.hit_test_floating_local(18.0, 10.0), Some(CtFloatingButton::ClickThrough));
-        assert_eq!(strip.hit_test_floating_local(58.0, 10.0), Some(CtFloatingButton::Expand));
+        // Point over [展开] (local x = 157 - 98 = 59) MUST NOT hit any floating button!
+        assert_eq!(strip.hit_test_floating_local(59.0, 10.0), None);
+        // Non-click-through collapsed strip still allows normal [展开] clicks.
+        assert_eq!(strip.hit_test(157.0, 16.0), Some(CollapsedStripAction::Expand));
 
         let mut pm = ClickThroughPressMachine::default();
-        assert_eq!(pm.on_ct_floating_up(Some(CtFloatingButton::Expand)), None);
-        assert!(pm.on_ct_floating_down(CtFloatingButton::Expand));
-        // Dragging from Expand onto ClickThrough must NOT trigger either button
         assert_eq!(pm.on_ct_floating_up(Some(CtFloatingButton::ClickThrough)), None);
-        // Clean press + release on Expand triggers Expand
-        assert!(pm.on_ct_floating_down(CtFloatingButton::Expand));
+        assert!(pm.on_ct_floating_down(CtFloatingButton::ClickThrough));
+        assert_eq!(pm.on_ct_floating_up(None), None);
+        assert!(pm.on_ct_floating_down(CtFloatingButton::ClickThrough));
         assert_eq!(
-            pm.on_ct_floating_up(Some(CtFloatingButton::Expand)),
-            Some(CtFloatingButton::Expand)
+            pm.on_ct_floating_up(Some(CtFloatingButton::ClickThrough)),
+            Some(CtFloatingButton::ClickThrough)
         );
 
-        // Mode 2 collapsed combat guide strip (`280 DIP` wide, adaptive height, exact ct_floating_bounds)
+        // Mode 2 collapsed combat guide strip (`280 DIP` wide, adaptive height, [穿透]-only ct_floating_bounds)
         let empty_strip = CollapsedStripLayout::midway_with_guide("   ");
         assert_eq!(empty_strip, CollapsedStripLayout::standard());
 
@@ -1062,17 +1067,22 @@ mod tests {
         assert_eq!(strip_m2.width, MIDWAY_COLLAPSED_W);
         assert!(strip_m2.height >= 84.0 && strip_m2.height <= 116.0);
         assert!(strip_m2.guide_rect.is_some());
-        assert_eq!(strip_m2.ct_floating_bounds(), NavRect::new(194.0, 6.0, 78.0, 20.0));
+        assert_eq!(strip_m2.ct_floating_bounds(), strip_m2.btn_click_through);
+        assert!(!strip_m2.ct_floating_bounds().overlaps(strip_m2.btn_expand));
         assert_eq!(
             strip_m2.hit_test_floating_local(18.0, 10.0),
             Some(CtFloatingButton::ClickThrough)
         );
-        assert_eq!(
-            strip_m2.hit_test_floating_local(58.0, 10.0),
-            Some(CtFloatingButton::Expand)
-        );
+        assert_eq!(strip_m2.hit_test_floating_local(59.0, 10.0), None);
+        assert_eq!(strip_m2.hit_test(253.0, 16.0), Some(CollapsedStripAction::Expand));
         let tb_m2 = TopBarLayout::collapsed_with_strip(strip_m2);
         assert_layout_invariants(&tb_m2);
+
+        // Expanded mode + click_through ON: btn_click_through does not overlap btn_collapse
+        let exp = TopBarLayout::expanded_for_lang(AppMode::Midway, false, Language::ZhCn);
+        let exp_ct = exp.btn_click_through.expect("expanded btn_click_through");
+        let exp_col = exp.btn_collapse;
+        assert!(!exp_ct.overlaps(exp_col));
     }
 
     #[test]
@@ -1080,12 +1090,13 @@ mod tests {
         let pop = SettingsPopoverLayout::anchored();
         assert_eq!(
             pop.bounds,
-            NavRect::new(220.0, 40.0, SettingsPopoverLayout::W, SettingsPopoverLayout::H)
+            NavRect::new(200.0, 40.0, SettingsPopoverLayout::W, SettingsPopoverLayout::H)
         );
         let mut rects = vec![
             pop.btn_opacity_standard,
             pop.btn_opacity_light,
             pop.btn_opacity_translucent,
+            pop.btn_lang_auto,
             pop.btn_combat_auto_collapse,
             pop.btn_reset_panel,
             pop.btn_refresh_meta,
@@ -1342,12 +1353,41 @@ mod tests {
 
     #[test]
     fn about_modal_and_settings_language_hit_tests_are_non_overlapping() {
+        use crate::core::i18n::{tr, UiKey};
+
         let pop = SettingsPopoverLayout::anchored();
-        for (idx, &lang) in Language::ALL.iter().enumerate() {
-            let (lx, ly) = pop.btn_langs[idx].center();
+        assert!(pop.bounds.left >= 0.0 && pop.bounds.right <= DRAFT_WINDOW_W);
+        assert!(pop.bounds.bottom <= 600.0);
+
+        let (fax, fay) = pop.btn_lang_auto.center();
+        assert_eq!(
+            pop.hit_test(fax, fay),
+            Some(SettingsPopoverAction::SetLanguagePref(LanguagePref::Auto))
+        );
+        for &lang in &Language::ALL {
+            let auto_w = estimate_ui_text_width(tr(lang, UiKey::LanguageFollowSystem), 8.8);
+            assert!(
+                pop.btn_lang_auto.width() >= auto_w + 16.0,
+                "Follow System label overflows in {lang:?}: text={auto_w:.1}, btn={:.1}",
+                pop.btn_lang_auto.width()
+            );
+        }
+
+        for (idx, &lang) in Language::DISPLAY_ORDER.iter().enumerate() {
+            let cell = pop.btn_langs[idx];
+            assert!(!cell.overlaps(pop.btn_lang_auto));
+            assert!(!cell.overlaps(pop.btn_combat_auto_collapse));
+            let (lx, ly) = cell.center();
             assert_eq!(
                 pop.hit_test(lx, ly),
-                Some(SettingsPopoverAction::SetLanguage(lang))
+                Some(SettingsPopoverAction::SetLanguagePref(LanguagePref::Fixed(lang)))
+            );
+            let lbl_w = estimate_ui_text_width(lang.native_label(), 8.8);
+            assert!(
+                cell.width() >= lbl_w + 10.0,
+                "Language label '{}' overflows cell: text={lbl_w:.1}, cell={:.1}",
+                lang.native_label(),
+                cell.width()
             );
         }
         let (ax, ay) = pop.btn_about.center();

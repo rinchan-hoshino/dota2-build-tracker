@@ -4,7 +4,7 @@
 //! chips, interactive scrollbar, and footer with Mode 1 via `crate::platform::ui_chrome`.
 
 use crate::core::i18n::{
-    archetype_guide, archetype_name, hero_name, item_name, tr, Language, UiKey,
+    archetype_guide, archetype_name, hero_name, item_name, tr, Language, LanguagePref, UiKey,
 };
 use crate::core::midway::data::{ItemCategory, MidwayDb};
 use crate::core::midway::models_sync::ModelSyncStatus;
@@ -85,6 +85,7 @@ pub struct MidwayRenderState<'a> {
     pub db: &'a MidwayDb,
     pub session: &'a MidwaySession,
     pub lang: Language,
+    pub lang_pref: LanguagePref,
     pub collapsed: bool,
     pub pinned_topmost: bool,
     pub click_through: bool,
@@ -622,6 +623,28 @@ fn render_midway_expanded(
         viewport_top = bar_y + 24.0;
     }
 
+    // 3c. Subtle non-intrusive visitor item-custody strip (`访客寄存 · {item}`, localized prefix, zero round tags)
+    if let Some(notice) = st.session.held_visitor_notice_zh() {
+        let localized_notice = if let Some(rest) = notice.strip_prefix("访客寄存") {
+            format!("{}{rest}", tr(lang, UiKey::OverlayVisitorCustody))
+        } else {
+            notice
+        };
+        let bar_y = viewport_top - 2.0;
+        let bar_r = rect(PAD, bar_y, CONTENT_W, 20.0);
+        fill_chamfer_rect(dc, gfx, bar_r, 3.0, rgba(22, 26, 34, 0.94));
+        stroke_rect(dc, bar_r, rgba(184, 151, 88, 0.55), 1.0);
+        draw_text_simple(
+            dc,
+            gfx,
+            &localized_notice,
+            &f_sm_bold,
+            rect(bar_r.left + 8.0, bar_r.top, bar_r.right - bar_r.left - 12.0, 20.0),
+            BRONZE_GOLD,
+        );
+        viewport_top = bar_y + 24.0;
+    }
+
     // 4. Scrollable Viewport
     let viewport = rect(PAD, viewport_top, CONTENT_W, FOOTER_Y - viewport_top - 2.0);
     hits.scroll_viewport = viewport;
@@ -1066,6 +1089,7 @@ fn render_midway_expanded(
             dc,
             gfx,
             lang,
+            st.lang_pref,
             st.opacity_preset,
             st.combat_auto_collapse,
             st.update_state,

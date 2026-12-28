@@ -2,7 +2,7 @@
 //! Single source of truth for BOTH Mode 1 (`ui.rs`) and Mode 2 (`midway_ui.rs`).
 //! Zero duplicated palette constants, zero duplicated top-bar / collapsed-capsule / footer code.
 
-use crate::core::i18n::Language;
+use crate::core::i18n::{Language, LanguagePref};
 use crate::core::model::{AppMode, OpacityPreset, SurfaceAlphaProfile};
 use crate::core::ui_nav::{
     AboutModalLayout, CollapsedStripLayout, NavRect, ScrollbarDragState, ScrollbarGeometry,
@@ -733,12 +733,13 @@ pub fn render_midway_collapsed_strip(
     top_bar
 }
 
-/// Shared in-app `[⚙]` Settings Popover (`228 × 330` DIP, anchored `x=220, y=40`), 100% shared by Mode 1 & Mode 2.
+/// Shared in-app `[⚙]` Settings Popover (`248 × 356` DIP, anchored `x=200, y=40`), 100% shared by Mode 1 & Mode 2.
 #[allow(clippy::too_many_arguments)]
 pub fn render_settings_popover(
     dc: &ID2D1DeviceContext,
     gfx: &GraphicsEngine,
     lang: Language,
+    lang_pref: LanguagePref,
     opacity_preset: OpacityPreset,
     combat_auto_collapse: bool,
     update_state: &UpdateState,
@@ -807,7 +808,7 @@ pub fn render_settings_popover(
         );
     }
 
-    // Row 2: 2×5 Direct-Click Native-Name Language Grid (10 Official Dota 2 Languages)
+    // Row 2: Follow System + 2×5 Direct-Click Native-Name Language Grid (International Standard Order)
     draw_text_simple(
         dc,
         gfx,
@@ -816,18 +817,30 @@ pub fn render_settings_popover(
         rect(pop.bounds.left + 12.0, pop.bounds.top + 38.0, 120.0, 16.0),
         theme::TEXT_ASH,
     );
-    for (idx, &l) in Language::ALL.iter().enumerate() {
+    draw_chip(
+        dc,
+        gfx,
+        nav_to_d2d(pop.btn_lang_auto),
+        crate::core::i18n::tr(lang, crate::core::i18n::UiKey::LanguageFollowSystem),
+        lang_pref == LanguagePref::Auto,
+        theme::BRONZE_GOLD,
+        theme::BRONZE_WELL,
+        alpha,
+        hover_pos,
+        8.8,
+    );
+    for (idx, &l) in Language::DISPLAY_ORDER.iter().enumerate() {
         draw_chip(
             dc,
             gfx,
             nav_to_d2d(pop.btn_langs[idx]),
             l.native_label(),
-            lang == l,
+            lang_pref == LanguagePref::Fixed(l),
             theme::BRONZE_GOLD,
             theme::BRONZE_WELL,
             alpha,
             hover_pos,
-            8.8,
+            8.6,
         );
     }
 
@@ -850,7 +863,7 @@ pub fn render_settings_popover(
         gfx,
         crate::core::i18n::tr(lang, crate::core::i18n::UiKey::CombatAutoCollapse),
         &f_lbl,
-        rect(r_auto.left + 8.0, r_auto.top, 148.0, 24.0),
+        rect(r_auto.left + 8.0, r_auto.top, (r_auto.right - r_auto.left - 48.0).max(80.0), 24.0),
         theme::TEXT_IVORY,
     );
     let badge_r = rect(r_auto.right - 36.0, r_auto.top + 4.0, 28.0, 16.0);
@@ -911,7 +924,7 @@ pub fn render_settings_popover(
         gfx,
         crate::core::i18n::tr(lang, crate::core::i18n::UiKey::ResetPanel),
         &f_lbl,
-        rect(r_reset.left + 8.0, r_reset.top, 188.0, 24.0),
+        rect(r_reset.left + 8.0, r_reset.top, (r_reset.right - r_reset.left - 16.0).max(80.0), 24.0),
         theme::TEXT_IVORY,
     );
 
@@ -934,7 +947,7 @@ pub fn render_settings_popover(
         gfx,
         crate::core::i18n::tr(lang, crate::core::i18n::UiKey::RefreshMeta),
         &f_lbl,
-        rect(r_meta.left + 8.0, r_meta.top, 188.0, 24.0),
+        rect(r_meta.left + 8.0, r_meta.top, (r_meta.right - r_meta.left - 16.0).max(80.0), 24.0),
         theme::TEXT_IVORY,
     );
 
@@ -991,7 +1004,7 @@ pub fn render_settings_popover(
         gfx,
         &upd_lbl,
         &f_lbl,
-        rect(r_upd.left + 8.0, r_upd.top, 134.0, 24.0),
+        rect(r_upd.left + 8.0, r_upd.top, (r_upd.right - r_upd.left - 66.0).max(80.0), 24.0),
         upd_fg,
     );
     draw_text_simple(

@@ -1,4 +1,4 @@
-use crate::core::i18n::{dim_name_i18n, hero_name, role_name_i18n, tr, Language, UiKey};
+use crate::core::i18n::{dim_name_i18n, hero_name, role_name_i18n, tr, Language, LanguagePref, UiKey};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -685,9 +685,15 @@ pub struct UserPrefs {
     /// Auto-collapse to the 184×32 minimal strip when entering genuine combat (default: true).
     #[serde(default = "default_true")]
     pub combat_auto_collapse: bool,
-    /// UI language (`zh-CN` / `en-US`, default: `zh-CN`).
+    /// UI language preference (`"auto"` = follow OS UI language on fresh install, or explicit `"zh-CN"` / `"en-US"` / ...).
     #[serde(default)]
-    pub language: Language,
+    pub language: LanguagePref,
+}
+
+impl UserPrefs {
+    pub fn resolved_language(&self) -> Language {
+        self.language.resolve()
+    }
 }
 
 impl Default for UserPrefs {
@@ -704,7 +710,7 @@ impl Default for UserPrefs {
             midway_stars: std::collections::BTreeMap::new(),
             midway_early_fill: true,
             combat_auto_collapse: true,
-            language: Language::default(),
+            language: LanguagePref::Auto,
         }
     }
 }
@@ -773,6 +779,19 @@ mod tests {
         assert!(prefs.comfort_heroes.contains(&11));
         assert!(!prefs.click_through);
         assert_eq!(prefs.opacity_preset, OpacityPreset::Standard);
+        assert_eq!(prefs.language, LanguagePref::Auto);
+
+        let with_zh = r#"{
+            "comfort_heroes": [],
+            "window_x": null,
+            "window_y": null,
+            "pinned_topmost": true,
+            "collapsed": false,
+            "hotkey": "Alt+B",
+            "language": "zh-CN"
+        }"#;
+        let parsed_zh: UserPrefs = serde_json::from_str(with_zh).expect("explicit zh-CN should parse");
+        assert_eq!(parsed_zh.language, LanguagePref::Fixed(Language::ZhCn));
     }
 
     #[test]

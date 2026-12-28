@@ -1168,6 +1168,7 @@ pub fn cmd_build_midway(repo_root: &Path, args: &[String]) -> Result<(), String>
         team_auras,
         overlaps,
         neutral_archetypes,
+        augment_item_synergy: BTreeMap::new(),
     };
 
     let assets_dir = repo_root.join("assets");

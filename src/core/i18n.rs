@@ -32,7 +32,7 @@ pub enum Language {
 }
 
 impl Language {
-    /// Exact 10-language standard order (2-column x 5-row Settings grid).
+    /// Storage index order matching `assets/i18n_dota2.json` and `pick10` tables.
     pub const ALL: [Language; 10] = [
         Language::ZhCn,
         Language::ZhTw,
@@ -44,6 +44,20 @@ impl Language {
         Language::FrFr,
         Language::EsEs,
         Language::PtBr,
+    ];
+
+    /// International standard native-name display order for the 2-column × 5-row Settings grid.
+    pub const DISPLAY_ORDER: [Language; 10] = [
+        Language::EnUs,
+        Language::DeDe,
+        Language::EsEs,
+        Language::FrFr,
+        Language::PtBr,
+        Language::RuRu,
+        Language::ZhCn,
+        Language::ZhTw,
+        Language::JaJp,
+        Language::KoKr,
     ];
 
     #[inline]
@@ -89,7 +103,7 @@ impl Language {
             Language::DeDe => "Deutsch",
             Language::FrFr => "Français",
             Language::EsEs => "Español",
-            Language::PtBr => "Português",
+            Language::PtBr => "Português (Brasil)",
         }
     }
 
@@ -134,6 +148,164 @@ impl Language {
     #[inline]
     pub const fn pick10(self, table: [&'static str; 10]) -> &'static str {
         table[self.index()]
+    }
+}
+
+/// Persisted user language preference: `Auto` ("auto", default on fresh install) follows the OS UI
+/// language with English fallback, while `Fixed(Language)` preserves explicit user selection
+/// (100% backward-compatible with existing `"zh-CN"` / `"en-US"` `prefs.json` files).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum LanguagePref {
+    #[default]
+    Auto,
+    Fixed(Language),
+}
+
+impl LanguagePref {
+    pub const fn is_auto(self) -> bool {
+        matches!(self, LanguagePref::Auto)
+    }
+
+    pub fn resolve(self) -> Language {
+        match self {
+            LanguagePref::Auto => detect_system_language(),
+            LanguagePref::Fixed(lang) => lang,
+        }
+    }
+
+    pub const fn resolve_with(self, system_lang: Language) -> Language {
+        match self {
+            LanguagePref::Auto => system_lang,
+            LanguagePref::Fixed(lang) => lang,
+        }
+    }
+}
+
+impl Serialize for LanguagePref {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            LanguagePref::Auto => serializer.serialize_str("auto"),
+            LanguagePref::Fixed(lang) => lang.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for LanguagePref {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("auto")
+            || trimmed.eq_ignore_ascii_case("system")
+        {
+            return Ok(LanguagePref::Auto);
+        }
+        let quoted = serde_json::to_string(trimmed).map_err(serde::de::Error::custom)?;
+        serde_json::from_str::<Language>(&quoted)
+            .map(LanguagePref::Fixed)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+/// Pure-Rust Win32 `LANGID` (`GetUserDefaultUILanguage`) mapper covering all 10 supported locales.
+/// Any unsupported or unknown locale falls back to `Language::EnUs`.
+pub fn language_from_win32_langid(langid: u16) -> Language {
+    let primary = langid & 0x03FF;
+    let sub = (langid >> 10) & 0x3F;
+    match primary {
+        // LANG_CHINESE (0x04)
+        0x04 => match (langid, sub) {
+            // zh-Hant (0x7C04), zh-TW (sub 0x01), zh-HK (sub 0x03), zh-MO (sub 0x05)
+            (0x7C04, _) | (_, 0x01) | (_, 0x03) | (_, 0x05) => Language::ZhTw,
+            // zh-CN (sub 0x02), zh-SG (sub 0x04), zh-Hans (0x0004)
+            _ => Language::ZhCn,
+        },
+        // LANG_ENGLISH (0x09)
+        0x09 => Language::EnUs,
+        // LANG_GERMAN (0x07)
+        0x07 => Language::DeDe,
+        // LANG_SPANISH (0x0A)
+        0x0A => Language::EsEs,
+        // LANG_FRENCH (0x0C)
+        0x0C => Language::FrFr,
+        // LANG_PORTUGUESE (0x16)
+        0x16 => Language::PtBr,
+        // LANG_RUSSIAN (0x19)
+        0x19 => Language::RuRu,
+        // LANG_JAPANESE (0x11)
+        0x11 => Language::JaJp,
+        // LANG_KOREAN (0x12)
+        0x12 => Language::KoKr,
+        _ => Language::EnUs,
+    }
+}
+
+/// Pure-Rust BCP-47 / POSIX locale tag mapper covering all 10 supported locales.
+/// Any unsupported or unknown locale falls back to `Language::EnUs`.
+pub fn language_from_bcp47(tag: &str) -> Language {
+    let cleaned = tag
+        .trim()
+        .split(['.', '@'])
+        .next()
+        .unwrap_or("")
+        .replace('_', "-")
+        .to_ascii_lowercase();
+    let mut parts = cleaned.split('-').filter(|s| !s.is_empty());
+    let Some(primary) = parts.next() else {
+        return Language::EnUs;
+    };
+    match primary {
+        "zh" => {
+            let mut is_trad = false;
+            for sub in parts {
+                if matches!(sub, "hant" | "tw" | "hk" | "mo") {
+                    is_trad = true;
+                    break;
+                }
+            }
+            if is_trad {
+                Language::ZhTw
+            } else {
+                Language::ZhCn
+            }
+        }
+        "en" => Language::EnUs,
+        "de" => Language::DeDe,
+        "es" => Language::EsEs,
+        "fr" => Language::FrFr,
+        "pt" => Language::PtBr,
+        "ru" => Language::RuRu,
+        "ja" => Language::JaJp,
+        "ko" => Language::KoKr,
+        _ => Language::EnUs,
+    }
+}
+
+/// Detect the host OS UI language once at runtime, falling back to `Language::EnUs` if unsupported.
+pub fn detect_system_language() -> Language {
+    #[cfg(windows)]
+    {
+        let langid = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
+        language_from_win32_langid(langid)
+    }
+    #[cfg(not(windows))]
+    {
+        for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(val) = std::env::var(key) {
+                let t = val.trim();
+                if !t.is_empty() && !t.eq_ignore_ascii_case("c") && !t.eq_ignore_ascii_case("posix")
+                {
+                    return language_from_bcp47(t);
+                }
+            }
+        }
+        Language::EnUs
     }
 }
 
@@ -199,6 +371,7 @@ pub enum UiKey {
     OpacityLightGlass,
     OpacityTranslucent,
     LanguageLabel,
+    LanguageFollowSystem,
     CombatAutoCollapse,
     ResetPanel,
     RefreshMeta,
@@ -260,6 +433,12 @@ pub enum UiKey {
     OverlayCraftable,
     OverlaySkipReward,
     OverlayOccludedHint,
+    OverlaySaveGold,
+    OverlayVisitorCustody,
+    OverlayPin,
+    OverlayPinned,
+    OverlayPreSocketInherit,
+    OverlayReserveForItem,
     OverlayAntiqueRoll,
     OverlayBuyLife,
     // Update messages
@@ -282,6 +461,7 @@ impl UiKey {
         UiKey::OpacityLightGlass,
         UiKey::OpacityTranslucent,
         UiKey::LanguageLabel,
+        UiKey::LanguageFollowSystem,
         UiKey::CombatAutoCollapse,
         UiKey::ResetPanel,
         UiKey::RefreshMeta,
@@ -339,6 +519,12 @@ impl UiKey {
         UiKey::OverlayCraftable,
         UiKey::OverlaySkipReward,
         UiKey::OverlayOccludedHint,
+        UiKey::OverlaySaveGold,
+        UiKey::OverlayVisitorCustody,
+        UiKey::OverlayPin,
+        UiKey::OverlayPinned,
+        UiKey::OverlayPreSocketInherit,
+        UiKey::OverlayReserveForItem,
         UiKey::OverlayAntiqueRoll,
         UiKey::OverlayBuyLife,
         UiKey::UpdateAlreadyNewer,
@@ -380,6 +566,10 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
         ],
         UiKey::LanguageLabel => [
             "语言", "語言", "Language", "Язык", "言語", "언어", "Sprache", "Langue", "Idioma", "Idioma",
+        ],
+        UiKey::LanguageFollowSystem => [
+            "跟随系统", "跟隨系統", "Follow System", "Как в системе", "システムに従う",
+            "시스템 언어", "Systemsprache", "Langue du système", "Seguir sistema", "Seguir sistema",
         ],
         UiKey::CombatAutoCollapse => [
             "战斗自动收起", "戰鬥自動收起", "Auto-collapse in combat", "Сворачивать в бою",
@@ -585,6 +775,31 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "部分栏目未识别，移开遮挡", "部分欄位未辨識，移開遮擋", "Some slots occluded",
             "Часть слотов перекрыта", "一部スロットが隠れています", "일부 슬롯이 가려졌습니다",
             "Einige Slots verdeckt", "Emplacements masqués", "Ranuras ocultas", "Slots obstruídos",
+        ],
+        UiKey::OverlaySaveGold => [
+            "本轮无目标 · 建议攒钱", "本輪無目標 · 建議存錢", "No targets · Save gold",
+            "Нет целей · Копите золото", "対象なし・温存推奨", "목표 없음 · 골드 절약",
+            "Kein Ziel · Gold sparen", "Aucune cible · Économisez", "Sin objetivos · Ahorra oro", "Sem alvos · Guarde ouro",
+        ],
+        UiKey::OverlayVisitorCustody => [
+            "访客寄存", "訪客寄存", "Visitor Custody", "У гостя", "訪問者預かり",
+            "방문자 보관", "Gast-Verwahrung", "Garde visiteur", "Custodia visitante", "Guarda visitante",
+        ],
+        UiKey::OverlayPin => [
+            "锁定", "鎖定", "Pin", "Закрепить", "固定", "고정", "Fixieren", "Épingler", "Fijar", "Fixar",
+        ],
+        UiKey::OverlayPinned => [
+            "已锁", "已鎖", "Pinned", "Закреплено", "固定済", "고정됨", "Fixiert", "Épinglé", "Fijado", "Fixado",
+        ],
+        UiKey::OverlayPreSocketInherit => [
+            "先装入 · 合成自动继承", "先裝入 · 合成自動繼承", "Socket now · Inherits on craft",
+            "Вставить · Перенесётся при сборке", "先に装着・合成で自動継承", "먼저 장착 · 조합 시 자동 계승",
+            "Einsetzen · Wird beim Bau vererbt", "Insérer · Hérité à l'assemblage", "Insertar · Se hereda al combinar", "Inserir · Herdado ao combinar",
+        ],
+        UiKey::OverlayReserveForItem => [
+            "先留着 · 等目标装再装", "先留著 · 等目標裝再裝", "Hold · Wait for target item",
+            "Придержать для целевого предмета", "温存・目標装備まで待機", "보류 · 목표 장비 완성 후 장착",
+            "Aufheben · Auf Zielgegenstand warten", "Garder pour l'objet cible", "Guardar para el objeto objetivo", "Guardar para o item alvo",
         ],
         UiKey::OverlayAntiqueRoll => [
             "配件已齐，留钱刷古物", "配件已齊，留錢刷古物", "Parts ready, save for antique",
@@ -911,6 +1126,116 @@ mod tests {
             let parsed: Language = serde_json::from_str(&json).unwrap();
             assert_eq!(parsed, lang);
             assert!(!lang.native_label().is_empty());
+        }
+        assert_eq!(
+            Language::DISPLAY_ORDER.map(Language::native_label),
+            [
+                "English",
+                "Deutsch",
+                "Español",
+                "Français",
+                "Português (Brasil)",
+                "Русский",
+                "简体中文",
+                "繁體中文",
+                "日本語",
+                "한국어",
+            ]
+        );
+    }
+
+    #[test]
+    fn language_pref_serde_and_autodetect_mapping_all_10_plus_fallback() {
+        assert_eq!(LanguagePref::default(), LanguagePref::Auto);
+        assert_eq!(serde_json::to_string(&LanguagePref::Auto).unwrap(), "\"auto\"");
+        assert_eq!(
+            serde_json::from_str::<LanguagePref>("\"auto\"").unwrap(),
+            LanguagePref::Auto
+        );
+        // Backward compatibility for existing saved prefs.json
+        assert_eq!(
+            serde_json::from_str::<LanguagePref>("\"zh-CN\"").unwrap(),
+            LanguagePref::Fixed(Language::ZhCn)
+        );
+        assert_eq!(
+            serde_json::from_str::<LanguagePref>("\"en-US\"").unwrap(),
+            LanguagePref::Fixed(Language::EnUs)
+        );
+        assert_eq!(
+            serde_json::to_string(&LanguagePref::Fixed(Language::PtBr)).unwrap(),
+            "\"pt-BR\""
+        );
+        assert_eq!(LanguagePref::Auto.resolve_with(Language::JaJp), Language::JaJp);
+        assert_eq!(
+            LanguagePref::Fixed(Language::ZhCn).resolve_with(Language::JaJp),
+            Language::ZhCn
+        );
+
+        // Win32 LANGID mapping for all 10 languages + regional variants + unknown -> EnUs
+        let win32_cases = [
+            (0x0409u16, Language::EnUs), // en-US
+            (0x0809, Language::EnUs),    // en-GB
+            (0x0407, Language::DeDe),    // de-DE
+            (0x0C0A, Language::EsEs),    // es-ES
+            (0x080A, Language::EsEs),    // es-MX
+            (0x040C, Language::FrFr),    // fr-FR
+            (0x0416, Language::PtBr),    // pt-BR
+            (0x0816, Language::PtBr),    // pt-PT
+            (0x0419, Language::RuRu),    // ru-RU
+            (0x0804, Language::ZhCn),    // zh-CN
+            (0x1004, Language::ZhCn),    // zh-SG
+            (0x0404, Language::ZhTw),    // zh-TW
+            (0x0C04, Language::ZhTw),    // zh-HK
+            (0x1404, Language::ZhTw),    // zh-MO
+            (0x7C04, Language::ZhTw),    // zh-Hant
+            (0x0411, Language::JaJp),    // ja-JP
+            (0x0412, Language::KoKr),    // ko-KR
+            // Unsupported locales -> English fallback
+            (0x0410, Language::EnUs),    // it-IT
+            (0x0415, Language::EnUs),    // pl-PL
+            (0x041E, Language::EnUs),    // th-TH
+            (0x042A, Language::EnUs),    // vi-VN
+            (0x0000, Language::EnUs),    // unknown
+        ];
+        for (langid, expected) in win32_cases {
+            assert_eq!(
+                language_from_win32_langid(langid),
+                expected,
+                "win32 langid 0x{langid:04X}"
+            );
+        }
+
+        // BCP-47 / POSIX locale mapping for all 10 languages + unknown -> EnUs
+        let bcp_cases = [
+            ("en-US", Language::EnUs),
+            ("en_GB.UTF-8", Language::EnUs),
+            ("de-DE", Language::DeDe),
+            ("de_AT", Language::DeDe),
+            ("es-ES", Language::EsEs),
+            ("es-419", Language::EsEs),
+            ("fr-FR", Language::FrFr),
+            ("fr-CA", Language::FrFr),
+            ("pt-BR", Language::PtBr),
+            ("pt-PT", Language::PtBr),
+            ("ru-RU", Language::RuRu),
+            ("zh-CN", Language::ZhCn),
+            ("zh-SG", Language::ZhCn),
+            ("zh-Hans-CN", Language::ZhCn),
+            ("zh-TW", Language::ZhTw),
+            ("zh-HK", Language::ZhTw),
+            ("zh-MO", Language::ZhTw),
+            ("zh-Hant", Language::ZhTw),
+            ("ja-JP", Language::JaJp),
+            ("ko-KR", Language::KoKr),
+            // Unsupported locales -> English fallback
+            ("it-IT", Language::EnUs),
+            ("pl-PL", Language::EnUs),
+            ("vi-VN", Language::EnUs),
+            ("th-TH", Language::EnUs),
+            ("", Language::EnUs),
+        ];
+        for (tag, expected) in bcp_cases {
+            assert_eq!(language_from_bcp47(tag), expected, "bcp47 {tag}");
         }
     }
 

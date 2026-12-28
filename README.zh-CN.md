@@ -7,7 +7,7 @@
 - **零登录、免填 Steam ID**：解压即用，不收集任何账号或对局隐私。
 - **纯只读边界**：仅通过 Valve 官方本地 GSI（Game State Integration）与被动窗口画面捕获工作，不读游戏内存，不注入 DLL，不模拟任何键鼠操作。
 - **完全开源可审计**：全部源码基于 MIT 协议公开，更新包通过 GitHub Releases 分发并采用 Ed25519 数字签名校验。
-- **10 种 Dota 2 官方语言**：在右上角 `[⚙]` 设置菜单内直接点选 `简体中文`、`繁體中文`、`English`、`Русский`、`日本語`、`한국어`、`Deutsch`、`Français`、`Español`、`Português`。
+- **10 种 Dota 2 官方语言**：首次启动自动识别系统语言（未命中回落英文），随时在右上角 `[⚙]` 设置菜单切换 `跟随系统`、`English`、`Deutsch`、`Español`、`Français`、`Português (Brasil)`、`Русский`、`简体中文`、`繁體中文`、`日本語`、`한국어`。
 
 ## 功能一览
 
@@ -34,7 +34,7 @@
 
 ## 快速开始
 
-1. 前往 [GitHub Releases](https://github.com/rinchan-hoshino/fulcrum/releases) 下载 `Fulcrum-v0.3.1-win64-portable.zip`。
+1. 前往 [GitHub Releases](https://github.com/rinchan-hoshino/fulcrum/releases) 下载 `Fulcrum-v0.3.2-win64-portable.zip`。
 2. 解压到任意目录，双击运行 `fulcrum.exe`。
 3. 在 Steam 中右键 Dota 2 → 属性 → 启动选项，填入 `-gamestateintegration`（也可直接点击面板提示条一键复制）。
 4. 随时按 `Alt+B` 隐藏或唤起悬浮窗。

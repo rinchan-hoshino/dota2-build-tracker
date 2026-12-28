@@ -125,7 +125,7 @@ pub fn cmd_bench_frame(_repo_root: &Path, args: &[String]) -> Result<(), String>
     let targets: Vec<(String, PathBuf, &str, bool)> = if args.is_empty() {
         vec![
             ("v029_timber_eul_4k".into(), fixture_path(V029_TIMBER_EUL_4K_PNG), "npc_dota_hero_shredder", false),
-            ("hoodwink_4k".into(), PathBuf::from("/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1587015620489252965/input/0-image.png"), "npc_dota_hero_hoodwink", false),
+            ("hoodwink_4k".into(), fixture_path("v031_hoodwink_4k.png"), "npc_dota_hero_hoodwink", false),
             ("oracle_skill_4k".into(), fixture_path(V0212_ORACLE_SKILL_4K_PNG), "npc_dota_hero_oracle", true),
         ]
     } else {
@@ -135,6 +135,10 @@ pub fn cmd_bench_frame(_repo_root: &Path, args: &[String]) -> Result<(), String>
     };
 
     for (label, path, hero, scan_plus) in targets {
+        if !path.exists() {
+            println!("[{label}] skipped (fixture not found: {})", path.display());
+            continue;
+        }
         let shot = load_png_as_shot(&path)?;
         let ctx = Ctx {
             hero: hero.to_string(),

@@ -1332,11 +1332,33 @@ pub fn resolve_socket_picker_overlay(
             .unwrap_or_else(|| "强化词条".to_string())
     };
 
+    // Collect full starred target set from starred kit slots + core/utility/other.
+    let mut starred_targets: Vec<String> = Vec::new();
+    let mut seen_star: HashSet<String> = HashSet::new();
+    for k in &board.kits {
+        for s in &k.slots {
+            if s.starred && seen_star.insert(s.item_id.clone()) {
+                starred_targets.push(s.item_id.clone());
+            }
+        }
+    }
+    for r in board
+        .core
+        .iter()
+        .chain(board.utility.iter())
+        .chain(board.other.iter())
+    {
+        if r.starred && seen_star.insert(r.item_id.clone()) {
+            starred_targets.push(r.item_id.clone());
+        }
+    }
+
     let aug_ctx = AugmentCtx {
         hero_npc,
-        archetype_id: "",
+        archetype_id: &board.archetype_id,
         round,
         bag: &eff_bag,
+        starred_targets: &starred_targets,
         has_shard,
         has_scepter,
         souvenirs,
@@ -1355,14 +1377,11 @@ pub fn resolve_socket_picker_overlay(
         it.sockets - used > 0
     };
 
-    let starred_ids: HashSet<&str> = board
-        .core
-        .iter()
-        .chain(board.utility.iter())
-        .chain(board.other.iter())
-        .filter(|r| r.starred)
-        .map(|r| r.item_id.as_str())
-        .collect();
+    let starred_ids: HashSet<&str> = starred_targets.iter().map(|s| s.as_str()).collect();
+    let mut starred_comp_ids: HashSet<String> = HashSet::new();
+    for tid in &starred_targets {
+        crate::core::midway::augment::collect_recipe_components(db, tid, &mut starred_comp_ids);
+    }
 
     match evaluate_placement(db, &aug_ctx, affix_id) {
         AugmentPlacement::BestItem { item_id, why_zh, .. } => {
@@ -1393,33 +1412,46 @@ pub fn resolve_socket_picker_overlay(
                 }
             }
         }
-        AugmentPlacement::AnySocket => {
-            // Pick the single highest-priority item with a free socket:
-            // Starred finished item > main-bag finished item > highest cost.
-            let best_slot = eff_slots
-                .iter()
-                .enumerate()
-                .filter_map(|(i, opt)| {
-                    let id = opt.as_deref()?;
-                    if !has_free_socket(id) {
-                        return None;
+        AugmentPlacement::BestComponent {
+            component_id,
+            final_item_zh,
+            ..
+        } => {
+            // P2-2: When the bag holds multiple copies of the same component (one full, one open),
+            // verify the matched slot actually has a free socket instead of blindly taking the first match.
+            let slot_idx = {
+                let cap = db.item(&component_id).map(|it| it.sockets).unwrap_or(0);
+                let mut rem_used: i32 = used_sockets
+                    .iter()
+                    .filter(|(k, _)| k == &component_id)
+                    .map(|(_, c)| *c)
+                    .sum();
+                let mut chosen = None;
+                for (i, s) in eff_slots.iter().enumerate() {
+                    if s.as_deref() == Some(component_id.as_str()) {
+                        if rem_used < cap {
+                            chosen = Some(i);
+                            break;
+                        }
+                        rem_used = (rem_used - cap).max(0);
                     }
-                    let it = db.item(id)?;
-                    let star_bonus = if starred_ids.contains(id) { 100_000 } else { 0 };
-                    let main_bag_bonus = if i < 6 { 10_000 } else { 0 };
-                    Some((i, id.to_string(), star_bonus + main_bag_bonus + it.cost))
+                }
+                chosen.or_else(|| {
+                    eff_slots
+                        .iter()
+                        .enumerate()
+                        .find_map(|(i, s)| (s.as_deref() == Some(component_id.as_str())).then_some(i))
                 })
-                .max_by_key(|&(_, _, score)| score);
-
-            if let Some((slot_idx, item_id, _)) = best_slot {
+            };
+            if let Some(slot_idx) = slot_idx {
                 SocketPickerOverlay {
                     affix_id: affix_id.to_string(),
                     affix_zh,
-                    kind: SocketPickerKind::AnySocket,
+                    kind: SocketPickerKind::BestItem,
                     target_slot: Some(slot_idx as u8),
-                    target_item_id: Some(item_id),
+                    target_item_id: Some(component_id),
                     rect: socket_picker_cell_rect(place, slot_idx),
-                    label_zh: "任意空槽 · 优先成品".to_string(),
+                    label_zh: format!("先装入 · 继承给{final_item_zh}"),
                 }
             } else {
                 SocketPickerOverlay {
@@ -1429,10 +1461,79 @@ pub fn resolve_socket_picker_overlay(
                     target_slot: None,
                     target_item_id: None,
                     rect: socket_picker_title_hint_rect(place),
-                    label_zh: "暂不建议 · 背包暂无空镶孔".to_string(),
+                    label_zh: format!("先留着 · 等出{final_item_zh}再装"),
                 }
             }
         }
+        AugmentPlacement::AnySocket => {
+            // Safe inheritance priority for non-Item augments (Hero/Souvenir/Shard/Scepter):
+            // 1) Starred finished item in bag with free socket (+200_000)
+            // 2) Recursive component/intermediate of a starred kit item with free socket (+100_000, inherits on craft)
+            // 3) Other bag items ONLY when `starred_ids` is empty (avoid wasting skill augments on sold transitions).
+            let best_slot = eff_slots
+                .iter()
+                .enumerate()
+                .filter_map(|(i, opt)| {
+                    let id = opt.as_deref()?;
+                    if !has_free_socket(id) {
+                        return None;
+                    }
+                    let it = db.item(id)?;
+                    let tier_bonus = if starred_ids.contains(id) {
+                        200_000
+                    } else if starred_comp_ids.contains(id) {
+                        100_000
+                    } else if !starred_ids.is_empty() {
+                        // Do not blindly socket into a non-kit transition item when a kit is starred.
+                        return None;
+                    } else {
+                        0
+                    };
+                    let main_bag_bonus = if i < 6 { 10_000 } else { 0 };
+                    let is_comp = tier_bonus == 100_000;
+                    Some((i, id.to_string(), is_comp, tier_bonus + main_bag_bonus + it.cost))
+                })
+                .max_by_key(|&(_, _, _, score)| score);
+
+            if let Some((slot_idx, item_id, is_comp, _)) = best_slot {
+                SocketPickerOverlay {
+                    affix_id: affix_id.to_string(),
+                    affix_zh,
+                    kind: SocketPickerKind::AnySocket,
+                    target_slot: Some(slot_idx as u8),
+                    target_item_id: Some(item_id),
+                    rect: socket_picker_cell_rect(place, slot_idx),
+                    label_zh: if is_comp {
+                        "先装入 · 合成自动继承".to_string()
+                    } else {
+                        "任意空槽 · 优先成品".to_string()
+                    },
+                }
+            } else {
+                SocketPickerOverlay {
+                    affix_id: affix_id.to_string(),
+                    affix_zh,
+                    kind: SocketPickerKind::Unusable,
+                    target_slot: None,
+                    target_item_id: None,
+                    rect: socket_picker_title_hint_rect(place),
+                    label_zh: if !starred_ids.is_empty() {
+                        "先留着 · 等出目标装再装".to_string()
+                    } else {
+                        "暂不建议 · 背包暂无空镶孔".to_string()
+                    },
+                }
+            }
+        }
+        AugmentPlacement::ReserveForStarred { item_zh, .. } => SocketPickerOverlay {
+            affix_id: affix_id.to_string(),
+            affix_zh,
+            kind: SocketPickerKind::Unusable,
+            target_slot: None,
+            target_item_id: None,
+            rect: socket_picker_title_hint_rect(place),
+            label_zh: format!("先留着 · 等出{item_zh}再装"),
+        },
         AugmentPlacement::Unusable(reason) => SocketPickerOverlay {
             affix_id: affix_id.to_string(),
             affix_zh,
