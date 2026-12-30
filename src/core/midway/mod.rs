@@ -17,7 +17,6 @@ use crate::core::gsi::{GamePhase, GsiSnapshot};
 use crate::core::midway::archetype::{
     recommend_archetype, star_bucket_key_for_id, ArchetypeRecommendation,
 };
-use crate::core::midway::augment::AugmentCtx;
 use crate::core::midway::data::{Archetype, MidwayDb, MidwayHero};
 use crate::core::midway::mom::game::Game as MomGame;
 use crate::core::midway::mom_engine::{
@@ -299,6 +298,7 @@ impl MidwaySession {
                 utility: Vec::new(),
                 other: Vec::new(),
                 early_fillers: Vec::new(),
+                core_skill_profile: Default::default(),
             },
             overlay: OverlayScene::default(),
         };
@@ -1493,7 +1493,7 @@ impl MidwaySession {
 
         let perm_shard = self.has_permanent_shard();
         let perm_scepter = self.has_permanent_scepter();
-        let held_notice = self.held_visitor_notice_zh();
+        let held_item_id = self.held_visitor_items.first().map(|h| h.item_id.clone());
 
         if let Some(ref mut analysis) = self.last_mom_analysis {
             if let Some(ref mut rew) = analysis.reward {
@@ -1537,39 +1537,47 @@ impl MidwaySession {
                 &self.estimated_used_sockets,
                 self.lives,
             );
-            self.overlay.held_visitor_notice_zh = held_notice;
-        } else {
-            let star_vec: Vec<String> = stars.iter().cloned().collect();
-            let aug_ctx = AugmentCtx {
-                hero_npc: &self.hero_npc,
-                archetype_id: &self.selected_archetype_id,
-                round: self.round,
-                bag: &self.bag,
-                starred_targets: &star_vec,
-                has_shard: perm_shard,
-                has_scepter: perm_scepter,
-                souvenirs: &self.souvenirs,
-                used_sockets: &self.estimated_used_sockets,
-                slot_filled_counts: None,
-            };
-            self.overlay = self.stabilizer.build_overlay_scene(
+            self.overlay.held_visitor_item_id = held_item_id;
+        } else if self.stabilizer.state != StabilityState::Idle {
+            let starred_vec: Vec<String> = stars.iter().cloned().collect();
+            let mut scene = self.stabilizer.plan_overlay(
                 db,
                 &self.board,
+                &effective_bag,
+                &starred_vec,
                 self.gold,
                 self.round,
-                self.early_fill_enabled,
-                &aug_ctx,
+                self.lives,
+                perm_shard,
+                perm_scepter,
+                &self.souvenirs,
+                &self.estimated_used_sockets,
                 now_ms,
-                Vec::new(),
             );
-            self.overlay.held_visitor_notice_zh = held_notice;
-            if !self.overlay.shop_open {
-                self.overlay.reward = self.reward.clone();
-                if self.live_match_active && self.reward.is_none() && !self.last_hud_plus_buttons.is_empty() {
-                    self.overlay.skill_hint = self.skill_hint.clone();
-                    self.overlay.hud_plus_buttons = self.last_hud_plus_buttons.clone();
-                }
-            }
+            scene.held_visitor_item_id = held_item_id;
+            scene.reward = self.reward.clone();
+            self.overlay = scene;
+        } else {
+            let show_skill = self.live_match_active
+                && self.reward.is_none()
+                && !self.last_hud_plus_buttons.is_empty();
+            self.overlay = OverlayScene {
+                shop_open: false,
+                stability: Some(self.stabilizer.state),
+                held_visitor_item_id: held_item_id,
+                reward: self.reward.clone(),
+                skill_hint: if show_skill {
+                    self.skill_hint.clone()
+                } else {
+                    None
+                },
+                hud_plus_buttons: if show_skill {
+                    self.last_hud_plus_buttons.clone()
+                } else {
+                    Vec::new()
+                },
+                ..OverlayScene::default()
+            };
         }
     }
 }
@@ -1955,20 +1963,20 @@ mod tests {
         let mut sess = MidwaySession::new(&db, BTreeMap::new(), true);
 
         // v0.2.8: 0 starred targets -> ZERO items highlighted in shop (`S_core==0 => ∅`, `S_util==0 => ∅`)!
-        let t0 = derive_active_targets(&sess.board, 5);
+        let t0 = derive_active_targets(&sess.board, &db, 5);
         assert!(t0.finished.is_empty(), "0 stars must highlight ZERO finished items");
         assert!(t0.missing_parts.is_empty(), "0 stars must highlight ZERO parts");
 
         // Star 1 Core (Ballista) -> ONLY Ballista highlighted in Core, Daedalus excluded!
         sess.toggle_star(&db, "item_dc_ballista");
-        let t1 = derive_active_targets(&sess.board, 5);
+        let t1 = derive_active_targets(&sess.board, &db, 5);
         assert!(t1.finished.contains_key("item_dc_ballista"));
         assert!(!t1.finished.contains_key("item_greater_crit"), "unstarred core must not highlight when >=1 core starred");
         assert!(!t1.finished.contains_key("item_wind_waker"));
 
         // Star 1 Utility (Wind Waker) -> Wind Waker now highlighted alongside Ballista!
         sess.toggle_star(&db, "item_wind_waker");
-        let t2 = derive_active_targets(&sess.board, 5);
+        let t2 = derive_active_targets(&sess.board, &db, 5);
         assert!(t2.finished.contains_key("item_dc_ballista"));
         assert!(t2.finished.contains_key("item_wind_waker"));
     }
@@ -2114,13 +2122,14 @@ mod tests {
         sess.apply_shop_frame(&db, frame.clone());
         sess.apply_shop_frame(&db, frame);
         assert_eq!(sess.stabilizer.state, StabilityState::Locked);
-        assert!(!sess.overlay.show_reroll_hint, "high-value augment must suppress reroll");
+        // V2b §3.2 Rule 1: non-starred random part carrying a regular augment MUST NOT be boosted!
         assert!(
-            sess.overlay
+            !sess
+                .overlay
                 .boxes
                 .iter()
-                .any(|b| b.kind == HighlightKind::HighValueAugment),
-            "must highlight non-target part with high-value augment"
+                .any(|b| b.kind == HighlightKind::CoreAugment),
+            "V2b Rule 1: non-starred random part must not trigger CoreAugment unless passive-charge synergy"
         );
     }
 
@@ -2177,21 +2186,13 @@ mod tests {
         };
         sess.apply_shop_frame(&db, f.clone());
         sess.apply_shop_frame(&db, f);
-        // v0.2.5 (spec §5.1): EarlyFiller / [过渡] is permanently removed.
-        assert!(!sess
-            .overlay
-            .boxes
-            .iter()
-            .any(|b| b.kind == HighlightKind::EarlyFiller));
+        // v0.2.5 / V2b: EarlyFiller / [过渡] is permanently removed -> 0 boxes on non-starred columns.
+        assert!(sess.overlay.boxes.is_empty());
 
-        // Round 11 -> still zero EarlyFiller
+        // Round 11 -> still zero boxes
         sess.round = 11;
         sess.recompute(&db, 3100);
-        assert!(!sess
-            .overlay
-            .boxes
-            .iter()
-            .any(|b| b.kind == HighlightKind::EarlyFiller));
+        assert!(sess.overlay.boxes.is_empty());
     }
 
     #[test]
@@ -2418,11 +2419,9 @@ mod tests {
 
     #[test]
     fn augment_label_never_leaks_raw_underscore_id() {
-        use crate::core::midway::augment::{evaluate_augment, sanitize_affix_label};
-
-        assert_eq!(sanitize_affix_label("relic_deploy_turrets_damage"), "强化词条");
-        assert_eq!(sanitize_affix_label("  "), "强化词条");
-        assert_eq!(sanitize_affix_label("物品基础属性"), "物品基础属性");
+        use crate::core::midway::augment::{
+            evaluate_augment, AugmentCtx, AugmentPlacement, UnusableReason,
+        };
 
         let db = sample_db();
         let ctx = AugmentCtx {
@@ -2436,6 +2435,7 @@ mod tests {
             souvenirs: &[],
             used_sockets: &[],
             slot_filled_counts: None,
+            owned_skill_stacks: &[],
         };
         let eval = evaluate_augment(
             &db,
@@ -2447,8 +2447,11 @@ mod tests {
             true,
             false,
         );
-        assert!(!eval.affix_zh.contains('_'));
-        assert!(!eval.badge_zh.contains('_'));
+        assert!(!eval.is_high_value);
+        assert_eq!(
+            eval.placement,
+            AugmentPlacement::Unusable(UnusableReason::UnknownAffix)
+        );
     }
 
     #[test]
@@ -2595,7 +2598,9 @@ mod tests {
 
     #[test]
     fn recorded_used_sockets_exhaust_item_slot_and_block_unusable_augment() {
-        use crate::core::midway::augment::{evaluate_placement, AugmentPlacement};
+        use crate::core::midway::augment::{
+            evaluate_placement, AugmentCtx, AugmentPlacement, UnusableReason,
+        };
 
         let db = sample_db();
         let mut sess = MidwaySession::new(&db, BTreeMap::new(), true);
@@ -2614,6 +2619,7 @@ mod tests {
             souvenirs: &[],
             used_sockets: &sess.estimated_used_sockets,
             slot_filled_counts: None,
+            owned_skill_stacks: &[],
         };
         assert_eq!(
             evaluate_placement(&db, &ctx_before, "affix_headshot_crit"),
@@ -2633,10 +2639,11 @@ mod tests {
             souvenirs: &[],
             used_sockets: &sess.estimated_used_sockets,
             slot_filled_counts: None,
+            owned_skill_stacks: &[],
         };
         assert_eq!(
             evaluate_placement(&db, &ctx_after, "affix_headshot_crit"),
-            AugmentPlacement::Unusable("背包暂无空镶孔")
+            AugmentPlacement::Unusable(UnusableReason::NoEmptySocket)
         );
     }
 
@@ -3637,11 +3644,11 @@ mod tests {
                                             card_w: 0.145,
                                             raw_win_delta: 0.0,
                                             win_delta: 0.0,
-                                            why_zh: String::new(),
+                                            reason: crate::core::midway::mom_engine::RewardReasonTag::None,
                                         }],
                                         pick_idx: Some(0),
                                         skip: false,
-                                        skip_reason_zh: None,
+                                        banner: None,
                                     };
                                     let mut r2 = r1.clone();
                                     apply_archetype_reward_deltas(&db, &h.npc, &a.id, &mut r1);
@@ -3670,7 +3677,7 @@ mod tests {
                         if let Some(&vb) = b.aug_stats.get(aff) {
                             if (va - vb).abs() >= 0.5 && db.affix(aff).is_some() {
                                 let bag = vec!["item_lesser_crit".to_string()];
-                                let ctx_a = AugmentCtx {
+                                let ctx_a = crate::core::midway::augment::AugmentCtx {
                                     hero_npc: &h.npc,
                                     archetype_id: &a.id,
                                     round: 6,
@@ -3681,8 +3688,9 @@ mod tests {
                                     souvenirs: &[],
                                     used_sockets: &[],
                                     slot_filled_counts: None,
+                                    owned_skill_stacks: &[],
                                 };
-                                let ctx_b = AugmentCtx {
+                                let ctx_b = crate::core::midway::augment::AugmentCtx {
                                     archetype_id: &b.id,
                                     ..ctx_a
                                 };
@@ -3799,11 +3807,11 @@ mod tests {
                     card_w: 0.145,
                     raw_win_delta: 0.0,
                     win_delta: 0.0,
-                    why_zh: String::new(),
+                    reason: crate::core::midway::mom_engine::RewardReasonTag::None,
                 }],
                 pick_idx: Some(0),
                 skip: false,
-                skip_reason_zh: None,
+                banner: None,
             }),
             hero_pick_scan: None,
             perk_modal_scan: None,
@@ -3955,11 +3963,11 @@ mod tests {
                     card_w: 0.145,
                     raw_win_delta: 0.0,
                     win_delta: 0.0,
-                    why_zh: String::new(),
+                    reason: crate::core::midway::mom_engine::RewardReasonTag::None,
                 }],
                 pick_idx: Some(0),
                 skip: false,
-                skip_reason_zh: None,
+                banner: None,
             }),
             hero_pick_scan: None,
             perk_modal_scan: None,
@@ -4179,6 +4187,7 @@ mod tests {
             souvenirs: &[],
             used_sockets: &[],
             slot_filled_counts: None,
+            owned_skill_stacks: &[],
         };
         let blue_eldritch = evaluate_augment(
             &db, &actx, "lina_dragon_slave_AbilityCooldown", 2, true, 750, true, false,
@@ -4314,6 +4323,7 @@ mod tests {
             souvenirs: &[],
             used_sockets: &[],
             slot_filled_counts: None,
+            owned_skill_stacks: &[],
         };
 
         // 1a. item_extra_charge -> Tier 1 BestItem on Echo Sabre
@@ -4378,7 +4388,12 @@ mod tests {
         );
         assert_eq!(sp_comp.kind, SocketPickerKind::BestItem);
         assert_eq!(sp_comp.target_slot, Some(2));
-        assert!(sp_comp.label_zh.contains("继承给"), "unexpected label: {}", sp_comp.label_zh);
+        assert_eq!(
+            sp_comp.tag,
+            crate::core::midway::pregame::SocketHintTag::InheritTo {
+                final_item_id: "item_satanic".to_string()
+            }
+        );
 
         let mut slots_no_comp: [Option<String>; 9] = Default::default();
         slots_no_comp[0] = Some("item_echo_sabre".to_string());
@@ -4401,7 +4416,12 @@ mod tests {
         );
         assert_eq!(sp_res.kind, SocketPickerKind::Unusable);
         assert_eq!(sp_res.target_slot, None);
-        assert!(sp_res.label_zh.contains("先留着"), "unexpected label: {}", sp_res.label_zh);
+        assert_eq!(
+            sp_res.tag,
+            crate::core::midway::pregame::SocketHintTag::HoldFor {
+                item_id: "item_satanic".to_string()
+            }
+        );
 
         // 2. Right-side unaffordable 2400g legendary `item_active_bonus` at 205g on Venomancer
         // with Arcane Boots in bag -> emits SuggestPin targeting starred item, NEVER Arcane Boots!
@@ -4470,15 +4490,10 @@ mod tests {
             .iter()
             .find(|b| b.kind == HighlightKind::SuggestPin)
             .expect("unaffordable 2400g legendary item_active_bonus at 205g must emit SuggestPin");
-        let sub = pin_box.sub_label_zh.as_deref().unwrap_or("");
-        assert!(
-            !sub.contains("秘法鞋"),
-            "SuggestPin must NEVER recommend Arcane Boots: {:?}",
-            pin_box
-        );
-        assert!(
-            sub.contains("留给") || sub.contains("装入") || sub.contains("先装"),
-            "SuggestPin sub_label must name target item: {:?}",
+        assert_eq!(
+            pin_box.tag,
+            OverlayTag::Pin,
+            "SuggestPin tag must be OverlayTag::Pin: {:?}",
             pin_box
         );
         // Verify Arcane Boots is never recommended by evaluate_augment either
@@ -4495,6 +4510,7 @@ mod tests {
                 souvenirs: &[],
                 used_sockets: &[],
                 slot_filled_counts: None,
+                owned_skill_stacks: &[],
             },
             "item_active_bonus",
             4,
@@ -4504,7 +4520,10 @@ mod tests {
             false,
         );
         assert!(v_eval.is_high_value);
-        assert!(!v_eval.badge_zh.contains("秘法鞋"));
+        assert_ne!(
+            v_eval.placement.target_item_id(),
+            Some("item_arcane_boots")
+        );
     }
 
     #[test]
@@ -4559,11 +4578,11 @@ mod tests {
                     card_w: 0.145,
                     raw_win_delta: 0.0,
                     win_delta: 0.0,
-                    why_zh: String::new(),
+                    reason: crate::core::midway::mom_engine::RewardReasonTag::None,
                 }],
                 pick_idx: Some(0),
                 skip: false,
-                skip_reason_zh: None,
+                banner: None,
             }),
             hero_pick_scan: None,
             perk_modal_scan: None,
@@ -4602,7 +4621,7 @@ mod tests {
             sess.effective_bag_with_held().iter().any(|id| id == "item_satanic"),
             "effective_bag_with_held must include Ditto-held item"
         );
-        let active = crate::core::midway::shop::derive_active_targets(&sess.board, 0);
+        let active = crate::core::midway::shop::derive_active_targets(&sess.board, &db, 0);
         assert!(
             !active.finished.contains_key("item_satanic"),
             "held item must be treated as owned and not re-recommended"

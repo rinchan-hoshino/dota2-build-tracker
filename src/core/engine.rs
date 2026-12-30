@@ -1,4 +1,4 @@
-use crate::core::i18n::Language;
+use crate::core::i18n::{tr, Language, UiKey};
 use crate::core::model::{dim_name, role_name, DraftAction, DraftState, HeroData, HeroDb, Side};
 use std::collections::HashSet;
 
@@ -196,11 +196,11 @@ fn compute_role_gaps(db: &HeroDb, allies: &[u16], ally_dims: &[f64; 6], lang: La
     let mut gaps = Vec::new();
     let threshold = (allies.len() as f64 * 0.36).clamp(0.45, 1.35);
     let dim_labels = [
-        (0, lang.pick("缺少先手控制", "Needs Initiation")),
-        (1, lang.pick("缺少前排承伤", "Needs Frontline")),
-        (4, lang.pick("缺少物理输出", "Needs Physical")),
-        (3, lang.pick("缺少法术爆发", "Needs Burst")),
-        (2, lang.pick("缺少推进能力", "Needs Push")),
+        (0, tr(lang, UiKey::DraftGapInitiation)),
+        (1, tr(lang, UiKey::DraftGapFrontline)),
+        (4, tr(lang, UiKey::DraftGapPhysical)),
+        (3, tr(lang, UiKey::DraftGapBurst)),
+        (2, tr(lang, UiKey::DraftGapPush)),
     ];
     let mut deficits: Vec<(f64, &str)> = dim_labels
         .iter()
@@ -221,9 +221,9 @@ fn compute_role_gaps(db: &HeroDb, allies: &[u16], ally_dims: &[f64; 6], lang: La
     // Check missing support (Pos 4/5) if 3+ picks already exist
     let open = open_roles(db, allies);
     if allies.len() >= 2 && open[3] > 0.8 && open[4] > 0.8 && gaps.len() < 3 {
-        gaps.push(lang.pick("缺少支援辅助", "Needs Support").to_string());
+        gaps.push(tr(lang, UiKey::DraftGapSupport).to_string());
     } else if allies.len() >= 2 && open[0] > 0.8 && gaps.len() < 3 {
-        gaps.push(lang.pick("缺少核心输出", "Needs Core").to_string());
+        gaps.push(tr(lang, UiKey::DraftGapCore).to_string());
     }
     gaps.truncate(3);
     gaps
@@ -244,7 +244,7 @@ pub fn compute_draft_balance_i18n(
         return DraftBalance {
             radiant_win_prob: 0.5,
             dire_win_prob: 0.5,
-            summary: lang.pick("等待双方阵容落位", "Waiting for picks").to_string(),
+            summary: tr(lang, UiKey::DraftBalanceWaiting).to_string(),
         };
     }
 
@@ -303,28 +303,21 @@ pub fn compute_draft_balance_i18n(
 
     let diff_pct = (rad_p - 0.5) * 100.0;
     let summary = if diff_pct.abs() < 1.2 {
-        lang.pick("双方阵容势均力敌 · 均势对局", "Even Draft")
-            .to_string()
+        tr(lang, UiKey::DraftBalanceEven).to_string()
     } else if diff_pct > 0.0 {
         if z_cnt > z_comp && z_cnt > 0.06 {
-            lang.pick("天辉阵容占优 · 英雄克制领先", "Radiant Favored · Matchups")
-                .to_string()
+            tr(lang, UiKey::DraftBalanceRadMatchups).to_string()
         } else if z_syn > 0.04 {
-            lang.pick("天辉阵容占优 · 团战配合更佳", "Radiant Favored · Synergy")
-                .to_string()
+            tr(lang, UiKey::DraftBalanceRadSynergy).to_string()
         } else {
-            lang.pick("天辉阵容占优 · 综合强度领先", "Radiant Favored · Overall")
-                .to_string()
+            tr(lang, UiKey::DraftBalanceRadOverall).to_string()
         }
     } else if -z_cnt > -z_comp && z_cnt < -0.06 {
-        lang.pick("夜魇阵容占优 · 后手反制领先", "Dire Favored · Matchups")
-            .to_string()
+        tr(lang, UiKey::DraftBalanceDireMatchups).to_string()
     } else if z_syn < -0.04 {
-        lang.pick("夜魇阵容占优 · 团战配合更佳", "Dire Favored · Synergy")
-            .to_string()
+        tr(lang, UiKey::DraftBalanceDireSynergy).to_string()
     } else {
-        lang.pick("夜魇阵容占优 · 综合强度领先", "Dire Favored · Overall")
-            .to_string()
+        tr(lang, UiKey::DraftBalanceDireOverall).to_string()
     };
 
     DraftBalance {
@@ -418,9 +411,7 @@ pub fn recommend_bans_i18n(
                 let pct = (sigmoid(*c) - 0.5) * 100.0;
                 reasons.push(format!(
                     "{} {aname} +{pct:.1}%",
-                    lang.pick10([
-                        "克制", "克制", "Counters", "Контрит", "有利", "카운터", "Kontert", "Contre", "Contrarresta", "Countera"
-                    ])
+                    tr(lang, UiKey::DraftReasonCounters)
                 ));
             }
         }
@@ -429,9 +420,7 @@ pub fn recommend_bans_i18n(
                 let pct = (sigmoid(s) - 0.5) * 100.0;
                 reasons.push(format!(
                     "{} {ename} +{pct:.1}%",
-                    lang.pick10([
-                        "配合", "配合", "Synergy", "Синергия", "相性", "시너지", "Synergie", "Synergie", "Sinergia", "Sinergia"
-                    ])
+                    tr(lang, UiKey::DraftReasonSynergy)
                 ));
             }
         }
@@ -439,9 +428,7 @@ pub fn recommend_bans_i18n(
             let rname = role_name(best_role, lang);
             reasons.push(format!(
                 "{} {rname}",
-                lang.pick10([
-                    "敌方缺少", "敵方缺少", "Denies", "Лишает", "阻止", "차단", "Verwehrt", "Prive de", "Niega", "Nega"
-                ])
+                tr(lang, UiKey::DraftReasonDenies)
             ));
         }
         if reasons.is_empty() {
@@ -450,17 +437,12 @@ pub fn recommend_bans_i18n(
             reasons.push(if meta_pct >= 0.5 {
                 format!(
                     "{} +{meta_pct:.1}%",
-                    lang.pick10([
-                        "版本高胜率", "版本高勝率", "High Meta WR", "Топ меты", "高勝率メタ",
-                        "메타 고승률", "Hohe Meta-WR", "Méta fort", "Meta fuerte", "Meta forte"
-                    ])
+                    tr(lang, UiKey::DraftReasonHighMetaWr)
                 )
             } else {
                 format!(
                     "{} {rname}",
-                    lang.pick10([
-                        "高危", "高危", "Threat", "Угроза", "警戒", "위협", "Gefahr", "Menace", "Amenaza", "Ameaça"
-                    ])
+                    tr(lang, UiKey::DraftReasonThreat)
                 )
             });
         }
@@ -599,9 +581,7 @@ pub fn recommend_i18n(
                     let pct = (sigmoid(*c) - 0.5) * 100.0;
                     reasons.push(format!(
                         "{} {ename} +{pct:.1}%",
-                        lang.pick10([
-                            "克制", "克制", "Counters", "Контрит", "有利", "카운터", "Kontert", "Contre", "Contrarresta", "Countera"
-                        ])
+                        tr(lang, UiKey::DraftReasonCounters)
                     ));
                 }
             }
@@ -613,9 +593,7 @@ pub fn recommend_i18n(
                     let pct = (sigmoid(s) - 0.5) * 100.0;
                     reasons.push(format!(
                         "{} {aname} +{pct:.1}%",
-                        lang.pick10([
-                            "配合", "配合", "Synergy", "Синергия", "相性", "시너지", "Synergie", "Synergie", "Sinergia", "Sinergia"
-                        ])
+                        tr(lang, UiKey::DraftReasonSynergy)
                     ));
                 }
             }
@@ -624,10 +602,7 @@ pub fn recommend_i18n(
                 if meta_pct >= 0.5 {
                     reasons.push(format!(
                         "{} +{meta_pct:.1}%",
-                        lang.pick10([
-                            "版本强势", "版本強勢", "Strong Meta", "Сильная мета", "現メタ強力",
-                            "강력한 메타", "Starkes Meta", "Méta fort", "Meta fuerte", "Meta forte"
-                        ])
+                        tr(lang, UiKey::DraftReasonStrongMeta)
                     ));
                 } else {
                     reasons.push(dim_name(best_dim_idx, lang).to_string());

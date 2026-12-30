@@ -1,3 +1,4 @@
+use crate::core::i18n::{tr, Language, UiKey};
 use crate::core::midway::data::{Archetype, MidwayDb};
 use std::collections::BTreeMap;
 
@@ -41,7 +42,7 @@ pub fn recommend_archetype(
             recommended: Archetype::Physical,
             available: vec![Archetype::Physical],
             scores: BTreeMap::from([(Archetype::Physical, 0.0)]),
-            reason_zh: "请先选择英雄".to_string(),
+            reason_zh: tr(Language::ZhCn, UiKey::MidwayArchSelectHero).to_string(),
             partial_info: true,
         };
     };
@@ -73,7 +74,7 @@ pub fn recommend_archetype(
     let mut best_arch = available[0];
     let mut best_score = f32::NEG_INFINITY;
     let mut best_souv_note: Option<String> = None;
-    let mut best_team_note: Option<String> = None;
+    let mut best_team_note: Option<&'static str> = None;
 
     for (idx, &arch) in available.iter().enumerate() {
         // 1. Base archetype win-point affinity for this hero (from win_model item clusters)
@@ -100,13 +101,13 @@ pub fn recommend_archetype(
 
         // 2. Teammate composition gap bonus
         let mut team_gap = 0.0f32;
-        let mut team_note: Option<String> = None;
+        let mut team_note: Option<&'static str> = None;
         if !teammates.is_empty() {
             match arch {
                 Archetype::Frontline => {
                     if mate_front == 0 {
                         team_gap += 2.5;
-                        team_note = Some("前排".to_string());
+                        team_note = Some(tr(Language::ZhCn, UiKey::MidwayArchTeamFrontline));
                     } else if mate_front >= 2 {
                         team_gap -= 1.2;
                     }
@@ -114,7 +115,7 @@ pub fn recommend_archetype(
                 Archetype::Physical => {
                     if mate_phys == 0 {
                         team_gap += 1.8;
-                        team_note = Some("物理".to_string());
+                        team_note = Some(tr(Language::ZhCn, UiKey::MidwayArchTeamPhysical));
                     } else if mate_phys >= 2 {
                         team_gap -= 1.0;
                     }
@@ -122,16 +123,16 @@ pub fn recommend_archetype(
                 Archetype::Magic => {
                     if mate_magic == 0 {
                         team_gap += 1.8;
-                        team_note = Some("法伤".to_string());
+                        team_note = Some(tr(Language::ZhCn, UiKey::MidwayArchTeamMagic));
                     } else if mate_phys >= 2 {
                         team_gap += 1.2;
-                        team_note = Some("法伤".to_string());
+                        team_note = Some(tr(Language::ZhCn, UiKey::MidwayArchTeamMagic));
                     }
                 }
                 Archetype::Support => {
                     if mate_heal == 0 {
                         team_gap += 2.0;
-                        team_note = Some("治疗".to_string());
+                        team_note = Some(tr(Language::ZhCn, UiKey::MidwayArchTeamHeal));
                     } else if mate_heal >= 2 {
                         team_gap -= 2.0;
                     }
@@ -166,15 +167,17 @@ pub fn recommend_archetype(
     }
 
     let partial_info = teammates.is_empty() && souvenirs.is_empty();
+    let souv_prefix = tr(Language::ZhCn, UiKey::MidwayArchSouvFitPrefix);
+    let fill_prefix = tr(Language::ZhCn, UiKey::MidwayArchFillTeamPrefix);
     let reason_zh = match (best_souv_note, best_team_note) {
-        (Some(sn), Some(tn)) => format!("纪念品契合：{} · 补团队{}", sn, tn),
-        (Some(sn), None) => format!("纪念品契合：{}", sn),
-        (None, Some(tn)) => format!("补团队{}", tn),
+        (Some(sn), Some(tn)) => format!("{souv_prefix}{sn} · {fill_prefix}{tn}"),
+        (Some(sn), None) => format!("{souv_prefix}{sn}"),
+        (None, Some(tn)) => format!("{fill_prefix}{tn}"),
         (None, None) => {
             if partial_info {
-                "单英雄最高胜率".to_string()
+                tr(Language::ZhCn, UiKey::MidwayArchBestSingleWr).to_string()
             } else {
-                "高难最高胜率".to_string()
+                tr(Language::ZhCn, UiKey::MidwayArchBestHighDiffWr).to_string()
             }
         }
     };

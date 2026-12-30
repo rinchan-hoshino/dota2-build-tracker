@@ -19,3 +19,7 @@ Fulcrum is released under the MIT License and incorporates or builds upon the fo
 ## 5. Midway of Madness Community Projects & Data
 - **Projects**: [`midway-of-madness-cn`](https://github.com/umidsodikov/midway-of-madness-plus) / Midway of Madness community wiki (`midway-of-madness-wiki.pages.dev`) and community replay analytics (`madonchik123/dc-build-brain`).
 - **Usage**: Item, affix, souvenir metadata, shop geometry conventions, and aggregated statistical baselines for Mode 2 (Midway of Madness).
+
+## 6. GPUI & GPUI Component (`gpui`, `gpui_platform`, `gpui-component`)
+- **License**: Apache-2.0
+- **Usage**: GPU-accelerated native Rust UI framework powering Window 2 (Fulcrum Forged Bronze Theater / Obsidian Iron side panel, native IME search inputs, and inline SVG chrome).

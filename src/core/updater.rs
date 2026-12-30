@@ -134,14 +134,18 @@ impl VerifyError {
         self.user_message_i18n(Language::ZhCn)
     }
 
-    pub fn user_message_i18n(&self, lang: Language) -> &'static str {
+    pub fn ui_key(&self) -> UiKey {
         match self {
-            VerifyError::DowngradeRejected => tr(lang, UiKey::UpdateAlreadyNewer),
+            VerifyError::DowngradeRejected => UiKey::UpdateAlreadyNewer,
             VerifyError::SizeMismatch { .. } | VerifyError::IoError(_) => {
-                tr(lang, UiKey::UpdateDownloadFailed)
+                UiKey::UpdateDownloadFailed
             }
-            _ => tr(lang, UiKey::UpdateVerifyFailed),
+            _ => UiKey::UpdateVerifyFailed,
         }
+    }
+
+    pub fn user_message_i18n(&self, lang: Language) -> &'static str {
+        tr(lang, self.ui_key())
     }
 }
 

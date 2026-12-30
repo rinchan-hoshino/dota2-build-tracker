@@ -14,6 +14,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
+use crate::core::i18n::UiKey;
 use crate::core::updater::{
     verify_downloaded_file, verify_manifest, ManifestCheckOutcome, ReleaseManifest,
     CURRENT_VERSION, LATEST_MANIFEST_URL, MAX_EXE_SIZE, RELEASE_PUBKEY,
@@ -27,14 +28,14 @@ pub const WM_APP_UPDATE_EVENT: u32 = WM_APP + 120;
 pub enum UpdateEvent {
     CheckFinished {
         silent: bool,
-        outcome: Result<Option<ReleaseManifest>, String>,
+        outcome: Result<Option<ReleaseManifest>, UiKey>,
     },
     DownloadProgress {
         received: u64,
         total: u64,
     },
     ReadyToInstall(PathBuf),
-    DownloadFailed(String),
+    DownloadFailed(UiKey),
 }
 
 fn sibling_with_suffix(exe_path: &Path, suffix: &str) -> PathBuf {
@@ -84,22 +85,22 @@ pub fn spawn_update_check(
     });
 }
 
-fn check_for_update_now() -> Result<Option<ReleaseManifest>, String> {
+fn check_for_update_now() -> Result<Option<ReleaseManifest>, UiKey> {
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
     let url = format!("{LATEST_MANIFEST_URL}?_t={ts}");
-    let resp = http_get_nocache(&url, 8_000).map_err(|_| "网络连接超时，请稍后重试".to_string())?;
+    let resp = http_get_nocache(&url, 8_000).map_err(|_| UiKey::UpdateErrNetworkTimeout)?;
     if resp.status != 200 {
-        return Err("更新服务暂不可用，请稍后重试".to_string());
+        return Err(UiKey::UpdateErrServiceUnavailable);
     }
     let manifest: ReleaseManifest = serde_json::from_slice(&resp.body)
-        .map_err(|_| "更新校验未通过，已自动取消".to_string())?;
+        .map_err(|_| UiKey::UpdateVerifyFailed)?;
     match verify_manifest(&manifest, CURRENT_VERSION, &RELEASE_PUBKEY) {
         Ok(ManifestCheckOutcome::UpdateAvailable) => Ok(Some(manifest)),
         Ok(ManifestCheckOutcome::UpToDate) => Ok(None),
-        Err(e) => Err(e.user_message().to_string()),
+        Err(e) => Err(e.ui_key()),
     }
 }
 
@@ -113,9 +114,7 @@ pub fn spawn_update_download(
         let cur = match std::env::current_exe() {
             Ok(p) => p,
             Err(_) => {
-                let _ = tx.send(UpdateEvent::DownloadFailed(
-                    "无法定位程序目录，请稍后重试".into(),
-                ));
+                let _ = tx.send(UpdateEvent::DownloadFailed(UiKey::UpdateErrLocateDir));
                 notify_ui(hwnd_raw);
                 return;
             }
@@ -140,14 +139,14 @@ pub fn spawn_update_download(
         );
         if dl.is_err() {
             let _ = std::fs::remove_file(&staged);
-            let _ = tx.send(UpdateEvent::DownloadFailed("下载未完成，请稍后重试".into()));
+            let _ = tx.send(UpdateEvent::DownloadFailed(UiKey::UpdateDownloadFailed));
             notify_ui(hwnd_raw);
             return;
         }
 
         if let Err(e) = verify_downloaded_file(&staged, manifest.exe_size, &manifest.exe_sha256) {
             let _ = std::fs::remove_file(&staged);
-            let _ = tx.send(UpdateEvent::DownloadFailed(e.user_message().to_string()));
+            let _ = tx.send(UpdateEvent::DownloadFailed(e.ui_key()));
             notify_ui(hwnd_raw);
             return;
         }
@@ -176,26 +175,25 @@ fn move_file_replace(src: &Path, dst: &Path) -> Result<(), String> {
 pub fn apply_staged_update_and_relaunch<F>(
     staged_new: &Path,
     release_guard: F,
-) -> Result<(), String>
+) -> Result<(), UiKey>
 where
     F: FnOnce(),
 {
-    let cur = std::env::current_exe()
-        .map_err(|_| "无法定位当前程序，已保留原版本".to_string())?;
+    let cur = std::env::current_exe().map_err(|_| UiKey::UpdateErrLocateDir)?;
     let old = sibling_with_suffix(&cur, ".old");
     let _ = std::fs::remove_file(&old);
 
     // 1. Move currently running exe -> .old
     if move_file_replace(&cur, &old).is_err() {
         let _ = std::fs::remove_file(staged_new);
-        return Err("更新替换失败，已保留当前版本".to_string());
+        return Err(UiKey::UpdateErrSwapFailed);
     }
 
     // 2. Move staged .new -> current exe (rollback immediately if this fails)
     if move_file_replace(staged_new, &cur).is_err() {
         let _ = move_file_replace(&old, &cur);
         let _ = std::fs::remove_file(staged_new);
-        return Err("更新替换失败，已保留当前版本".to_string());
+        return Err(UiKey::UpdateErrSwapFailed);
     }
 
     // 3. Create an owned kernel handoff mutex that stays locked until this process terminates,
@@ -246,7 +244,7 @@ where
         }
         let _ = std::fs::remove_file(&cur);
         let _ = move_file_replace(&old, &cur);
-        return Err("启动新版本失败，已恢复当前版本".to_string());
+        return Err(UiKey::UpdateErrLaunchFailed);
     }
 
     // Intentionally keep `handoff_handle` open until this process exits so the OS kernel

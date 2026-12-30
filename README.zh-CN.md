@@ -22,8 +22,8 @@
 - **难五全量 14.3 万局按流派 6 件套与过渡装**：覆盖全部 31 位迷乱英雄，每个流派提供过滤掉陷阱出装的完整 6 件套（附带替补装、内联递归合成树、一键全套收藏与单件收藏）以及正收益前期过渡装。
 - **第一关拉比克触发阿哈利姆独立打法（31 英雄全覆盖）**：仅在第一关遇到拉比克（或背包持有阿哈利姆之书）后才会在流派栏出现可选的「阿哈利姆」胶囊，附带独立的 6 件套、过渡装、加点顺序、访客与特惠建议以及独立星标列表。全程绝不自动强切，由你手动点击决定是否走阿哈利姆路线。
 - **双窗协同**：
-  - **右侧策略面板**：英雄与流派切换、打法简评、6 件套卡片、过渡装与可折叠「其他」装备池。点击 `☆` 收藏本局要追踪的目标装。
-  - **游戏内透明直贴叠加层**：打开商店时直接在游戏画面上标注已收藏的目标成品、所缺散件、底部「可从物品栏合成」条目、右栏强化/纪念品/买命选项。弹出 3×3 强化镶嵌窗口时直接指出最适配槽位，持有未分配技能点时在底部技能栏高亮加点提示。
+  - **右侧策略面板（GPUI 锻铜剧场）**：英雄与流派切换、可折叠「核心强化」微条、打法简评、完整 6 件套卡片、过渡装与可折叠「其他」装备池。点击 `☆` 收藏本局要追踪的目标装。
+  - **游戏内透明直贴叠加层（DirectComposition）**：打开商店时直接在游戏画面上以四态清晰边框标注优先购买成品、预算内散件、合成条目、右栏强化/纪念品/买命选项与建议解锁提示。弹出 3×3 强化镶嵌窗口时直接指出最适配槽位，持有未分配技能点时在底部技能栏高亮加点提示。
 - **局前辅助**：选人界面直接在 31 英雄网格上标注推荐英雄（自动跳过带锁与已被队友选走的英雄），8×8 升级树界面按序号标出推荐点亮顺序。
 - **全本地离线识别**：内置 `rten` + `PP-OCRv6` 本地识别引擎，不上传任何游戏截图。
 
@@ -34,7 +34,7 @@
 
 ## 快速开始
 
-1. 前往 [GitHub Releases](https://github.com/rinchan-hoshino/fulcrum/releases) 下载 `Fulcrum-v0.3.5-win64-portable.zip`。
+1. 前往 [GitHub Releases](https://github.com/rinchan-hoshino/fulcrum/releases) 下载 `Fulcrum-v0.4.0-win64-portable.zip`。
 2. 解压到任意目录，双击运行 `fulcrum.exe`。
 3. 在 Steam 中右键 Dota 2 → 属性 → 启动选项，填入 `-gamestateintegration`（也可直接点击面板提示条一键复制）。
 4. 随时按 `Alt+B` 隐藏或唤起悬浮窗。
@@ -49,8 +49,12 @@ cargo test --lib
 cargo run -p xtask -- fetch-meta
 cargo run -p xtask -- build-portraits
 
-# 交叉编译 Windows x64 Release（macOS/Linux 使用 cargo-xwin）
-RUSTFLAGS="-C target-feature=+crt-static" cargo xwin build --release --target x86_64-pc-windows-msvc
+# Windows 原生 Release 构建（自动调用 Windows SDK fxc.exe 编译 GPUI D3D11 着色器）
+cargo build --release --target x86_64-pc-windows-msvc
+
+# macOS/Linux 交叉检查（如需本地 Release 交叉编译，传入 Windows 构建产出的 .cso 目录）
+cargo xwin check --target x86_64-pc-windows-msvc
+GPUI_SHADERS_DIR=/path/to/gpui_d3d11_cso cargo xwin build --release --target x86_64-pc-windows-msvc
 
 # 打包便携版 ZIP（需要 ./models 或 FULCRUM_MODELS_DIR 中的 4 个 PP-OCRv6 模型文件）
 cargo run -p xtask -- package

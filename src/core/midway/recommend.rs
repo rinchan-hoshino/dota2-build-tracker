@@ -1,6 +1,7 @@
 use crate::core::i18n::{tr, Language, UiKey};
 use crate::core::midway::data::{
-    ArchKit, ArchTransitionItem, Archetype, ItemCategory, MidwayDb, MidwayItem,
+    ArchKit, ArchSkillProfile, ArchTransitionItem, Archetype, ItemCategory, KitTier, MidwayDb,
+    MidwayItem,
 };
 use crate::core::midway::recipe::{has_any_owned_component, resolve_craft_tree, CraftTree};
 use std::collections::HashSet;
@@ -58,14 +59,8 @@ impl OtherCategory {
         OtherCategory::Utility,
     ];
 
-    pub const fn zh(self) -> &'static str {
-        match self {
-            OtherCategory::Physical => "物理",
-            OtherCategory::Magic => "法系",
-            OtherCategory::Frontline => "前排",
-            OtherCategory::Support => "辅助",
-            OtherCategory::Utility => "功能",
-        }
+    pub fn zh(self) -> &'static str {
+        self.label(Language::ZhCn)
     }
 
     pub fn label(self, lang: Language) -> &'static str {
@@ -144,6 +139,7 @@ pub struct RecommendedKitSlot {
     pub zh: String,
     pub en: String,
     pub category: ItemCategory,
+    pub tier: KitTier,
     pub cost: i32,
     pub starred: bool,
     pub owned: bool,
@@ -214,6 +210,8 @@ pub struct RecommendationBoard {
     pub other: Vec<RecommendedItem>,
     /// Deprecated transition fillers (always empty in v0.2.5; kept for Slice B transitional compatibility).
     pub early_fillers: Vec<String>,
+    /// Clustered skill affinity profile (`CoreSkill` / `SupportSkill` / `OffBuildSkill`) for this archetype.
+    pub core_skill_profile: ArchSkillProfile,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -379,7 +377,11 @@ pub fn build_recommendation_board_for_archetype(
         let in_native_pool = db.is_native_to_hero(&it.id, hero_npc);
         let aura_note = db.aura_group_of(&it.id).and_then(|g| {
             if teammate_auras.contains(&g.key) {
-                Some(format!("队友已有·{}", g.zh))
+                Some(format!(
+                    "{}·{}",
+                    tr(Language::ZhCn, UiKey::MidwayTeammateHasAura),
+                    g.zh
+                ))
             } else {
                 None
             }
@@ -581,6 +583,7 @@ pub fn build_recommendation_board_for_archetype(
         .arch_kits(hero_npc, arch_id)
         .iter()
         .map(|k| {
+            let kit_tiers = db.compute_kit_tiers(hero_npc, arch_id, &k.items);
             let mut slots = Vec::with_capacity(6);
             let mut starred_count = 0usize;
             for item_id in &k.items {
@@ -601,6 +604,7 @@ pub fn build_recommendation_board_for_archetype(
                     zh: it.map(|x| x.zh.clone()).unwrap_or_else(|| item_id.clone()),
                     en: it.map(|x| x.en.clone()).unwrap_or_else(|| item_id.clone()),
                     category: it.map(|x| x.category).unwrap_or(ItemCategory::Normal),
+                    tier: kit_tiers.get(item_id).copied().unwrap_or(KitTier::T2),
                     cost: it.map(|x| x.cost).unwrap_or(0),
                     starred,
                     owned,
@@ -698,6 +702,8 @@ pub fn build_recommendation_board_for_archetype(
         })
         .collect();
 
+    let core_skill_profile = db.classify_arch_skills(hero_npc, arch_id);
+
     RecommendationBoard {
         hero_npc: hero_npc.to_string(),
         archetype: arch,
@@ -708,6 +714,7 @@ pub fn build_recommendation_board_for_archetype(
         utility,
         other,
         early_fillers: Vec::new(),
+        core_skill_profile,
     }
 }
 
@@ -764,10 +771,10 @@ where
 
         let (gap_bonus, gap_reason) = if !picked_allies.is_empty() {
             match h.role.as_str() {
-                "front" if !has_front => (1.8, "补前排抗伤"),
-                "rphys" if !has_rphys => (1.5, "补远程物理输出"),
-                "magic" if !has_magic => (1.3, "补法系清场"),
-                "heal" if !has_heal => (1.4, "补团队治疗"),
+                "front" if !has_front => (1.8, tr(Language::ZhCn, UiKey::MidwayHeroPickGapFront)),
+                "rphys" if !has_rphys => (1.5, tr(Language::ZhCn, UiKey::MidwayHeroPickGapRphys)),
+                "magic" if !has_magic => (1.3, tr(Language::ZhCn, UiKey::MidwayHeroPickGapMagic)),
+                "heal" if !has_heal => (1.4, tr(Language::ZhCn, UiKey::MidwayHeroPickGapHeal)),
                 _ => (0.0, ""),
             }
         } else {
@@ -778,17 +785,20 @@ where
         let score = win_delta + gap_bonus;
         let primary_archetype = h.archetypes.first().copied().unwrap_or(Archetype::Physical);
         let reason_zh = if !gap_reason.is_empty() && syn > 0.4 {
-            format!("{gap_reason} · 队友配合强")
+            format!(
+                "{gap_reason} · {}",
+                tr(Language::ZhCn, UiKey::MidwayHeroPickStrongSynergy)
+            )
         } else if !gap_reason.is_empty() {
             gap_reason.to_string()
         } else if syn > 0.4 {
-            "与队友配合强".to_string()
+            tr(Language::ZhCn, UiKey::MidwayHeroPickWithAllySynergy).to_string()
         } else {
             match h.role.as_str() {
-                "front" => "前排承伤核心".to_string(),
-                "heal" => "团队治疗续航".to_string(),
-                "magic" => "法系爆发清场".to_string(),
-                _ => "远程物理输出".to_string(),
+                "front" => tr(Language::ZhCn, UiKey::MidwayHeroPickRoleFront).to_string(),
+                "heal" => tr(Language::ZhCn, UiKey::MidwayHeroPickRoleHeal).to_string(),
+                "magic" => tr(Language::ZhCn, UiKey::MidwayHeroPickRoleMagic).to_string(),
+                _ => tr(Language::ZhCn, UiKey::MidwayHeroPickRoleRphys).to_string(),
             }
         };
 
@@ -1191,7 +1201,7 @@ mod tests {
 
         // 0 stars initially -> empty targets, transition items do NOT light up
         assert!(board_has_no_stars(&sess.board));
-        let t0 = derive_active_targets(&sess.board, 0);
+        let t0 = derive_active_targets(&sess.board, &db, 0);
         assert!(t0.finished.is_empty());
         assert!(t0.missing_parts.is_empty());
         assert!(sess.board.kits.len() >= 2, "arc_warden should have >= 2 kits");
@@ -1205,7 +1215,7 @@ mod tests {
         if let Some(ref tid) = maybe_trans {
             sess.toggle_star(&db, tid);
             assert!(sess.current_stars().contains(tid));
-            let t_tr = derive_active_targets(&sess.board, 0);
+            let t_tr = derive_active_targets(&sess.board, &db, 0);
             assert!(t_tr.finished.contains_key(tid));
         }
 

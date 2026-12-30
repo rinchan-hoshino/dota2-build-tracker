@@ -317,8 +317,8 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         .filter(|b| {
             matches!(
                 b.kind,
-                fulcrum::core::midway::shop::HighlightKind::TargetFinished
-                    | fulcrum::core::midway::shop::HighlightKind::TargetPart
+                fulcrum::core::midway::shop::HighlightKind::PrimaryBuy
+                    | fulcrum::core::midway::shop::HighlightKind::KitOption
                     | fulcrum::core::midway::shop::HighlightKind::SuggestPin
             )
         })
@@ -393,8 +393,8 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
     );
     for (idx, c) in reward.cards.iter().enumerate() {
         println!(
-            "    card[{idx}]: {} ({}) @ ({:.3}, {:.3}) delta={:+.2}% why={}",
-            c.name_zh, c.id, c.x, c.y, c.win_delta, c.why_zh
+            "    card[{idx}]: {} ({}) @ ({:.3}, {:.3}) delta={:+.2}% reason={:?}",
+            c.name_zh, c.id, c.x, c.y, c.win_delta, c.reason
         );
     }
 
@@ -502,8 +502,8 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         .filter(|b| {
             matches!(
                 b.kind,
-                fulcrum::core::midway::shop::HighlightKind::TargetFinished
-                    | fulcrum::core::midway::shop::HighlightKind::TargetPart
+                fulcrum::core::midway::shop::HighlightKind::PrimaryBuy
+                    | fulcrum::core::midway::shop::HighlightKind::KitOption
                     | fulcrum::core::midway::shop::HighlightKind::SuggestPin
             )
         })
@@ -538,7 +538,13 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
     let part_green_count = v026_overlay
         .boxes
         .iter()
-        .filter(|b| b.kind == fulcrum::core::midway::shop::HighlightKind::TargetPart)
+        .filter(|b| {
+            matches!(
+                b.kind,
+                fulcrum::core::midway::shop::HighlightKind::PrimaryBuy
+                    | fulcrum::core::midway::shop::HighlightKind::KitOption
+            )
+        })
         .count();
     if part_green_count < 2 {
         return Err(format!(
@@ -575,15 +581,18 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         rubick_rw
             .cards
             .iter()
-            .map(|c| (&c.name_zh, c.win_delta, &c.why_zh))
+            .map(|c| (&c.name_zh, c.win_delta, &c.reason))
             .collect::<Vec<_>>()
     );
     if rubick_rw.npc_en != "Rubick" {
         return Err(format!("FAIL: expected Rubick, got {}", rubick_rw.npc_en));
     }
     for c in &rubick_rw.cards {
-        if c.why_zh.contains("金钱不足") {
-            return Err(format!("FAIL: Rubick 893g reported 金钱不足 on {}", c.name_zh));
+        if matches!(
+            c.reason,
+            fulcrum::core::midway::mom_engine::RewardReasonTag::InsufficientGold
+        ) {
+            return Err(format!("FAIL: Rubick 893g reported InsufficientGold on {}", c.name_zh));
         }
     }
 
@@ -613,8 +622,8 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
     );
     for (idx, c) in crumpy2_rw.cards.iter().enumerate() {
         println!(
-            "    card[{idx}]: {} ({}) @ ({:.3}, {:.3}) delta={:+.2}% why={}",
-            c.name_zh, c.id, c.x, c.y, c.win_delta, c.why_zh
+            "    card[{idx}]: {} ({}) @ ({:.3}, {:.3}) delta={:+.2}% reason={:?}",
+            c.name_zh, c.id, c.x, c.y, c.win_delta, c.reason
         );
     }
     if v026_crumpy_res.souvenirs.is_empty() {
@@ -623,8 +632,13 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
     if crumpy2_rw.skip {
         return Err("FAIL: v0.2.6 Crumpy mandatory pick must NOT set skip=true".into());
     }
-    if crumpy2_rw.cards.iter().any(|c| c.why_zh.contains("没有对应的纪念品")) {
-        return Err("FAIL: v0.2.6 Crumpy Souvenir Augment still falsely says 没有对应的纪念品".into());
+    if crumpy2_rw.cards.iter().any(|c| {
+        matches!(
+            c.reason,
+            fulcrum::core::midway::mom_engine::RewardReasonTag::MissingSouvenir
+        )
+    }) {
+        return Err("FAIL: v0.2.6 Crumpy Souvenir Augment still falsely says MissingSouvenir".into());
     }
 
     // ---- 6. Real 4K v0.2.9 Timbersaw Owned Wizard Hat PNG (zero HighValueAugment / zero SuggestPin on owned part) ----
@@ -708,7 +722,7 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
                 let bad = timber1_overlay.boxes.iter().any(|b| {
                     matches!(
                         b.kind,
-                        fulcrum::core::midway::shop::HighlightKind::HighValueAugment
+                        fulcrum::core::midway::shop::HighlightKind::CoreAugment
                             | fulcrum::core::midway::shop::HighlightKind::SuggestPin
                     ) && (b.rect.x + b.rect.w * 0.5 - col.x as f32).abs() < 0.08
                         && (b.rect.y - p.y as f32).abs() < 0.12
@@ -815,18 +829,15 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         engine.build_overlay_scene(&timber_eul_unpinned, &db, &eul_board, &[], 7, true, 0, None);
     let has_eul_pin = eul_overlay.boxes.iter().any(|b| {
         b.kind == fulcrum::core::midway::shop::HighlightKind::SuggestPin
-            && b.label_zh == "锁定此列"
-            && b.sub_label_zh
-                .as_deref()
-                .is_some_and(|s| s.contains("合→风之杖"))
+            && b.tag == fulcrum::core::midway::shop::OverlayTag::Pin
     });
     if !has_eul_pin {
         return Err(format!(
-            "FAIL: Timbersaw 7g Eul's (unpinned) overlay missing SuggestPin '锁定此列' / '合→风之杖'; got: {:?}",
+            "FAIL: Timbersaw 7g Eul's (unpinned) overlay missing SuggestPin/Pin; got: {:?}",
             eul_overlay.boxes
         ));
     }
-    // 7c. On the real pinned screenshot with Wind Waker already owned in bag -> MUST emit SuggestUnpin '建议解锁'!
+    // 7c. On the real pinned screenshot with Wind Waker already owned in bag -> MUST emit SuggestUnpin!
     let eul_owned_bag = vec!["item_wind_waker".to_string()];
     let eul_owned_board = build_recommendation_board(
         &db,
@@ -849,10 +860,10 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
     );
     if !eul_unpin_overlay.boxes.iter().any(|b| {
         b.kind == fulcrum::core::midway::shop::HighlightKind::SuggestUnpin
-            && b.label_zh == "建议解锁"
+            && b.tag == fulcrum::core::midway::shop::OverlayTag::Unpin
     }) {
         return Err(format!(
-            "FAIL: Timbersaw 7g Eul's (real pinned, Wind Waker owned) must emit SuggestUnpin '建议解锁'; got: {:?}",
+            "FAIL: Timbersaw 7g Eul's (real pinned, Wind Waker owned) must emit SuggestUnpin/Unpin; got: {:?}",
             eul_unpin_overlay.boxes
         ));
     }
@@ -888,7 +899,7 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         pick_grid
             .badges
             .iter()
-            .map(|b| (&b.hero_npc, &b.badge_zh))
+            .map(|b| (&b.hero_npc, &b.badge_text))
             .collect::<Vec<_>>()
     );
     if pick_grid.locked_count == 0 {
@@ -1064,13 +1075,12 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         None,
     );
     let has_dragon_lance_craft = wr_scene.boxes.iter().any(|b| {
-        b.kind == fulcrum::core::midway::shop::HighlightKind::TargetFinished
-            && b.label_zh == "可合成"
-            && b.sub_label_zh.as_deref() == Some("魔龙枪 合→弩炮 · 550g")
+        b.kind == fulcrum::core::midway::shop::HighlightKind::PrimaryBuy
+            && matches!(b.tag, fulcrum::core::midway::shop::OverlayTag::Finish(_))
     });
     if !has_dragon_lance_craft {
         return Err(format!(
-            "FAIL: Windranger 4K craftable strip must highlight '可合成' / '魔龙枪 合→弩炮 · 550g'; got: {:?}",
+            "FAIL: Windranger 4K craftable strip must highlight PrimaryBuy Finish; got: {:?}",
             wr_scene.boxes
         ));
     }
@@ -1097,7 +1107,8 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         None,
     );
     if !wr_stale_scene.boxes.iter().any(|b| {
-        b.label_zh == "可合成" && b.sub_label_zh.as_deref() == Some("魔龙枪 合→弩炮 · 550g")
+        b.kind == fulcrum::core::midway::shop::HighlightKind::PrimaryBuy
+            && matches!(b.tag, fulcrum::core::midway::shop::OverlayTag::Finish(_))
     }) {
         return Err(format!(
             "FAIL: Fix 12b stale GSI bag must still trust visually recognized Dragon Lance icon: {:?}",
@@ -1116,7 +1127,9 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         0,
         None,
     );
-    if wr_no_icon_scene.boxes.iter().any(|b| b.label_zh == "可合成") {
+    if wr_no_icon_scene.boxes.iter().any(|b| {
+        matches!(b.tag, fulcrum::core::midway::shop::OverlayTag::Finish(_))
+    }) {
         return Err(format!(
             "FAIL: Fix 12b unrecognized craft icon (`None`) must NEVER guess by price: {:?}",
             wr_no_icon_scene.boxes
@@ -1209,10 +1222,13 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
     if picker.kind != fulcrum::core::midway::pregame::SocketPickerKind::BestItem
         || picker.target_slot != Some(5)
         || picker.target_item_id.as_deref() != Some("item_dc_ballista")
-        || picker.label_zh != "推荐镶嵌 · 必选充能"
+        || !matches!(
+            picker.tag,
+            fulcrum::core::midway::pregame::SocketHintTag::Socket { .. }
+        )
     {
         return Err(format!(
-            "FAIL: expected BestItem slot5 item_dc_ballista '推荐镶嵌 · 必选充能', got {picker:?}"
+            "FAIL: expected BestItem slot5 item_dc_ballista Socket tag, got {picker:?}"
         ));
     }
 
@@ -1295,13 +1311,12 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         None,
     );
     let has_bracer_craft = wg_scene.boxes.iter().any(|b| {
-        b.kind == fulcrum::core::midway::shop::HighlightKind::TargetFinished
-            && b.label_zh == "可合成"
-            && b.sub_label_zh.as_deref() == Some("护腕 合→艾莫克之鞋 · 216g")
+        b.kind == fulcrum::core::midway::shop::HighlightKind::PrimaryBuy
+            && matches!(b.tag, fulcrum::core::midway::shop::OverlayTag::Finish(_))
     });
     if !has_bracer_craft {
         return Err(format!(
-            "FAIL: Snapfire 4K craftable strip must highlight '可合成' / '护腕 合→艾莫克之鞋 · 216g'; got: {:?}",
+            "FAIL: Snapfire 4K craftable strip must highlight PrimaryBuy Finish; got: {:?}",
             wg_scene.boxes
         ));
     }

@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A free, open-source, native Windows overlay for Dota 2 supporting **Ranked Draft (AP / CM)** and **Midway of Madness**. Written in Rust with Direct2D, DirectWrite, and DirectComposition.
+A free, open-source, native Windows overlay for Dota 2 supporting **Ranked Draft (AP / CM)** and **Midway of Madness**. Written in Rust with GPUI (GPU-accelerated Forged Bronze side panel) and DirectComposition (click-through in-game HUD).
 
 - **No login, no Steam ID required**: extract and run.
 - **Strictly read-only**: relies only on Valve's official local Game State Integration (GSI) and passive window capture. Never reads game memory, never injects DLLs, never simulates mouse or keyboard input.
@@ -22,8 +22,8 @@ A free, open-source, native Windows overlay for Dota 2 supporting **Ranked Draft
 - **Diff-5 Per-Archetype 6-Slot Kits & Transitions**: built from 143,000+ Difficulty-5 runs across all 31 Midway heroes. Each archetype provides trap-filtered complete 6-slot kits (with flex swaps, inline recursive craft trees, one-click whole-kit Star, and per-item Star) plus positive-lift early transition items.
 - **Stage 1 Rubick Aghanim Route (31 Heroes)**: when Stage 1 Rubick appears (or Tome of Aghanim is in your bag), an optional `Aghanim` archetype capsule appears in the top bar with its own 6-slot kits, transitions, skill order, visitor/LTO deltas, and isolated Star list. It never auto-switches so you stay in full control.
 - **Two-Window Architecture**:
-  - **Side Panel**: hero & archetype switcher, playstyle guide, 6-slot kit cards, transition items, and collapsible Other item pool. Star (`☆`) the items you want to track.
-  - **Transparent In-Game Overlay**: highlights starred targets and missing recipe components directly on the shop screen, marks bottom-bar craftable items, scores right-column augments/souvenirs/life-buy offers, recommends the best slot in the 3×3 Augment Socket-Picker modal, and shows direct skill-up hints on the bottom HUD when you have unspent skill points.
+  - **Side Panel (GPUI Forged Bronze Theater)**: hero & archetype switcher, collapsible Core Augments micro-bar, playstyle guide, complete 6-slot kit cards, transition items, and collapsible Other item pool. Star (`☆`) the items you want to track.
+  - **Transparent In-Game Overlay (DirectComposition)**: highlights starred targets, budget-prioritized purchases, and missing recipe components directly on the shop screen (4-state color-coded frames), marks bottom-bar craftable items, scores right-column augments/souvenirs/life-buy offers, recommends the best slot in the 3×3 Augment Socket-Picker modal, and shows direct skill-up hints on the bottom HUD when you have unspent skill points.
 - **Pre-Game Assistance**: overlays hero recommendations directly on the 31-hero pick grid (skipping locked and already-picked heroes) and step-by-step upgrade order on the 8×8 Strange Exchange perk tree.
 - **Offline OCR**: runs `PP-OCRv6` locally via `rten` with zero cloud uploads and zero external API keys.
 
@@ -34,7 +34,7 @@ A free, open-source, native Windows overlay for Dota 2 supporting **Ranked Draft
 
 ## Quick Start
 
-1. Download `Fulcrum-v0.3.5-win64-portable.zip` from [GitHub Releases](https://github.com/rinchan-hoshino/fulcrum/releases).
+1. Download `Fulcrum-v0.4.0-win64-portable.zip` from [GitHub Releases](https://github.com/rinchan-hoshino/fulcrum/releases).
 2. Extract the folder anywhere and run `fulcrum.exe`.
 3. Add `-gamestateintegration` to your Dota 2 Steam launch options (Steam → Library → right-click Dota 2 → Properties → Launch Options) so Valve's local GSI can send live match state to Fulcrum.
 4. Press `Alt+B` at any time to hide or show the overlay.
@@ -51,8 +51,12 @@ cargo test --lib
 cargo run -p xtask -- fetch-meta
 cargo run -p xtask -- build-portraits
 
-# Cross-compile Windows x64 release binary (from macOS/Linux via cargo-xwin)
-RUSTFLAGS="-C target-feature=+crt-static" cargo xwin build --release --target x86_64-pc-windows-msvc
+# Native Windows x64 release build (uses Windows SDK fxc.exe for GPUI D3D11 HLSL shaders)
+cargo build --release --target x86_64-pc-windows-msvc
+
+# Cross-check from macOS/Linux via cargo-xwin (or pass precompiled Windows .cso shaders via GPUI_SHADERS_DIR for release)
+cargo xwin check --target x86_64-pc-windows-msvc
+GPUI_SHADERS_DIR=/path/to/gpui_d3d11_cso cargo xwin build --release --target x86_64-pc-windows-msvc
 
 # Package portable ZIP (expects PP-OCRv6 models in ./models or FULCRUM_MODELS_DIR)
 cargo run -p xtask -- package
@@ -60,4 +64,4 @@ cargo run -p xtask -- package
 
 ## License & Acknowledgments
 
-Released under the [MIT License](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for data and library attributions (OpenDota, Valve, rten, PP-OCRv6, and the Midway of Madness community).
+Released under the [MIT License](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for data and library attributions (GPUI, OpenDota, Valve, rten, PP-OCRv6, and the Midway of Madness community).

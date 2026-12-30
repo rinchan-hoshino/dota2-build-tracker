@@ -858,9 +858,7 @@ impl ClickThroughBtnRenderer {
         hovered_btn: Option<crate::core::ui_nav::CtFloatingButton>,
     ) {
         use crate::core::i18n::{tr, UiKey};
-        use crate::core::model::OpacityPreset;
-        use crate::core::ui_nav::{CtFloatingButton, HoverTone};
-        use crate::platform::ui_chrome::{self, theme};
+        use crate::core::ui_nav::CtFloatingButton;
         use windows::Win32::Graphics::DirectWrite::{
             DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -870,10 +868,10 @@ impl ClickThroughBtnRenderer {
         let dip_w = (self.target.width_px as f32) / s;
         let dip_h = (self.target.height_px as f32) / s;
         let label = tr(lang, UiKey::ClickThrough);
-        let font_sz = if lang.is_zh() { 9.2 } else { 8.4 };
+        let font_sz = if lang.is_zh() { 9.2 } else { 8.2 };
 
         self.target.begin_frame();
-        // Both expanded and collapsed click-through modes host strictly the single `[穿透]` button.
+        // Both expanded and collapsed click-through modes host strictly the single `[ClickThrough]` button.
         let _ = collapsed;
         let is_hov = hovered_btn == Some(CtFloatingButton::ClickThrough);
         let r = D2D_RECT_F {
@@ -882,20 +880,32 @@ impl ClickThroughBtnRenderer {
             right: (dip_w - 0.5).max(1.0),
             bottom: (dip_h - 0.5).max(1.0),
         };
-        let style = ui_chrome::resolve_interactive_style(
-            HoverTone::Active,
-            true,
-            is_hov,
-            OpacityPreset::Standard.surface_alphas(false),
-            theme::BRONZE_WELL,
-            theme::BRONZE_GOLD,
-            theme::BRONZE_GOLD,
-        );
-        fill_chamfer_rect(&self.target.dc, gfx, r, 2.5, style.bg);
-        stroke_chamfer_rect(&self.target.dc, gfx, r, 2.5, style.border, style.stroke_w);
+        // Forged Bronze active click-through medallion styling (zero dependency on legacy ui_chrome).
+        let (bg, border, fg, stroke_w) = if is_hov {
+            (
+                rgba(0x46, 0x26, 0x6B, 0.98),
+                rgba(0xF3, 0xC3, 0x5A, 1.0),
+                rgba(0xF5, 0xE7, 0xC6, 1.0),
+                1.5,
+            )
+        } else {
+            (
+                rgba(0x32, 0x1B, 0x4D, 0.96),
+                rgba(0xD9, 0x77, 0xF8, 0.96),
+                rgba(0xF5, 0xE7, 0xC6, 1.0),
+                1.2,
+            )
+        };
+        let chamfer = if dip_w <= 28.0 && dip_h <= 28.0 {
+            (dip_w.min(dip_h) * 0.45).min(11.0)
+        } else {
+            2.5
+        };
+        fill_chamfer_rect(&self.target.dc, gfx, r, chamfer, bg);
+        stroke_chamfer_rect(&self.target.dc, gfx, r, chamfer, border, stroke_w);
         let avail_w = (r.right - r.left - 4.0).max(8.0);
         let mut fit_sz = font_sz;
-        while fit_sz > 6.8 {
+        while fit_sz > 6.5 {
             if let Ok(fmt) = gfx.create_text_format(
                 fit_sz,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -904,8 +914,8 @@ impl ClickThroughBtnRenderer {
                 false,
             ) {
                 let (tw, _) = gfx.measure_text(label, &fmt, 200.0);
-                if tw <= avail_w || fit_sz <= 7.0 {
-                    draw_text_simple(&self.target.dc, gfx, label, &fmt, r, style.fg);
+                if tw <= avail_w || fit_sz <= 6.8 {
+                    draw_text_simple(&self.target.dc, gfx, label, &fmt, r, fg);
                     break;
                 }
             } else {

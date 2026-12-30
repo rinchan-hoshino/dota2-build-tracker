@@ -446,6 +446,100 @@ pub enum UiKey {
     UpdateDownloadFailed,
     UpdateVerifyFailed,
     UpdateInstallingRestart,
+    UpdateErrNetworkTimeout,
+    UpdateErrServiceUnavailable,
+    UpdateErrLocateDir,
+    UpdateErrSwapFailed,
+    UpdateErrLaunchFailed,
+    // Status & sync pills
+    StatusRefreshing,
+    StatusUpdated,
+    StatusOfflinePack,
+    StatusWaitingGsi,
+    StatusGsiLive,
+    StatusVisionLive,
+    StatusSpectator,
+    StatusUpdateFound,
+    StatusModelMissing,
+    StatusModelReady,
+    // Mode 1 Draft BP UI
+    DraftModeAp,
+    DraftModeCm,
+    DraftAutoRole,
+    DraftComfortOnly,
+    DraftSwitchSide,
+    DraftSearchHint,
+    DraftGsiOptPrefix,
+    DraftCopyBtn,
+    DraftCopiedBtn,
+    DraftRefreshBtn,
+    DraftBansLabel,
+    DraftNoMatches,
+    DraftStepPrefix,
+    DraftPickAction,
+    DraftBanAction,
+    DraftGapInitiation,
+    DraftGapFrontline,
+    DraftGapPhysical,
+    DraftGapBurst,
+    DraftGapPush,
+    DraftGapSupport,
+    DraftGapCore,
+    DraftBalanceWaiting,
+    DraftBalanceEven,
+    DraftBalanceRadMatchups,
+    DraftBalanceRadSynergy,
+    DraftBalanceRadOverall,
+    DraftBalanceDireMatchups,
+    DraftBalanceDireSynergy,
+    DraftBalanceDireOverall,
+    DraftReasonCounters,
+    DraftReasonSynergy,
+    DraftReasonDenies,
+    DraftReasonHighMetaWr,
+    DraftReasonThreat,
+    DraftReasonStrongMeta,
+    // Mode 2 Midway UI & Core Augment Micro-Strip
+    MidwaySearchHeroHint,
+    MidwayBackToPicks,
+    MidwayCoreAugmentsTitle,
+    MidwayCoreSkillTag,
+    MidwaySupportSkillTag,
+    MidwayBaseItemHint,
+    MidwayOwnedTag,
+    MidwayAntiqueReadyTag,
+    MidwayGoldNeedPrefix,
+    MidwayNoKitsHint,
+    MidwayRecipeTip,
+    MidwayRecipeScroll,
+    MidwayTeammateHasAura,
+    MidwayArchSelectHero,
+    MidwayArchBestSingleWr,
+    MidwayArchBestHighDiffWr,
+    MidwayArchTeamFrontline,
+    MidwayArchTeamPhysical,
+    MidwayArchTeamMagic,
+    MidwayArchTeamHeal,
+    MidwayArchSouvFitPrefix,
+    MidwayArchFillTeamPrefix,
+    MidwayHeroPickGapFront,
+    MidwayHeroPickGapRphys,
+    MidwayHeroPickGapMagic,
+    MidwayHeroPickGapHeal,
+    MidwayHeroPickStrongSynergy,
+    MidwayHeroPickWithAllySynergy,
+    MidwayHeroPickRoleFront,
+    MidwayHeroPickRoleHeal,
+    MidwayHeroPickRoleMagic,
+    MidwayHeroPickRoleRphys,
+    MidwaySelectHeroLabel,
+    // About modal details
+    AboutAuthorLabel,
+    AboutReleaseNotes,
+    AboutCredits,
+    AboutNoNotes,
+    // Floating click-through tooltip
+    ClickThroughExitTip,
 }
 
 impl UiKey {
@@ -531,6 +625,95 @@ impl UiKey {
         UiKey::UpdateDownloadFailed,
         UiKey::UpdateVerifyFailed,
         UiKey::UpdateInstallingRestart,
+        UiKey::UpdateErrNetworkTimeout,
+        UiKey::UpdateErrServiceUnavailable,
+        UiKey::UpdateErrLocateDir,
+        UiKey::UpdateErrSwapFailed,
+        UiKey::UpdateErrLaunchFailed,
+        UiKey::StatusRefreshing,
+        UiKey::StatusUpdated,
+        UiKey::StatusOfflinePack,
+        UiKey::StatusWaitingGsi,
+        UiKey::StatusGsiLive,
+        UiKey::StatusVisionLive,
+        UiKey::StatusSpectator,
+        UiKey::StatusUpdateFound,
+        UiKey::StatusModelMissing,
+        UiKey::StatusModelReady,
+        UiKey::DraftModeAp,
+        UiKey::DraftModeCm,
+        UiKey::DraftAutoRole,
+        UiKey::DraftComfortOnly,
+        UiKey::DraftSwitchSide,
+        UiKey::DraftSearchHint,
+        UiKey::DraftGsiOptPrefix,
+        UiKey::DraftCopyBtn,
+        UiKey::DraftCopiedBtn,
+        UiKey::DraftRefreshBtn,
+        UiKey::DraftBansLabel,
+        UiKey::DraftNoMatches,
+        UiKey::DraftStepPrefix,
+        UiKey::DraftPickAction,
+        UiKey::DraftBanAction,
+        UiKey::DraftGapInitiation,
+        UiKey::DraftGapFrontline,
+        UiKey::DraftGapPhysical,
+        UiKey::DraftGapBurst,
+        UiKey::DraftGapPush,
+        UiKey::DraftGapSupport,
+        UiKey::DraftGapCore,
+        UiKey::DraftBalanceWaiting,
+        UiKey::DraftBalanceEven,
+        UiKey::DraftBalanceRadMatchups,
+        UiKey::DraftBalanceRadSynergy,
+        UiKey::DraftBalanceRadOverall,
+        UiKey::DraftBalanceDireMatchups,
+        UiKey::DraftBalanceDireSynergy,
+        UiKey::DraftBalanceDireOverall,
+        UiKey::DraftReasonCounters,
+        UiKey::DraftReasonSynergy,
+        UiKey::DraftReasonDenies,
+        UiKey::DraftReasonHighMetaWr,
+        UiKey::DraftReasonThreat,
+        UiKey::DraftReasonStrongMeta,
+        UiKey::MidwaySearchHeroHint,
+        UiKey::MidwayBackToPicks,
+        UiKey::MidwayCoreAugmentsTitle,
+        UiKey::MidwayCoreSkillTag,
+        UiKey::MidwaySupportSkillTag,
+        UiKey::MidwayBaseItemHint,
+        UiKey::MidwayOwnedTag,
+        UiKey::MidwayAntiqueReadyTag,
+        UiKey::MidwayGoldNeedPrefix,
+        UiKey::MidwayNoKitsHint,
+        UiKey::MidwayRecipeTip,
+        UiKey::MidwayRecipeScroll,
+        UiKey::MidwayTeammateHasAura,
+        UiKey::MidwayArchSelectHero,
+        UiKey::MidwayArchBestSingleWr,
+        UiKey::MidwayArchBestHighDiffWr,
+        UiKey::MidwayArchTeamFrontline,
+        UiKey::MidwayArchTeamPhysical,
+        UiKey::MidwayArchTeamMagic,
+        UiKey::MidwayArchTeamHeal,
+        UiKey::MidwayArchSouvFitPrefix,
+        UiKey::MidwayArchFillTeamPrefix,
+        UiKey::MidwayHeroPickGapFront,
+        UiKey::MidwayHeroPickGapRphys,
+        UiKey::MidwayHeroPickGapMagic,
+        UiKey::MidwayHeroPickGapHeal,
+        UiKey::MidwayHeroPickStrongSynergy,
+        UiKey::MidwayHeroPickWithAllySynergy,
+        UiKey::MidwayHeroPickRoleFront,
+        UiKey::MidwayHeroPickRoleHeal,
+        UiKey::MidwayHeroPickRoleMagic,
+        UiKey::MidwayHeroPickRoleRphys,
+        UiKey::MidwaySelectHeroLabel,
+        UiKey::AboutAuthorLabel,
+        UiKey::AboutReleaseNotes,
+        UiKey::AboutCredits,
+        UiKey::AboutNoNotes,
+        UiKey::ClickThroughExitTip,
     ];
 }
 
@@ -727,10 +910,16 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "功能", "功能", "Util", "Утил", "機能", "유틸", "Util", "Util", "Util", "Util",
         ],
         UiKey::OverlayEmptyStar => [
-            "☆ 先在侧栏点星收藏目标装", "☆ 先在側欄點星收藏目標裝", "☆ Star target items in side panel",
-            "☆ Отметьте цели звездой справа", "☆ サイドパネルで☆を登録", "☆ 사이드 패널에서 목표 ☆ 선택",
-            "☆ Ziele im Seitenpanel markieren", "☆ Étoilez vos cibles à droite", "☆ Marca objetivos con ☆",
-            "☆ Marque alvos com ☆ no painel",
+            "请先在面板勾选一套装备或单件目标",
+            "請先在面板勾選一套裝備或單件目標",
+            "Select a kit or star target items in the side panel",
+            "Выберите сборку или отметьте цели в панели",
+            "サイドパネルでセットまたは目標装備を選択",
+            "사이드 패널에서 세트나 목표 장비를 선택",
+            "Build oder Zielgegenstände im Seitenpanel wählen",
+            "Sélectionnez un build ou des cibles dans le panneau",
+            "Selecciona un set o marca objetivos en el panel",
+            "Selecione um kit ou marque alvos no painel",
         ],
         UiKey::OverlayFinalShop => [
             "末关清仓", "末關清倉", "Final Shop", "Финальный шоп", "最終ショップ", "최종 상점", "Letzter Shop", "Dernier shop", "Tienda final", "Loja final",
@@ -777,7 +966,7 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "Einige Slots verdeckt", "Emplacements masqués", "Ranuras ocultas", "Slots obstruídos",
         ],
         UiKey::OverlaySaveGold => [
-            "本轮无目标 · 建议攒钱", "本輪無目標 · 建議存錢", "No targets · Save gold",
+            "本轮无目标 · 保留金币", "本輪無目標 · 保留金幣", "No targets · Save gold",
             "Нет целей · Копите золото", "対象なし・温存推奨", "목표 없음 · 골드 절약",
             "Kein Ziel · Gold sparen", "Aucune cible · Économisez", "Sin objetivos · Ahorra oro", "Sem alvos · Guarde ouro",
         ],
@@ -830,6 +1019,390 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "適用して再起動中", "설치 및 재시작 중", "Installiere und starte neu", "Installation et redémarrage",
             "Instalando y reiniciando", "Instalando e reiniciando",
         ],
+        UiKey::UpdateErrNetworkTimeout => [
+            "网络连接超时，请稍后重试", "網路連線逾時，請稍後重試", "Network timeout, please retry",
+            "Тайм-аут сети, повторите позже", "通信がタイムアウトしました", "네트워크 시간 초과, 다시 시도하세요",
+            "Zeitüberschreitung, bitte wiederholen", "Délai réseau dépassé, réessayez",
+            "Tiempo de red agotado, reintenta", "Tempo de rede esgotado, tente novamente",
+        ],
+        UiKey::UpdateErrServiceUnavailable => [
+            "更新服务暂不可用，请稍后重试", "更新服務暫不可用，請稍後重試", "Update service unavailable",
+            "Сервис обновлений недоступен", "更新サービスが一時利用不可です", "업데이트 서비스를 이용할 수 없습니다",
+            "Update-Dienst nicht verfügbar", "Service de mise à jour indisponible",
+            "Servicio de actualización no disponible", "Serviço de atualização indisponível",
+        ],
+        UiKey::UpdateErrLocateDir => [
+            "无法定位程序目录，请稍后重试", "無法定位程式目錄，請稍後重試", "Cannot locate app directory",
+            "Не удалось найти папку программы", "アプリフォルダを特定できません", "앱 폴더를 찾을 수 없습니다",
+            "App-Ordner nicht gefunden", "Dossier de l'application introuvable",
+            "No se encuentra la carpeta", "Não foi possível localizar a pasta",
+        ],
+        UiKey::UpdateErrSwapFailed => [
+            "更新替换失败，已保留当前版本", "更新替換失敗，已保留目前版本", "Update swap failed, kept current version",
+            "Ошибка замены, сохранена текущая версия", "更新の置換に失敗しました", "업데이트 교체 실패, 기존 버전 유지",
+            "Update fehlgeschlagen, alte Version behalten", "Échec du remplacement, version conservée",
+            "Fallo al reemplazar, versión conservada", "Falha ao substituir, versão mantida",
+        ],
+        UiKey::UpdateErrLaunchFailed => [
+            "启动新版本失败，已恢复当前版本", "啟動新版本失敗，已恢復目前版本", "Failed to launch new version, restored previous",
+            "Не удалось запустить новую версию", "新バージョンの起動に失敗しました", "새 버전 실행 실패, 이전 버전 복구",
+            "Start fehlgeschlagen, alte Version wiederhergestellt", "Échec du lancement, version restaurée",
+            "Error al iniciar, versión restaurada", "Falha ao iniciar, versão restaurada",
+        ],
+        UiKey::StatusRefreshing => [
+            "刷新中...", "重新整理中...", "Refreshing...", "Обновление...", "更新中...", "새로고침 중...",
+            "Aktualisiere...", "Actualisation...", "Actualizando...", "Atualizando...",
+        ],
+        UiKey::StatusUpdated => [
+            "已更新", "已更新", "Updated", "Обновлено", "更新済", "업데이트됨", "Aktualisiert", "À jour", "Actualizado", "Atualizado",
+        ],
+        UiKey::StatusOfflinePack => [
+            "离线包", "離線包", "Offline", "Офлайн", "オフライン", "오프라인", "Offline", "Hors ligne", "Sin conexión", "Offline",
+        ],
+        UiKey::StatusWaitingGsi => [
+            "等待 GSI", "等待 GSI", "Wait GSI", "Ожид. GSI", "GSI待機", "GSI 대기", "Warte GSI", "Att. GSI", "Esp. GSI", "Ag. GSI",
+        ],
+        UiKey::StatusGsiLive => [
+            "GSI 已连", "GSI 已連", "GSI Live", "GSI актив.", "GSI接続", "GSI 연결", "GSI aktiv", "GSI actif", "GSI activo", "GSI ativo",
+        ],
+        UiKey::StatusVisionLive => [
+            "视觉同步", "視覺同步", "Vision", "Зрение", "画面認識", "화면 인식", "Vision", "Vision", "Visión", "Visão",
+        ],
+        UiKey::StatusSpectator => [
+            "观战同步", "觀戰同步", "Spectator", "Наблюдатель", "観戦同期", "관전 동기화", "Zuschauer", "Spectateur", "Espectador", "Espectador",
+        ],
+        UiKey::StatusUpdateFound => [
+            "发现新版本", "發現新版本", "Update available", "Доступно обновление", "新バージョンあり", "새 버전 있음",
+            "Update verfügbar", "Mise à jour dispo", "Actualización lista", "Atualização pronta",
+        ],
+        UiKey::StatusModelMissing => [
+            "待下载模型", "待下載模型", "Models missing", "Нет моделей", "モデル未取得", "모델 없음",
+            "Modelle fehlen", "Modèles manquants", "Faltan modelos", "Modelos ausentes",
+        ],
+        UiKey::StatusModelReady => [
+            "模型就绪", "模型就緒", "OCR Ready", "OCR готов", "OCR準備済", "OCR 준비",
+            "OCR bereit", "OCR prêt", "OCR listo", "OCR pronto",
+        ],
+        UiKey::DraftModeAp => [
+            "全阵营", "全陣營", "All Pick", "All Pick", "オールピック", "올 픽", "All Pick", "All Pick", "All Pick", "All Pick",
+        ],
+        UiKey::DraftModeCm => [
+            "队长模式", "隊長模式", "Captain's", "Captains", "キャプテン", "캡틴 모드", "Captains", "Capitaines", "Capitanes", "Capitães",
+        ],
+        UiKey::DraftAutoRole => [
+            "自动", "自動", "Auto", "Авто", "自動", "자동", "Auto", "Auto", "Auto", "Auto",
+        ],
+        UiKey::DraftComfortOnly => [
+            "常用", "常用", "Comfort", "Избр.", "得意", "선호", "Favoriten", "Favoris", "Favoritos", "Favoritos",
+        ],
+        UiKey::DraftSwitchSide => [
+            "切视角", "切視角", "Swap Side", "Сменить", "視点切替", "진영 전환", "Seite", "Côté", "Lado", "Lado",
+        ],
+        UiKey::DraftSearchHint => [
+            "输入英雄名或拼音简称...", "輸入英雄名或拼音簡稱...", "Search hero name or alias...",
+            "Поиск героя по имени...", "ヒーロー名を検索...", "영웅 이름 검색...",
+            "Helden suchen...", "Rechercher un héros...", "Buscar héroe...", "Buscar herói...",
+        ],
+        UiKey::DraftGsiOptPrefix => [
+            "Dota 2 启动项", "Dota 2 啟動項", "Dota 2 launch option", "Параметр запуска",
+            "起動オプション", "실행 옵션", "Startoption", "Option de lancement", "Opción de inicio", "Opção de início",
+        ],
+        UiKey::DraftCopyBtn => [
+            "复制", "複製", "Copy", "Копир.", "コピー", "복사", "Kopieren", "Copier", "Copiar", "Copiar",
+        ],
+        UiKey::DraftCopiedBtn => [
+            "已复制", "已複製", "Copied", "Скопир.", "コピー済", "복사됨", "Kopiert", "Copié", "Copiado", "Copiado",
+        ],
+        UiKey::DraftRefreshBtn => [
+            "刷新数据", "重新整理資料", "Refresh", "Обновить", "データ更新", "새로고침", "Aktualis.", "Actualiser", "Actualizar", "Atualizar",
+        ],
+        UiKey::DraftBansLabel => [
+            "禁用", "禁用", "Bans", "Баны", "バン", "밴", "Bans", "Bans", "Bans", "Bans",
+        ],
+        UiKey::DraftNoMatches => [
+            "无匹配英雄", "無符合英雄", "No matching heroes", "Герои не найдены", "該当ヒーローなし", "일치하는 영웅 없음",
+            "Keine Treffer", "Aucun résultat", "Sin resultados", "Sem resultados",
+        ],
+        UiKey::DraftStepPrefix => [
+            "步", "步", "Step", "Шаг", "手", "단계", "Zug", "Tour", "Paso", "Passo",
+        ],
+        UiKey::DraftPickAction => [
+            "选人", "選角", "Pick", "Пик", "ピック", "픽", "Pick", "Pick", "Pick", "Pick",
+        ],
+        UiKey::DraftBanAction => [
+            "禁用", "禁用", "Ban", "Бан", "バン", "밴", "Ban", "Ban", "Ban", "Ban",
+        ],
+        UiKey::DraftGapInitiation => [
+            "缺少先手控制", "缺少先手控制", "Needs Initiation", "Нужна инициация",
+            "先手制御不足", "이니시 부족", "Braucht Initiation", "Manque d'initiation",
+            "Falta iniciación", "Falta iniciação",
+        ],
+        UiKey::DraftGapFrontline => [
+            "缺少前排承伤", "缺少前排承傷", "Needs Frontline", "Нужен танк",
+            "前衛タンク不足", "전열 탱커 부족", "Braucht Frontline", "Manque de frontline",
+            "Falta vanguardia", "Falta linha de frente",
+        ],
+        UiKey::DraftGapPhysical => [
+            "缺少物理输出", "缺少物理輸出", "Needs Physical", "Нужен физ. урон",
+            "物理火力不足", "물리 딜 부족", "Braucht Phys-DPS", "Manque de dégâts phys.",
+            "Falta daño físico", "Falta dano físico",
+        ],
+        UiKey::DraftGapBurst => [
+            "缺少法术爆发", "缺少法術爆發", "Needs Burst", "Нужен маг. урон",
+            "魔法バースト不足", "마법 폭딜 부족", "Braucht Burst", "Manque de burst",
+            "Falta daño explosivo", "Falta dano mágico",
+        ],
+        UiKey::DraftGapPush => [
+            "缺少推进能力", "缺少推進能力", "Needs Push", "Нужен пуш",
+            "プッシュ力不足", "푸시력 부족", "Braucht Push", "Manque de push",
+            "Falta empuje", "Falta avanço",
+        ],
+        UiKey::DraftGapSupport => [
+            "缺少支援辅助", "缺少支援輔助", "Needs Support", "Нужен саппорт",
+            "サポート不足", "서포터 부족", "Braucht Support", "Manque de support",
+            "Falta apoyo", "Falta suporte",
+        ],
+        UiKey::DraftGapCore => [
+            "缺少核心输出", "缺少核心輸出", "Needs Core", "Нужен кор",
+            "コア火力不足", "코어 딜러 부족", "Braucht Core", "Manque de core",
+            "Falta núcleo", "Falta carregador",
+        ],
+        UiKey::DraftBalanceWaiting => [
+            "等待双方阵容落位", "等待雙方陣容落位", "Waiting for picks", "Ожидание пиков",
+            "ピック待機中", "픽 대기 중", "Warte auf Picks", "En attente des picks",
+            "Esperando selecciones", "Aguardando escolhas",
+        ],
+        UiKey::DraftBalanceEven => [
+            "双方阵容势均力敌 · 均势对局", "雙方陣容勢均力敵 · 均勢對局", "Even Draft",
+            "Равный драфт", "互角の編成", "팽팽한 조합", "Ausgeglichener Draft",
+            "Draft équilibré", "Draft parejo", "Draft equilibrado",
+        ],
+        UiKey::DraftBalanceRadMatchups => [
+            "天辉阵容占优 · 英雄克制领先", "天輝陣容佔優 · 英雄克制領先", "Radiant Favored · Matchups",
+            "Свет сильнее · Контрпики", "ラディアント有利・相性", "래디언트 유리 · 상성",
+            "Radiant im Vorteil · Matchups", "Radiant favori · Matchups",
+            "Radiant favorito · Matchups", "Iluminados favorito · Matchups",
+        ],
+        UiKey::DraftBalanceRadSynergy => [
+            "天辉阵容占优 · 团战配合更佳", "天輝陣容佔優 · 團戰配合更佳", "Radiant Favored · Synergy",
+            "Свет сильнее · Синергия", "ラディアント有利・連携", "래디언트 유리 · 시너지",
+            "Radiant im Vorteil · Synergie", "Radiant favori · Synergie",
+            "Radiant favorito · Sinergia", "Iluminados favorito · Sinergia",
+        ],
+        UiKey::DraftBalanceRadOverall => [
+            "天辉阵容占优 · 综合强度领先", "天輝陣容佔優 · 綜合強度領先", "Radiant Favored · Overall",
+            "Свет сильнее · Общий перевес", "ラディアント有利・総合力", "래디언트 유리 · 종합",
+            "Radiant im Vorteil · Gesamt", "Radiant favori · Global",
+            "Radiant favorito · Global", "Iluminados favorito · Geral",
+        ],
+        UiKey::DraftBalanceDireMatchups => [
+            "夜魇阵容占优 · 后手反制领先", "夜魘陣容佔優 · 後手反制領先", "Dire Favored · Matchups",
+            "Тьма сильнее · Контрпики", "ダイア有利・相性", "다이어 유리 · 상성",
+            "Dire im Vorteil · Matchups", "Dire favori · Matchups",
+            "Dire favorito · Matchups", "Temidos favorito · Matchups",
+        ],
+        UiKey::DraftBalanceDireSynergy => [
+            "夜魇阵容占优 · 团战配合更佳", "夜魘陣容佔優 · 團戰配合更佳", "Dire Favored · Synergy",
+            "Тьма сильнее · Синергия", "ダイア有利・連携", "다이어 유리 · 시너지",
+            "Dire im Vorteil · Synergie", "Dire favori · Synergie",
+            "Dire favorito · Sinergia", "Temidos favorito · Sinergia",
+        ],
+        UiKey::DraftBalanceDireOverall => [
+            "夜魇阵容占优 · 综合强度领先", "夜魘陣容佔優 · 綜合強度領先", "Dire Favored · Overall",
+            "Тьма сильнее · Общий перевес", "ダイア有利・総合力", "다이어 유리 · 종합",
+            "Dire im Vorteil · Gesamt", "Dire favori · Global",
+            "Dire favorito · Global", "Temidos favorito · Geral",
+        ],
+        UiKey::DraftReasonCounters => [
+            "克制", "克制", "Counters", "Контрит", "有利", "카운터", "Kontert", "Contre", "Contrarresta", "Countera",
+        ],
+        UiKey::DraftReasonSynergy => [
+            "配合", "配合", "Synergy", "Синергия", "相性", "시너지", "Synergie", "Synergie", "Sinergia", "Sinergia",
+        ],
+        UiKey::DraftReasonDenies => [
+            "敌方缺少", "敵方缺少", "Denies", "Лишает", "阻止", "차단", "Verwehrt", "Prive de", "Niega", "Nega",
+        ],
+        UiKey::DraftReasonHighMetaWr => [
+            "版本高胜率", "版本高勝率", "High Meta WR", "Топ меты", "高勝率メタ",
+            "메타 고승률", "Hohe Meta-WR", "Méta fort", "Meta fuerte", "Meta forte",
+        ],
+        UiKey::DraftReasonThreat => [
+            "高危", "高危", "Threat", "Угроза", "警戒", "위협", "Gefahr", "Menace", "Amenaza", "Ameaça",
+        ],
+        UiKey::DraftReasonStrongMeta => [
+            "版本强势", "版本強勢", "Strong Meta", "Сильная мета", "現メタ強力",
+            "강력한 메타", "Starkes Meta", "Méta fort", "Meta fuerte", "Meta forte",
+        ],
+        UiKey::MidwaySearchHeroHint => [
+            "搜索 31 位迷乱英雄...", "搜尋 31 位迷亂英雄...", "Search 31 Midway heroes...",
+            "Поиск из 31 героя...", "迷乱ヒーローを検索...", "미드웨이 영웅 검색...",
+            "Midway-Helden suchen...", "Rechercher un héros...", "Buscar héroe...", "Buscar herói...",
+        ],
+        UiKey::MidwayBackToPicks => [
+            "推荐英雄", "推薦英雄", "Hero Picks", "Выбор героя", "おすすめ英雄", "추천 영웅",
+            "Heldenwahl", "Choix héros", "Héroes", "Heróis",
+        ],
+        UiKey::MidwayCoreAugmentsTitle => [
+            "核心强化", "核心強化", "Core Augments", "Ключевые усиления", "核心強化", "핵심 강화",
+            "Kern-Augments", "Améliorations clés", "Mejoras núcleo", "Aprim. núcleo",
+        ],
+        UiKey::MidwayCoreSkillTag => [
+            "核心技能", "核心技能", "Core Skill", "Осн. скилл", "核心スキル", "핵심 스킬",
+            "Kernskill", "Sort clé", "Hab. clave", "Hab. chave",
+        ],
+        UiKey::MidwaySupportSkillTag => [
+            "辅助技能", "輔助技能", "Support", "Поддержка", "補助", "보조",
+            "Support", "Soutien", "Apoyo", "Suporte",
+        ],
+        UiKey::MidwayBaseItemHint => [
+            "基础件 · 直接购买", "基礎件 · 直接購買", "Base item · Buy directly", "Базовый предмет",
+            "基本装備・直接購入", "기본 아이템 · 직접 구매", "Basisitem · Direkt kaufen",
+            "Objet de base · Achat direct", "Objeto base · Compra directa", "Item base · Compra direta",
+        ],
+        UiKey::MidwayOwnedTag => [
+            "已有", "已有", "Owned", "Есть", "所持", "보유", "Besitzt", "Acquis", "Tuyo", "Possui",
+        ],
+        UiKey::MidwayAntiqueReadyTag => [
+            "配件齐 · 等古董", "配件齊 · 等古董", "Parts ready · Roll antique", "Части готовы",
+            "素材完了・古物待ち", "재료 완료 · 유물 대기", "Teile bereit · Antik",
+            "Pièces prêtes · Antique", "Piezas listas · Reliquia", "Peças prontas · Relíquia",
+        ],
+        UiKey::MidwayGoldNeedPrefix => [
+            "差", "差", "Need ", "Нужно ", "残 ", "필요 ", "Fehlt ", "Reste ", "Falta ", "Falta ",
+        ],
+        UiKey::MidwayNoKitsHint => [
+            "暂无该流派六件套", "暫無此流派六件套", "No 6-slot kits for this build", "Нет сборок 6 слотов",
+            "このビルドの6枠構成はありません", "이 빌드의 6슬롯 세트가 없습니다",
+            "Keine 6-Slot-Builds", "Aucun build 6 objets", "Sin sets de 6 objetos", "Sem kits 6 itens",
+        ],
+        UiKey::MidwayRecipeTip => [
+            "点击单件展开合成树", "點擊單件展開合成樹", "Click item to expand recipe", "Нажмите для рецепта",
+            "装備を押してレシピ展開", "아이템을 눌러 조합 트리 보기", "Klick für Rezept",
+            "Cliquez pour la recette", "Pulsa para ver receta", "Clique para ver receita",
+        ],
+        UiKey::MidwayRecipeScroll => [
+            "合成卷轴", "合成捲軸", "Recipe", "Рецепт", "レシピ", "조합법", "Rezept", "Recette", "Receta", "Receita",
+        ],
+        UiKey::MidwayTeammateHasAura => [
+            "队友已有", "隊友已有", "Ally has", "У союзника", "味方所持", "아군 보유",
+            "Verbündeter hat", "Allié possède", "Aliado tiene", "Aliado possui",
+        ],
+        UiKey::MidwayArchSelectHero => [
+            "请先选择英雄", "請先選擇英雄", "Select a hero first", "Сначала выберите героя",
+            "先にヒーローを選択", "먼저 영웅을 선택하세요", "Zuerst Helden wählen",
+            "Choisissez d'abord un héros", "Elige un héroe primero", "Escolha um herói primeiro",
+        ],
+        UiKey::MidwayArchBestSingleWr => [
+            "单英雄最高胜率", "單英雄最高勝率", "Highest hero win rate", "Лучший винрейт героя",
+            "単体最高勝率", "영웅 최고 승률", "Höchste Helden-WR", "Meilleur WR du héros",
+            "Mayor tasa del héroe", "Maior taxa do herói",
+        ],
+        UiKey::MidwayArchBestHighDiffWr => [
+            "高难最高胜率", "高難最高勝率", "Highest high-diff win rate", "Лучший винрейт на высок. сложн.",
+            "高難度最高勝率", "고난이도 최고 승률", "Höchste High-Diff-WR", "Meilleur WR haute diff.",
+            "Mayor tasa en alta dif.", "Maior taxa em alta dif.",
+        ],
+        UiKey::MidwayArchTeamFrontline => [
+            "前排", "前排", "Frontline", "Танк", "前衛", "전열", "Frontline", "Frontline", "Vanguardia", "Vanguarda",
+        ],
+        UiKey::MidwayArchTeamPhysical => [
+            "物理", "物理", "Physical", "Физ", "物理", "물리", "Physisch", "Physique", "Físico", "Físico",
+        ],
+        UiKey::MidwayArchTeamMagic => [
+            "法伤", "法傷", "Magic", "Магия", "魔法", "마법", "Magie", "Magie", "Magia", "Magia",
+        ],
+        UiKey::MidwayArchTeamHeal => [
+            "治疗", "治療", "Healing", "Лечение", "回復", "치유", "Heilung", "Soin", "Curación", "Cura",
+        ],
+        UiKey::MidwayArchSouvFitPrefix => [
+            "纪念品契合：", "紀念品契合：", "Souvenir fit: ", "Реликвия: ", "記念品適合：",
+            "유물 적합: ", "Relikt passt: ", "Souvenir adapté : ", "Reliquia afín: ", "Relíquia afim: ",
+        ],
+        UiKey::MidwayArchFillTeamPrefix => [
+            "补团队", "補團隊", "Fills team ", "Для команды: ", "編成補強・",
+            "팀 보강: ", "Ergänzt Team: ", "Complète l'équipe : ", "Cubre equipo: ", "Completa time: ",
+        ],
+        UiKey::MidwayHeroPickGapFront => [
+            "补前排抗伤", "補前排抗傷", "Fills frontline", "Нужен танк", "前衛補強",
+            "전열 탱커 보강", "Ergänzt Frontline", "Renforce la frontline", "Cubre vanguardia", "Reforça linha de frente",
+        ],
+        UiKey::MidwayHeroPickGapRphys => [
+            "补远程物理输出", "補遠程物理輸出", "Fills ranged physical", "Нужен дальний физ.",
+            "遠距離物理補強", "원거리 물리 보강", "Ergänzt Fernkampf-DPS", "Renforce dégâts phys.",
+            "Cubre daño físico", "Reforça dano físico",
+        ],
+        UiKey::MidwayHeroPickGapMagic => [
+            "补法系清场", "補法系清場", "Fills magic clear", "Нужна маг. зачистка",
+            "魔法範囲補強", "마법 광역 보강", "Ergänzt Magie-Clear", "Renforce zone magique",
+            "Cubre limpieza mágica", "Reforça limpeza mágica",
+        ],
+        UiKey::MidwayHeroPickGapHeal => [
+            "补团队治疗", "補團隊治療", "Fills team healing", "Нужно лечение",
+            "チーム回復補強", "팀 치유 보강", "Ergänzt Team-Heilung", "Renforce les soins",
+            "Cubre curación", "Reforça cura do time",
+        ],
+        UiKey::MidwayHeroPickStrongSynergy => [
+            "队友配合强", "隊友配合強", "Strong ally synergy", "Сильная синергия",
+            "味方連携強", "아군 시너지 강함", "Starke Synergie", "Forte synergie",
+            "Fuerte sinergia", "Forte sinergia",
+        ],
+        UiKey::MidwayHeroPickWithAllySynergy => [
+            "与队友配合强", "與隊友配合強", "Strong ally synergy", "Сильная синергия с командой",
+            "味方との相性抜群", "아군과 시너지 강함", "Starke Team-Synergie", "Forte synergie d'équipe",
+            "Gran sinergia con aliados", "Ótima sinergia com aliados",
+        ],
+        UiKey::MidwayHeroPickRoleFront => [
+            "前排承伤核心", "前排承傷核心", "Frontline tank core", "Основной танк",
+            "前衛タンク要員", "전열 탱킹 핵심", "Frontline-Tank-Kern", "Tank principal",
+            "Núcleo de vanguardia", "Núcleo de linha de frente",
+        ],
+        UiKey::MidwayHeroPickRoleHeal => [
+            "团队治疗续航", "團隊治療續航", "Team healing sustain", "Лечение и сустейн",
+            "チーム回復維持", "팀 치유 및 유지력", "Team-Heilung & Sustain", "Soin et tenue d'équipe",
+            "Curación y aguante", "Cura e sustentação",
+        ],
+        UiKey::MidwayHeroPickRoleMagic => [
+            "法系爆发清场", "法系爆發清場", "Magic burst clear", "Магический урон и зачистка",
+            "魔法バースト殲滅", "마법 폭딜 광역", "Magie-Burst-Clear", "Burst magique de zone",
+            "Daño mágico en área", "Explosão mágica em área",
+        ],
+        UiKey::MidwayHeroPickRoleRphys => [
+            "远程物理输出", "遠程物理輸出", "Ranged physical DPS", "Дальний физ. урон",
+            "遠距離物理火力", "원거리 물리 딜러", "Fernkampf-Phys-DPS", "DPS physique à distance",
+            "DPS físico a distancia", "DPS físico à distância",
+        ],
+        UiKey::MidwaySelectHeroLabel => [
+            "选择英雄", "選擇英雄", "Select Hero", "Выбрать героя", "ヒーロー選択", "영웅 선택",
+            "Held wählen", "Choisir héros", "Elegir héroe", "Escolher herói",
+        ],
+        UiKey::AboutAuthorLabel => [
+            "作者", "作者", "Author", "Автор", "作者", "제작자", "Autor", "Auteur", "Autor", "Autor",
+        ],
+        UiKey::AboutReleaseNotes => [
+            "更新日志", "更新日誌", "Release Notes", "Изменения", "更新履歴", "변경 내역",
+            "Änderungen", "Notes de version", "Notas de versión", "Notas da versão",
+        ],
+        UiKey::AboutCredits => [
+            "开源非营利工具 · 数据源自 Valve Dota 2 与社区", "開源非營利工具 · 資料源自 Valve Dota 2 與社群",
+            "Open-source non-profit tool · Data from Valve Dota 2 & community",
+            "Открытый некоммерческий инструмент · Данные Valve Dota 2",
+            "オープンソース非営利ツール・Valve Dota 2 およびコミュニティ提供",
+            "오픈소스 비영리 도구 · Valve Dota 2 및 커뮤니티 데이터",
+            "Open-Source-Tool · Daten von Valve Dota 2 & Community",
+            "Outil open-source · Données Valve Dota 2 et communauté",
+            "Herramienta open-source · Datos de Valve Dota 2 y comunidad",
+            "Ferramenta open-source · Dados da Valve Dota 2 e comunidade",
+        ],
+        UiKey::AboutNoNotes => [
+            "当前版本已稳定运行", "目前版本已穩定執行", "Running current stable release",
+            "Установлена стабильная версия", "現在の安定版が稼働中です", "안정 버전 실행 중",
+            "Aktuelle stabile Version aktiv", "Version stable en cours", "Versión estable activa", "Versão estável ativa",
+        ],
+        UiKey::ClickThroughExitTip => [
+            "点击取消穿透", "點擊取消穿透", "Click to exit pass-through", "Нажмите для выхода",
+            "クリックで透過解除", "클릭하여 투과 해제", "Klick zum Beenden", "Cliquer pour quitter",
+            "Pulsa para salir", "Clique para sair",
+        ],
     };
     lang.pick10(row)
 }
@@ -845,6 +1418,8 @@ struct DotaI18nCatalog {
     archetypes: BTreeMap<String, [String; 10]>,
     #[serde(default)]
     archetype_guides: BTreeMap<String, [String; 10]>,
+    #[serde(default)]
+    affixes: BTreeMap<String, [String; 10]>,
 }
 
 fn catalog() -> &'static DotaI18nCatalog {
@@ -923,18 +1498,753 @@ pub fn souvenir_name(
     }
 }
 
-/// Localized affix display name across all 10 languages (zero raw snake_case IDs).
-pub fn affix_name(lang: Language, fallback_zh: &str, fallback_en: &str) -> String {
-    match lang {
-        Language::ZhCn | Language::ZhTw => fallback_zh.to_string(),
-        _ => {
-            if !fallback_en.is_empty() && !fallback_en.starts_with("item_dark_carnival_") {
-                fallback_en.to_string()
-            } else {
-                "Augment".to_string()
+fn humanize_item_id_fallback(item_id: &str) -> String {
+    let trimmed = item_id
+        .trim()
+        .strip_prefix("item_dark_carnival_relic_")
+        .or_else(|| item_id.trim().strip_prefix("item_dark_carnival_"))
+        .or_else(|| item_id.trim().strip_prefix("item_dc_"))
+        .or_else(|| item_id.trim().strip_prefix("item_"))
+        .unwrap_or(item_id.trim());
+    let words: Vec<String> = trimmed
+        .split('_')
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut chars = w.chars();
+            match chars.next() {
+                Some(first) => {
+                    let mut out = String::new();
+                    out.extend(first.to_uppercase());
+                    out.push_str(chars.as_str());
+                    out
+                }
+                None => String::new(),
+            }
+        })
+        .collect();
+    if words.is_empty() {
+        "Item".to_string()
+    } else {
+        words.join(" ")
+    }
+}
+
+/// Official Dota 2 localized item name by item ID only (backed by embedded 10-language catalog).
+pub fn item_name_by_id(lang: Language, item_id: &str) -> String {
+    let low = item_id.trim().to_ascii_lowercase();
+    let key = canonical_item_key(&low);
+    let items = &catalog().items;
+    if let Some(arr) = items.get(key) {
+        let s = &arr[lang.index()];
+        if !s.is_empty() {
+            return s.clone();
+        }
+    }
+    if let Some(rest) = key.strip_prefix("item_") {
+        let dc_key = format!("item_dc_{rest}");
+        if let Some(arr) = items.get(&dc_key) {
+            let s = &arr[lang.index()];
+            if !s.is_empty() {
+                return s.clone();
             }
         }
     }
+    if let Some(rest) = key.strip_prefix("item_dc_") {
+        let plain_key = format!("item_{rest}");
+        if let Some(arr) = items.get(&plain_key) {
+            let s = &arr[lang.index()];
+            if !s.is_empty() {
+                return s.clone();
+            }
+        }
+    }
+    humanize_item_id_fallback(&low)
+}
+
+/// Official localized affix display name across all 10 languages by `affix_id`
+/// (backed by all 830 baked entries in `assets/i18n_dota2.json`; zero raw snake_case IDs).
+pub fn affix_name(lang: Language, affix_id: &str, fallback_zh: &str, fallback_en: &str) -> String {
+    let low = affix_id.trim().to_ascii_lowercase();
+    let affixes = &catalog().affixes;
+    if let Some(arr) = affixes.get(&low) {
+        let s = &arr[lang.index()];
+        if !s.is_empty() {
+            return s.clone();
+        }
+    }
+    if !low.starts_with("item_dark_carnival_affix_") {
+        let prefixed = format!("item_dark_carnival_affix_{low}");
+        if let Some(arr) = affixes.get(&prefixed) {
+            let s = &arr[lang.index()];
+            if !s.is_empty() {
+                return s.clone();
+            }
+        }
+    }
+    match lang {
+        Language::ZhCn => {
+            if !fallback_zh.is_empty() && !fallback_zh.contains("item_") {
+                fallback_zh.to_string()
+            } else {
+                "强化".to_string()
+            }
+        }
+        Language::ZhTw => {
+            if !fallback_zh.is_empty() && !fallback_zh.contains("item_") {
+                fallback_zh.to_string()
+            } else {
+                "強化".to_string()
+            }
+        }
+        Language::EnUs
+        | Language::RuRu
+        | Language::JaJp
+        | Language::KoKr
+        | Language::DeDe
+        | Language::FrFr
+        | Language::EsEs
+        | Language::PtBr => {
+            if !fallback_en.is_empty()
+                && !fallback_en.starts_with("item_dark_carnival_")
+                && !contains_cjk(fallback_en)
+            {
+                fallback_en.to_string()
+            } else {
+                match lang {
+                    Language::ZhCn => "强化",
+                    Language::ZhTw => "強化",
+                    Language::EnUs => "Augment",
+                    Language::RuRu => "Усиление",
+                    Language::JaJp => "強化",
+                    Language::KoKr => "강화",
+                    Language::DeDe => "Augment",
+                    Language::FrFr => "Amélioration",
+                    Language::EsEs => "Mejora",
+                    Language::PtBr => "Aprimoramento",
+                }
+                .to_string()
+            }
+        }
+    }
+}
+
+/// Convenience affix lookup by ID alone (uses embedded 10-language catalog).
+pub fn affix_name_by_id(lang: Language, affix_id: &str) -> String {
+    affix_name(lang, affix_id, "", "")
+}
+
+/// Localized 10-language display name for a hero skill target key (e.g. `arc_warden_flux_dc`).
+/// Resolves via any matching affix in `MidwayDb` through `affix_name(lang, ...)` and extracts the
+/// skill head before `·` or ` - `, never leaking raw snake_case internal keys or empty strings.
+pub fn skill_target_display_name(
+    lang: Language,
+    db: &crate::core::midway::data::MidwayDb,
+    skill_target: &str,
+) -> String {
+    let target = skill_target.trim();
+    if target.is_empty() {
+        return String::new();
+    }
+    let extract_head = |id: &str, zh: &str, en: &str| -> Option<String> {
+        let full = affix_name(lang, id, zh, en);
+        let head = full
+            .split('·')
+            .next()
+            .unwrap_or(&full)
+            .split(" - ")
+            .next()
+            .unwrap_or(&full)
+            .trim();
+        if !head.is_empty() && !head.contains('_') {
+            Some(head.to_string())
+        } else {
+            None
+        }
+    };
+    if let Some(af) = db.raw.affixes.iter().find(|af| {
+        af.target.trim() == target
+            && !matches!(
+                af.pool.as_str(),
+                "Item" | "Eldritch" | "EventNPC" | "Souvenir"
+            )
+    }) {
+        if let Some(head) = extract_head(&af.id, &af.zh, &af.en) {
+            return head;
+        }
+    }
+    if let Some(af) = db.raw.affixes.iter().find(|af| af.target.trim() == target) {
+        if let Some(head) = extract_head(&af.id, &af.zh, &af.en) {
+            return head;
+        }
+    }
+    let stripped = target.strip_suffix("_dc").unwrap_or(target);
+    let words: Vec<String> = stripped
+        .split('_')
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut chars = w.chars();
+            match chars.next() {
+                Some(first) => {
+                    let mut out = String::new();
+                    out.extend(first.to_uppercase());
+                    out.push_str(chars.as_str());
+                    out
+                }
+                None => String::new(),
+            }
+        })
+        .collect();
+    words.join(" ")
+}
+
+// ==================== V2b Strongly-Typed Overlay Formatters (10-Lang Exhaustive) ====================
+
+/// Exhaustive 10-language shop 4-state legend labels (Window 1 bottom safe-zone legend strip).
+/// Order: `[Primary Buy, Core Augment, Pin / Unpin, Kit Option]`.
+pub fn shop_legend_labels(lang: Language) -> [&'static str; 4] {
+    match lang {
+        Language::ZhCn => ["首选购买", "核心强化", "锁定管理", "备选散件"],
+        Language::ZhTw => ["首選購買", "核心強化", "鎖定管理", "備選散件"],
+        Language::EnUs => ["Primary Buy", "Core Augment", "Pin / Unpin", "Kit Option"],
+        Language::RuRu => ["Покупка", "Ядро усил.", "Закрепление", "Запасные"],
+        Language::JaJp => ["最優先購入", "核心強化", "固定管理", "予備素材"],
+        Language::KoKr => ["우선 구매", "핵심 강화", "고정 관리", "예비 재료"],
+        Language::DeDe => ["Hauptkauf", "Kern-Augment", "Fixieren", "Optionen"],
+        Language::FrFr => ["Achat clé", "Augment cœur", "Épingler", "Options"],
+        Language::EsEs => ["Compra clave", "Mejora núcleo", "Fijar", "Opciones"],
+        Language::PtBr => ["Compra chave", "Aprim. núcleo", "Fixar", "Opções"],
+    }
+}
+
+/// Exhaustive 10-language formatter for `OverlayTag` (zero `_` wildcard on `Language`).
+pub fn format_overlay_tag(
+    lang: Language,
+    tag: &crate::core::midway::shop::OverlayTag,
+) -> String {
+    use crate::core::midway::shop::OverlayTag;
+    match tag {
+        OverlayTag::Finish(n) => match lang {
+            Language::ZhCn => format!("合成 {n}"),
+            Language::ZhTw => format!("合成 {n}"),
+            Language::EnUs => format!("FINISH {n}"),
+            Language::RuRu => format!("СОБРАТЬ {n}"),
+            Language::JaJp => format!("合成 {n}"),
+            Language::KoKr => format!("조합 {n}"),
+            Language::DeDe => format!("BAUEN {n}"),
+            Language::FrFr => format!("FORGER {n}"),
+            Language::EsEs => format!("CREAR {n}"),
+            Language::PtBr => format!("MONTAR {n}"),
+        },
+        OverlayTag::Buy(n) => match lang {
+            Language::ZhCn => format!("购买 {n}"),
+            Language::ZhTw => format!("購買 {n}"),
+            Language::EnUs => format!("BUY {n}"),
+            Language::RuRu => format!("КУПИТЬ {n}"),
+            Language::JaJp => format!("購入 {n}"),
+            Language::KoKr => format!("구매 {n}"),
+            Language::DeDe => format!("KAUFEN {n}"),
+            Language::FrFr => format!("ACHETER {n}"),
+            Language::EsEs => format!("COMPRAR {n}"),
+            Language::PtBr => format!("COMPRAR {n}"),
+        },
+        OverlayTag::BuyCoreAug(n) => match lang {
+            Language::ZhCn => format!("购买 {n}·核心强化"),
+            Language::ZhTw => format!("購買 {n}·核心強化"),
+            Language::EnUs => format!("BUY {n} · CORE AUG"),
+            Language::RuRu => format!("КУПИТЬ {n} · ЯДРО"),
+            Language::JaJp => format!("購入 {n}·核心強化"),
+            Language::KoKr => format!("구매 {n}·핵심강화"),
+            Language::DeDe => format!("KAUFEN {n} · KERN"),
+            Language::FrFr => format!("ACHETER {n} · CŒUR"),
+            Language::EsEs => format!("COMPRAR {n} · NÚCLEO"),
+            Language::PtBr => format!("COMPRAR {n} · NÚCLEO"),
+        },
+        OverlayTag::BuyLife => match lang {
+            Language::ZhCn => "必买命",
+            Language::ZhTw => "必買命",
+            Language::EnUs => "BUY LIFE",
+            Language::RuRu => "КУПИТЬ ЖИЗНЬ",
+            Language::JaJp => "残機購入",
+            Language::KoKr => "목숨 구매",
+            Language::DeDe => "LEBEN KAUFEN",
+            Language::FrFr => "ACHETER VIE",
+            Language::EsEs => "COMPRAR VIDA",
+            Language::PtBr => "COMPRAR VIDA",
+        }
+        .to_string(),
+        OverlayTag::CoreAugTo { item_id } => {
+            let item = item_name_by_id(lang, item_id);
+            match lang {
+                Language::ZhCn => format!("核心强化→{item}"),
+                Language::ZhTw => format!("核心強化→{item}"),
+                Language::EnUs => format!("CORE AUG → {item}"),
+                Language::RuRu => format!("ЯДРО → {item}"),
+                Language::JaJp => format!("核心強化→{item}"),
+                Language::KoKr => format!("핵심강화→{item}"),
+                Language::DeDe => format!("KERN → {item}"),
+                Language::FrFr => format!("CŒUR → {item}"),
+                Language::EsEs => format!("NÚCLEO → {item}"),
+                Language::PtBr => format!("NÚCLEO → {item}"),
+            }
+        }
+        OverlayTag::HoldAugFor { item_id } => {
+            let item = item_name_by_id(lang, item_id);
+            match lang {
+                Language::ZhCn => format!("暂存→{item}"),
+                Language::ZhTw => format!("暫存→{item}"),
+                Language::EnUs => format!("HOLD → {item}"),
+                Language::RuRu => format!("ЖДАТЬ → {item}"),
+                Language::JaJp => format!("保管→{item}"),
+                Language::KoKr => format!("보류→{item}"),
+                Language::DeDe => format!("HALTEN → {item}"),
+                Language::FrFr => format!("GARDER → {item}"),
+                Language::EsEs => format!("GUARDAR → {item}"),
+                Language::PtBr => format!("GUARDAR → {item}"),
+            }
+        }
+        OverlayTag::CoreAug => match lang {
+            Language::ZhCn => "核心强化",
+            Language::ZhTw => "核心強化",
+            Language::EnUs => "CORE AUG",
+            Language::RuRu => "ЯДРО УСИЛ.",
+            Language::JaJp => "核心強化",
+            Language::KoKr => "핵심 강화",
+            Language::DeDe => "KERN-AUG",
+            Language::FrFr => "AUG CŒUR",
+            Language::EsEs => "AUG NÚCLEO",
+            Language::PtBr => "AUG NÚCLEO",
+        }
+        .to_string(),
+        OverlayTag::Souvenir => match lang {
+            Language::ZhCn => "纪念品",
+            Language::ZhTw => "紀念品",
+            Language::EnUs => "SOUVENIR",
+            Language::RuRu => "СУВЕНИР",
+            Language::JaJp => "記念品",
+            Language::KoKr => "기념품",
+            Language::DeDe => "SOUVENIR",
+            Language::FrFr => "SOUVENIR",
+            Language::EsEs => "RECUERDO",
+            Language::PtBr => "LEMBRANÇA",
+        }
+        .to_string(),
+        OverlayTag::Pin => match lang {
+            Language::ZhCn => "锁定",
+            Language::ZhTw => "鎖定",
+            Language::EnUs => "PIN",
+            Language::RuRu => "ЗАКРЕПИТЬ",
+            Language::JaJp => "固定",
+            Language::KoKr => "고정",
+            Language::DeDe => "FIXIEREN",
+            Language::FrFr => "ÉPINGLER",
+            Language::EsEs => "FIJAR",
+            Language::PtBr => "FIXAR",
+        }
+        .to_string(),
+        OverlayTag::PinLate => match lang {
+            Language::ZhCn => "锁定·留后期",
+            Language::ZhTw => "鎖定·留後期",
+            Language::EnUs => "PIN · LATE",
+            Language::RuRu => "ЗАКР. · ПОЗЖЕ",
+            Language::JaJp => "固定·後半",
+            Language::KoKr => "고정·후반",
+            Language::DeDe => "FIX · SPÄT",
+            Language::FrFr => "ÉPING. · TARD",
+            Language::EsEs => "FIJAR · TARDE",
+            Language::PtBr => "FIXAR · TARDE",
+        }
+        .to_string(),
+        OverlayTag::HoldLate => match lang {
+            Language::ZhCn => "留后期",
+            Language::ZhTw => "留後期",
+            Language::EnUs => "HOLD · LATE",
+            Language::RuRu => "НА ПОЗЖЕ",
+            Language::JaJp => "後半温存",
+            Language::KoKr => "후반 보류",
+            Language::DeDe => "FÜR SPÄTER",
+            Language::FrFr => "POUR PLUS TARD",
+            Language::EsEs => "MÁS TARDE",
+            Language::PtBr => "P/ DEPOIS",
+        }
+        .to_string(),
+        OverlayTag::Pinned => match lang {
+            Language::ZhCn => "已锁",
+            Language::ZhTw => "已鎖",
+            Language::EnUs => "PINNED",
+            Language::RuRu => "ЗАКРЕПЛ.",
+            Language::JaJp => "固定済",
+            Language::KoKr => "고정됨",
+            Language::DeDe => "FIXIERT",
+            Language::FrFr => "ÉPINGLÉ",
+            Language::EsEs => "FIJADO",
+            Language::PtBr => "FIXADO",
+        }
+        .to_string(),
+        OverlayTag::Unpin => match lang {
+            Language::ZhCn => "解锁",
+            Language::ZhTw => "解鎖",
+            Language::EnUs => "UNPIN",
+            Language::RuRu => "ОТКРЕПИТЬ",
+            Language::JaJp => "解除",
+            Language::KoKr => "해제",
+            Language::DeDe => "LÖSEN",
+            Language::FrFr => "DÉSÉPING.",
+            Language::EsEs => "SOLTAR",
+            Language::PtBr => "DESAFIXAR",
+        }
+        .to_string(),
+        OverlayTag::Alt => match lang {
+            Language::ZhCn => "备选",
+            Language::ZhTw => "備選",
+            Language::EnUs => "ALT",
+            Language::RuRu => "ЗАПАС",
+            Language::JaJp => "予備",
+            Language::KoKr => "예비",
+            Language::DeDe => "ALT",
+            Language::FrFr => "ALT",
+            Language::EsEs => "ALT",
+            Language::PtBr => "ALT",
+        }
+        .to_string(),
+        OverlayTag::SaveSlot => match lang {
+            Language::ZhCn => "留格",
+            Language::ZhTw => "留格",
+            Language::EnUs => "SAVE SLOT",
+            Language::RuRu => "СЛОТ",
+            Language::JaJp => "枠温存",
+            Language::KoKr => "슬롯보존",
+            Language::DeDe => "PLATZ",
+            Language::FrFr => "GARDER SLOT",
+            Language::EsEs => "RESERVAR",
+            Language::PtBr => "GUARDAR SLOT",
+        }
+        .to_string(),
+        OverlayTag::Overpriced => match lang {
+            Language::ZhCn => "溢价·慎买",
+            Language::ZhTw => "溢價·慎買",
+            Language::EnUs => "OVERPRICED",
+            Language::RuRu => "ДОРОГО",
+            Language::JaJp => "割高·注意",
+            Language::KoKr => "과가격·주의",
+            Language::DeDe => "ÜBERTEUERT",
+            Language::FrFr => "TROP CHER",
+            Language::EsEs => "CARO",
+            Language::PtBr => "CARO",
+        }
+        .to_string(),
+    }
+}
+
+/// Exhaustive 10-language formatter for `RerollTag` (zero `_` wildcard on `Language`).
+pub fn format_reroll_tag(
+    lang: Language,
+    tag: crate::core::midway::shop::RerollTag,
+) -> String {
+    use crate::core::midway::shop::RerollTag;
+    match tag {
+        RerollTag::None => String::new(),
+        RerollTag::FreeReroll { free_left } => {
+            let base = match lang {
+                Language::ZhCn => "免费刷新",
+                Language::ZhTw => "免費重新整理",
+                Language::EnUs => "FREE REROLL",
+                Language::RuRu => "БЕСПЛ. РЕРОЛЛ",
+                Language::JaJp => "無料リロール",
+                Language::KoKr => "무료 새로고침",
+                Language::DeDe => "GRATIS-ROLL",
+                Language::FrFr => "RELANCE GRATUITE",
+                Language::EsEs => "GRATIS",
+                Language::PtBr => "GRÁTIS",
+            };
+            if free_left > 1 {
+                format!("{base} ×{free_left}")
+            } else {
+                base.to_string()
+            }
+        }
+        RerollTag::PaidReroll { cost, .. } => {
+            let base = match lang {
+                Language::ZhCn => "刷新",
+                Language::ZhTw => "重新整理",
+                Language::EnUs => "REROLL",
+                Language::RuRu => "ОБНОВИТЬ",
+                Language::JaJp => "リロール",
+                Language::KoKr => "새로고침",
+                Language::DeDe => "NEU WÜRFELN",
+                Language::FrFr => "RELANCER",
+                Language::EsEs => "ACTUALIZAR",
+                Language::PtBr => "ATUALIZAR",
+            };
+            if cost > 0 {
+                format!("{base} {cost}g")
+            } else {
+                base.to_string()
+            }
+        }
+    }
+}
+
+/// Exhaustive 10-language formatter for 3×3 `SocketHintTag` (zero `_` wildcard on `Language`).
+pub fn format_socket_hint(
+    lang: Language,
+    tag: &crate::core::midway::pregame::SocketHintTag,
+) -> String {
+    use crate::core::midway::augment::UnusableReason;
+    use crate::core::midway::pregame::SocketHintTag;
+    match tag {
+        SocketHintTag::Socket { .. } | SocketHintTag::SocketAny => match lang {
+            Language::ZhCn => "镶嵌",
+            Language::ZhTw => "鑲嵌",
+            Language::EnUs => "SOCKET",
+            Language::RuRu => "ВСТАВИТЬ",
+            Language::JaJp => "装着",
+            Language::KoKr => "장착",
+            Language::DeDe => "EINSETZEN",
+            Language::FrFr => "INSÉRER",
+            Language::EsEs => "INSERTAR",
+            Language::PtBr => "INSERIR",
+        }
+        .to_string(),
+        SocketHintTag::InheritTo { final_item_id } => {
+            let item = item_name_by_id(lang, final_item_id);
+            match lang {
+                Language::ZhCn => format!("继承→{item}"),
+                Language::ZhTw => format!("繼承→{item}"),
+                Language::EnUs => format!("INHERIT → {item}"),
+                Language::RuRu => format!("ПЕРЕНОС → {item}"),
+                Language::JaJp => format!("継承→{item}"),
+                Language::KoKr => format!("계승→{item}"),
+                Language::DeDe => format!("VERERBEN → {item}"),
+                Language::FrFr => format!("HÉRITER → {item}"),
+                Language::EsEs => format!("HEREDAR → {item}"),
+                Language::PtBr => format!("HERDAR → {item}"),
+            }
+        }
+        SocketHintTag::InheritAny => match lang {
+            Language::ZhCn => "先装入·继承",
+            Language::ZhTw => "先裝入·繼承",
+            Language::EnUs => "INHERIT",
+            Language::RuRu => "ПЕРЕНОС",
+            Language::JaJp => "先装着·継承",
+            Language::KoKr => "선장착·계승",
+            Language::DeDe => "VERERBEN",
+            Language::FrFr => "HÉRITER",
+            Language::EsEs => "HEREDAR",
+            Language::PtBr => "HERDAR",
+        }
+        .to_string(),
+        SocketHintTag::HoldFor { item_id } => {
+            let item = item_name_by_id(lang, item_id);
+            match lang {
+                Language::ZhCn => format!("暂存→{item}"),
+                Language::ZhTw => format!("暫存→{item}"),
+                Language::EnUs => format!("HOLD → {item}"),
+                Language::RuRu => format!("ЖДАТЬ → {item}"),
+                Language::JaJp => format!("保管→{item}"),
+                Language::KoKr => format!("보류→{item}"),
+                Language::DeDe => format!("HALTEN → {item}"),
+                Language::FrFr => format!("GARDER → {item}"),
+                Language::EsEs => format!("GUARDAR → {item}"),
+                Language::PtBr => format!("GUARDAR → {item}"),
+            }
+        }
+        SocketHintTag::FullHold | SocketHintTag::Unusable(UnusableReason::NoEmptySocket) => {
+            match lang {
+                Language::ZhCn => "满槽暂存",
+                Language::ZhTw => "滿槽暫存",
+                Language::EnUs => "FULL · HOLD",
+                Language::RuRu => "НЕТ СЛОТА",
+                Language::JaJp => "満枠·保管",
+                Language::KoKr => "슬롯만석·보류",
+                Language::DeDe => "VOLL · HALTEN",
+                Language::FrFr => "PLEIN · GARDER",
+                Language::EsEs => "LLENO · GUARDAR",
+                Language::PtBr => "CHEIO · GUARDAR",
+            }
+            .to_string()
+        }
+        SocketHintTag::Unusable(UnusableReason::EldritchCurse) => match lang {
+            Language::ZhCn => "邪异·慎装",
+            Language::ZhTw => "邪異·慎裝",
+            Language::EnUs => "CURSED",
+            Language::RuRu => "ПРОКЛЯТО",
+            Language::JaJp => "怪異·注意",
+            Language::KoKr => "기괴·주의",
+            Language::DeDe => "VERFLUCHT",
+            Language::FrFr => "MAUDIT",
+            Language::EsEs => "MALDITO",
+            Language::PtBr => "AMALDIÇOADO",
+        }
+        .to_string(),
+        SocketHintTag::Unusable(UnusableReason::RequiresShard) => match lang {
+            Language::ZhCn => "需魔晶",
+            Language::ZhTw => "需魔晶",
+            Language::EnUs => "NEEDS SHARD",
+            Language::RuRu => "НУЖЕН ШАРД",
+            Language::JaJp => "シャード必須",
+            Language::KoKr => "파편 필요",
+            Language::DeDe => "SPLITTER NÖTIG",
+            Language::FrFr => "ÉCLAT REQUIS",
+            Language::EsEs => "REQUIERE FRAG.",
+            Language::PtBr => "REQUER FRAG.",
+        }
+        .to_string(),
+        SocketHintTag::Unusable(UnusableReason::RequiresScepter) => match lang {
+            Language::ZhCn => "需神杖",
+            Language::ZhTw => "需神杖",
+            Language::EnUs => "NEEDS SCEPTER",
+            Language::RuRu => "НУЖЕН СКИПЕТР",
+            Language::JaJp => "セプター必須",
+            Language::KoKr => "홀 필요",
+            Language::DeDe => "ZEPTER NÖTIG",
+            Language::FrFr => "SCEPTRE REQUIS",
+            Language::EsEs => "REQUIERE CETRO",
+            Language::PtBr => "REQUER CETRO",
+        }
+        .to_string(),
+        SocketHintTag::Unusable(UnusableReason::MissingSouvenir) => match lang {
+            Language::ZhCn => "缺纪念品",
+            Language::ZhTw => "缺紀念品",
+            Language::EnUs => "NO SOUVENIR",
+            Language::RuRu => "НЕТ СУВЕНИРА",
+            Language::JaJp => "記念品なし",
+            Language::KoKr => "기념품 없음",
+            Language::DeDe => "KEIN SOUVENIR",
+            Language::FrFr => "SANS SOUVENIR",
+            Language::EsEs => "SIN RECUERDO",
+            Language::PtBr => "SEM LEMBRANÇA",
+        }
+        .to_string(),
+        SocketHintTag::Unusable(UnusableReason::OtherHeroOnly) => match lang {
+            Language::ZhCn => "非本英雄",
+            Language::ZhTw => "非本英雄",
+            Language::EnUs => "OTHER HERO",
+            Language::RuRu => "ДРУГОЙ ГЕРОЙ",
+            Language::JaJp => "他ヒーロー用",
+            Language::KoKr => "타 영웅 전용",
+            Language::DeDe => "ANDERER HELD",
+            Language::FrFr => "AUTRE HÉROS",
+            Language::EsEs => "OTRO HÉROE",
+            Language::PtBr => "OUTRO HERÓI",
+        }
+        .to_string(),
+        SocketHintTag::Unusable(UnusableReason::UnknownAffix | UnusableReason::NoCompatibleTarget) => {
+            match lang {
+                Language::ZhCn => "暂不建议",
+                Language::ZhTw => "暫不建議",
+                Language::EnUs => "SKIP",
+                Language::RuRu => "ПРОПУСТИТЬ",
+                Language::JaJp => "保留推奨",
+                Language::KoKr => "보류 권장",
+                Language::DeDe => "ÜBERSPRINGEN",
+                Language::FrFr => "PASSER",
+                Language::EsEs => "OMITIR",
+                Language::PtBr => "PULAR",
+            }
+            .to_string()
+        }
+    }
+}
+
+/// Exhaustive 10-language prefix for the winning reward card (`首选` / `BEST`).
+pub fn format_reward_pick_prefix(lang: Language) -> &'static str {
+    match lang {
+        Language::ZhCn => "首选",
+        Language::ZhTw => "首選",
+        Language::EnUs => "BEST",
+        Language::RuRu => "ЛУЧШЕЕ",
+        Language::JaJp => "最優先",
+        Language::KoKr => "추천",
+        Language::DeDe => "BESTE",
+        Language::FrFr => "MEILLEUR",
+        Language::EsEs => "MEJOR",
+        Language::PtBr => "MELHOR",
+    }
+}
+
+/// Exhaustive 10-language formatter for `RewardBannerTag` (zero `_` wildcard on `Language`).
+pub fn format_reward_banner(
+    lang: Language,
+    tag: crate::core::midway::mom_engine::RewardBannerTag,
+) -> String {
+    use crate::core::midway::mom_engine::RewardBannerTag;
+    match tag {
+        RewardBannerTag::Skip => match lang {
+            Language::ZhCn => "建议跳过",
+            Language::ZhTw => "建議跳過",
+            Language::EnUs => "SKIP",
+            Language::RuRu => "ПРОПУСТИТЬ",
+            Language::JaJp => "スキップ推奨",
+            Language::KoKr => "건너뛰기",
+            Language::DeDe => "ÜBERSPRINGEN",
+            Language::FrFr => "PASSER",
+            Language::EsEs => "OMITIR",
+            Language::PtBr => "PULAR",
+        }
+        .to_string(),
+    }
+}
+
+/// Exhaustive 10-language formatter for `RewardReasonTag` (zero `_` wildcard on `Language`).
+pub fn format_reward_reason(
+    lang: Language,
+    tag: &crate::core::midway::mom_engine::RewardReasonTag,
+) -> String {
+    use crate::core::midway::mom_engine::RewardReasonTag;
+    match tag {
+        RewardReasonTag::None => String::new(),
+        RewardReasonTag::PassiveChargeFor { item_id }
+        | RewardReasonTag::SynergyTarget { item_id } => {
+            format!("→{}", item_name_by_id(lang, item_id))
+        }
+        RewardReasonTag::InsufficientGold => match lang {
+            Language::ZhCn => "缺钱",
+            Language::ZhTw => "缺錢",
+            Language::EnUs => "Low Gold",
+            Language::RuRu => "Мало золота",
+            Language::JaJp => "資金不足",
+            Language::KoKr => "골드 부족",
+            Language::DeDe => "Wenig Gold",
+            Language::FrFr => "Or insuffisant",
+            Language::EsEs => "Poco oro",
+            Language::PtBr => "Pouco ouro",
+        }
+        .to_string(),
+        RewardReasonTag::MissingSouvenir => match lang {
+            Language::ZhCn => "缺纪念品",
+            Language::ZhTw => "缺紀念品",
+            Language::EnUs => "No Souvenir",
+            Language::RuRu => "Нет сувенира",
+            Language::JaJp => "記念品なし",
+            Language::KoKr => "기념품 없음",
+            Language::DeDe => "Kein Souvenir",
+            Language::FrFr => "Sans souvenir",
+            Language::EsEs => "Sin recuerdo",
+            Language::PtBr => "Sem lembrança",
+        }
+        .to_string(),
+        RewardReasonTag::SampleCount(n) => match lang {
+            Language::ZhCn => format!("{n}局"),
+            Language::ZhTw => format!("{n}局"),
+            Language::EnUs => format!("{n} games"),
+            Language::RuRu => format!("{n} игр"),
+            Language::JaJp => format!("{n}戦"),
+            Language::KoKr => format!("{n}판"),
+            Language::DeDe => format!("{n} Spiele"),
+            Language::FrFr => format!("{n} parties"),
+            Language::EsEs => format!("{n} part."),
+            Language::PtBr => format!("{n} part."),
+        },
+    }
+}
+
+/// Exhaustive 10-language formatter for visitor item custody banner (`访客寄存 · {item}`).
+pub fn format_visitor_custody(lang: Language, item_id: &str) -> String {
+    format!(
+        "{} · {}",
+        tr(lang, UiKey::OverlayVisitorCustody),
+        item_name_by_id(lang, item_id)
+    )
 }
 
 /// Official localized visitor name (all 17 Midway visitors + DoorPrize).
@@ -1378,9 +2688,11 @@ mod tests {
             '铸', '结', '汇', '积', '杂', '纯', '华', '渊', '涛', '涡',
         ];
         let assert_no_simplified = |label: &str, s: &str| {
+            // Traditional Chinese uses `占卜` (divination), whereas `佔` is used for occupy (`佔比`).
+            let normalized = s.replace("占卜", "");
             for &ch in SIMPLIFIED_ONLY {
                 assert!(
-                    !s.contains(ch),
+                    !normalized.contains(ch),
                     "Simplified char '{ch}' leaked into zh-TW {label}: {s}"
                 );
             }
@@ -1452,6 +2764,351 @@ mod tests {
                     assert!(!contains_cjk(&an), "CJK leak in neutral arch name {} ({lang:?}): {an}", n.id);
                     assert!(!contains_cjk(&ag), "CJK leak in neutral arch guide {} ({lang:?}): {ag}", n.id);
                 }
+            }
+        }
+
+        // 6. All 830 affixes across all 10 languages (zero empty, zero raw IDs, zero CJK leaks)
+        assert_eq!(db.raw.affixes.len(), 830);
+        assert_eq!(catalog().affixes.len(), 830, "assets/i18n_dota2.json must contain all 830 affixes");
+        for af in &db.raw.affixes {
+            assert_no_simplified(&af.id, &affix_name(Language::ZhTw, &af.id, &af.zh, &af.en));
+            for &lang in &Language::ALL {
+                let nm = affix_name(lang, &af.id, &af.zh, &af.en);
+                assert!(!nm.trim().is_empty(), "Empty affix {} for {lang:?}", af.id);
+                assert!(!nm.starts_with("item_"), "Raw affix ID for {lang:?}: {nm}");
+                if !matches!(lang, Language::ZhCn | Language::ZhTw | Language::JaJp) {
+                    assert!(!contains_cjk(&nm), "CJK leak in affix {} ({lang:?}): {nm}", af.id);
+                }
+            }
+        }
+
+        // 7. V2b strongly-typed overlay tag formatters + 4-color legend labels across all 10 languages
+        use crate::core::midway::augment::{PlacementReason, UnusableReason};
+        use crate::core::midway::mom_engine::{RewardBannerTag, RewardReasonTag};
+        use crate::core::midway::pregame::SocketHintTag;
+        use crate::core::midway::shop::{OverlayTag, RerollTag};
+
+        let sample_overlay_tags = [
+            OverlayTag::Finish(1),
+            OverlayTag::Buy(2),
+            OverlayTag::BuyCoreAug(2),
+            OverlayTag::BuyLife,
+            OverlayTag::CoreAugTo { item_id: "item_dc_ballista".to_string() },
+            OverlayTag::HoldAugFor { item_id: "item_dc_ballista".to_string() },
+            OverlayTag::CoreAug,
+            OverlayTag::Souvenir,
+            OverlayTag::Pin,
+            OverlayTag::PinLate,
+            OverlayTag::HoldLate,
+            OverlayTag::Pinned,
+            OverlayTag::Unpin,
+            OverlayTag::Alt,
+            OverlayTag::SaveSlot,
+            OverlayTag::Overpriced,
+        ];
+        let sample_reroll_tags = [
+            RerollTag::FreeReroll { free_left: 1 },
+            RerollTag::FreeReroll { free_left: 2 },
+            RerollTag::PaidReroll { cost: 200, is_final_shop: false },
+            RerollTag::PaidReroll { cost: 100, is_final_shop: true },
+        ];
+        let sample_socket_tags = [
+            SocketHintTag::Socket { reason: PlacementReason::PassiveCharge },
+            SocketHintTag::InheritTo { final_item_id: "item_dc_ballista".to_string() },
+            SocketHintTag::InheritAny,
+            SocketHintTag::SocketAny,
+            SocketHintTag::HoldFor { item_id: "item_dc_ballista".to_string() },
+            SocketHintTag::FullHold,
+            SocketHintTag::Unusable(UnusableReason::EldritchCurse),
+            SocketHintTag::Unusable(UnusableReason::RequiresShard),
+            SocketHintTag::Unusable(UnusableReason::RequiresScepter),
+            SocketHintTag::Unusable(UnusableReason::MissingSouvenir),
+            SocketHintTag::Unusable(UnusableReason::OtherHeroOnly),
+            SocketHintTag::Unusable(UnusableReason::NoEmptySocket),
+            SocketHintTag::Unusable(UnusableReason::NoCompatibleTarget),
+        ];
+        let sample_reward_reasons = [
+            RewardReasonTag::PassiveChargeFor { item_id: "item_mjollnir".to_string() },
+            RewardReasonTag::SynergyTarget { item_id: "item_greater_crit".to_string() },
+            RewardReasonTag::InsufficientGold,
+            RewardReasonTag::MissingSouvenir,
+            RewardReasonTag::SampleCount(42),
+        ];
+
+        for &lang in &Language::ALL {
+            let legend = shop_legend_labels(lang);
+            for lbl in legend {
+                assert!(!lbl.is_empty());
+                if lang == Language::ZhTw {
+                    assert_no_simplified("shop_legend", lbl);
+                }
+                if !matches!(lang, Language::ZhCn | Language::ZhTw | Language::JaJp) {
+                    assert!(!contains_cjk(lbl), "CJK leak in shop_legend ({lang:?}): {lbl}");
+                }
+            }
+            for t in &sample_overlay_tags {
+                let s = format_overlay_tag(lang, t);
+                assert!(!s.is_empty(), "empty overlay tag {t:?} in {lang:?}");
+                assert!(!s.contains("item_"), "raw item id in {t:?} ({lang:?}): {s}");
+                if lang == Language::ZhTw {
+                    assert_no_simplified(&format!("{t:?}"), &s);
+                }
+                if !matches!(lang, Language::ZhCn | Language::ZhTw | Language::JaJp) {
+                    assert!(!contains_cjk(&s), "CJK leak in {t:?} ({lang:?}): {s}");
+                }
+            }
+            for t in &sample_reroll_tags {
+                let s = format_reroll_tag(lang, *t);
+                assert!(!s.is_empty());
+                if lang == Language::ZhTw {
+                    assert_no_simplified(&format!("{t:?}"), &s);
+                }
+                if !matches!(lang, Language::ZhCn | Language::ZhTw | Language::JaJp) {
+                    assert!(!contains_cjk(&s), "CJK leak in {t:?} ({lang:?}): {s}");
+                }
+            }
+            for t in &sample_socket_tags {
+                let s = format_socket_hint(lang, t);
+                assert!(!s.is_empty());
+                assert!(!s.contains("item_"));
+                if lang == Language::ZhTw {
+                    assert_no_simplified(&format!("{t:?}"), &s);
+                }
+                if !matches!(lang, Language::ZhCn | Language::ZhTw | Language::JaJp) {
+                    assert!(!contains_cjk(&s), "CJK leak in {t:?} ({lang:?}): {s}");
+                }
+            }
+            let banner = format_reward_banner(lang, RewardBannerTag::Skip);
+            assert!(!banner.is_empty());
+            if lang == Language::ZhTw {
+                assert_no_simplified("reward_banner", &banner);
+            }
+            if !matches!(lang, Language::ZhCn | Language::ZhTw | Language::JaJp) {
+                assert!(!contains_cjk(&banner), "CJK leak in reward_banner ({lang:?}): {banner}");
+            }
+            let pick_p = format_reward_pick_prefix(lang);
+            assert!(!pick_p.is_empty());
+            if lang == Language::ZhTw {
+                assert_no_simplified("reward_pick_prefix", pick_p);
+            }
+            if !matches!(lang, Language::ZhCn | Language::ZhTw | Language::JaJp) {
+                assert!(!contains_cjk(pick_p), "CJK leak in reward_pick_prefix ({lang:?}): {pick_p}");
+            }
+            for r in &sample_reward_reasons {
+                let s = format_reward_reason(lang, r);
+                assert!(!s.is_empty());
+                assert!(!s.contains("item_"));
+                if lang == Language::ZhTw {
+                    assert_no_simplified(&format!("{r:?}"), &s);
+                }
+                if !matches!(lang, Language::ZhCn | Language::ZhTw | Language::JaJp) {
+                    assert!(!contains_cjk(&s), "CJK leak in {r:?} ({lang:?}): {s}");
+                }
+            }
+            let cust = format_visitor_custody(lang, "item_dc_ballista");
+            assert!(!cust.contains("item_"));
+            if !matches!(lang, Language::ZhCn | Language::ZhTw | Language::JaJp) {
+                assert!(!contains_cjk(&cust), "CJK leak in visitor custody ({lang:?}): {cust}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_no_bare_cjk_literals() {
+        use std::path::{Path, PathBuf};
+
+        fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    collect_rs(&p, out);
+                } else if p.extension().is_some_and(|e| e == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        collect_rs(&manifest_dir.join("src/core"), &mut files);
+        collect_rs(&manifest_dir.join("src/platform"), &mut files);
+        files.sort();
+
+        // Legitimate dictionary & in-game Chinese OCR token tables (zero legacy exemptions):
+        const EXEMPT_EXACT: &[&str] = &[
+            "src/core/i18n.rs",
+            "src/core/midway/mom/advise.rs",
+            "src/core/midway/mom/augs.rs",
+            "src/core/midway/mom/data.rs",
+            "src/core/midway/mom/engine.rs",
+            "src/core/midway/mom/read.rs",
+            "src/core/midway/mom/text.rs",
+            "src/core/midway/mom/tongue.rs",
+            "src/core/midway/mom_engine.rs",
+            "src/core/midway/mom_icons.rs",
+            "src/core/midway/pregame.rs",
+            "src/core/midway/vision.rs",
+            "src/core/midway/mod.rs",
+        ];
+
+        let mut violations = Vec::new();
+        for path in &files {
+            let rel = path
+                .strip_prefix(manifest_dir)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if EXEMPT_EXACT.contains(&rel.as_str()) {
+                continue;
+            }
+            let src = std::fs::read_to_string(path).expect("read source file");
+            let mut in_test_mod = false;
+            let mut in_block_comment = false;
+            for (idx, line) in src.lines().enumerate() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("#[cfg(test)]") {
+                    in_test_mod = true;
+                }
+                if in_test_mod {
+                    continue;
+                }
+                // Strip `//` and `/* ... */` comments conservatively
+                let mut code = String::with_capacity(line.len());
+                let bytes = line.as_bytes();
+                let mut i = 0;
+                while i < bytes.len() {
+                    if in_block_comment {
+                        if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                            in_block_comment = false;
+                            i += 2;
+                        } else {
+                            i += 1;
+                        }
+                    } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                        break;
+                    } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                        in_block_comment = true;
+                        i += 2;
+                    } else {
+                        let ch = line[i..].chars().next().unwrap();
+                        code.push(ch);
+                        i += ch.len_utf8();
+                    }
+                }
+                if contains_cjk(&code) {
+                    violations.push(format!("{rel}:{}: {}", idx + 1, code.trim()));
+                }
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "Bare CJK literals found outside i18n.rs / OCR tables:\n{}",
+            violations.join("\n")
+        );
+    }
+
+    #[test]
+    fn test_skill_target_display_name_and_draft_i18n_all_10_langs() {
+        let db = crate::core::midway::data::MidwayDb::from_json(include_bytes!(
+            "../../assets/midway_data.json"
+        ))
+        .unwrap();
+        let mut checked_targets = 0usize;
+        for h in &db.raw.heroes {
+            let mut arch_ids: Vec<&str> = h.build_archetypes.iter().map(|a| a.id.as_str()).collect();
+            if let Some(agh) = &h.aghanim_archetype {
+                arch_ids.push(agh.id.as_str());
+            }
+            for arch_id in arch_ids {
+                let profile = db.classify_arch_skills(&h.npc, arch_id);
+                let all_skills: Vec<&str> = profile
+                    .core_skills
+                    .iter()
+                    .map(|(s, _)| s.as_str())
+                    .chain(profile.support_skills.iter().map(|s| s.as_str()))
+                    .chain(profile.off_build_skills.iter().map(|s| s.as_str()))
+                    .collect();
+                for sk in all_skills {
+                    assert!(
+                        !sk.trim().is_empty(),
+                        "Empty skill target leaked into ArchSkillProfile for {} / {}",
+                        h.npc,
+                        arch_id
+                    );
+                    checked_targets += 1;
+                    for &lang in &Language::ALL {
+                        let disp = skill_target_display_name(lang, &db, sk);
+                        assert!(
+                            !disp.trim().is_empty(),
+                            "Empty display name for skill {sk} in {lang:?}"
+                        );
+                        assert!(
+                            !disp.contains('_') && !disp.contains("_dc"),
+                            "Raw snake_case skill ID leaked for {sk} in {lang:?}: {disp}"
+                        );
+                        if !matches!(lang, Language::ZhCn | Language::ZhTw | Language::JaJp) {
+                            assert!(
+                                !contains_cjk(&disp),
+                                "CJK leaked into skill {sk} in {lang:?}: {disp}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked_targets > 0, "Expected non-empty hero skill profiles");
+        // Empty input returns empty string cleanly
+        assert_eq!(skill_target_display_name(Language::ZhCn, &db, "   "), "");
+
+        // Verify Draft engine role_gaps & balance.summary across all 10 languages (zero ZhTw simplified, zero non-EN English fallback)
+        let hero_db = crate::core::model::HeroDb::load_with_embedded_baseline(
+            None,
+            include_bytes!("../../assets/meta_matrix.json"),
+        )
+        .unwrap();
+        let mut draft = crate::core::model::DraftState::default();
+        draft.radiant_picks[0] = Some(1);
+        draft.radiant_picks[1] = Some(35);
+        draft.dire_picks[0] = Some(2);
+        let en_report = crate::core::engine::recommend_i18n(
+            &hero_db,
+            &draft,
+            &std::collections::HashSet::new(),
+            5,
+            Language::EnUs,
+        );
+        for &lang in &Language::ALL {
+            let rep = crate::core::engine::recommend_i18n(
+                &hero_db,
+                &draft,
+                &std::collections::HashSet::new(),
+                5,
+                lang,
+            );
+            assert!(!rep.role_gaps.is_empty());
+            assert!(!rep.balance.summary.is_empty());
+            if !matches!(lang, Language::ZhCn | Language::ZhTw | Language::JaJp) {
+                assert!(
+                    !contains_cjk(&rep.balance.summary),
+                    "CJK leak in balance.summary ({lang:?}): {}",
+                    rep.balance.summary
+                );
+                for g in &rep.role_gaps {
+                    assert!(!contains_cjk(g), "CJK leak in role_gap ({lang:?}): {g}");
+                }
+            }
+            if lang != Language::EnUs {
+                assert_ne!(
+                    rep.balance.summary, en_report.balance.summary,
+                    "balance.summary fell back to English for {lang:?}"
+                );
+                assert_ne!(
+                    rep.role_gaps, en_report.role_gaps,
+                    "role_gaps fell back to English for {lang:?}"
+                );
             }
         }
     }

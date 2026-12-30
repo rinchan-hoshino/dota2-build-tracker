@@ -2,19 +2,7 @@ use crate::core::i18n::{dim_name_i18n, hero_name, role_name_i18n, tr, Language, 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-/// 6-dimensional tactical composition vector labels:
-/// 0: 先手硬控, 1: 前排承伤, 2: 推进折塔, 3: 团战爆发, 4: 物理持续/肉山, 5: 线优抗压
-pub const DIM_NAMES: [&str; 6] = [
-    "先手硬控",
-    "前排承伤",
-    "推进折塔",
-    "团战爆发",
-    "物理/肉山",
-    "线优抗压",
-];
-
-pub const ROLE_NAMES: [&str; 5] = ["1号位", "2号位", "3号位", "4号位", "5号位"];
-
+/// 6-dimensional tactical composition vector labels (localized via `i18n::dim_name_i18n`).
 pub fn dim_name(idx: usize, lang: Language) -> &'static str {
     dim_name_i18n(idx, lang)
 }
@@ -190,10 +178,7 @@ impl Side {
     }
 
     pub fn zh(self) -> &'static str {
-        match self {
-            Side::Radiant => "天辉",
-            Side::Dire => "夜魇",
-        }
+        self.label(Language::ZhCn)
     }
 
     pub fn label(self, lang: Language) -> &'static str {
@@ -566,11 +551,7 @@ impl OpacityPreset {
     }
 
     pub fn zh_label(self) -> &'static str {
-        match self {
-            OpacityPreset::Standard => "标准",
-            OpacityPreset::LightGlass => "轻透",
-            OpacityPreset::Translucent => "半透",
-        }
+        self.label(Language::ZhCn)
     }
 
     pub fn label(self, lang: Language) -> &'static str {
@@ -578,14 +559,6 @@ impl OpacityPreset {
             OpacityPreset::Standard => tr(lang, UiKey::OpacityStandard),
             OpacityPreset::LightGlass => tr(lang, UiKey::OpacityLightGlass),
             OpacityPreset::Translucent => tr(lang, UiKey::OpacityTranslucent),
-        }
-    }
-
-    pub fn zh_menu_label(self) -> &'static str {
-        match self {
-            OpacityPreset::Standard => "透明度：标准 (96%)",
-            OpacityPreset::LightGlass => "透明度：轻透 (78%)",
-            OpacityPreset::Translucent => "透明度：半透 (62%)",
         }
     }
 
@@ -652,11 +625,15 @@ pub enum AppMode {
 }
 
 impl AppMode {
-    pub fn zh(self) -> &'static str {
+    pub fn label(self, lang: Language) -> &'static str {
         match self {
-            AppMode::DraftBp => "排位 BP",
-            AppMode::Midway => "迷乱奇境",
+            AppMode::DraftBp => tr(lang, UiKey::ModeBp),
+            AppMode::Midway => tr(lang, UiKey::ModeMidway),
         }
+    }
+
+    pub fn zh(self) -> &'static str {
+        self.label(Language::ZhCn)
     }
 }
 

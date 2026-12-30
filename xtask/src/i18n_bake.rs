@@ -44,10 +44,13 @@ pub struct DotaI18nCatalog {
     pub items: BTreeMap<String, [String; 10]>,
     /// souvenir short id -> 10 localized names in `LANGS` order.
     pub souvenirs: BTreeMap<String, [String; 10]>,
-    /// archetype id (69 hero + 5 neutral) -> 10 localized archetype names in `LANGS` order.
+    /// archetype id (69 hero + 30 aghanim + 5 neutral) -> 10 localized archetype names in `LANGS` order.
     pub archetypes: BTreeMap<String, [String; 10]>,
-    /// archetype id (69 hero + 5 neutral) -> 10 localized per-archetype concise playstyle guides.
+    /// archetype id (69 hero + 30 aghanim + 5 neutral) -> 10 localized per-archetype concise playstyle guides.
     pub archetype_guides: BTreeMap<String, [String; 10]>,
+    /// `item_dark_carnival_affix_*` (all 830 affixes) -> 10 localized names in `LANGS` order.
+    #[serde(default)]
+    pub affixes: BTreeMap<String, [String; 10]>,
 }
 
 #[derive(Deserialize)]
@@ -99,6 +102,119 @@ struct MomRawEntry {
     name_ru: String,
     #[serde(default)]
     name_es: String,
+}
+
+#[derive(Deserialize)]
+struct RawAffixStat {
+    #[serde(default)]
+    stat_label_zh: Option<String>,
+    #[serde(default)]
+    stat_label_en: Option<String>,
+    #[serde(default)]
+    stat_label_ru: Option<String>,
+    #[serde(default)]
+    stat_label_de: Option<String>,
+    #[serde(default)]
+    stat_label_es: Option<String>,
+    #[serde(default)]
+    stat_label_pt: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawAffixEntry {
+    id: String,
+    #[serde(default)]
+    name_zh: Option<String>,
+    #[serde(default)]
+    name_en: Option<String>,
+    #[serde(default)]
+    name_ru: Option<String>,
+    #[serde(default)]
+    name_de: Option<String>,
+    #[serde(default)]
+    name_es: Option<String>,
+    #[serde(default)]
+    name_pt: Option<String>,
+    #[serde(default)]
+    target_name_zh: Option<String>,
+    #[serde(default)]
+    target_name_en: Option<String>,
+    #[serde(default)]
+    target_name_ru: Option<String>,
+    #[serde(default)]
+    target_name_de: Option<String>,
+    #[serde(default)]
+    target_name_es: Option<String>,
+    #[serde(default)]
+    target_name_pt: Option<String>,
+    #[serde(default)]
+    stats: Vec<RawAffixStat>,
+}
+
+fn clean_affix_piece(raw: &str) -> String {
+    raw.replace('\u{00A0}', " ")
+        .trim()
+        .trim_end_matches([':', '：'])
+        .trim()
+        .to_string()
+}
+
+fn compose_affix_loc(
+    name: Option<&str>,
+    target: Option<&str>,
+    stat: Option<&str>,
+    sep: &str,
+) -> Option<String> {
+    if let Some(n) = name.map(clean_affix_piece).filter(|s| !s.is_empty()) {
+        return Some(n);
+    }
+    let tgt = target.map(clean_affix_piece).filter(|s| !s.is_empty())?;
+    let st = stat.map(clean_affix_piece).filter(|s| !s.is_empty());
+    match st {
+        Some(s) if !s.eq_ignore_ascii_case(&tgt) => Some(format!("{tgt}{sep}{s}")),
+        _ => Some(tgt),
+    }
+}
+
+/// Complete 10-language table for core generic/support/eldritch affixes (`[en, ru, ja, ko, de, fr, es, pt]`).
+fn special_affix_i18n(id: &str) -> Option<[&'static str; 8]> {
+    if id.starts_with("item_dark_carnival_affix_eldritch_") {
+        return Some([
+            "Eldritch", "Жуткое", "怪異", "기괴",
+            "Unheimlich", "Sinistre", "Sobrenatural", "Sinistro",
+        ]);
+    }
+    Some(match id {
+        "item_dark_carnival_affix_item_stat_bonus" => [
+            "Item Base Stats", "Базовые бонусы предмета", "アイテム基本ステータス", "아이템 기본 능력치",
+            "Grundwerte des Gegenstands", "Stats de base de l'objet", "Atributos Básicos del Objeto", "Atributos base do item",
+        ],
+        "item_dark_carnival_affix_item_active_bonus" => [
+            "Item Active Ability", "Активное заклинание", "アイテム発動効果", "아이템 사용 효과",
+            "Aktive Gegenstandsfähigkeit", "Effet actif de l'objet", "Habilidad Activa del Objeto", "Habilidade ativa de item",
+        ],
+        "item_dark_carnival_affix_item_extra_charge" => [
+            "Item Extra Charge", "Доп. заряд предмета", "アイテム追加チャージ", "아이템 추가 충전",
+            "Zusätzliche Aufladung", "Charge d'objet supplémentaire", "Carga Extra del Objeto", "Carga adicional de item",
+        ],
+        "item_dark_carnival_affix_support_adjacent" => [
+            "Adjacent Amplifier", "Усилитель соседей", "隣接強化増幅", "인접 강화 증폭",
+            "Angrenzender Verstärker", "Amplificateur adjacent", "Amplificador Adyacente", "Amplificador adjacente",
+        ],
+        "item_dark_carnival_affix_support_all" => [
+            "Augment Amplifier", "Усилитель усилений", "強化威力増幅", "강화 위력 증폭",
+            "Verbesserungsverstärker", "Amplificateur d'augment", "Amplificador de Aumentos", "Amplificador de aprimoramento",
+        ],
+        "item_dark_carnival_affix_event_npc_glass_cannon" => [
+            "Glass Cannon", "Стеклянная пушка", "グラスキャノン", "유리 대포",
+            "Glaskanone", "Canon de verre", "Cañón de cristal", "Canhão de vidro",
+        ],
+        "item_dark_carnival_affix_event_npc_life_broker_shop_discount" => [
+            "Hexed Bargain", "Заклятая сделка", "呪いの特売", "저주받은 특가",
+            "Verhexter Händler", "Marché maudit", "Ganga Maldita", "Barganha Enfeitiçada",
+        ],
+        _ => return None,
+    })
 }
 
 fn contains_cjk(s: &str) -> bool {
@@ -1101,6 +1217,122 @@ pub fn cmd_bake_i18n(repo_root: &Path) -> Result<(), String> {
         guides_out.insert(n.id.clone(), guides);
     }
 
+    // 5. All 830 Midway affixes (official 6-lang Valve Dark Carnival data + OpenCC s2tw + special 10-lang table)
+    let raw_affixes_path = repo_root
+        .join("src")
+        .join("core")
+        .join("midway")
+        .join("mom_data")
+        .join("affixes.json");
+    let raw_affixes: Vec<RawAffixEntry> = serde_json::from_str(
+        &fs::read_to_string(&raw_affixes_path)
+            .map_err(|e| format!("read {}: {e}", raw_affixes_path.display()))?,
+    )
+    .map_err(|e| format!("parse affixes.json: {e}"))?;
+    let raw_affix_map: HashMap<String, &RawAffixEntry> = raw_affixes
+        .iter()
+        .map(|a| (a.id.to_ascii_lowercase(), a))
+        .collect();
+
+    let mut affixes_out = BTreeMap::new();
+    for af in &md.affixes {
+        let id = af.id.to_ascii_lowercase();
+        let raw = raw_affix_map.get(&id).copied();
+        let stat0 = raw.and_then(|r| r.stats.first());
+
+        let zh_clean = sanitize_zh(&clean_affix_piece(&af.zh));
+        let zh_final = if !zh_clean.is_empty() {
+            zh_clean
+        } else {
+            raw.and_then(|r| {
+                compose_affix_loc(
+                    r.name_zh.as_deref(),
+                    r.target_name_zh.as_deref(),
+                    stat0.and_then(|s| s.stat_label_zh.as_deref()),
+                    "·",
+                )
+            })
+            .map(|s| sanitize_zh(&s))
+            .unwrap_or_else(|| "强化".to_string())
+        };
+        let tw_final = s2tw.convert(&zh_final);
+        let en_from_raw = raw.and_then(|r| {
+            compose_affix_loc(
+                r.name_en.as_deref(),
+                r.target_name_en.as_deref(),
+                stat0.and_then(|s| s.stat_label_en.as_deref()),
+                " · ",
+            )
+        });
+        let en_clean = clean_affix_piece(&af.en);
+        let en_final = if let Some(ov) = special_affix_i18n(&id) {
+            ov[0].to_string()
+        } else if let Some(s) = en_from_raw.filter(|s| !s.is_empty() && !contains_cjk(s)) {
+            s
+        } else if !en_clean.is_empty() && !contains_cjk(&en_clean) {
+            en_clean
+        } else {
+            "Augment".to_string()
+        };
+
+        let pick_raw = |name: Option<&str>, target: Option<&str>, stat: Option<&str>| -> String {
+            compose_affix_loc(name, target, stat, " · ")
+                .filter(|s| !s.is_empty() && !contains_cjk(s))
+                .unwrap_or_else(|| en_final.clone())
+        };
+
+        let mut arr: [String; 10] = Default::default();
+        arr[0] = zh_final;
+        arr[1] = tw_final;
+        arr[2] = en_final.clone();
+        if let Some(ov) = special_affix_i18n(&id) {
+            for i in 3..10 {
+                arr[i] = ov[i - 2].to_string();
+            }
+        } else {
+            arr[3] = raw
+                .map(|r| {
+                    pick_raw(
+                        r.name_ru.as_deref(),
+                        r.target_name_ru.as_deref(),
+                        stat0.and_then(|s| s.stat_label_ru.as_deref()),
+                    )
+                })
+                .unwrap_or_else(|| en_final.clone());
+            arr[4] = en_final.clone();
+            arr[5] = en_final.clone();
+            arr[6] = raw
+                .map(|r| {
+                    pick_raw(
+                        r.name_de.as_deref(),
+                        r.target_name_de.as_deref(),
+                        stat0.and_then(|s| s.stat_label_de.as_deref()),
+                    )
+                })
+                .unwrap_or_else(|| en_final.clone());
+            arr[7] = en_final.clone();
+            arr[8] = raw
+                .map(|r| {
+                    pick_raw(
+                        r.name_es.as_deref(),
+                        r.target_name_es.as_deref(),
+                        stat0.and_then(|s| s.stat_label_es.as_deref()),
+                    )
+                })
+                .unwrap_or_else(|| en_final.clone());
+            arr[9] = raw
+                .map(|r| {
+                    pick_raw(
+                        r.name_pt.as_deref(),
+                        r.target_name_pt.as_deref(),
+                        stat0.and_then(|s| s.stat_label_pt.as_deref()),
+                    )
+                })
+                .unwrap_or_else(|| en_final.clone());
+        }
+        affixes_out.insert(id, arr);
+    }
+
     let catalog = DotaI18nCatalog {
         languages: LANGS.iter().map(|(c, _)| c.to_string()).collect(),
         heroes: heroes_out,
@@ -1108,20 +1340,22 @@ pub fn cmd_bake_i18n(repo_root: &Path) -> Result<(), String> {
         souvenirs: souvs_out,
         archetypes: archs_out,
         archetype_guides: guides_out,
+        affixes: affixes_out,
     };
 
     let out_path = repo_root.join("assets").join("i18n_dota2.json");
     let json = serde_json::to_string(&catalog).map_err(|e| format!("serialize i18n: {e}"))?;
     fs::write(&out_path, &json).map_err(|e| format!("write {}: {e}", out_path.display()))?;
     println!(
-        "Baked {} ({:.1} KB): {} heroes x 10, {} items x 10, {} souvenirs x 10, {} archetypes x 10, {} guides x 10",
+        "Baked {} ({:.1} KB): {} heroes x 10, {} items x 10, {} souvenirs x 10, {} archetypes x 10, {} guides x 10, {} affixes x 10",
         out_path.display(),
         json.len() as f64 / 1024.0,
         catalog.heroes.len(),
         catalog.items.len(),
         catalog.souvenirs.len(),
         catalog.archetypes.len(),
-        catalog.archetype_guides.len()
+        catalog.archetype_guides.len(),
+        catalog.affixes.len()
     );
     Ok(())
 }

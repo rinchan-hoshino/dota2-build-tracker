@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use fontdue::{Font, FontSettings};
 use fulcrum::core::atlas::PortraitAtlas;
+use fulcrum::core::i18n::Language;
 use fulcrum::core::midway::data::{ItemCategory, MidwayDb};
 use fulcrum::core::midway::recipe::CraftNode;
 use fulcrum::core::midway::recommend::{
@@ -376,7 +377,6 @@ const C_TEAL: Rgba<u8> = Rgba([58, 198, 176, 255]);
 
 const C_WIN_POS: Rgba<u8> = Rgba([82, 178, 120, 255]);
 const C_WIN_NEG: Rgba<u8> = Rgba([196, 85, 78, 255]);
-const C_AMBER: Rgba<u8> = Rgba([224, 166, 82, 255]);
 const C_IVORY: Rgba<u8> = Rgba([232, 226, 212, 255]);
 const C_ASH: Rgba<u8> = Rgba([158, 152, 140, 255]);
 const C_IRON: Rgba<u8> = Rgba([102, 99, 92, 255]);
@@ -590,20 +590,19 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
         let bw = (b.rect.w * p3w as f32).round().max(16.0) as i32;
         let bh = (b.rect.h * p3h as f32).round().max(14.0) as i32;
         let col = match b.kind {
-            HighlightKind::TargetFinished => {
-                if b.is_antique { C_ANTIQUE } else { C_BRONZE }
-            }
-            HighlightKind::TargetPart => C_TEAL,
-            HighlightKind::HighValueAugment => Rgba([167, 139, 250, 255]),
-            HighlightKind::SuggestPin | HighlightKind::EarlyFiller => C_AMBER,
-            HighlightKind::SuggestUnpin => Rgba([240, 128, 108, 255]),
+            HighlightKind::PrimaryBuy => Rgba([243, 195, 90, 255]),
+            HighlightKind::CoreAugment => Rgba([217, 119, 248, 255]),
+            HighlightKind::SuggestPin => Rgba([212, 155, 75, 255]),
+            HighlightKind::SuggestUnpin => Rgba([224, 108, 90, 255]),
+            HighlightKind::KitOption => Rgba([104, 204, 212, 230]),
         };
         canvas.stroke_rect(bx, by, bw, bh, 2, col);
-        let pill_w = ((b.label_zh.chars().count() as i32) * 9 + 12).clamp(48, 128);
+        let lbl = fulcrum::core::i18n::format_overlay_tag(Language::ZhCn, &b.tag);
+        let pill_w = ((lbl.chars().count() as i32) * 9 + 12).clamp(48, 128);
         let pill_y = (by - 15).max(p3y + 2);
         canvas.fill_rect(bx, pill_y, pill_w, 14, Rgba([14, 17, 23, 240]));
         canvas.stroke_rect(bx, pill_y, pill_w, 14, 1, col);
-        canvas.draw_text_centered(&b.label_zh, bx, pill_y, pill_w, 14, 9.0, col);
+        canvas.draw_text_centered(&lbl, bx, pill_y, pill_w, 14, 9.0, col);
     }
     let shop_status = format!(
         "Shop 4K: cols={} offers={} unread={} boxes={} in_combat={} souv={:?}",
@@ -645,7 +644,7 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
             } else {
                 format!("{:.1}%", card.win_delta)
             };
-            let short_why = card.why_zh.replace(" 局数据", "局").replace("局数据", "局");
+            let short_why = fulcrum::core::i18n::format_reward_reason(Language::ZhCn, &card.reason);
             if is_win {
                 let cw = max_win_w;
                 let ch = 32;
@@ -1319,16 +1318,9 @@ fn render_midway_overlay_exact(
 
     let gold_frame = Rgba([216, 183, 114, 245]);
     let gold_fill = Rgba([216, 183, 114, 28]);
-    let antique_frame = Rgba([196, 134, 245, 245]);
-    let antique_badge_bg = Rgba([46, 22, 68, 240]);
     let teal_frame = Rgba([56, 178, 172, 245]);
     let teal_fill = Rgba([56, 178, 172, 26]);
-    let violet_frame = Rgba([167, 139, 250, 245]);
-    let violet_fill = Rgba([167, 139, 250, 33]);
     let pin_dash_frame = Rgba([196, 162, 98, 220]);
-    let pin_fill = Rgba([24, 22, 18, 56]);
-    let amber_filler_frame = Rgba([216, 168, 86, 200]);
-    let amber_filler_fill = Rgba([216, 168, 86, 20]);
     let reroll_halo = Rgba([184, 151, 88, 235]);
     let reroll_wash = Rgba([184, 151, 88, 41]);
     let reward_card_bg = Rgba([18, 22, 30, 240]);
@@ -1405,9 +1397,9 @@ fn render_midway_overlay_exact(
                         .fold(f32::INFINITY, f32::min);
                     let cx = (min_x + max_x) * 0.5;
                     let skip_lbl = reward
-                        .skip_reason_zh
-                        .as_deref()
-                        .unwrap_or("本轮负收益 建议跳过");
+                        .banner
+                        .map(|b| fulcrum::core::i18n::format_reward_banner(Language::ZhCn, b))
+                        .unwrap_or_else(|| "建议跳过".to_string());
                     let cw = (skip_lbl.chars().count() as f32 * 11.5 + 36.0).clamp(220.0, 360.0);
                     let ch = 34.0f32;
                     let top_y = (min_y - 96.0 - ch).max(12.0);
@@ -1418,7 +1410,7 @@ fn render_midway_overlay_exact(
                     let bh = ch.round() as i32;
                     c.fill_rect(lx, ty, bw, bh, reward_card_bg);
                     c.stroke_rect(lx, ty, bw, bh, 2, gold_frame);
-                    c.draw_text_centered(skip_lbl, lx, ty, bw, bh, 11.5, gold_frame);
+                    c.draw_text_centered(&skip_lbl, lx, ty, bw, bh, 11.5, gold_frame);
                 }
 
                 let mut xs_dip: Vec<f32> = reward.cards.iter().map(|card| card.x * w_dip).collect();
@@ -1439,11 +1431,13 @@ fn render_midway_overlay_exact(
                     let anchor_y = card.y * h_dip;
                     let col_cap = (card.card_w * w_dip - 8.0).max(80.0).min(max_slot_w);
 
+                    let reason_txt =
+                        fulcrum::core::i18n::format_reward_reason(Language::ZhCn, &card.reason);
                     if is_winner {
-                        let line2_txt = if card.why_zh.is_empty() {
+                        let line2_txt = if reason_txt.is_empty() {
                             card.name_zh.clone()
                         } else {
-                            format!("{} · {}", card.name_zh, card.why_zh)
+                            format!("{} · {reason_txt}", card.name_zh)
                         };
                         let max_win_w = col_cap.clamp(112.0, 240.0);
                         let est_w =
@@ -1481,10 +1475,10 @@ fn render_midway_overlay_exact(
                         );
                     } else {
                         let delta_txt = format_delta(card.win_delta);
-                        let pill_txt = if card.why_zh.is_empty() {
+                        let pill_txt = if reason_txt.is_empty() {
                             delta_txt
                         } else {
-                            format!("{delta_txt} · {}", card.why_zh)
+                            format!("{delta_txt} · {reason_txt}")
                         };
                         let max_pill_w = col_cap.clamp(76.0, 180.0);
                         let pw =
@@ -1528,7 +1522,7 @@ fn render_midway_overlay_exact(
                     frame_col,
                 );
                 let pill_w =
-                    ((badge.badge_zh.chars().count() as f32 * 7.8 + 12.0).clamp(52.0, 96.0))
+                    ((badge.badge_text.chars().count() as f32 * 7.8 + 12.0).clamp(52.0, 96.0))
                         .round() as i32;
                 let pill_h = 18i32;
                 let cx = rl + rw / 2;
@@ -1536,7 +1530,7 @@ fn render_midway_overlay_exact(
                 let pt = (rt - pill_h - 5).max(4);
                 c.fill_rect(pl, pt, pill_w, pill_h, reward_card_bg);
                 c.stroke_rect(pl, pt, pill_w, pill_h, 1, frame_col);
-                c.draw_text_centered(&badge.badge_zh, pl, pt, pill_w, pill_h, 10.5, frame_col);
+                c.draw_text_centered(&badge.badge_text, pl, pt, pill_w, pill_h, 10.5, frame_col);
             }
             return;
         }
@@ -1586,8 +1580,9 @@ fn render_midway_overlay_exact(
             let rt = (picker.rect.y * h_dip).round() as i32;
             let rw = (picker.rect.w * w_dip).round().max(16.0) as i32;
             let rh = (picker.rect.h * h_dip).round().max(14.0) as i32;
+            let picker_lbl = fulcrum::core::i18n::format_socket_hint(Language::ZhCn, &picker.tag);
             let pill_w =
-                ((picker.label_zh.chars().count() as f32 * 10.2 + 16.0).clamp(86.0, 210.0)).round()
+                ((picker_lbl.chars().count() as f32 * 10.2 + 16.0).clamp(86.0, 210.0)).round()
                     as i32;
             let pill_h = 19i32;
 
@@ -1599,7 +1594,7 @@ fn render_midway_overlay_exact(
                     let pt = (rt - pill_h - 2).max(4);
                     c.fill_rect(pl, pt, pill_w, pill_h, reward_card_bg);
                     c.stroke_rect(pl, pt, pill_w, pill_h, 1, bright_gold);
-                    c.draw_text_centered(&picker.label_zh, pl, pt, pill_w, pill_h, 10.2, bright_gold);
+                    c.draw_text_centered(&picker_lbl, pl, pt, pill_w, pill_h, 10.2, bright_gold);
                 }
                 SocketPickerKind::AnySocket => {
                     c.fill_rect(rl, rt, rw, rh, teal_fill);
@@ -1608,14 +1603,14 @@ fn render_midway_overlay_exact(
                     let pt = (rt - pill_h - 2).max(4);
                     c.fill_rect(pl, pt, pill_w, pill_h, reward_card_bg);
                     c.stroke_rect(pl, pt, pill_w, pill_h, 1, teal_frame);
-                    c.draw_text_centered(&picker.label_zh, pl, pt, pill_w, pill_h, 10.2, teal_frame);
+                    c.draw_text_centered(&picker_lbl, pl, pt, pill_w, pill_h, 10.2, teal_frame);
                 }
                 SocketPickerKind::Unusable => {
                     let pl = rl.clamp(4, (w_dip as i32 - pill_w - 4).max(4));
                     let pt = (rt + (rh - pill_h) / 2).clamp(4, (h_dip as i32 - pill_h - 4).max(4));
                     c.fill_rect(pl, pt, pill_w, pill_h, pill_bg);
                     c.stroke_rect(pl, pt, pill_w, pill_h, 1, bronze_muted_border);
-                    c.draw_text_centered(&picker.label_zh, pl, pt, pill_w, pill_h, 10.0, text_muted);
+                    c.draw_text_centered(&picker_lbl, pl, pt, pill_w, pill_h, 10.0, text_muted);
                 }
             }
             return;
@@ -1642,22 +1637,40 @@ fn render_midway_overlay_exact(
         let bh = (rb - rt).round().max(14.0) as i32;
 
         let (frame_col, fill_col, dashed, stroke_w) = match b.kind {
-            HighlightKind::TargetFinished => (
-                if b.is_antique { antique_frame } else { gold_frame },
-                gold_fill,
+            HighlightKind::PrimaryBuy => (
+                Rgba([243, 195, 90, 250]),
+                Rgba([243, 195, 90, 31]),
+                false,
+                3,
+            ),
+            HighlightKind::CoreAugment => (
+                Rgba([217, 119, 248, 250]),
+                Rgba([217, 119, 248, 28]),
                 false,
                 2,
             ),
-            HighlightKind::TargetPart => (teal_frame, teal_fill, false, 2),
-            HighlightKind::HighValueAugment => (violet_frame, violet_fill, false, 2),
-            HighlightKind::SuggestPin => (pin_dash_frame, pin_fill, true, 2),
+            HighlightKind::SuggestPin => (
+                if b.pinned_settled {
+                    Rgba([176, 134, 74, 200])
+                } else {
+                    Rgba([212, 155, 75, 242])
+                },
+                Rgba([212, 155, 75, 23]),
+                true,
+                if b.pinned_settled { 1 } else { 2 },
+            ),
             HighlightKind::SuggestUnpin => (
-                Rgba([240, 128, 108, 240]),
-                Rgba([240, 128, 108, 28]),
+                Rgba([224, 108, 90, 245]),
+                Rgba([224, 108, 90, 26]),
                 true,
                 2,
             ),
-            HighlightKind::EarlyFiller => (amber_filler_frame, amber_filler_fill, true, 2),
+            HighlightKind::KitOption => (
+                Rgba([104, 204, 212, 230]),
+                Rgba([104, 204, 212, 20]),
+                false,
+                2,
+            ),
         };
 
         c.fill_rect(bx, by, bw, bh, fill_col);
@@ -1667,58 +1680,24 @@ fn render_midway_overlay_exact(
             c.stroke_rect(bx, by, bw, bh, stroke_w, frame_col);
         }
 
-        // Top tag pill aligned above top edge of box
-        let pill_w = (b.label_zh.chars().count() as f32 * 10.5 + 16.0).clamp(56.0, 180.0);
+        // Top tag pill aligned above top edge of box (V2b single corner tag, zero sub_label)
+        let tag_lbl = fulcrum::core::i18n::format_overlay_tag(Language::ZhCn, &b.tag);
+        let pill_w = (tag_lbl.chars().count() as f32 * 10.5 + 16.0).clamp(52.0, 200.0);
         let pill_h = 19.0f32;
         let px = rl.round() as i32;
         let py = (rt - pill_h - 2.0).max(4.0).round() as i32;
         let pw = pill_w.round() as i32;
         let ph = pill_h.round() as i32;
-        let bg = if b.is_antique { antique_badge_bg } else { pill_bg };
+        let (bg, txt_col) = match b.kind {
+            HighlightKind::PrimaryBuy => (Rgba([243, 195, 90, 250]), Rgba([20, 14, 5, 255])),
+            HighlightKind::CoreAugment => (Rgba([184, 76, 224, 245]), Rgba([255, 255, 255, 255])),
+            HighlightKind::SuggestPin => (Rgba([58, 40, 20, 242]), Rgba([243, 195, 90, 255])),
+            HighlightKind::SuggestUnpin => (Rgba([62, 26, 22, 242]), Rgba([255, 155, 138, 255])),
+            HighlightKind::KitOption => (Rgba([12, 22, 28, 235]), Rgba([184, 242, 246, 255])),
+        };
         c.fill_rect(px, py, pw, ph, bg);
         c.stroke_rect(px, py, pw, ph, 1, frame_col);
-        c.draw_text_centered(&b.label_zh, px, py, pw, ph, 11.0, frame_col);
-
-        // Optional secondary pill: placed cleanly on the TOP border (beside the main pill) or
-        // top-right inside edge so it NEVER covers the card's bottom price (`2,400`, `总计: 2,875`)!
-        if let Some(ref raw_sub) = b.sub_label_zh {
-            let clean_sub = if raw_sub.contains('_') {
-                fulcrum::core::midway::augment::sanitize_affix_label(raw_sub)
-            } else {
-                raw_sub.clone()
-            };
-            let sub = clean_sub.as_str();
-            let box_w = (rr - rl).max(40.0);
-            let sub_w =
-                (sub.chars().count() as f32 * 9.0 + 12.0).clamp(48.0, (box_w - 6.0).max(48.0));
-            let sub_h = 17.0f32;
-            let pill_right = (px + pw) as f32;
-            let fits_top_row = pill_right + 4.0 + sub_w <= rr;
-            let sl = if fits_top_row {
-                (rr - sub_w).max(pill_right + 4.0).round() as i32
-            } else {
-                (rr - sub_w - 3.0).max(rl + 3.0).round() as i32
-            };
-            let st = if fits_top_row {
-                (rt - sub_h - 2.0).max(4.0).round() as i32
-            } else {
-                (rt + 3.0).round() as i32
-            };
-            let sw = if fits_top_row {
-                (rr - sl as f32).round().max(32.0) as i32
-            } else {
-                ((rr - 3.0) - sl as f32).round().max(32.0) as i32
-            };
-            let sh = sub_h.round() as i32;
-            let sub_col = if sub.contains("强化") {
-                violet_frame
-            } else {
-                text_muted
-            };
-            c.fill_rect(sl, st, sw, sh, pill_bg);
-            c.stroke_rect(sl, st, sw, sh, 1, sub_col);
-            c.draw_text_centered(sub, sl, st, sw, sh, 9.8, sub_col);
-        }
+        c.draw_text_centered(&tag_lbl, px, py, pw, ph, 11.0, txt_col);
     }
 
     // 3. Reroll bronze halo
@@ -1735,10 +1714,12 @@ fn render_midway_overlay_exact(
             let oh = ((y1 - y0) * h_dip + 6.0).round() as i32;
             c.fill_rect(ox, oy, ow, oh, reroll_wash);
             c.stroke_rect(ox, oy, ow, oh, 2, reroll_halo);
-            let lbl = if scene.reroll_label_zh.is_empty() {
+            let formatted_reroll =
+                fulcrum::core::i18n::format_reroll_tag(Language::ZhCn, scene.reroll_tag);
+            let lbl = if formatted_reroll.is_empty() {
                 "刷新商店"
             } else {
-                &scene.reroll_label_zh
+                formatted_reroll.as_str()
             };
             let bx = ox + ow + 8;
             let by = oy + 4;
@@ -1796,8 +1777,9 @@ fn render_midway_overlay_exact(
         );
     }
 
-    // 4d. Visitor item-custody pill (`访客寄存 · {item_zh}`)
-    if let Some(ref notice) = scene.held_visitor_notice_zh {
+    // 4d. Visitor item-custody pill (`访客寄存 · {item}`)
+    if let Some(ref item_id) = scene.held_visitor_item_id {
+        let notice = fulcrum::core::i18n::format_visitor_custody(Language::ZhCn, item_id);
         let (x0, y0) = place.shop_norm_to_screen(0.72, 0.082);
         let pill_w = (notice.chars().count() as i32 * 11 + 20).clamp(118, 230);
         let pill_h = 22;
@@ -1806,7 +1788,7 @@ fn render_midway_overlay_exact(
         let ty = (y0 * h_dip).max(8.0).round() as i32;
         c.fill_rect(lx, ty, pill_w, pill_h, pill_bg);
         c.stroke_rect(lx, ty, pill_w, pill_h, 1, gold_frame);
-        c.draw_text_centered(notice, lx, ty, pill_w, pill_h, 10.5, gold_frame);
+        c.draw_text_centered(&notice, lx, ty, pill_w, pill_h, 10.5, gold_frame);
     }
 
     // 4e. Clean empty-shop save-gold pill (`本轮无目标 · 建议攒钱`) centered above bottom gold/reroll bar
@@ -3085,7 +3067,7 @@ pub fn cmd_render_v028_grid(repo_root: &Path, args: &[String]) -> Result<(), Str
         scene_c
             .boxes
             .iter()
-            .map(|b| (format!("{:?}", b.kind), &b.label_zh, &b.sub_label_zh))
+            .map(|b| (format!("{:?}", b.kind), &b.tag))
             .collect::<Vec<_>>(),
     );
 
@@ -5599,7 +5581,7 @@ pub fn cmd_render_v031_verify(root: &Path, args: &[String]) -> Result<(), String
     let hv_augs: Vec<_> = scene_e
         .boxes
         .iter()
-        .filter(|b| b.kind == HighlightKind::HighValueAugment)
+        .filter(|b| b.kind == HighlightKind::CoreAugment)
         .collect();
     if !hv_augs.is_empty() {
         return Err(format!(
@@ -5822,24 +5804,19 @@ pub fn cmd_render_v031_verify(root: &Path, args: &[String]) -> Result<(), String
             res_hw.shop.craft, res_hw.shop.craft_ids, scene_hw.boxes
         );
         let has_maelstrom_craft = scene_hw.boxes.iter().any(|b| {
-            b.kind == HighlightKind::TargetFinished
-                && b.label_zh == "可合成"
-                && b.sub_label_zh
-                    .as_deref()
-                    .is_some_and(|s| s.contains("漩涡") && s.contains("909g"))
+            b.kind == HighlightKind::PrimaryBuy
+                && matches!(b.tag, fulcrum::core::midway::shop::OverlayTag::Finish(_))
         });
         if !has_maelstrom_craft {
             return Err(format!(
-                "Hoodwink 4K craft test FAILED: missing craftable Maelstrom 909g box! craft={:?} craft_ids={:?} boxes={:?}",
+                "Hoodwink 4K craft test FAILED: missing craftable Maelstrom Finish box! craft={:?} craft_ids={:?} boxes={:?}",
                 res_hw.shop.craft, res_hw.shop.craft_ids, scene_hw.boxes
             ));
         }
-        let has_false_blades_of_attack = scene_hw.boxes.iter().any(|b| {
-            b.kind != HighlightKind::TargetFinished
-                && b.sub_label_zh
-                    .as_deref()
-                    .is_some_and(|s| s.contains("攻击之爪") || s.contains("智力"))
-        });
+        let has_false_blades_of_attack = scene_hw
+            .boxes
+            .iter()
+            .any(|b| b.kind == HighlightKind::CoreAugment && b.cursed);
         if has_false_blades_of_attack {
             return Err(format!(
                 "Hoodwink 4K craft test FAILED: false highlight on Blades of Attack / cursed augment! boxes={:?}",
@@ -5972,7 +5949,7 @@ pub fn cmd_render_v032_verify(root: &Path, args: &[String]) -> Result<(), String
         );
     }
     println!("  boxes={:?}", scene_v.boxes);
-    let aug_pin = scene_v
+    let _aug_pin = scene_v
         .boxes
         .iter()
         .find(|b| b.kind == HighlightKind::SuggestPin && b.rect.x > 0.62)
@@ -5982,13 +5959,6 @@ pub fn cmd_render_v032_verify(root: &Path, args: &[String]) -> Result<(), String
                 scene_v.boxes
             )
         })?;
-    let aug_sub = aug_pin.sub_label_zh.as_deref().unwrap_or("");
-    if aug_sub.contains("秘法鞋") {
-        return Err(format!("Venomancer 4K FAILED: leaked 秘法鞋 in SuggestPin: {:?}", aug_pin));
-    }
-    if !(aug_sub.contains("留给") || aug_sub.contains("装入") || aug_sub.contains("先装")) {
-        return Err(format!("Venomancer 4K FAILED: missing target item in SuggestPin: {:?}", aug_pin));
-    }
     let panel1_full = render_overlay_1080(&img_v, &scene_v)?;
     let panel1 = image::imageops::crop_imm(&panel1_full, 280, 70, 1280, 860).to_image();
 
@@ -6131,7 +6101,13 @@ pub fn cmd_render_v032_verify(root: &Path, args: &[String]) -> Result<(), String
     let col_part_boxes: Vec<_> = scene_d23
         .boxes
         .iter()
-        .filter(|b| b.rect.x < 0.62 && b.kind == HighlightKind::TargetPart)
+        .filter(|b| {
+            b.rect.x < 0.62
+                && matches!(
+                    b.kind,
+                    HighlightKind::PrimaryBuy | HighlightKind::KitOption
+                )
+        })
         .collect();
     if col_part_boxes.len() < 4 {
         return Err(format!(
@@ -6204,14 +6180,20 @@ pub fn cmd_render_v032_verify(root: &Path, args: &[String]) -> Result<(), String
             dz_rew.pick_idx, dz_rew.skip
         ));
     }
-    if !dz_rew.cards[charge_idx].why_zh.contains("回音战刃") {
+    if !matches!(
+        &dz_rew.cards[charge_idx].reason,
+        fulcrum::core::midway::mom_engine::RewardReasonTag::PassiveChargeFor { item_id }
+            if item_id == "item_echo_sabre"
+    ) {
         return Err(format!(
-            "Dawnbreaker Doozy 4K FAILED: charge card why_zh missing 回音战刃: {:?}",
+            "Dawnbreaker Doozy 4K FAILED: charge card reason missing item_echo_sabre: {:?}",
             dz_rew.cards[charge_idx]
         ));
     }
     if let Some(amp) = dz_rew.cards.iter().find(|c| c.id == "amplifier") {
-        if amp.why_zh.chars().any(|ch| ch.is_ascii_alphabetic()) {
+        let amp_reason_zh =
+            fulcrum::core::i18n::format_reward_reason(Language::ZhCn, &amp.reason);
+        if amp_reason_zh.chars().any(|ch| ch.is_ascii_alphabetic()) {
             return Err(format!(
                 "Dawnbreaker Doozy 4K FAILED: amplifier card leaked English text: {:?}",
                 amp
@@ -6963,9 +6945,10 @@ pub fn cmd_render_v035_verify(repo_root: &Path, args: &[String]) -> Result<(), S
             g.empty
         );
     }
+    let overlay_lbl = fulcrum::core::i18n::format_socket_hint(Language::ZhCn, &overlay.tag);
     println!(
         "  support_all recommendation: slot={:?} label={}",
-        overlay.target_slot, overlay.label_zh
+        overlay.target_slot, overlay_lbl
     );
 
     // Optional check on v0211 4K fixture if present
@@ -7086,7 +7069,7 @@ pub fn cmd_render_v035_verify(repo_root: &Path, args: &[String]) -> Result<(), S
         "实测断言: slot0(动力鞋)=3/3 满槽已硬过滤 | 最终推荐: slot{:?} ({}) | {} | 9/9 格全命中",
         rec_slot,
         rec_slot.map(|i| names[i]).unwrap_or("none"),
-        overlay.label_zh
+        overlay_lbl
     );
     cv.draw_text_clipped(&rec_summary, 32, banner_y + 6, 1536, 11.5, C_WIN_POS);
 

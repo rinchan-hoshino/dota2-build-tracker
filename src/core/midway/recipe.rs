@@ -1,3 +1,4 @@
+use crate::core::i18n::{tr, Language, UiKey};
 use crate::core::midway::data::{ItemCategory, MidwayDb};
 use std::collections::{BTreeMap, HashSet};
 
@@ -190,7 +191,7 @@ fn resolve_craft_tree_inner(
         if it.recipe_cost > 0 {
             children.push(CraftNode {
                 item_id: format!("recipe:{}", it.id),
-                zh: "合成卷轴".to_string(),
+                zh: tr(Language::ZhCn, UiKey::MidwayRecipeScroll).to_string(),
                 icon_id: 0,
                 cost: it.recipe_cost,
                 owned: false,
@@ -384,7 +385,7 @@ fn build_node_inner(
         if item.recipe_cost > 0 {
             children.push(CraftNode {
                 item_id: format!("recipe:{}", item.id),
-                zh: "合成卷轴".to_string(),
+                zh: tr(Language::ZhCn, UiKey::MidwayRecipeScroll).to_string(),
                 icon_id: 0,
                 cost: item.recipe_cost,
                 owned: false,

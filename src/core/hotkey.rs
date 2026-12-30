@@ -39,7 +39,7 @@ impl HotkeySpec {
             .filter(|s| !s.is_empty())
             .collect();
         if parts.is_empty() {
-            return Err("快捷键不能为空".to_string());
+            return Err("hotkey cannot be empty".to_string());
         }
 
         let mut ctrl = false;
@@ -59,7 +59,7 @@ impl HotkeySpec {
         }
 
         if main_keys.len() != 1 {
-            return Err("快捷键需要且只能包含一个主按键".to_string());
+            return Err("hotkey must contain exactly one primary key".to_string());
         }
 
         let name = &main_keys[0];
@@ -75,14 +75,14 @@ impl HotkeySpec {
             _ if name.starts_with('f') => {
                 let num: u32 = name[1..]
                     .parse()
-                    .map_err(|_| "支持常用功能键、A-Z、0-9 与 F1-F12".to_string())?;
+                    .map_err(|_| "supported keys: Enter, Tab, Space, Esc, `, A-Z, 0-9, F1-F12".to_string())?;
                 if (1..=12).contains(&num) {
                     0x70 + num - 1
                 } else {
-                    return Err("支持常用功能键、A-Z、0-9 与 F1-F12".to_string());
+                    return Err("supported keys: Enter, Tab, Space, Esc, `, A-Z, 0-9, F1-F12".to_string());
                 }
             }
-            _ => return Err("支持常用功能键、A-Z、0-9 与 F1-F12".to_string()),
+            _ => return Err("supported keys: Enter, Tab, Space, Esc, `, A-Z, 0-9, F1-F12".to_string()),
         };
 
         Ok(Self {

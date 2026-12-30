@@ -6,7 +6,7 @@
 //! All coordinates use 16:9 normalized coordinates mapped through `Place::mid_norm_to_screen`
 //! for exact parity across 1080p, 2K, 4K, 16:10, 21:9, and windowed clients.
 
-use crate::core::midway::augment::{evaluate_placement, sanitize_affix_label, AugmentCtx, AugmentPlacement};
+use crate::core::midway::augment::{evaluate_placement, AugmentCtx, AugmentPlacement};
 use crate::core::midway::data::{Archetype, MidwayDb};
 use crate::core::midway::mom::read::Line;
 use crate::core::midway::mom_place::{PixelRect, Place, Shot};
@@ -83,8 +83,8 @@ pub struct HeroPickSlotBadge {
     pub hero_npc: String,
     pub hero_zh: String,
     pub score_delta: f32,
-    /// Badge text e.g. `#1 +12%`
-    pub badge_zh: String,
+    /// ASCII badge text e.g. `#1 +12%`
+    pub badge_text: String,
     /// Full-screen normalized rect (already mapped through `Place::mid_norm_to_screen`).
     pub rect: NormRect,
 }
@@ -273,7 +273,7 @@ pub fn scan_hero_pick_grid(
         };
         let rank = (badges.len() + 1) as u8;
         let pct = rec.score.round() as i32;
-        let badge_zh = if pct >= 0 {
+        let badge_text = if pct >= 0 {
             format!("#{rank} +{pct}%")
         } else {
             format!("#{rank} {pct}%")
@@ -283,7 +283,7 @@ pub fn scan_hero_pick_grid(
             hero_npc: rec.hero_npc,
             hero_zh: rec.zh,
             score_delta: rec.score,
-            badge_zh,
+            badge_text,
             rect,
         });
         if badges.len() >= max_badges.clamp(1, 5) {
@@ -1229,11 +1229,28 @@ pub enum SocketPickerKind {
     Unusable,
 }
 
+/// Strongly typed 3×3 socket-picker modal tag (zero raw CJK strings in core).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SocketHintTag {
+    Socket {
+        reason: crate::core::midway::augment::PlacementReason,
+    },
+    InheritTo {
+        final_item_id: String,
+    },
+    InheritAny,
+    SocketAny,
+    HoldFor {
+        item_id: String,
+    },
+    FullHold,
+    Unusable(crate::core::midway::augment::UnusableReason),
+}
+
 /// Direct overlay state for Dota 2's 3×3 augment socket-picker modal.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SocketPickerOverlay {
     pub affix_id: String,
-    pub affix_zh: String,
     pub kind: SocketPickerKind,
     /// Highlighted `0..9` inventory/backpack slot index (`None` when `kind == Unusable`).
     pub target_slot: Option<u8>,
@@ -1241,8 +1258,8 @@ pub struct SocketPickerOverlay {
     pub target_item_id: Option<String>,
     /// Screen-normalized `[0, 1]` rect of the highlighted 3×3 cell (or title-bar right anchor for `Unusable`).
     pub rect: NormRect,
-    /// Compact player-facing pill text (e.g. `"推荐镶嵌 · 必选充能"`, `"任意空槽 · 优先成品"`, `"暂不建议 · ..."`).
-    pub label_zh: String,
+    /// Strongly typed overlay corner tag formatted by `i18n::format_socket_hint_tag`.
+    pub tag: SocketHintTag,
 }
 
 /// Visual socket-gear scan result for one cell of Dota 2's 3×3 augment socket-picker modal.
@@ -1402,16 +1419,6 @@ pub fn socket_picker_title_hint_rect(place: &Place) -> NormRect {
     mid_norm_rect(place, 0.785, 0.620, 0.145, 0.030)
 }
 
-#[inline]
-fn concise_placement_why_zh(why_zh: &str) -> &str {
-    match why_zh {
-        "属性收益最高" => "最高属性",
-        "强化主动效果" => "主动强化",
-        "主动多一次充能" => "主动充能",
-        other => other,
-    }
-}
-
 /// Resolve the single recommended highlight for Dota 2's 3×3 socket-picker modal.
 /// Strictly reuses `augment::evaluate_placement` (zero duplicate placement rules).
 #[allow(clippy::too_many_arguments)]
@@ -1429,7 +1436,7 @@ pub fn resolve_socket_picker_overlay(
     used_sockets: &[(String, i32)],
     slot_gears: Option<&[SocketSlotVisual; 9]>,
     affix_id: &str,
-    affix_zh_hint: &str,
+    _affix_hint: &str,
 ) -> SocketPickerOverlay {
     // Prefer authoritative GSI `slot0..slot8`; fall back to `bag_fallback[0..9]` only when all 9 slots are None.
     let mut eff_slots: [Option<String>; 9] = item_slots.clone();
@@ -1452,14 +1459,6 @@ pub fn resolve_socket_picker_overlay(
             })
             .collect()
     });
-
-    let affix_zh = if !affix_zh_hint.trim().is_empty() && !affix_zh_hint.contains('_') {
-        affix_zh_hint.trim().to_string()
-    } else {
-        db.affix(affix_id)
-            .map(|a| sanitize_affix_label(&a.zh))
-            .unwrap_or_else(|| "强化词条".to_string())
-    };
 
     // Collect full starred target set from starred kit slots + core/utility/other.
     let mut starred_targets: Vec<String> = Vec::new();
@@ -1493,6 +1492,7 @@ pub fn resolve_socket_picker_overlay(
         souvenirs,
         used_sockets,
         slot_filled_counts: visual_slot_counts.as_deref(),
+        owned_skill_stacks: &[],
     };
 
     let slot_has_free_socket = |slot_idx: usize, item_id: &str| -> bool {
@@ -1517,37 +1517,34 @@ pub fn resolve_socket_picker_overlay(
     }
 
     match evaluate_placement(db, &aug_ctx, affix_id) {
-        AugmentPlacement::BestItem { item_id, why_zh, .. } => {
+        AugmentPlacement::BestItem { item_id, reason } => {
             if let Some(slot_idx) = eff_slots.iter().enumerate().find_map(|(i, s)| {
                 (s.as_deref() == Some(item_id.as_str())
                     && slot_gears.is_none_or(|g| g[i].empty > 0))
                 .then_some(i)
             }) {
-                let short_why = concise_placement_why_zh(why_zh);
                 SocketPickerOverlay {
                     affix_id: affix_id.to_string(),
-                    affix_zh,
                     kind: SocketPickerKind::BestItem,
                     target_slot: Some(slot_idx as u8),
                     target_item_id: Some(item_id),
                     rect: socket_picker_cell_rect(place, slot_idx),
-                    label_zh: format!("推荐镶嵌 · {short_why}"),
+                    tag: SocketHintTag::Socket { reason },
                 }
             } else {
                 SocketPickerOverlay {
                     affix_id: affix_id.to_string(),
-                    affix_zh,
                     kind: SocketPickerKind::Unusable,
                     target_slot: None,
                     target_item_id: None,
                     rect: socket_picker_title_hint_rect(place),
-                    label_zh: "暂不建议 · 目标装无空槽".to_string(),
+                    tag: SocketHintTag::FullHold,
                 }
             }
         }
         AugmentPlacement::BestComponent {
             component_id,
-            final_item_zh,
+            final_item_id,
             ..
         } => {
             // When the bag holds multiple copies of the same component (one full, one open),
@@ -1584,22 +1581,22 @@ pub fn resolve_socket_picker_overlay(
             if let Some(slot_idx) = slot_idx {
                 SocketPickerOverlay {
                     affix_id: affix_id.to_string(),
-                    affix_zh,
                     kind: SocketPickerKind::BestItem,
                     target_slot: Some(slot_idx as u8),
                     target_item_id: Some(component_id),
                     rect: socket_picker_cell_rect(place, slot_idx),
-                    label_zh: format!("先装入 · 继承给{final_item_zh}"),
+                    tag: SocketHintTag::InheritTo { final_item_id },
                 }
             } else {
                 SocketPickerOverlay {
                     affix_id: affix_id.to_string(),
-                    affix_zh,
                     kind: SocketPickerKind::Unusable,
                     target_slot: None,
                     target_item_id: None,
                     rect: socket_picker_title_hint_rect(place),
-                    label_zh: format!("先留着 · 等出{final_item_zh}再装"),
+                    tag: SocketHintTag::HoldFor {
+                        item_id: final_item_id,
+                    },
                 }
             }
         }
@@ -1636,50 +1633,48 @@ pub fn resolve_socket_picker_overlay(
             if let Some((slot_idx, item_id, is_comp, _)) = best_slot {
                 SocketPickerOverlay {
                     affix_id: affix_id.to_string(),
-                    affix_zh,
                     kind: SocketPickerKind::AnySocket,
                     target_slot: Some(slot_idx as u8),
                     target_item_id: Some(item_id),
                     rect: socket_picker_cell_rect(place, slot_idx),
-                    label_zh: if is_comp {
-                        "先装入 · 合成自动继承".to_string()
+                    tag: if is_comp {
+                        SocketHintTag::InheritAny
                     } else {
-                        "任意空槽 · 优先成品".to_string()
+                        SocketHintTag::SocketAny
                     },
                 }
             } else {
                 SocketPickerOverlay {
                     affix_id: affix_id.to_string(),
-                    affix_zh,
                     kind: SocketPickerKind::Unusable,
                     target_slot: None,
                     target_item_id: None,
                     rect: socket_picker_title_hint_rect(place),
-                    label_zh: if !starred_ids.is_empty() {
-                        "先留着 · 等出目标装再装".to_string()
+                    tag: if !starred_ids.is_empty() {
+                        SocketHintTag::FullHold
                     } else {
-                        "暂不建议 · 背包暂无空镶孔".to_string()
+                        SocketHintTag::Unusable(
+                            crate::core::midway::augment::UnusableReason::NoEmptySocket,
+                        )
                     },
                 }
             }
         }
-        AugmentPlacement::ReserveForStarred { item_zh, .. } => SocketPickerOverlay {
+        AugmentPlacement::ReserveForStarred { item_id, .. } => SocketPickerOverlay {
             affix_id: affix_id.to_string(),
-            affix_zh,
             kind: SocketPickerKind::Unusable,
             target_slot: None,
             target_item_id: None,
             rect: socket_picker_title_hint_rect(place),
-            label_zh: format!("先留着 · 等出{item_zh}再装"),
+            tag: SocketHintTag::HoldFor { item_id },
         },
         AugmentPlacement::Unusable(reason) => SocketPickerOverlay {
             affix_id: affix_id.to_string(),
-            affix_zh,
             kind: SocketPickerKind::Unusable,
             target_slot: None,
             target_item_id: None,
             rect: socket_picker_title_hint_rect(place),
-            label_zh: format!("暂不建议 · {reason}"),
+            tag: SocketHintTag::Unusable(reason),
         },
     }
 }
@@ -1937,7 +1932,12 @@ mod tests {
         assert_eq!(ov_charge.kind, SocketPickerKind::BestItem);
         assert_eq!(ov_charge.target_slot, Some(5));
         assert_eq!(ov_charge.target_item_id.as_deref(), Some("item_dc_ballista"));
-        assert_eq!(ov_charge.label_zh, "推荐镶嵌 · 必选充能");
+        assert_eq!(
+            ov_charge.tag,
+            SocketHintTag::Socket {
+                reason: crate::core::midway::augment::PlacementReason::PassiveCharge
+            }
+        );
         // Verify cell rect lands squarely on Row 1 Col 2 (`x ≈ 0.7946`, `y ≈ 0.7250`)
         assert!((ov_charge.rect.x - 0.7946).abs() < 0.002);
         assert!((ov_charge.rect.y - 0.7250).abs() < 0.002);
@@ -1972,7 +1972,12 @@ mod tests {
         );
         assert_eq!(ov_active.kind, SocketPickerKind::BestItem);
         assert_eq!(ov_active.target_slot, Some(2));
-        assert_eq!(ov_active.label_zh, "推荐镶嵌 · 主动强化");
+        assert_eq!(
+            ov_active.tag,
+            SocketHintTag::Socket {
+                reason: crate::core::midway::augment::PlacementReason::ActiveBonus
+            }
+        );
 
         // 4. `item_stat_bonus` -> BestItem on highest-stat non-active item (Ballista `slot5` vs Yasha `slot3`)
         let stat_slots: [Option<String>; 9] = [
@@ -2004,7 +2009,12 @@ mod tests {
         );
         assert_eq!(ov_stat.kind, SocketPickerKind::BestItem);
         assert_eq!(ov_stat.target_slot, Some(5));
-        assert_eq!(ov_stat.label_zh, "推荐镶嵌 · 最高属性");
+        assert_eq!(
+            ov_stat.tag,
+            SocketHintTag::Socket {
+                reason: crate::core::midway::augment::PlacementReason::StatBonus
+            }
+        );
 
         // 5. `AnySocket` (skill augment) -> Teal frame on starred/highest-cost finished item
         let skill_affix = db
@@ -2031,7 +2041,7 @@ mod tests {
         );
         assert_eq!(ov_any.kind, SocketPickerKind::AnySocket);
         assert!(ov_any.target_slot.is_some());
-        assert_eq!(ov_any.label_zh, "任意空槽 · 优先成品");
+        assert_eq!(ov_any.tag, SocketHintTag::SocketAny);
 
         // 6. `Unusable` (Shard augment without Shard) -> zero cell frame, title hint pill
         let shard_affix = db
@@ -2058,7 +2068,7 @@ mod tests {
         );
         assert_eq!(ov_unusable.kind, SocketPickerKind::Unusable);
         assert_eq!(ov_unusable.target_slot, None);
-        assert!(ov_unusable.label_zh.starts_with("暂不建议 · "));
+        assert!(matches!(ov_unusable.tag, SocketHintTag::Unusable(_)));
 
         // 7. Modal detection: real title matches, normal gameplay does not
         let modal_lines = vec![Line {

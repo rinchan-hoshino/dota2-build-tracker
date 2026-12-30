@@ -1,14 +1,18 @@
 pub mod app;
 pub mod capture;
 pub mod d2d;
+pub mod gpui_app;
+pub mod gpui_assets;
+pub mod gpui_chrome;
+pub mod gpui_draft;
+pub mod gpui_midway;
+pub mod gpui_theme;
 pub mod gsi_server;
 pub mod midway_overlay;
-pub mod midway_ui;
 pub mod single_instance;
 pub mod steam;
-pub mod ui;
-pub mod ui_chrome;
 pub mod updater;
+pub mod win32_hwnd_glue;
 pub mod winhttp;
 
 use crate::core::midway::data::MidwayDb;

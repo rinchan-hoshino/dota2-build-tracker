@@ -1,3 +1,4 @@
+use crate::core::i18n::{tr, Language, UiKey};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -19,13 +20,17 @@ impl Archetype {
         Archetype::Support,
     ];
 
-    pub fn zh(self) -> &'static str {
+    pub fn label(self, lang: Language) -> &'static str {
         match self {
-            Archetype::Physical => "物理",
-            Archetype::Magic => "法系",
-            Archetype::Frontline => "前排",
-            Archetype::Support => "辅助",
+            Archetype::Physical => tr(lang, UiKey::CatPhysical),
+            Archetype::Magic => tr(lang, UiKey::CatMagic),
+            Archetype::Frontline => tr(lang, UiKey::CatFrontline),
+            Archetype::Support => tr(lang, UiKey::CatSupport),
         }
+    }
+
+    pub fn zh(self) -> &'static str {
+        self.label(Language::ZhCn)
     }
 
     pub fn key(self) -> &'static str {
@@ -54,6 +59,60 @@ pub enum ItemCategory {
     Normal,
     Antique,
     Special,
+}
+
+/// Four-tier Diff-5 economic priority tier for a 6-slot kit or starred item set.
+/// Derived from empirical equal-wealth win-rate delta, pick rate, completion p50 round,
+/// and the real Diff-5 R13 median 22,000g economy envelope (`T0+T1 <= 19,500g`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KitTier {
+    /// Early-game foundation (0..=1 item, `p50_round <= 3 && cost <= 2200g`).
+    T0,
+    /// Core must-have build enablers & core antiques (2..=3 items, `T0 + T1 <= 19,500g`).
+    T1,
+    /// Mid-late power escalators (cumulative budget up to `25,000g`).
+    T2,
+    /// Late luxury slot fillers (overflow beyond `25,000g`).
+    T3,
+}
+
+/// Three-tier skill clustering for an archetype's augment pool, used to model Valve's
+/// `m_flWeightBonusPerAffix` (+0.25) snowballing vs. off-build pool pollution.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillAffinity {
+    /// Primary driving skill(s) for this archetype (1..=2 skills) — positive snowball bonus.
+    CoreSkill,
+    /// Neutral/supportive skill or universal positive affix — direct combat value only.
+    #[default]
+    SupportSkill,
+    /// Off-build or negative-EV hero skill — pollutes future augment rolls.
+    OffBuildSkill,
+}
+
+/// Per-archetype skill affinity profile clustered from `midway_data.json` `aug_stats`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ArchSkillProfile {
+    /// Top 1..=2 core driving skills as `(skill_target_id, rank_weight)` (`#1 => 1.0`, `#2 => 0.7`).
+    pub core_skills: Vec<(String, f32)>,
+    /// Positive supportive skills for this archetype.
+    pub support_skills: Vec<String>,
+    /// Off-build / pollution skills for this archetype.
+    pub off_build_skills: Vec<String>,
+}
+
+impl ArchSkillProfile {
+    /// Classify a skill target ID (`affix.target`) into `(SkillAffinity, core_rank_weight)`.
+    pub fn classify_skill(&self, skill_target: &str) -> (SkillAffinity, f32) {
+        if let Some((_, w)) = self.core_skills.iter().find(|(s, _)| s == skill_target) {
+            return (SkillAffinity::CoreSkill, *w);
+        }
+        if self.off_build_skills.iter().any(|s| s == skill_target) {
+            return (SkillAffinity::OffBuildSkill, 0.0);
+        }
+        (SkillAffinity::SupportSkill, 0.0)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -903,5 +962,243 @@ impl MidwayDb {
         self.augment_item_synergies(affix_short)
             .iter()
             .find(|e| e.item_id == canonical)
+    }
+
+    /// Compute Diff-5 four-tier economic priorities (`T0..=T3`) for any 6-slot kit or custom
+    /// starred item set under the real R13 median 22,000g budget envelope (`T0 + T1 <= 19,500g`).
+    pub fn compute_kit_tiers(
+        &self,
+        hero_npc: &str,
+        arch_id: &str,
+        item_ids: &[String],
+    ) -> HashMap<String, KitTier> {
+        let mut tiers: HashMap<String, KitTier> = HashMap::with_capacity(item_ids.len());
+        if item_ids.is_empty() {
+            return tiers;
+        }
+
+        // Deduplicate preserving order
+        let mut unique_ids: Vec<&str> = Vec::with_capacity(item_ids.len());
+        for id in item_ids {
+            if !unique_ids.contains(&id.as_str()) {
+                unique_ids.push(id.as_str());
+            }
+        }
+
+        // 1. T0: at most 1 early-game foundation item (`p50_round <= 3 && cost <= 2200g`)
+        let mut t0_cost = 0i32;
+        let t0_candidate = unique_ids
+            .iter()
+            .filter_map(|&id| {
+                let it = self.item(id)?;
+                if it.cost > 2200 {
+                    return None;
+                }
+                let p50 = self
+                    .arch_item_timing(hero_npc, arch_id, id)
+                    .map(|t| t.p50_round)
+                    .or_else(|| self.global_item_timing(id).map(|t| t.p50_round))
+                    .unwrap_or(99);
+                if p50 >= 1 && p50 <= 3 {
+                    Some((id, p50, it.cost))
+                } else {
+                    None
+                }
+            })
+            .min_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2)).then_with(|| a.0.cmp(b.0)));
+
+        if let Some((t0_id, _, cost)) = t0_candidate {
+            tiers.insert(t0_id.to_string(), KitTier::T0);
+            t0_cost = cost;
+        }
+
+        // 2. Rank remaining items by `eq_delta * sqrt(pick_rate.max(0.05))`
+        let mut ranked: Vec<(&str, f32, bool, i32)> = unique_ids
+            .iter()
+            .filter(|&&id| !tiers.contains_key(id))
+            .map(|&id| {
+                let it = self.item(id);
+                let cost = it.map(|x| x.cost).unwrap_or(0);
+                let is_antique = it.is_some_and(|x| x.category == ItemCategory::Antique);
+                let impact = if let Some(st) = self.arch_item_stat(hero_npc, arch_id, id) {
+                    st.eq_delta * st.pick_rate.max(0.05).sqrt()
+                } else {
+                    let (wp, _) = self.item_win_points(hero_npc, id);
+                    wp * 0.5
+                };
+                (id, impact, is_antique, cost)
+            })
+            .collect();
+
+        ranked.sort_by(|a, b| {
+            b.1.total_cmp(&a.1)
+                .then_with(|| b.2.cmp(&a.2))
+                .then_with(|| b.3.cmp(&a.3))
+                .then_with(|| a.0.cmp(b.0))
+        });
+
+        // 3. Assign T1 (2..=3 items, keeping `T0 + T1 <= 19,500g`; guarantee at least 2 when available)
+        const T1_BUDGET_CAP: i32 = 19_500;
+        const T2_BUDGET_CAP: i32 = 25_000;
+        let mut cum_cost = t0_cost;
+        let mut t1_count = 0usize;
+        let mut t2_count = 0usize;
+        let mut assigned_t1: Vec<&str> = Vec::new();
+
+        for &(id, _impact, _ant, cost) in &ranked {
+            if t1_count < 2 || (t1_count < 3 && cum_cost + cost <= T1_BUDGET_CAP) {
+                tiers.insert(id.to_string(), KitTier::T1);
+                cum_cost += cost;
+                t1_count += 1;
+                assigned_t1.push(id);
+            }
+        }
+
+        // 4. Assign T2 (1..=2 items within cumulative 25,000g budget) and T3 (remainder)
+        for &(id, _impact, _ant, cost) in &ranked {
+            if tiers.contains_key(id) {
+                continue;
+            }
+            if t2_count < 2 && (t2_count == 0 || cum_cost + cost <= T2_BUDGET_CAP) {
+                tiers.insert(id.to_string(), KitTier::T2);
+                cum_cost += cost;
+                t2_count += 1;
+            } else {
+                tiers.insert(id.to_string(), KitTier::T3);
+            }
+        }
+
+        tiers
+    }
+
+    /// Lookup `KitTier` for a single item inside a kit or starred target list.
+    pub fn item_kit_tier(
+        &self,
+        hero_npc: &str,
+        arch_id: &str,
+        kit_items: &[String],
+        item_id: &str,
+    ) -> KitTier {
+        self.compute_kit_tiers(hero_npc, arch_id, kit_items)
+            .get(item_id)
+            .copied()
+            .unwrap_or(KitTier::T2)
+    }
+
+    /// Cluster the hero's skill pool for `(hero_npc, arch_id)` into `CoreSkill` (1..=2),
+    /// `SupportSkill`, and `OffBuildSkill` from real `aug_stats` data.
+    pub fn classify_arch_skills(&self, hero_npc: &str, arch_id: &str) -> ArchSkillProfile {
+        let mut profile = ArchSkillProfile::default();
+        let aug_stats: Option<&BTreeMap<String, f32>> = if arch_id.starts_with("neutral:") {
+            self.neutral_archetype(arch_id).map(|n| &n.aug_stats)
+        } else {
+            self.build_archetype(hero_npc, arch_id).map(|a| &a.aug_stats)
+        };
+        let Some(stats) = aug_stats else {
+            return profile;
+        };
+
+        let mut by_target: HashMap<String, (f32, f32, u32)> = HashMap::new();
+        for (short, &delta) in stats {
+            let Some(af) = self.affix(short) else {
+                continue;
+            };
+            let tgt = af.target.trim();
+            if tgt.is_empty()
+                || matches!(
+                    af.pool.as_str(),
+                    "Item" | "Eldritch" | "EventNPC" | "Souvenir"
+                )
+            {
+                continue;
+            }
+            if !af.hero.is_empty() && af.hero != hero_npc {
+                continue;
+            }
+            let entry = by_target.entry(tgt.to_string()).or_insert((0.0, 0.0, 0));
+            if delta > 0.0 {
+                entry.0 += delta;
+            }
+            entry.1 += delta;
+            entry.2 += 1;
+        }
+
+        if by_target.is_empty() {
+            return profile;
+        }
+
+        let mut ranked: Vec<(String, f32, f32, u32)> = by_target
+            .into_iter()
+            .map(|(tgt, (pos_sum, sum, n))| (tgt, pos_sum, sum / (n.max(1) as f32), n))
+            .collect();
+        ranked.sort_by(|a, b| {
+            b.1.total_cmp(&a.1)
+                .then_with(|| b.2.total_cmp(&a.2))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+
+        let top_pos = ranked.first().map(|r| r.1).unwrap_or(0.0);
+        for (tgt, pos_sum, avg, _n) in ranked {
+            if avg > 0.0 && pos_sum > 0.0 {
+                if profile.core_skills.is_empty() && (avg >= 1.2 || pos_sum >= 4.0) {
+                    profile.core_skills.push((tgt, 1.0));
+                } else if profile.core_skills.len() == 1
+                    && avg >= 1.5
+                    && pos_sum >= 5.0
+                    && pos_sum >= top_pos * 0.40
+                {
+                    profile.core_skills.push((tgt, 0.7));
+                } else {
+                    profile.support_skills.push(tgt);
+                }
+            } else {
+                profile.off_build_skills.push(tgt);
+            }
+        }
+
+        profile
+    }
+
+    /// Classify an individual affix into `(SkillAffinity, core_rank_weight)` for `(hero_npc, arch_id)`.
+    pub fn classify_affix_affinity(
+        &self,
+        hero_npc: &str,
+        arch_id: &str,
+        profile: &ArchSkillProfile,
+        affix_id: &str,
+    ) -> (SkillAffinity, f32) {
+        let Some(af) = self.affix(affix_id) else {
+            return (SkillAffinity::SupportSkill, 0.0);
+        };
+        if af.pool == "Eldritch" {
+            return (SkillAffinity::OffBuildSkill, 0.0);
+        }
+        if !af.hero.is_empty() && af.hero != hero_npc {
+            return (SkillAffinity::OffBuildSkill, 0.0);
+        }
+        if !af.target.trim().is_empty()
+            && !matches!(af.pool.as_str(), "Item" | "EventNPC" | "Souvenir")
+        {
+            let (aff, weight) = profile.classify_skill(af.target.trim());
+            // Guard: an individual negative affix on a non-core skill still counts as OffBuildSkill
+            let delta = self.arch_aug_win_points(hero_npc, arch_id, &af.short);
+            if aff == SkillAffinity::CoreSkill {
+                return if delta < -1.0 {
+                    (SkillAffinity::SupportSkill, 0.0)
+                } else {
+                    (SkillAffinity::CoreSkill, weight)
+                };
+            }
+            if aff == SkillAffinity::OffBuildSkill || delta <= -1.0 {
+                return (SkillAffinity::OffBuildSkill, 0.0);
+            }
+            return (SkillAffinity::SupportSkill, 0.0);
+        }
+        let delta = self.arch_aug_win_points(hero_npc, arch_id, &af.short);
+        if delta <= -1.0 {
+            (SkillAffinity::OffBuildSkill, 0.0)
+        } else {
+            (SkillAffinity::SupportSkill, 0.0)
+        }
     }
 }

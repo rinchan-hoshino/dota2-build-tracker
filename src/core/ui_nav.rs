@@ -80,7 +80,7 @@ pub enum TopBarAction {
 }
 
 /// Visual hover semantic tone shared across every interactive control in Fulcrum.
-/// Single source of truth for `ui_chrome.rs`, `ui.rs`, `midway_ui.rs`, and `d2d.rs`.
+/// Single source of truth for `gpui_theme.rs`, `gpui_chrome.rs`, `gpui_draft.rs`, `gpui_midway.rs`, and `d2d.rs`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HoverTone {
     /// Standard / ghost / inactive controls: soft lifted slate fill + crisp warm-bronze edge + ivory text.

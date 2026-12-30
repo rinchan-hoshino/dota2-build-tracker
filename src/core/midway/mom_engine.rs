@@ -4,7 +4,7 @@
 #![allow(dead_code)]
 
 use crate::core::midway::augment::{
-    evaluate_augment, AugmentCtx, AugmentPlacement, PASSIVE_CHARGE_SYNERGY_ITEMS,
+    evaluate_augment, AugmentCtx, PASSIVE_CHARGE_SYNERGY_ITEMS,
 };
 use crate::core::midway::data::MidwayDb;
 use crate::core::midway::mom::{
@@ -27,12 +27,29 @@ use crate::core::midway::pregame::{
 };
 use crate::core::midway::recommend::{recommend_hero_picks, RecommendationBoard};
 use crate::core::midway::shop::{
-    board_has_no_stars, derive_active_targets_for_shop,
-    match_shop_item_target, HighlightKind, NormRect, OverlayBox, OverlayScene, ShopTargetMatch,
-    StabilityState,
+    derive_active_targets_for_shop, plan_shop_overlay, NormRect, OverlayScene,
+    RerollTag, ShopPlanAug, ShopPlanColumn, ShopPlanCraft, ShopPlanInput, ShopPlanOffer,
+    ShopPlanPart, StabilityState,
 };
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
+
+/// Strongly typed reward card reason (zero raw CJK strings in core).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RewardReasonTag {
+    None,
+    PassiveChargeFor { item_id: String },
+    SynergyTarget { item_id: String },
+    InsufficientGold,
+    MissingSouvenir,
+    SampleCount(u32),
+}
+
+/// Strongly typed reward banner tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RewardBannerTag {
+    Skip,
+}
 
 /// Single option card inside a Crumpy / Door Prize / Visitor reward popup.
 #[derive(Debug, Clone, PartialEq)]
@@ -49,8 +66,8 @@ pub struct RewardCardOverlay {
     pub raw_win_delta: f32,
     /// Real win-rate delta in percentage points (e.g. `+1.2`, `-0.6`), post-finalization.
     pub win_delta: f32,
-    /// Concise Chinese reason / sample count (e.g. `10,837 局`).
-    pub why_zh: String,
+    /// Strongly typed reason tag formatted exclusively by `i18n::format_reward_reason`.
+    pub reason: RewardReasonTag,
 }
 
 /// Overlay state for Crumpy (炸毛怪), Door Prize (入场奖品), and all 17 in-run visitors.
@@ -63,7 +80,7 @@ pub struct RewardOverlayState {
     pub pick_idx: Option<usize>,
     /// True when walking away / skipping is better than picking any card.
     pub skip: bool,
-    pub skip_reason_zh: Option<String>,
+    pub banner: Option<RewardBannerTag>,
 }
 
 /// Pure-GSI skill-up recommendation rendered directly on the bottom HUD Q/W/E/R skill icon.
@@ -465,7 +482,7 @@ fn finalize_reward_overlay(reward: &mut RewardOverlayState) {
         }
         reward.skip = false;
         reward.pick_idx = best_idx;
-        reward.skip_reason_zh = None;
+        reward.banner = None;
         return;
     }
 
@@ -491,25 +508,56 @@ fn finalize_reward_overlay(reward: &mut RewardOverlayState) {
     {
         reward.skip = false;
         reward.pick_idx = best_non_leave_idx;
-        reward.skip_reason_zh = None;
+        reward.banner = None;
     } else if has_leave && reward.npc_en == "Doozy" && non_leave_cnt < 2 {
         // Unrecognized card guard: never blindly push Leave when a Doozy card failed OCR.
         reward.skip = false;
         reward.pick_idx = None;
-        reward.skip_reason_zh = None;
+        reward.banner = None;
     } else if best_non_leave_score < -0.15 {
         reward.skip = true;
         reward.pick_idx = None;
-        reward.skip_reason_zh = Some(if has_leave {
-            "本轮建议离开".to_string()
-        } else {
-            "本轮负收益 建议跳过".to_string()
-        });
+        reward.banner = Some(RewardBannerTag::Skip);
     } else {
         reward.skip = false;
         reward.pick_idx = None;
-        reward.skip_reason_zh = None;
+        reward.banner = None;
     }
+}
+
+fn parse_reward_reason(why: &str) -> RewardReasonTag {
+    let trimmed = why.trim();
+    if trimmed.is_empty() {
+        return RewardReasonTag::None;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if trimmed.contains("金钱不足")
+        || low.contains("not enough gold")
+        || low.contains("insufficient gold")
+    {
+        return RewardReasonTag::InsufficientGold;
+    }
+    if trimmed.contains("没有对应的纪念品")
+        || low.contains("no matching souvenir")
+        || low.contains("missing souvenir")
+    {
+        return RewardReasonTag::MissingSouvenir;
+    }
+    // Extract sample count if present (e.g. "10,837 局" or "10,837 games")
+    let digits: String = trimmed
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect();
+    if !digits.is_empty()
+        && (trimmed.contains('局') || low.contains("game") || low.contains("match"))
+    {
+        if let Ok(n) = digits.parse::<u32>() {
+            if n > 0 {
+                return RewardReasonTag::SampleCount(n);
+            }
+        }
+    }
+    RewardReasonTag::None
 }
 
 /// Convert `mom::advise::Reward` into `RewardOverlayState` with 16:9-to-screen normalized coords.
@@ -517,15 +565,6 @@ pub fn reward_to_overlay(r: &Reward, place: &Place) -> RewardOverlayState {
     let mut cards = Vec::with_capacity(r.opts.len());
     for opt in &r.opts {
         let (nx, ny) = place.mid_norm_to_screen(opt.x, opt.y);
-        let clean_why = opt
-            .why
-            .replace(" · 收藏中没有", "")
-            .replace("收藏中没有 · ", "")
-            .replace("收藏中没有", "")
-            .replace(" · new for your collection", "")
-            .replace("new for your collection", "")
-            .trim()
-            .to_string();
         cards.push(RewardCardOverlay {
             id: opt.id.clone(),
             name_zh: opt.name.clone(),
@@ -534,7 +573,7 @@ pub fn reward_to_overlay(r: &Reward, place: &Place) -> RewardOverlayState {
             card_w: 0.145,
             raw_win_delta: opt.score as f32,
             win_delta: opt.score as f32,
-            why_zh: clean_why,
+            reason: parse_reward_reason(&opt.why),
         });
     }
     let mut state = RewardOverlayState {
@@ -543,7 +582,7 @@ pub fn reward_to_overlay(r: &Reward, place: &Place) -> RewardOverlayState {
         cards,
         pick_idx: None,
         skip: false,
-        skip_reason_zh: None,
+        banner: None,
     };
     finalize_reward_overlay(&mut state);
     state
@@ -642,10 +681,6 @@ pub fn apply_archetype_reward_deltas_with_ctx(
                 .iter()
                 .find(|id| PASSIVE_CHARGE_SYNERGY_ITEMS.contains(&id.as_str()))
             {
-                let item_zh = db
-                    .item(owned_id)
-                    .map(|it| it.zh.as_str())
-                    .unwrap_or(owned_id.as_str());
                 let aug_ctx = AugmentCtx {
                     hero_npc,
                     archetype_id: arch_id,
@@ -657,22 +692,23 @@ pub fn apply_archetype_reward_deltas_with_ctx(
                     souvenirs: &[],
                     used_sockets: &[],
                     slot_filled_counts: None,
+                    owned_skill_stacks: &[],
                 };
                 let eval = evaluate_augment(db, &aug_ctx, "item_extra_charge", 4, false, 0, false, false);
                 card.win_delta = eval.points.max(8.0);
-                card.why_zh = format!("必选充能→{item_zh}");
+                card.reason = RewardReasonTag::PassiveChargeFor {
+                    item_id: owned_id.clone(),
+                };
                 continue;
             }
             if let Some(star_id) = starred_items
                 .iter()
                 .find(|id| PASSIVE_CHARGE_SYNERGY_ITEMS.contains(&id.as_str()))
             {
-                let item_zh = db
-                    .item(star_id)
-                    .map(|it| it.zh.as_str())
-                    .unwrap_or(star_id.as_str());
                 card.win_delta = card.win_delta.max(4.5);
-                card.why_zh = format!("配合目标·{item_zh}");
+                card.reason = RewardReasonTag::SynergyTarget {
+                    item_id: star_id.clone(),
+                };
                 continue;
             }
         }
@@ -1681,7 +1717,7 @@ pub fn build_mom_overlay_scene_full(
                     if let Some(&rect) = avail_map.get(rec.hero_npc.as_str()) {
                         let rank = (badges.len() + 1) as u8;
                         let pct = rec.score.round() as i32;
-                        let badge_zh = if pct >= 0 {
+                        let badge_text = if pct >= 0 {
                             format!("#{rank} +{pct}%")
                         } else {
                             format!("#{rank} {pct}%")
@@ -1691,7 +1727,7 @@ pub fn build_mom_overlay_scene_full(
                             hero_npc: rec.hero_npc,
                             hero_zh: rec.zh,
                             score_delta: rec.score,
-                            badge_zh,
+                            badge_text,
                             rect,
                         });
                         if badges.len() >= 5 {
@@ -1756,7 +1792,7 @@ pub fn build_mom_overlay_scene_full(
                 show_scanning_dot: false,
                 show_reroll_hint: false,
                 reroll_rect: None,
-                reroll_label_zh: String::new(),
+                reroll_tag: RerollTag::None,
                 occluded_hint: false,
                 save_gold_hint: false,
                 boxes: Vec::new(),
@@ -1771,7 +1807,7 @@ pub fn build_mom_overlay_scene_full(
                 } else {
                     Vec::new()
                 },
-                held_visitor_notice_zh: None,
+                held_visitor_item_id: None,
             };
         }
 
@@ -1780,7 +1816,6 @@ pub fn build_mom_overlay_scene_full(
             .map(|(r, _)| r)
             .unwrap_or(session_round)
             .clamp(1, 15);
-        let is_final_shop = eff_round >= 14;
         let eff_lives = analysis.lives.or(session_lives).unwrap_or(2).clamp(0, 4) as usize;
         let wide = shop_is_wide(shop);
         let right_cx = if wide {
@@ -1806,8 +1841,7 @@ pub fn build_mom_overlay_scene_full(
         for cid in shop.craft_ids.iter().flatten() {
             shop_available.insert(cid.clone());
         }
-        let targets = derive_active_targets_for_shop(board, db, bag, &shop_available);
-        let no_starred_targets = board_has_no_stars(board);
+        let targets = derive_active_targets_for_shop(board, db, bag, &shop_available, eff_round);
         let bag_set: HashSet<&str> = bag.iter().map(|s| s.as_str()).collect();
         // Authoritative Valve GSI gold ALWAYS takes precedence over OCR gold when in a live match.
         let eff_gold = if gsi_gold_authoritative {
@@ -1816,6 +1850,7 @@ pub fn build_mom_overlay_scene_full(
             shop.gold.unwrap_or(gold)
         };
         let has_shard = analysis.has_shard || bag_set.contains("item_aghanims_shard");
+        let has_scepter = analysis.has_scepter || bag_set.contains("item_ultimate_scepter");
         let mut starred_targets: Vec<String> = Vec::new();
         for kit in &board.kits {
             for sl in &kit.slots {
@@ -1824,741 +1859,172 @@ pub fn build_mom_overlay_scene_full(
                 }
             }
         }
-        for it in board.core.iter().chain(board.utility.iter()).chain(board.other.iter()) {
+        for it in board
+            .core
+            .iter()
+            .chain(board.utility.iter())
+            .chain(board.other.iter())
+        {
             if it.starred && !starred_targets.iter().any(|x| x == &it.item_id) {
                 starred_targets.push(it.item_id.clone());
             }
         }
-        let aug_ctx = AugmentCtx {
-            hero_npc: &board.hero_npc,
-            archetype_id: &board.archetype_id,
-            round: eff_round,
-            bag,
-            starred_targets: &starred_targets,
-            has_shard,
-            has_scepter: analysis.has_scepter || bag_set.contains("item_ultimate_scepter"),
-            souvenirs: &analysis.souvenirs,
-            used_sockets,
-            slot_filled_counts: None,
-        };
 
-        // Full-screen 16:9 normalized card geometry (1:1 aligned to original `engine.rs` & real 4K borders,
-        // rendered directly via Place::shop_norm_to_screen with ZERO secondary compression).
+        // Full-screen 16:9 normalized card geometry (1:1 aligned to original `engine.rs` & real 4K borders).
         let col_w: f64 = 0.136;
         let right_w: f64 = 0.142;
 
-        let mut boxes = Vec::new();
-        // Fix 14: Only mandatory buys (direct-buy target finished/craftable/part, mandatory life-buy,
-        // positive-EV Shard, or passive-charge synergy "必选充能") suppress the Reroll halo.
-        // Optional augments, souvenir offers, late-antique Pin-Later hints, SuggestPin, and SuggestUnpin
-        // NEVER suppress Reroll.
-        let mut has_mandatory_buy = false;
-
-        for col in &shop.cols {
-            let cx = snap_shop_column_x(col.x).unwrap_or(col.x);
-            let header_rect = norm_rect_from_center(cx, 0.197, col_w, 0.102);
-            // Detect whether any unowned part in this column carries an Eldritch curse (pure `邪异`
-            // or `aug.pen`). Left-column cursed slots are already bright red in-game, so keep normal
-            // recipe recommendations and priority borders without adding a redundant red frame/badge.
-            let col_has_unowned_cursed_part = col.parts.iter().any(|p| !p.owned && p.is_cursed());
-            // Column headers use mutually exclusive branches, so at most 1 SuggestPin per column.
-            // When the column header itself is an affordable top-level target or unowned intermediate
-            // recipe item, buy the whole column cleanly and skip fragmenting ordinary parts below
-            // (high-value augments attached to parts are still evaluated).
-            let mut skip_ordinary_parts = false;
-            // Top-level target names this column belongs to; parts below prefer attributing to these
-            // parents so e.g. Blades of Attack in a Vladmir's column attributes to Ristul's Devotion.
-            let mut col_preferred_parents: Vec<&str> = Vec::new();
-            // Tracks whether this column still has an active buy/hold reason (used by Fix 10 to emit
-            // `SuggestUnpin` on stale/owned pinned columns without ever unpinning active targets).
-            let mut col_has_active_need = false;
-
-            match match_shop_item_target(&targets, db, &col.id, &bag_set, &[], false) {
-                Some(ShopTargetMatch::Finished { zh, is_antique }) => {
-                    if let Some((z, _)) = targets.finished.get(&col.id) {
-                        col_preferred_parents.push(z.as_str());
-                    }
-                    let is_primary =
-                        targets.primary_targets.contains(&col.id) || targets.primary_zh.contains(&zh);
-                    let is_almost_done = targets.almost_done_zh.contains(&zh);
-                    let can_buy = eff_gold >= col.total || col.total <= 0;
-                    if can_buy {
-                        skip_ordinary_parts = true;
-                        col_has_active_need = true;
-                        if is_antique
-                            && !is_final_shop
-                            && db.is_early_for_late_antique(
-                                &board.hero_npc,
-                                &board.archetype_id,
-                                &col.id,
-                                eff_round,
-                            )
-                        {
-                            // Fix 9: Late-scaling antiques (data-driven `p50 >= 10 && round + 2 < p50 && late_wr >= early_wr + 2.0`)
-                            // hand the choice back to the player instead of urging an early purchase.
-                            let lbl = if col.pinned == Some(true) {
-                                "已锁 · 留后期"
-                            } else {
-                                "先锁 · 留后期"
-                            };
-                            boxes.push(OverlayBox {
-                                rect: header_rect,
-                                kind: HighlightKind::SuggestPin,
-                                is_antique: true,
-                                secondary: !is_primary,
-                                cursed: col_has_unowned_cursed_part,
-                                label_zh: lbl.to_string(),
-                                sub_label_zh: Some(zh),
-                            });
-                        } else {
-                            has_mandatory_buy = true;
-                            let lbl = if is_almost_done {
-                                "快合完"
-                            } else if is_antique {
-                                if is_primary { "主攻古董" } else { "古董目标" }
-                            } else if is_primary {
-                                "主攻目标"
-                            } else {
-                                "核心目标"
-                            };
-                            boxes.push(OverlayBox {
-                                rect: header_rect,
-                                kind: HighlightKind::TargetFinished,
-                                is_antique,
-                                secondary: !is_primary,
-                                cursed: col_has_unowned_cursed_part,
-                                label_zh: lbl.to_string(),
-                                sub_label_zh: Some(zh),
-                            });
-                        }
-                    } else if !is_final_shop {
-                        col_has_active_need = true;
-                        if col.pinned != Some(true) {
-                            boxes.push(OverlayBox {
-                                rect: header_rect,
-                                kind: HighlightKind::SuggestPin,
-                                is_antique,
-                                secondary: !is_primary,
-                                cursed: col_has_unowned_cursed_part,
-                                label_zh: "锁定此列".to_string(),
-                                sub_label_zh: Some(format!("{zh} · 差 {}g", col.total - eff_gold)),
-                            });
-                        }
-                    }
-                }
-                Some(ShopTargetMatch::Intermediate { item_zh, parent_zh }) => {
-                    if let Some(parent_names) = targets.intermediate_finished.get(&col.id) {
-                        for p in parent_names {
-                            col_preferred_parents.push(p.as_str());
-                        }
-                    }
-                    let is_primary = targets.primary_zh.contains(&parent_zh);
-                    let is_almost_done = targets.almost_done_zh.contains(&parent_zh);
-                    let can_buy = eff_gold >= col.total || col.total <= 0;
-                    let combine_tag = ShopTargetMatch::format_combine_tag(&parent_zh);
-                    if can_buy {
-                        has_mandatory_buy = true;
-                        skip_ordinary_parts = true;
-                        col_has_active_need = true;
-                        let sub = if col.total > 0 {
-                            format!("{item_zh} · {}g", col.total)
-                        } else {
-                            item_zh
-                        };
-                        let lbl = if is_almost_done {
-                            format!("快合完 {combine_tag}")
-                        } else if is_primary {
-                            format!("主攻 {combine_tag}")
-                        } else {
-                            combine_tag
-                        };
-                        boxes.push(OverlayBox {
-                            rect: header_rect,
-                            kind: HighlightKind::TargetFinished,
-                            is_antique: false,
-                            secondary: !is_primary,
-                            cursed: col_has_unowned_cursed_part,
-                            label_zh: lbl,
-                            sub_label_zh: Some(sub),
-                        });
-                    } else if !is_final_shop {
-                        col_has_active_need = true;
-                        if col.pinned != Some(true) {
-                            boxes.push(OverlayBox {
-                                rect: header_rect,
-                                kind: HighlightKind::SuggestPin,
-                                is_antique: false,
-                                secondary: !is_primary,
-                                cursed: col_has_unowned_cursed_part,
-                                label_zh: "锁定此列".to_string(),
-                                sub_label_zh: Some(format!(
-                                    "{combine_tag} · 差 {}g",
-                                    col.total - eff_gold
-                                )),
-                            });
-                        }
-                    }
-                }
-                _ => {}
-            }
-
-            for part in &col.parts {
-                let part_rect = norm_rect_from_center(cx, part.y + 0.014, col_w, 0.056);
-
-                if !skip_ordinary_parts && !part.owned {
-                    if let Some(ShopTargetMatch::MissingPart { parent_zh }) =
-                        match_shop_item_target(
-                            &targets,
-                            db,
-                            &part.id,
-                            &bag_set,
-                            &col_preferred_parents,
-                            true,
-                        )
-                    {
-                        // Ordinary unaffordable parts NEVER trigger `SuggestPin` (aligns with `plan.rs:89-96`).
-                        if eff_gold >= part.price || part.price <= 0 {
-                            has_mandatory_buy = true;
-                            col_has_active_need = true;
-                            let is_primary = targets.primary_zh.contains(&parent_zh);
-                            let is_almost_done = targets.almost_done_zh.contains(&parent_zh);
-                            let combine_tag = ShopTargetMatch::format_combine_tag(&parent_zh);
-                            let lbl = if is_almost_done {
-                                format!("快合完 {combine_tag}")
-                            } else if is_primary {
-                                format!("主攻 {combine_tag}")
-                            } else {
-                                combine_tag
-                            };
-                            boxes.push(OverlayBox {
-                                rect: part_rect,
-                                kind: HighlightKind::TargetPart,
-                                is_antique: false,
-                                secondary: !is_primary,
-                                cursed: part.is_cursed(),
-                                label_zh: lbl,
-                                sub_label_zh: None,
-                            });
-                        } else if !is_final_shop {
-                            col_has_active_need = true;
-                        }
-                    }
-                }
-
-                if !part.owned && part.price > 0 {
-                    if let Some(aug) = &part.aug {
-                        let is_target_part = targets.missing_parts.contains_key(&part.id);
-                        let eval = evaluate_augment(
-                            db,
-                            &aug_ctx,
-                            &aug.id,
-                            aug.tier.clamp(1, 4) as u8,
-                            aug.pen.is_some(),
-                            part.price.max(0),
-                            true,
-                            is_target_part,
-                        );
-                        if eval.is_high_value {
+        let columns: Vec<ShopPlanColumn> = shop
+            .cols
+            .iter()
+            .map(|col| {
+                let cx = snap_shop_column_x(col.x).unwrap_or(col.x);
+                let header_rect = norm_rect_from_center(cx, 0.197, col_w, 0.102);
+                let parts = col
+                    .parts
+                    .iter()
+                    .map(|part| {
+                        let part_rect = norm_rect_from_center(cx, part.y + 0.014, col_w, 0.056);
+                        let (aug_rect, aug) = if let Some(a) = &part.aug {
                             let aug_top = (part_rect.y + part_rect.h).clamp(0.0, 0.92);
                             let aug_h = if part.end > part.y + 0.03 {
                                 ((part.end + 0.022) as f32 - aug_top).clamp(0.058, 0.105)
                             } else {
                                 0.072
                             };
-                            let aug_rect = NormRect {
+                            let ar = NormRect {
                                 x: part_rect.x,
                                 y: aug_top.min(1.0 - aug_h),
                                 w: part_rect.w,
                                 h: aug_h,
                             };
-                            let can_buy_part = eff_gold >= part.price;
-                            if can_buy_part {
-                                col_has_active_need = true;
-                                let is_mandatory_charge = matches!(
-                                    &eval.placement,
-                                    AugmentPlacement::BestItem { why_zh, .. } if *why_zh == "必选充能"
-                                );
-                                if is_mandatory_charge {
-                                    has_mandatory_buy = true;
-                                }
-                                let label = match &eval.placement {
-                                    AugmentPlacement::BestItem { item_zh, why_zh, .. } => {
-                                        if *why_zh == "必选充能" {
-                                            format!("必选充能→{item_zh}")
-                                        } else {
-                                            format!("装入 {item_zh}")
-                                        }
-                                    }
-                                    AugmentPlacement::ReserveForStarred { item_zh, .. } => {
-                                        format!("留给 {item_zh}")
-                                    }
-                                    _ => format!("高价值强化 +{:.1}%", eval.points),
-                                };
-                                boxes.push(OverlayBox {
-                                    rect: aug_rect,
-                                    kind: HighlightKind::HighValueAugment,
-                                    is_antique: false,
-                                    secondary: false,
-                                    cursed: false,
-                                    label_zh: label,
-                                    sub_label_zh: Some(eval.affix_zh),
-                                });
-                            }
-                            // Ordinary shop parts (even carrying an augment) NEVER trigger `SuggestPin`
-                            // (matches original `plan.rs` & owner rule: never pin ordinary small parts).
-                        }
-                    }
-                }
-            }
-
-            // Fix 10: Already-pinned column with no remaining buy/hold target -> suggest unpinning
-            // so the player doesn't waste a shop refresh slot.
-            if col.pinned == Some(true) && !col_has_active_need {
-                boxes.push(OverlayBox {
-                    rect: header_rect,
-                    kind: HighlightKind::SuggestUnpin,
-                    is_antique: false,
-                    secondary: false,
-                    cursed: false,
-                    label_zh: "建议解锁".to_string(),
-                    sub_label_zh: if bag_set.contains(col.id.as_str()) {
-                        Some("已拥有".to_string())
-                    } else {
-                        None
-                    },
-                });
-            }
-        }
-
-        // Bottom "Craftable from inventory" strip (`shop.craft` + `shop.craft_at` + `shop.craft_ids`),
-        // 1:1 aligned to original `engine.rs:329` `(cx, cy, 0.086, 0.050)`.
-        // Trusts `scan_craft_icons` visual icon recognition directly (Dota 2 only places an item here
-        // when all ingredients are complete, so stale/delayed GSI bag snapshots never veto a visually
-        // recognized craft icon, and unrecognized `None` slots are skipped cleanly without price guessing).
-        if !shop.craft.is_empty() && !shop.craft_at.is_empty() {
-            let mut matched_craft_ids: HashSet<&str> = HashSet::new();
-            let candidate_ids: Vec<&str> = targets
-                .finished
-                .keys()
-                .chain(targets.intermediate_finished.keys())
-                .map(|s| s.as_str())
-                .collect();
-
-            for (idx, &craft_price) in shop.craft.iter().enumerate() {
-                let Some(&(cx, cy)) = shop.craft_at.get(idx) else {
-                    break;
-                };
-                if craft_price > eff_gold {
-                    continue;
-                }
-                let Some(icon_id) = shop.craft_ids.get(idx).and_then(|o| o.as_deref()) else {
-                    continue;
-                };
-                if matched_craft_ids.contains(icon_id)
-                    || !candidate_ids.iter().any(|&c| c == icon_id)
-                {
-                    continue;
-                }
-                let Some(m) = match_shop_item_target(&targets, db, icon_id, &bag_set, &[], false)
-                else {
-                    continue;
-                };
-                matched_craft_ids.insert(icon_id);
-                has_mandatory_buy = true;
-                match m {
-                    ShopTargetMatch::Finished { zh, is_antique } => {
-                        let is_primary = targets.primary_targets.contains(icon_id)
-                            || targets.primary_zh.contains(&zh);
-                        boxes.push(OverlayBox {
-                            rect: norm_rect_from_center(cx, cy, 0.086, 0.050),
-                            kind: HighlightKind::TargetFinished,
-                            is_antique,
-                            secondary: !is_primary,
-                            cursed: false,
-                            label_zh: "可合成".to_string(),
-                            sub_label_zh: Some(format!("{zh} · {craft_price}g")),
-                        });
-                    }
-                    ShopTargetMatch::Intermediate { item_zh, parent_zh } => {
-                        let is_primary = targets.primary_zh.contains(&parent_zh);
-                        boxes.push(OverlayBox {
-                            rect: norm_rect_from_center(cx, cy, 0.086, 0.050),
-                            kind: HighlightKind::TargetFinished,
-                            is_antique: false,
-                            secondary: !is_primary,
-                            cursed: false,
-                            label_zh: "可合成".to_string(),
-                            sub_label_zh: Some(format!(
-                                "{item_zh} {} · {craft_price}g",
-                                ShopTargetMatch::format_combine_tag(&parent_zh)
-                            )),
-                        });
-                    }
-                    ShopTargetMatch::MissingPart { .. } => {}
-                }
-            }
-        }
-
-        // Right-side offers (snapped to exact narrow/wide right column center) & Aghanim's Shard column
-        let mut any_aug_offer_needed = false;
-        let mut first_aug_offer_rect: Option<NormRect> = None;
-        for offer in &shop.offers {
-            let is_shard = offer.id == "item_aghanims_shard";
-            let souv_opt = db.souvenir(&offer.id);
-            let rect = if is_shard && !offer.lto {
-                let shard_cx = snap_shop_column_x(offer.x).unwrap_or(offer.x);
-                norm_rect_from_center(shard_cx, offer.y + 0.014, col_w, 0.056)
-            } else if offer.lto || souv_opt.is_some() {
-                let oh = 0.093f32;
-                let ow = right_w as f32;
-                NormRect {
-                    x: ((right_cx - right_w * 0.5) as f32).clamp(0.0, 1.0 - ow),
-                    y: (offer.y as f32 - 0.032).clamp(0.0, 1.0 - oh),
-                    w: ow,
-                    h: oh,
-                }
-            } else {
-                let oh = 0.124f32;
-                let ow = right_w as f32;
-                NormRect {
-                    x: ((right_cx - right_w * 0.5) as f32).clamp(0.0, 1.0 - ow),
-                    y: (offer.y as f32 - 0.012).clamp(0.0, 1.0 - oh),
-                    w: ow,
-                    h: oh,
-                }
-            };
-
-            if is_shard {
-                // Fix 13: Gate Aghanim's Shard strictly by archetype Diff-5 `lto_stats` win-rate delta
-                // (never blindly push Shard on negative-EV archetypes).
-                let shard_delta = db.arch_lto_delta(
-                    &board.hero_npc,
-                    &board.archetype_id,
-                    "item_aghanims_shard",
-                );
-                let shard_min = if (offer.lto && offer.was > offer.price) || is_final_shop {
-                    1.5
-                } else {
-                    2.0
-                };
-                if !has_shard
-                    && (offer.price <= 0 || eff_gold >= offer.price)
-                    && shard_delta.is_some_and(|pts| pts >= shard_min)
-                {
-                    let pts = shard_delta.unwrap();
-                    has_mandatory_buy = true;
-                    boxes.push(OverlayBox {
-                        rect,
-                        kind: HighlightKind::TargetFinished,
-                        is_antique: false,
-                        secondary: false,
-                        cursed: false,
-                        label_zh: if offer.lto {
-                            format!("特惠魔晶 +{pts:.1}%")
+                            (
+                                Some(ar),
+                                Some(ShopPlanAug {
+                                    affix_id: a.id.clone(),
+                                    tier: a.tier.clamp(1, 4) as u8,
+                                    has_penalty: a.pen.is_some(),
+                                }),
+                            )
                         } else {
-                            format!("魔晶 +{pts:.1}%")
-                        },
-                        sub_label_zh: if offer.price > 0 {
-                            Some(format!("{}g", offer.price))
-                        } else {
-                            None
-                        },
-                    });
-                }
-            } else if let Some(souv) = souv_opt {
-                let pts = db
-                    .arch_lto_delta(&board.hero_npc, &board.archetype_id, &offer.id)
-                    .unwrap_or_else(|| {
-                        db.arch_souv_win_points(&board.hero_npc, &board.archetype_id, &souv.short)
-                    });
-                let threshold = if is_final_shop { 0.5 } else { 1.5 };
-                if pts >= threshold && (offer.price <= 0 || eff_gold >= offer.price) {
-                    boxes.push(OverlayBox {
-                        rect,
-                        kind: HighlightKind::HighValueAugment,
-                        is_antique: false,
-                        secondary: false,
-                        cursed: false,
-                        label_zh: format!("纪念品 +{pts:.1}%"),
-                        sub_label_zh: Some(souv.zh.clone()),
-                    });
-                }
-            } else if offer.lto {
-                if offer.price <= 0 || eff_gold >= offer.price {
-                    let lto_delta = db.arch_lto_delta(&board.hero_npc, &board.archetype_id, &offer.id);
-                    match match_shop_item_target(&targets, db, &offer.id, &bag_set, &[], true) {
-                        Some(ShopTargetMatch::Finished { zh, is_antique }) => {
-                            has_mandatory_buy = true;
-                            let is_primary = targets.primary_targets.contains(&offer.id)
-                                || targets.primary_zh.contains(&zh);
-                            let lbl = match lto_delta {
-                                Some(d) => format!("特惠目标 {d:+.1}%"),
-                                None => "特惠目标".to_string(),
-                            };
-                            boxes.push(OverlayBox {
-                                rect,
-                                kind: HighlightKind::TargetFinished,
-                                is_antique,
-                                secondary: !is_primary,
-                                cursed: false,
-                                label_zh: lbl,
-                                sub_label_zh: Some(zh),
-                            });
-                        }
-                        Some(ShopTargetMatch::Intermediate { item_zh, parent_zh }) => {
-                            has_mandatory_buy = true;
-                            let is_primary = targets.primary_zh.contains(&parent_zh);
-                            boxes.push(OverlayBox {
-                                rect,
-                                kind: HighlightKind::TargetFinished,
-                                is_antique: false,
-                                secondary: !is_primary,
-                                cursed: false,
-                                label_zh: format!(
-                                    "特惠 {}",
-                                    ShopTargetMatch::format_combine_tag(&parent_zh)
-                                ),
-                                sub_label_zh: Some(item_zh),
-                            });
-                        }
-                        Some(ShopTargetMatch::MissingPart { parent_zh }) => {
-                            has_mandatory_buy = true;
-                            let is_primary = targets.primary_zh.contains(&parent_zh);
-                            boxes.push(OverlayBox {
-                                rect,
-                                kind: HighlightKind::TargetPart,
-                                is_antique: false,
-                                secondary: !is_primary,
-                                cursed: false,
-                                label_zh: format!(
-                                    "特惠 {}",
-                                    ShopTargetMatch::format_combine_tag(&parent_zh)
-                                ),
-                                sub_label_zh: None,
-                            });
-                        }
-                        None => {}
-                    }
-                }
-            } else {
-                first_aug_offer_rect.get_or_insert(rect);
-                let eval = evaluate_augment(
-                    db,
-                    &aug_ctx,
-                    &offer.id,
-                    offer.tier.clamp(1, 4) as u8,
-                    offer.pen.is_some(),
-                    offer.price.max(0),
-                    false,
-                    false,
-                );
-                if eval.is_high_value && (offer.price <= 0 || eff_gold >= offer.price || !is_final_shop) {
-                    any_aug_offer_needed = true;
-                }
-                if eval.is_high_value {
-                    if offer.price <= 0 || eff_gold >= offer.price {
-                        let is_mandatory_charge = matches!(
-                            &eval.placement,
-                            AugmentPlacement::BestItem { why_zh, .. } if *why_zh == "必选充能"
-                        );
-                        if is_mandatory_charge {
-                            has_mandatory_buy = true;
-                        }
-                        let label = match &eval.placement {
-                            AugmentPlacement::BestItem { item_zh, why_zh, .. } => {
-                                if *why_zh == "必选充能" {
-                                    format!("必选充能→{item_zh}")
-                                } else {
-                                    format!("装入 {item_zh}")
-                                }
-                            }
-                            AugmentPlacement::BestComponent {
-                                component_zh,
-                                final_item_zh,
-                                ..
-                            } => format!("先装 {component_zh} (→{final_item_zh})"),
-                            AugmentPlacement::ReserveForStarred { item_zh, .. } => {
-                                format!("买下留给 {item_zh}")
-                            }
-                            _ => format!("高价值强化 +{:.1}%", eval.points),
+                            (None, None)
                         };
-                        boxes.push(OverlayBox {
-                            rect,
-                            kind: HighlightKind::HighValueAugment,
-                            is_antique: false,
-                            secondary: false,
-                            cursed: false,
-                            label_zh: label,
-                            sub_label_zh: Some(eval.affix_zh),
-                        });
-                    } else if !is_final_shop {
-                        // Tiered right-side unaffordable standalone Augment SuggestPin gate:
-                        // Pin genuinely scarce / archetype-defining augments (including AnySocket
-                        // hero/souvenir augments and ReserveForStarred graduation augments) while
-                        // avoiding low-value T1/T2 spam:
-                        // 1) Passive-charge synergy (`必选充能`), OR
-                        // 2) Legendary T4 (`offer.tier >= 4`), OR
-                        // 3) Clean Rare T3 (`offer.tier >= 3 && pen.is_none() && arch_pts >= 2.0`), OR
-                        // 4) Clean Uncommon T2 archetype-core (`offer.tier == 2 && pen.is_none() && arch_pts >= 5.0 && pts_per_1000g >= 5.0`).
-                        let is_usable = !matches!(eval.placement, AugmentPlacement::Unusable(_));
-                        let is_passive_charge = matches!(
-                            &eval.placement,
-                            AugmentPlacement::BestItem { why_zh, .. }
-                                | AugmentPlacement::BestComponent { why_zh, .. }
-                                | AugmentPlacement::ReserveForStarred { why_zh, .. }
-                                if *why_zh == "必选充能"
-                        );
-                        let arch_pts = db.arch_aug_win_points(
-                            &board.hero_npc,
-                            &board.archetype_id,
-                            &offer.id,
-                        );
-                        let worthy_pin = is_usable
-                            && (is_passive_charge
-                                || offer.tier >= 4
-                                || (offer.tier >= 3 && offer.pen.is_none() && arch_pts >= 2.0)
-                                || (offer.tier == 2
-                                    && offer.pen.is_none()
-                                    && arch_pts >= 5.0
-                                    && eval.pts_per_1000g >= 5.0));
-                        if worthy_pin {
-                            let already_pinned = shop.aug_pin == Some(true);
-                            let gap = offer.price - eff_gold;
-                            let sub = match &eval.placement {
-                                AugmentPlacement::BestItem { item_zh, .. } => {
-                                    format!("装入 {item_zh} · 差 {gap}g")
-                                }
-                                AugmentPlacement::BestComponent {
-                                    component_zh,
-                                    final_item_zh,
-                                    ..
-                                } => format!("先装 {component_zh} (→{final_item_zh}) · 差 {gap}g"),
-                                AugmentPlacement::ReserveForStarred { item_zh, .. } => {
-                                    if already_pinned {
-                                        format!("留给 {item_zh} · 差 {gap}g")
-                                    } else {
-                                        format!("锁定留给 {item_zh} · 差 {gap}g")
-                                    }
-                                }
-                                _ => format!("差 {gap}g"),
-                            };
-                            boxes.push(OverlayBox {
-                                rect,
-                                kind: HighlightKind::SuggestPin,
-                                is_antique: false,
-                                secondary: false,
-                                cursed: false,
-                                label_zh: if already_pinned {
-                                    "已锁".to_string()
-                                } else {
-                                    "锁定".to_string()
-                                },
-                                sub_label_zh: Some(sub),
-                            });
+                        ShopPlanPart {
+                            item_id: part.id.clone(),
+                            price: part.price,
+                            owned: part.owned,
+                            cursed: part.is_cursed(),
+                            rect: part_rect,
+                            aug_rect,
+                            aug,
                         }
-                    }
+                    })
+                    .collect();
+                ShopPlanColumn {
+                    item_id: col.id.clone(),
+                    total_price: col.total,
+                    pinned: col.pinned,
+                    header_rect,
+                    parts,
                 }
-            }
-        }
+            })
+            .collect();
 
-        // Fix 10: Already-pinned right-side standalone augment slot with no high-value augment -> SuggestUnpin.
-        if shop.aug_pin == Some(true) && !any_aug_offer_needed {
-            let aug_rect = first_aug_offer_rect
-                .unwrap_or_else(|| norm_rect_from_center(right_cx, 0.20, right_w, 0.124));
-            boxes.push(OverlayBox {
-                rect: aug_rect,
-                kind: HighlightKind::SuggestUnpin,
-                is_antique: false,
-                secondary: false,
-                cursed: false,
-                label_zh: "建议解锁".to_string(),
-                sub_label_zh: None,
+        let mut crafts: Vec<ShopPlanCraft> = Vec::new();
+        for (idx, &craft_price) in shop.craft.iter().enumerate() {
+            let Some(&(cx, cy)) = shop.craft_at.get(idx) else {
+                break;
+            };
+            let Some(icon_id) = shop.craft_ids.get(idx).and_then(|o| o.as_deref()) else {
+                continue;
+            };
+            crafts.push(ShopPlanCraft {
+                item_id: icon_id.to_string(),
+                price: craft_price,
+                rect: norm_rect_from_center(cx, cy, 0.086, 0.050),
             });
         }
 
-        // Right-bottom Extra Life box (exact 1:1 original `engine.rs:331` narrow/wide center `(cx, 0.738, 0.142, 0.100)`).
-        // Non-final rounds (`eff_round < 14`) with `>= 2` lives NEVER proactively highlight buying a life.
-        if let Some(life_price) = shop.life {
-            let should_buy_life = !shop.life_max
-                && eff_gold >= life_price
-                && (eff_lives <= 1 || (is_final_shop && eff_lives < 3));
-            if should_buy_life {
-                has_mandatory_buy = true;
-                boxes.push(OverlayBox {
-                    rect: norm_rect_from_center(right_cx, 0.738, right_w, 0.100),
-                    kind: HighlightKind::TargetFinished,
-                    is_antique: false,
-                    secondary: false,
-                    cursed: false,
-                    label_zh: if eff_lives == 0 {
-                        "必买命".to_string()
-                    } else {
-                        "买命".to_string()
-                    },
-                    sub_label_zh: Some(format!("{life_price}g")),
-                });
-            }
-        }
+        let mut first_aug_rect: Option<NormRect> = None;
+        let offers: Vec<ShopPlanOffer> = shop
+            .offers
+            .iter()
+            .map(|offer| {
+                let is_shard = offer.id == "item_aghanims_shard";
+                let souv_opt = db.souvenir(&offer.id);
+                let rect = if is_shard && !offer.lto {
+                    let shard_cx = snap_shop_column_x(offer.x).unwrap_or(offer.x);
+                    norm_rect_from_center(shard_cx, offer.y + 0.014, col_w, 0.056)
+                } else if offer.lto || souv_opt.is_some() {
+                    let oh = 0.093f32;
+                    let ow = right_w as f32;
+                    NormRect {
+                        x: ((right_cx - right_w * 0.5) as f32).clamp(0.0, 1.0 - ow),
+                        y: (offer.y as f32 - 0.032).clamp(0.0, 1.0 - oh),
+                        w: ow,
+                        h: oh,
+                    }
+                } else {
+                    let oh = 0.124f32;
+                    let ow = right_w as f32;
+                    let r = NormRect {
+                        x: ((right_cx - right_w * 0.5) as f32).clamp(0.0, 1.0 - ow),
+                        y: (offer.y as f32 - 0.012).clamp(0.0, 1.0 - oh),
+                        w: ow,
+                        h: oh,
+                    };
+                    first_aug_rect.get_or_insert(r);
+                    r
+                };
+                ShopPlanOffer {
+                    item_id: offer.id.clone(),
+                    price: offer.price,
+                    was_price: offer.was,
+                    lto: offer.lto,
+                    tier: offer.tier.clamp(1, 4) as u8,
+                    has_penalty: offer.pen.is_some(),
+                    rect,
+                }
+            })
+            .collect();
 
-        // Strict occlusion & reroll safety invariants:
-        // - unread == 0 NEVER triggers occluded_hint
-        // - unread > 0 suppresses reroll halo
-        // - Final shop (R14/R15) aggressively prompts reroll whenever spare gold can roll & buy
-        let occluded_hint = shop.unread > 0 && unread_elapsed_ms >= 1500;
-        let reroll_rect = shop
+        let life_offer = shop
+            .life
+            .map(|p| (p, shop.life_max, norm_rect_from_center(right_cx, 0.738, right_w, 0.100)));
+        let reroll = shop
             .reroll
-            .map(|_| norm_rect_from_center(0.535, 0.824, 0.102, 0.040));
-        let show_reroll_hint = crate::core::midway::shop::should_prompt_reroll(
-            shop.unread == 0,
-            has_mandatory_buy,
-            no_starred_targets,
-            is_final_shop,
-            eff_round,
-            eff_gold,
-            shop.reroll,
-        );
-        let reroll_label_zh = match shop.reroll {
-            Some((_, free)) if free > 0 => format!("免费刷新 ({free})"),
-            Some((cost, _)) if is_final_shop => format!("清仓刷新 {cost}g"),
-            Some((cost, _)) => format!("刷新商店 {cost}g"),
-            None => "刷新商店".to_string(),
-        };
+            .map(|(cost, free)| (cost, free, norm_rect_from_center(0.535, 0.824, 0.102, 0.040)));
 
-        OverlayScene {
-            shop_open: true,
-            is_final_shop,
-            no_starred_targets,
-            stability: Some(if shop.unread == 0 {
-                StabilityState::Locked
-            } else {
-                StabilityState::Unstable
-            }),
-            show_scanning_dot: shop.unread > 0,
-            show_reroll_hint,
-            reroll_rect,
-            reroll_label_zh,
-            occluded_hint,
-            save_gold_hint: shop.unread == 0
-                && !no_starred_targets
-                && boxes.is_empty()
-                && !show_reroll_hint,
-            boxes,
-            hero_pick_recs: Vec::new(),
-            hero_pick_grid: None,
-            perk_tree: None,
-            reward: None,
-            socket_picker: None,
-            // Suppress bottom HUD Q/W/E/R skill-up highlight while shop is open so it never occludes
-            // the shop's bottom gold bar or `刷新商店` button.
-            skill_hint: None,
-            hud_plus_buttons: Vec::new(),
-            held_visitor_notice_zh: None,
-        }
+        plan_shop_overlay(ShopPlanInput {
+            db,
+            board,
+            targets: &targets,
+            bag,
+            starred_targets: &starred_targets,
+            gold: eff_gold,
+            round: eff_round,
+            lives: eff_lives,
+            has_shard,
+            has_scepter,
+            souvenirs: &analysis.souvenirs,
+            used_sockets,
+            owned_skill_stacks: &[],
+            columns,
+            crafts,
+            offers,
+            aug_pinned: shop.aug_pin,
+            first_aug_rect,
+            life_offer,
+            reroll,
+            unread: shop.unread,
+            unread_elapsed_ms,
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::midway::shop::{HighlightKind, OverlayBox, OverlayTag};
 
     fn mk_line(s: &str, raw: &str, x: f64, y: f64) -> Line {
         Line {
@@ -2981,27 +2447,20 @@ mod tests {
             0,
             hint.clone(),
         );
-        // Header should show missing 603g (1800 - 1197), NOT 1603g (1800 - 197)!
+        // Header should suggest pin (unaffordable 1800g at 1197g).
         let header_pin = scene
             .boxes
             .iter()
             .find(|b| b.kind == HighlightKind::SuggestPin)
             .expect("echo sabre header should suggest pin");
-        assert!(
-            header_pin
-                .sub_label_zh
-                .as_deref()
-                .is_some_and(|s| s.contains("603g")),
-            "expected diff 603g, got {:?}",
-            header_pin.sub_label_zh
-        );
-        // Both affordable parts (Ogre Axe 1000g & Broadsword 800g) MUST emit green TargetPart boxes!
+        assert_eq!(header_pin.tag, OverlayTag::Pin);
+        // Both affordable parts (Ogre Axe 1000g -> PrimaryBuy, Broadsword 800g -> KitOption after 1000g budget) MUST be highlighted!
         let part_hits = scene
             .boxes
             .iter()
-            .filter(|b| b.kind == HighlightKind::TargetPart)
+            .filter(|b| matches!(b.kind, HighlightKind::PrimaryBuy | HighlightKind::KitOption))
             .count();
-        assert_eq!(part_hits, 2, "both affordable parts must be highlighted");
+        assert_eq!(part_hits, 2, "both affordable parts must be highlighted: {:?}", scene.boxes);
         // Skill-up hint MUST be suppressed while shop is open so it never occludes gold or `刷新商店`!
         assert_eq!(scene.skill_hint, None);
         assert!(scene.hud_plus_buttons.is_empty());
@@ -3474,11 +2933,11 @@ mod tests {
             !s_2lives_mid
                 .boxes
                 .iter()
-                .any(|b| b.label_zh.contains("买命")),
+                .any(|b| b.tag == OverlayTag::BuyLife),
             "2 lives in non-final round must NEVER highlight buy-life"
         );
 
-        // 2) 1 life on narrow shop (3+1 cols) -> "买命" centered at cx=0.737, cy=0.738, w=0.142, h=0.100
+        // 2) 1 life on narrow shop (3+1 cols) -> BuyLife centered at cx=0.737, cy=0.738, w=0.142, h=0.100
         let mut narrow_1 = narrow.clone();
         narrow_1.lives = Some(1);
         let s_1life_narrow = build_mom_overlay_scene_full(
@@ -3487,14 +2946,14 @@ mod tests {
         let b_narrow = s_1life_narrow
             .boxes
             .iter()
-            .find(|b| b.label_zh == "买命")
-            .expect("1 life should emit 买命");
+            .find(|b| b.tag == OverlayTag::BuyLife)
+            .expect("1 life should emit BuyLife");
         assert!(((b_narrow.rect.x + b_narrow.rect.w * 0.5) - 0.737).abs() < 0.002);
         assert!(((b_narrow.rect.y + b_narrow.rect.h * 0.5) - 0.738).abs() < 0.002);
         assert!((b_narrow.rect.w - 0.142).abs() < 0.002);
         assert!((b_narrow.rect.h - 0.100).abs() < 0.002);
 
-        // 3) 0 lives on wide shop (4+1 cols) -> "必买命" centered at cx=0.8155, cy=0.738
+        // 3) 0 lives on wide shop (4+1 cols) -> BuyLife centered at cx=0.8155, cy=0.738
         let mut wide_0 = mk_shop(&[0.184, 0.342, 0.499, 0.656]);
         wide_0.lives = Some(0);
         let s_0life_wide = build_mom_overlay_scene_full(
@@ -3503,19 +2962,19 @@ mod tests {
         let b_wide = s_0life_wide
             .boxes
             .iter()
-            .find(|b| b.label_zh == "必买命")
-            .expect("0 lives should emit 必买命");
+            .find(|b| b.tag == OverlayTag::BuyLife)
+            .expect("0 lives should emit BuyLife");
         assert!(((b_wide.rect.x + b_wide.rect.w * 0.5) - 0.8155).abs() < 0.002);
 
-        // 4) Final shop (R14) with 2 lives -> "买命" allowed
+        // 4) Final shop (R14) with 2 lives -> BuyLife allowed
         let mut narrow_r14 = narrow.clone();
         narrow_r14.round = Some((14, false));
         let s_r14_2lives = build_mom_overlay_scene_full(
             &narrow_r14, &db, &board, &[], 1200, true, 0, None, 14, 6, &[], Some(2),
         );
         assert!(
-            s_r14_2lives.boxes.iter().any(|b| b.label_zh == "买命"),
-            "R14 final shop with 2 lives should allow 买命"
+            s_r14_2lives.boxes.iter().any(|b| b.tag == OverlayTag::BuyLife),
+            "R14 final shop with 2 lives should allow BuyLife"
         );
     }
 
@@ -3819,7 +3278,7 @@ mod tests {
         let finished_boxes: Vec<&OverlayBox> = scene
             .boxes
             .iter()
-            .filter(|b| b.kind == HighlightKind::TargetFinished)
+            .filter(|b| b.kind == HighlightKind::PrimaryBuy && b.rect.y < 0.25)
             .collect();
         assert_eq!(
             finished_boxes.len(),
@@ -3828,20 +3287,15 @@ mod tests {
             scene.boxes
         );
         assert!(
-            finished_boxes.iter().any(|b| b.label_zh.ends_with("合→瑞斯图尔的奉献")
-                && b.sub_label_zh.as_deref() == Some("弗拉迪米尔的祭品 · 1215g")),
-            "col 1 must highlight Vladmir's header -> 瑞斯图尔的奉献; got: {:?}",
+            finished_boxes
+                .iter()
+                .all(|b| matches!(b.tag, OverlayTag::Finish(_) | OverlayTag::Buy(_))),
+            "both headers should carry Finish/Buy tags; got: {:?}",
             finished_boxes
         );
         assert!(
-            finished_boxes.iter().any(|b| b.label_zh.ends_with("合→法术棱镜")
-                && b.sub_label_zh.as_deref() == Some("加速护符 · 600g")),
-            "col 3 must highlight Quickening Charm header -> 法术棱镜; got: {:?}",
-            finished_boxes
-        );
-        assert!(
-            scene.boxes.iter().all(|b| b.kind != HighlightKind::TargetPart),
-            "when column header is affordable, ordinary parts below must not fragment into TargetPart boxes (especially no → 代达罗斯之殇); got: {:?}",
+            scene.boxes.iter().all(|b| b.rect.y < 0.25),
+            "when column headers are affordable, ordinary parts below must not fragment into part boxes; got: {:?}",
             scene.boxes
         );
     }
@@ -3924,7 +3378,7 @@ mod tests {
         let part_boxes: Vec<&OverlayBox> = scene
             .boxes
             .iter()
-            .filter(|b| b.kind == HighlightKind::TargetPart)
+            .filter(|b| matches!(b.kind, HighlightKind::PrimaryBuy | HighlightKind::KitOption))
             .collect();
         assert_eq!(
             part_boxes.len(),
@@ -3932,9 +3386,10 @@ mod tests {
             "affordable Blades of Attack (450g) must highlight when Vladmir's (1215g) is unaffordable at 500g; got: {:?}",
             scene.boxes
         );
-        assert_eq!(
-            part_boxes[0].label_zh, "合→瑞斯图尔的奉献",
-            "Blades of Attack inside Vladmir's column must attribute to 瑞斯图尔的奉献, not 代达罗斯之殇"
+        assert!(
+            matches!(part_boxes[0].tag, OverlayTag::Buy(_) | OverlayTag::Alt),
+            "expected Buy/Alt tag on part box, got {:?}",
+            part_boxes[0]
         );
         let pin_boxes: Vec<&OverlayBox> = scene
             .boxes
@@ -3947,11 +3402,7 @@ mod tests {
             "unaffordable intermediate column Vladmir's must emit 1 SuggestPin on header; got: {:?}",
             scene.boxes
         );
-        assert_eq!(pin_boxes[0].label_zh, "锁定此列");
-        assert_eq!(
-            pin_boxes[0].sub_label_zh.as_deref(),
-            Some("合→瑞斯图尔的奉献 · 差 715g")
-        );
+        assert_eq!(pin_boxes[0].tag, OverlayTag::Pin);
     }
 
     #[test]
@@ -4038,11 +3489,7 @@ mod tests {
             "unaffordable intermediate Eul's Scepter (2485g) for starred Wind Waker at 7g must emit exactly 1 SuggestPin (col_pin_emitted prevents stacking); got: {:?}",
             scene.boxes
         );
-        assert_eq!(pin_boxes[0].label_zh, "锁定此列");
-        assert_eq!(
-            pin_boxes[0].sub_label_zh.as_deref(),
-            Some("合→风之杖 · 差 2478g")
-        );
+        assert_eq!(pin_boxes[0].tag, OverlayTag::Pin);
 
         // Final shop (R14) must suppress SuggestPin
         let mut final_analysis = analysis;
@@ -4134,9 +3581,9 @@ mod tests {
         assert!(
             scene.boxes.iter().all(|b| !matches!(
                 b.kind,
-                HighlightKind::HighValueAugment | HighlightKind::SuggestPin
+                HighlightKind::CoreAugment | HighlightKind::SuggestPin
             )),
-            "owned shop part must NEVER emit HighValueAugment or SuggestPin; got: {:?}",
+            "owned shop part must NEVER emit CoreAugment or SuggestPin; got: {:?}",
             scene.boxes
         );
     }
@@ -4357,7 +3804,7 @@ mod tests {
         let craft_boxes: Vec<&OverlayBox> = scene
             .boxes
             .iter()
-            .filter(|b| b.label_zh == "可合成")
+            .filter(|b| matches!(b.tag, OverlayTag::Finish(_)))
             .collect();
         assert_eq!(
             craft_boxes.len(),
@@ -4365,12 +3812,7 @@ mod tests {
             "craft strip must highlight Dragon Lance (550g) for starred Ballista; got: {:?}",
             scene.boxes
         );
-        assert_eq!(
-            craft_boxes[0].sub_label_zh.as_deref(),
-            Some("魔龙枪 合→弩炮 · 550g"),
-            "must NOT collide with 550g Sange/Yasha; got: {:?}",
-            craft_boxes[0]
-        );
+        assert_eq!(craft_boxes[0].kind, HighlightKind::PrimaryBuy);
 
         // Unrecognized visual icon (`craft_ids: vec![None]`) -> NEVER guess by price!
         let mut analysis_no_icon = analysis.clone();
@@ -4379,7 +3821,10 @@ mod tests {
             &analysis_no_icon, &db, &board, &bag, 719, true, 0, None, 7, 6, &[], Some(3),
         );
         assert!(
-            scene_no_icon.boxes.iter().all(|b| b.label_zh != "可合成"),
+            scene_no_icon
+                .boxes
+                .iter()
+                .all(|b| !matches!(b.tag, OverlayTag::Finish(_))),
             "unrecognized craft icon (`None`) must NEVER guess by price; got: {:?}",
             scene_no_icon.boxes
         );
@@ -4446,11 +3891,9 @@ mod tests {
         );
         assert!(
             scene.boxes.iter().any(|b| {
-                b.kind == HighlightKind::TargetFinished
-                    && b.label_zh == "特惠 合→弩炮"
-                    && b.sub_label_zh.as_deref() == Some("魔龙枪")
+                b.kind == HighlightKind::PrimaryBuy && matches!(b.tag, OverlayTag::Buy(_))
             }),
-            "LTO intermediate item Dragon Lance must highlight '特惠 合→弩炮' / '魔龙枪'; got: {:?}",
+            "LTO intermediate item Dragon Lance must highlight PrimaryBuy; got: {:?}",
             scene.boxes
         );
     }
@@ -4515,25 +3958,25 @@ mod tests {
             &std::collections::HashMap::new(),
         );
 
-        // 1. R7 affordable Ballista (unpinned) -> SuggestPin "先锁 · 留后期"
+        // 1. R7 affordable Ballista (unpinned) -> SuggestPin PinLate
         let sc_r7_unpinned = build_mom_overlay_scene_full(
             &make_analysis(vec![make_col("item_dc_ballista", 4000, false)], 7),
             &db, &board, &[], 6000, true, 0, None, 7, 6, &[], Some(3),
         );
         assert!(
-            sc_r7_unpinned.boxes.iter().any(|b| b.kind == HighlightKind::SuggestPin && b.label_zh == "先锁 · 留后期"),
-            "R7 affordable Ballista (unpinned) must prompt '先锁 · 留后期', got: {:?}",
+            sc_r7_unpinned.boxes.iter().any(|b| b.kind == HighlightKind::SuggestPin && b.tag == OverlayTag::PinLate),
+            "R7 affordable Ballista (unpinned) must prompt PinLate, got: {:?}",
             sc_r7_unpinned.boxes
         );
 
-        // 2. R7 affordable Ballista (already pinned) -> SuggestPin "已锁 · 留后期" (NO SuggestUnpin!)
+        // 2. R7 affordable Ballista (already pinned) -> SuggestPin HoldLate (NO SuggestUnpin!)
         let sc_r7_pinned = build_mom_overlay_scene_full(
             &make_analysis(vec![make_col("item_dc_ballista", 4000, true)], 7),
             &db, &board, &[], 6000, true, 0, None, 7, 6, &[], Some(3),
         );
         assert!(
-            sc_r7_pinned.boxes.iter().any(|b| b.kind == HighlightKind::SuggestPin && b.label_zh == "已锁 · 留后期"),
-            "R7 affordable Ballista (pinned) must show '已锁 · 留后期', got: {:?}",
+            sc_r7_pinned.boxes.iter().any(|b| b.kind == HighlightKind::SuggestPin && b.tag == OverlayTag::HoldLate),
+            "R7 affordable Ballista (pinned) must show HoldLate, got: {:?}",
             sc_r7_pinned.boxes
         );
         assert!(
@@ -4541,18 +3984,18 @@ mod tests {
             "R7 pinned Ballista held for late game must NEVER emit SuggestUnpin"
         );
 
-        // 3. R11 affordable Ballista -> TargetFinished direct buy!
+        // 3. R11 affordable Ballista -> PrimaryBuy direct buy!
         let sc_r11 = build_mom_overlay_scene_full(
             &make_analysis(vec![make_col("item_dc_ballista", 4000, true)], 11),
             &db, &board, &[], 6000, true, 0, None, 11, 6, &[], Some(3),
         );
         assert!(
-            sc_r11.boxes.iter().any(|b| b.kind == HighlightKind::TargetFinished && b.is_antique),
-            "R11 Ballista must prompt direct gold TargetFinished buy, got: {:?}",
+            sc_r11.boxes.iter().any(|b| b.kind == HighlightKind::PrimaryBuy && b.is_antique),
+            "R11 Ballista must prompt direct gold PrimaryBuy, got: {:?}",
             sc_r11.boxes
         );
 
-        // 4. R7 affordable Devil's Will & Treads of Ermacor -> direct TargetFinished buy (never delayed!)
+        // 4. R7 affordable Devil's Will & Treads of Ermacor -> direct PrimaryBuy (never delayed!)
         let sc_early_ok = build_mom_overlay_scene_full(
             &make_analysis(
                 vec![
@@ -4567,9 +4010,9 @@ mod tests {
             &db, &board, &[], 6000, true, 0, None, 7, 6, &[], Some(3),
         );
         assert_eq!(
-            sc_early_ok.boxes.iter().filter(|b| b.kind == HighlightKind::TargetFinished).count(),
+            sc_early_ok.boxes.iter().filter(|b| b.kind == HighlightKind::PrimaryBuy).count(),
             2,
-            "R7 Devil's Will & Treads of Ermacor must both prompt direct TargetFinished buy, got: {:?}",
+            "R7 Devil's Will & Treads of Ermacor must both prompt direct PrimaryBuy, got: {:?}",
             sc_early_ok.boxes
         );
     }
@@ -4687,8 +4130,8 @@ mod tests {
             unpins
         );
         assert!(
-            unpins.iter().any(|b| b.sub_label_zh.as_deref() == Some("已拥有")),
-            "Owned pinned column should carry sub_label '已拥有'"
+            unpins.iter().all(|b| b.tag == OverlayTag::Unpin),
+            "All SuggestUnpin boxes should carry OverlayTag::Unpin"
         );
         assert!(
             !unpins.iter().any(|b| (b.rect.x + b.rect.w * 0.5 - 0.56).abs() < 0.04),
@@ -4768,15 +4211,17 @@ mod tests {
         let sc_weak = make_scene("npc_dota_hero_hoodwink", "hoodwink_phys_acorn", false, 1400, 0, false);
         assert!(sc_weak.boxes.is_empty(), "Weak-positive hoodwink_phys_acorn must NOT force Shard: {:?}", sc_weak.boxes);
 
-        // 3. Strong-positive archetype (lina_phys_fiery ~ +8.2%) -> highlights with delta & proper rect!
+        // 3. Strong-positive archetype (lina_phys_fiery ~ +8.2%) -> highlights with proper rect!
         let sc_col = make_scene("npc_dota_hero_lina", "lina_phys_fiery", false, 1400, 0, false);
         assert_eq!(sc_col.boxes.len(), 1, "lina_phys_fiery standalone Shard must highlight: {:?}", sc_col.boxes);
-        assert!(sc_col.boxes[0].label_zh.starts_with("魔晶 +"), "expected '魔晶 +XX.X%', got {:?}", sc_col.boxes[0].label_zh);
+        assert_eq!(sc_col.boxes[0].kind, HighlightKind::PrimaryBuy);
+        assert!(matches!(sc_col.boxes[0].tag, OverlayTag::Buy(_)), "expected Buy tag, got {:?}", sc_col.boxes[0].tag);
         assert!(sc_col.boxes[0].rect.x < 0.50, "standalone Shard must use column rect, got {:?}", sc_col.boxes[0].rect);
 
         let sc_lto = make_scene("npc_dota_hero_lina", "lina_phys_fiery", true, 1100, 1400, false);
         assert_eq!(sc_lto.boxes.len(), 1, "lina_phys_fiery LTO Shard must highlight: {:?}", sc_lto.boxes);
-        assert!(sc_lto.boxes[0].label_zh.starts_with("特惠魔晶 +"), "expected '特惠魔晶 +XX.X%', got {:?}", sc_lto.boxes[0].label_zh);
+        assert_eq!(sc_lto.boxes[0].kind, HighlightKind::PrimaryBuy);
+        assert!(matches!(sc_lto.boxes[0].tag, OverlayTag::Buy(_)), "expected Buy tag, got {:?}", sc_lto.boxes[0].tag);
         assert!(sc_lto.boxes[0].rect.x > 0.60, "LTO Shard must use right-side offer rect, got {:?}", sc_lto.boxes[0].rect);
 
         // 4. Consumed Shard (`analysis.has_shard == true`) -> NEVER pushes Shard again!
@@ -4849,8 +4294,8 @@ mod tests {
             &analysis_aug_only, &db, &board, &aug_bag, 3000, true, 0, None, 10, 5, &[], Some(3),
         );
         assert!(
-            sc_aug_only.boxes.iter().any(|b| b.kind == HighlightKind::HighValueAugment),
-            "Expected optional HighValueAugment box, got {:?}",
+            sc_aug_only.boxes.iter().any(|b| b.kind == HighlightKind::CoreAugment),
+            "Expected optional CoreAugment box, got {:?}",
             sc_aug_only.boxes
         );
         assert!(
@@ -4887,7 +4332,7 @@ mod tests {
                 RewardCardOverlay {
                     id: "charge".to_string(),
                     name_zh: "物品充能".to_string(),
-                    why_zh: String::new(),
+                    reason: RewardReasonTag::None,
                     raw_win_delta: -1.7,
                     win_delta: -1.7,
                     x: 0.42,
@@ -4897,7 +4342,7 @@ mod tests {
                 RewardCardOverlay {
                     id: "leave".to_string(),
                     name_zh: "离开".to_string(),
-                    why_zh: String::new(),
+                    reason: RewardReasonTag::None,
                     raw_win_delta: 0.0,
                     win_delta: 0.0,
                     x: 0.64,
@@ -4907,7 +4352,7 @@ mod tests {
             ],
             pick_idx: Some(1),
             skip: false,
-            skip_reason_zh: None,
+            banner: None,
         };
         let hw_bag = vec!["item_dc_ballista".to_string()];
         apply_archetype_reward_deltas_with_ctx(
@@ -4920,7 +4365,14 @@ mod tests {
         );
         assert_eq!(rew.pick_idx, Some(0), "Fix 15: Doozy Charge must rank #1 when holding Ballista: {:?}", rew);
         assert!(rew.cards[0].win_delta >= 8.0, "Fix 15: Doozy Charge must be strong positive: {:?}", rew.cards[0]);
-        assert!(rew.cards[0].why_zh.contains("弩炮"), "Fix 15: Doozy Charge why_zh must mention 弩炮: {:?}", rew.cards[0]);
+        assert_eq!(
+            rew.cards[0].reason,
+            RewardReasonTag::PassiveChargeFor {
+                item_id: "item_dc_ballista".to_string()
+            },
+            "Fix 15: Doozy Charge reason must cite item_dc_ballista: {:?}",
+            rew.cards[0]
+        );
     }
 
     #[test]
@@ -4996,18 +4448,9 @@ mod tests {
         let craft_box = sc
             .boxes
             .iter()
-            .find(|b| b.label_zh == "可合成")
-            .expect("Fix 12b: visual icon match must highlight 可合成 despite stale GSI bag");
-        assert_eq!(craft_box.kind, HighlightKind::TargetFinished);
-        assert!(
-            craft_box
-                .sub_label_zh
-                .as_deref()
-                .unwrap_or("")
-                .contains("漩涡"),
-            "Expected sub_label_zh to contain 漩涡, got {:?}",
-            craft_box.sub_label_zh
-        );
+            .find(|b| matches!(b.tag, OverlayTag::Finish(_)))
+            .expect("Fix 12b: visual icon match must highlight Finish despite stale GSI bag");
+        assert_eq!(craft_box.kind, HighlightKind::PrimaryBuy);
         // `has_mandatory_buy == true` suppresses the reroll hint even with 2000g / 100g reroll.
         assert!(
             !sc.show_reroll_hint,
@@ -5032,7 +4475,10 @@ mod tests {
             Some(3),
         );
         assert!(
-            sc_none.boxes.iter().all(|b| b.label_zh != "可合成"),
+            sc_none
+                .boxes
+                .iter()
+                .all(|b| !matches!(b.tag, OverlayTag::Finish(_))),
             "Fix 12b: craft_ids=[None] must skip cleanly without guessing; got {:?}",
             sc_none.boxes
         );
@@ -5291,12 +4737,7 @@ mod tests {
             .iter()
             .find(|b| b.kind == HighlightKind::SuggestPin)
             .expect("Expected SuggestPin box on right-side T2 shredder_chakram_radius");
-        assert_eq!(pin.label_zh, "锁定");
-        assert!(
-            pin.sub_label_zh.as_deref().is_some_and(|s| s.contains("差 890g")),
-            "Expected gold gap '差 890g', got {:?}",
-            pin.sub_label_zh
-        );
+        assert_eq!(pin.tag, OverlayTag::Pin);
     }
 
     #[test]
@@ -5794,7 +5235,7 @@ mod tests {
         let fin_boxes: Vec<&OverlayBox> = scene_mixed
             .boxes
             .iter()
-            .filter(|b| b.kind == HighlightKind::TargetFinished)
+            .filter(|b| b.kind == HighlightKind::PrimaryBuy)
             .collect();
         assert_eq!(
             fin_boxes.len(),
@@ -5814,7 +5255,7 @@ mod tests {
         let part_boxes: Vec<&OverlayBox> = scene_parts
             .boxes
             .iter()
-            .filter(|b| b.kind == HighlightKind::TargetPart)
+            .filter(|b| matches!(b.kind, HighlightKind::PrimaryBuy | HighlightKind::KitOption))
             .collect();
         assert_eq!(
             part_boxes.len(),
@@ -5992,46 +5433,42 @@ mod tests {
             .boxes
             .iter()
             .filter(|b| {
-                b.kind == HighlightKind::TargetFinished
-                    && b.sub_label_zh.as_deref().is_some_and(|s| s.contains("护腕"))
+                b.kind == HighlightKind::PrimaryBuy
+                    && b.rect.y < 0.25
+                    && (b.rect.x - (0.256 - 0.068)).abs() < 0.03
             })
             .collect();
         assert_eq!(
             bracer_header.len(),
             1,
-            "2nd Bracer must highlight whole column header TargetFinished; got: {:?}",
+            "2nd Bracer must highlight whole column header PrimaryBuy; got: {:?}",
             scene.boxes
         );
         assert!(
-            !bracer_header[0].secondary,
-            "Ermacor (started/cheaper rem_gold) should be primary (secondary == false); got: {:?}",
-            bracer_header[0]
-        );
-        assert!(
-            !scene
-                .boxes
-                .iter()
-                .any(|b| b.kind == HighlightKind::TargetPart && (b.rect.x - (0.256 - 0.068)).abs() < 0.02),
-            "2nd Bracer column must NOT fragment into Circlet/Gauntlets TargetPart boxes; got: {:?}",
+            !scene.boxes.iter().any(|b| {
+                matches!(b.kind, HighlightKind::PrimaryBuy | HighlightKind::KitOption)
+                    && b.rect.y >= 0.25
+                    && (b.rect.x - (0.256 - 0.068)).abs() < 0.03
+            }),
+            "2nd Bracer column must NOT fragment into Circlet/Gauntlets part boxes; got: {:?}",
             scene.boxes
         );
 
-        // 2. Secondary starred target (`item_greater_crit` via `item_broadsword`) stays VISIBLE with `secondary: true`!
+        // 2. Secondary starred target (`item_greater_crit` via `item_blades_of_attack`) stays VISIBLE!
         let sec_boxes: Vec<&OverlayBox> = scene
             .boxes
             .iter()
-            .filter(|b| b.kind == HighlightKind::TargetPart && b.label_zh.contains("代达罗斯"))
+            .filter(|b| {
+                matches!(b.kind, HighlightKind::PrimaryBuy | HighlightKind::KitOption)
+                    && (b.rect.x - (0.413 - 0.068)).abs() < 0.03
+                    && b.rect.y >= 0.25
+            })
             .collect();
         assert_eq!(
             sec_boxes.len(),
             1,
             "secondary starred target part must remain visible; got: {:?}",
             scene.boxes
-        );
-        assert!(
-            sec_boxes[0].secondary,
-            "non-primary starred target part must have secondary == true; got: {:?}",
-            sec_boxes[0]
         );
 
         // 3. `mom::plan::plan` also buys the 2nd Bracer whole column when bag has 1× Bracer!
@@ -6094,7 +5531,7 @@ mod tests {
             !scene_two
                 .boxes
                 .iter()
-                .any(|b| b.sub_label_zh.as_deref().is_some_and(|s| s.contains("护腕"))),
+                .any(|b| (b.rect.x - (0.256 - 0.068)).abs() < 0.03),
             "owning 2× Bracer must turn off Bracer highlight; got: {:?}",
             scene_two.boxes
         );

@@ -1,13 +1,142 @@
-use crate::core::midway::data::MidwayDb;
+use crate::core::midway::data::{ArchSkillProfile, MidwayDb, SkillAffinity};
 
-/// Augment price premium added onto a shop part card by rarity tier (1..=4).
-pub const AUG_PREMIUM: [i32; 5] = [0, 250, 500, 800, 1200];
+/// Valve `.vdata` (`dark_carnival_game_mode.vdata`) exact constants:
+/// Per-stack weight bonus for rolling future augments of the same skill (`+0.25` per stack).
+pub const WEIGHT_BONUS_PER_AFFIX: f32 = 0.25;
+/// Per-round cap on single-skill weight bonus (1-indexed: R1..=R14; index 0 unused).
+pub const MAX_WEIGHT_BONUS: [f32; 15] = [
+    0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 0.50, 0.50, 0.75, 0.75, 1.00, 1.00, 1.50, 1.50, 2.00,
+];
+/// Official item-attached augment gold markup by rarity tier (T1..=T4).
+pub const ITEM_AFFIX_GOLD_COST: [i32; 5] = [0, 250, 500, 800, 1200];
+/// Backward-compatible alias for `ITEM_AFFIX_GOLD_COST`.
+pub const AUG_PREMIUM: [i32; 5] = ITEM_AFFIX_GOLD_COST;
+/// Right-column standalone augment scroll price multiplier (`2.0×` item-attached markup).
+pub const SCROLL_COST_MULT: f32 = 2.0;
+/// Official `m_nShopMaxItemCost` cap per round (1-indexed: R1..=R14; index 0 unused).
+/// Items with base cost strictly above `SHOP_MAX_ITEM_COST[round]` have 0% shop roll chance.
+pub const SHOP_MAX_ITEM_COST: [i32; 15] = [
+    0, 1000, 2000, 3000, 3000, 4000, 6000, 10000, 12000, 15000, 20000, 25000, 30000, 30000, 30000,
+];
+
+/// Return the official `m_nShopMaxItemCost` cap for `round` (clamped to R1..=R14).
+#[inline]
+pub fn shop_max_item_cost(round: i32) -> i32 {
+    if round <= 0 {
+        return SHOP_MAX_ITEM_COST[14];
+    }
+    SHOP_MAX_ITEM_COST[(round as usize).clamp(1, 14)]
+}
+
+/// Count future shop rounds where adding one stack of a skill (from `stacks` to `stacks + 1`)
+/// actively increases roll weight under Valve's `MAX_WEIGHT_BONUS[u]` cap.
+/// Returns `0` for `round >= 13` (endgame liquidation — snowball & pollution terms vanish).
+pub fn effective_snowball_rounds(stacks: u32, round: i32) -> u32 {
+    if round >= 13 {
+        return 0;
+    }
+    let next_bonus = (stacks.saturating_add(1) as f32) * WEIGHT_BONUS_PER_AFFIX;
+    let start_r = (round.max(1) + 1) as usize;
+    let mut count = 0u32;
+    for r in start_r..=13 {
+        if next_bonus <= MAX_WEIGHT_BONUS[r] + 1e-4 {
+            count += 1;
+        }
+    }
+    count
+}
+
 /// Extra win points by augment rarity tier against common.
 pub const TIER_POINTS: [f32; 5] = [0.0, 0.0, 0.9, 1.4, 1.8];
 pub const AUGMENT_BASE_POINTS: f32 = 1.3;
 pub const ELDRITCH_PENALTY_POINTS: f32 = -0.8;
 pub const GOLD_BAR_NORMAL: f32 = 1.7;
 pub const GOLD_BAR_LATE: f32 = 0.3;
+
+/// Gold-equivalent valuation breakdown of an augment under Valve's weight-snowball curve.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AugmentGoldValue {
+    pub skill_affinity: SkillAffinity,
+    pub direct_gold: f32,
+    pub snowball_gold: f32,
+    pub total_gold: f32,
+    pub effective_rounds: u32,
+    /// `actual_premium - total_gold`; when `>= 500.0` for non-core attached affixes before R13,
+    /// triggers L2 `Overpriced` downgrade (subject to the 3 anti-overcorrection exemptions).
+    pub net_loss_gold: f32,
+    /// True when this attached affix on a starred part represents a high-value 50%-discount
+    /// CoreSkill snowball pickup (`P_eff < P_base`).
+    pub is_core_part_boost: bool,
+    /// True when this attached affix on a part causes `>= 500g` net loss before R13.
+    pub is_overpriced_offbuild: bool,
+}
+
+/// Evaluate gold-equivalent value `V_aug(A, r) = V_direct(A) + V_snowball(A, S, k_S, r)`
+/// per V2b §3.2 (`1% WR ≈ 500g`, CoreSkill `+45g * M_eff * rank_w`, OffBuildSkill `-35g * M_eff - 150g`).
+pub fn evaluate_augment_gold_value(
+    db: &MidwayDb,
+    ctx: &AugmentCtx<'_>,
+    profile: &ArchSkillProfile,
+    affix_id: &str,
+    tier: u8,
+    has_penalty: bool,
+    actual_premium: i32,
+) -> AugmentGoldValue {
+    let affix = db.affix(affix_id);
+    let short = affix.map(|a| a.short.as_str()).unwrap_or(affix_id);
+    let target_skill = affix.map(|a| a.target.as_str()).unwrap_or("");
+    let (skill_affinity, core_rank_w) =
+        db.classify_affix_affinity(ctx.hero_npc, ctx.archetype_id, profile, affix_id);
+
+    let arch_delta = db.arch_aug_win_points(ctx.hero_npc, ctx.archetype_id, short);
+    let t_idx = (tier as usize).min(4);
+    let tier_gold = TIER_POINTS[t_idx] * 180.0;
+    let penalty_gold = if has_penalty { -400.0 } else { 0.0 };
+    let direct_gold = arch_delta * 500.0 + tier_gold + penalty_gold;
+
+    let owned_stacks = if target_skill.is_empty() {
+        0
+    } else {
+        ctx.owned_skill_stacks
+            .iter()
+            .filter(|(s, _)| s == target_skill)
+            .map(|(_, c)| *c)
+            .sum()
+    };
+    let effective_rounds = effective_snowball_rounds(owned_stacks, ctx.round);
+
+    let snowball_gold = if ctx.round >= 13 {
+        0.0
+    } else {
+        match skill_affinity {
+            SkillAffinity::CoreSkill => 45.0 * (effective_rounds as f32) * core_rank_w.max(0.5),
+            SkillAffinity::SupportSkill => 0.0,
+            SkillAffinity::OffBuildSkill => -35.0 * (effective_rounds as f32) - 150.0,
+        }
+    };
+
+    let total_gold = direct_gold + snowball_gold;
+    let net_loss_gold = (actual_premium.max(0) as f32) - total_gold;
+    let is_core_part_boost = !has_penalty
+        && skill_affinity == SkillAffinity::CoreSkill
+        && arch_delta > 0.0
+        && total_gold > (actual_premium.max(0) as f32);
+    let is_overpriced_offbuild = ctx.round < 13
+        && actual_premium > 0
+        && skill_affinity == SkillAffinity::OffBuildSkill
+        && net_loss_gold >= 500.0;
+
+    AugmentGoldValue {
+        skill_affinity,
+        direct_gold,
+        snowball_gold,
+        total_gold,
+        effective_rounds,
+        net_loss_gold,
+        is_core_part_boost,
+        is_overpriced_offbuild,
+    }
+}
 
 /// Current-patch Midway of Madness passive-cooldown items that remove their internal cooldown
 /// completely when socketed with Legendary `item_extra_charge` (+1 Item Charge)
@@ -25,38 +154,93 @@ pub fn is_passive_charge_synergy_item(item_id: &str) -> bool {
     PASSIVE_CHARGE_SYNERGY_ITEMS.contains(&item_id)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlacementReason {
+    PassiveCharge,
+    ExtraCharge,
+    ActiveBonus,
+    StatBonus,
+    AmplifyExisting,
+    MostSockets,
+    Synergy,
+    ReserveMajor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnusableReason {
+    UnknownAffix,
+    EldritchCurse,
+    RequiresShard,
+    RequiresScepter,
+    MissingSouvenir,
+    OtherHeroOnly,
+    NoEmptySocket,
+    NoCompatibleTarget,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AugmentPlacement {
     AnySocket,
-    /// Owned item in bag with free socket and genuine synergy -> `装入 {item_zh}`.
-    BestItem { item_id: String, item_zh: String, why_zh: &'static str },
+    /// Owned item in bag with free socket and genuine synergy.
+    BestItem {
+        item_id: String,
+        reason: PlacementReason,
+    },
     /// Optimal starred finished target `final_item_id` is not crafted yet, but bag holds an open-socket
-    /// component/intermediate `component_id` from its recursive recipe tree (inherited on craft)
-    /// -> `先装 {component_zh} (→{final_item_zh})`.
+    /// component/intermediate `component_id` from its recursive recipe tree (inherited on craft).
     BestComponent {
         component_id: String,
-        component_zh: String,
         final_item_id: String,
-        final_item_zh: String,
-        why_zh: &'static str,
+        reason: PlacementReason,
     },
-    /// Bag has neither the optimal starred target nor any open-socket component for it -> `留给 {item_zh}`.
-    ReserveForStarred { item_id: String, item_zh: String, why_zh: &'static str },
-    Unusable(&'static str),
+    /// Bag has neither the optimal starred target nor any open-socket component for it.
+    ReserveForStarred {
+        item_id: String,
+        reason: PlacementReason,
+    },
+    Unusable(UnusableReason),
+}
+
+impl AugmentPlacement {
+    #[inline]
+    pub fn is_passive_charge(&self) -> bool {
+        matches!(
+            self,
+            AugmentPlacement::BestItem {
+                reason: PlacementReason::PassiveCharge,
+                ..
+            } | AugmentPlacement::BestComponent {
+                reason: PlacementReason::PassiveCharge,
+                ..
+            } | AugmentPlacement::ReserveForStarred {
+                reason: PlacementReason::PassiveCharge,
+                ..
+            }
+        )
+    }
+
+    #[inline]
+    pub fn target_item_id(&self) -> Option<&str> {
+        match self {
+            AugmentPlacement::BestItem { item_id, .. }
+            | AugmentPlacement::ReserveForStarred { item_id, .. } => Some(item_id.as_str()),
+            AugmentPlacement::BestComponent { final_item_id, .. } => Some(final_item_id.as_str()),
+            AugmentPlacement::AnySocket | AugmentPlacement::Unusable(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AugmentEval {
     pub affix_id: String,
-    pub affix_zh: String,
     pub tier: u8,
     pub has_penalty: bool,
     pub points: f32,
     pub pts_per_1000g: f32,
     pub is_high_value: bool,
+    pub is_passive_charge_synergy: bool,
     pub placement: AugmentPlacement,
-    /// Short human-friendly badge label for shop overlay (e.g. "优质强化·传说" / "强化一般").
-    pub badge_zh: String,
+    pub gold_value: AugmentGoldValue,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -65,7 +249,7 @@ pub struct AugmentCtx<'a> {
     pub archetype_id: &'a str,
     pub round: i32,
     pub bag: &'a [String],
-    /// Current starred finished target items (used to emit `留给 {item_zh}` when bag holds only transitions).
+    /// Current starred finished target items (used to emit ReserveForStarred when bag holds only transitions).
     pub starred_targets: &'a [String],
     pub has_shard: bool,
     pub has_scepter: bool,
@@ -76,27 +260,9 @@ pub struct AugmentCtx<'a> {
     /// When `Some`, overrides `used_sockets` for exact full-slot filtering (`empty == 0`)
     /// and `support_all` / `support_adjacent` scoring.
     pub slot_filled_counts: Option<&'a [(String, u8, u8)]>,
-}
-
-pub fn tier_zh(tier: u8) -> &'static str {
-    match tier {
-        1 => "普通",
-        2 => "罕见",
-        3 => "稀有",
-        4 => "传说",
-        5.. => "远古",
-        _ => "强化",
-    }
-}
-
-/// Sanitize an affix display label so raw internal underscore IDs (`xxx_xxx_xxx`) are NEVER shown to players.
-pub fn sanitize_affix_label(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.contains('_') {
-        "强化词条".to_string()
-    } else {
-        trimmed.to_string()
-    }
+    /// Owned augment stack counts per skill target ID `(skill_target, stack_count)`
+    /// for Valve `m_flWeightBonusPerAffix` snowball modeling.
+    pub owned_skill_stacks: &'a [(String, u32)],
 }
 
 /// Score whether `item_id` is a genuinely high-value synergy target for `affix_short`
@@ -198,17 +364,12 @@ fn resolve_target_placement(
     db: &MidwayDb,
     socket_items: &[&str],
     target_id: &str,
-    why_zh: &'static str,
+    reason: PlacementReason,
 ) -> AugmentPlacement {
-    let final_zh = db
-        .item(target_id)
-        .map(|i| i.zh.clone())
-        .unwrap_or_else(|| target_id.to_string());
     if socket_items.contains(&target_id) {
         return AugmentPlacement::BestItem {
             item_id: target_id.to_string(),
-            item_zh: final_zh,
-            why_zh,
+            reason,
         };
     }
     let mut comps = std::collections::HashSet::new();
@@ -224,22 +385,15 @@ fn resolve_target_placement(
         })
         .map(|(_, &id)| id);
     if let Some(comp_id) = best_comp {
-        let comp_zh = db
-            .item(comp_id)
-            .map(|i| i.zh.clone())
-            .unwrap_or_else(|| comp_id.to_string());
         return AugmentPlacement::BestComponent {
             component_id: comp_id.to_string(),
-            component_zh: comp_zh,
             final_item_id: target_id.to_string(),
-            final_item_zh: final_zh,
-            why_zh,
+            reason,
         };
     }
     AugmentPlacement::ReserveForStarred {
         item_id: target_id.to_string(),
-        item_zh: final_zh,
-        why_zh,
+        reason,
     }
 }
 
@@ -332,23 +486,23 @@ fn pick_best_support_owned(db: &MidwayDb, ctx: &AugmentCtx<'_>) -> Option<String
 /// Evaluate whether and where an augment can be socketed.
 pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -> AugmentPlacement {
     let Some(a) = db.affix(affix_id) else {
-        return AugmentPlacement::Unusable("未知强化");
+        return AugmentPlacement::Unusable(UnusableReason::UnknownAffix);
     };
 
     if a.pool == "Eldritch" {
-        return AugmentPlacement::Unusable("纯负面诅咒");
+        return AugmentPlacement::Unusable(UnusableReason::EldritchCurse);
     }
     if a.pool == "Shard" && !ctx.has_shard {
-        return AugmentPlacement::Unusable("需要先买魔晶");
+        return AugmentPlacement::Unusable(UnusableReason::RequiresShard);
     }
     if a.pool == "Scepter" && !ctx.has_scepter {
-        return AugmentPlacement::Unusable("需要先出神杖");
+        return AugmentPlacement::Unusable(UnusableReason::RequiresScepter);
     }
     if a.pool == "Souvenir" && !ctx.souvenirs.iter().any(|s| s == &a.target || s.ends_with(&a.target)) {
-        return AugmentPlacement::Unusable("未持有对应纪念品");
+        return AugmentPlacement::Unusable(UnusableReason::MissingSouvenir);
     }
     if !a.hero.is_empty() && a.hero != ctx.hero_npc {
-        return AugmentPlacement::Unusable("其他英雄专属");
+        return AugmentPlacement::Unusable(UnusableReason::OtherHeroOnly);
     }
 
     // Collect owned items with free sockets (preserving bag slot order) and owned items whose sockets are FULL.
@@ -444,12 +598,11 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
                 {
                     return AugmentPlacement::ReserveForStarred {
                         item_id: best_starred.id.clone(),
-                        item_zh: best_starred.zh.clone(),
-                        why_zh: "留给大件",
+                        reason: PlacementReason::ReserveMajor,
                     };
                 }
             }
-            return AugmentPlacement::Unusable("背包暂无空镶孔");
+            return AugmentPlacement::Unusable(UnusableReason::NoEmptySocket);
         }
         return AugmentPlacement::AnySocket;
     }
@@ -503,33 +656,52 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
                     .collect();
                 if !passive.is_empty() {
                     passive.sort_by(|x, y| y.1.total_cmp(&x.1).then_with(|| x.0.cmp(y.0)));
-                    return resolve_target_placement(db, &socket_items, passive[0].0, "必选充能");
+                    return resolve_target_placement(
+                        db,
+                        &socket_items,
+                        passive[0].0,
+                        PlacementReason::PassiveCharge,
+                    );
                 }
                 if let Some(best_id) = pick_best_id(&starred_eligible, "item_extra_charge") {
-                    return resolve_target_placement(db, &socket_items, &best_id, "主动多一次充能");
+                    return resolve_target_placement(
+                        db,
+                        &socket_items,
+                        &best_id,
+                        PlacementReason::ExtraCharge,
+                    );
                 }
-                AugmentPlacement::Unusable("暂无适配毕业装")
+                AugmentPlacement::Unusable(UnusableReason::NoCompatibleTarget)
             }
             "item_active_bonus" => {
                 if let Some(best_id) = pick_best_id(&starred_eligible, "item_active_bonus") {
-                    resolve_target_placement(db, &socket_items, &best_id, "强化主动效果")
+                    resolve_target_placement(
+                        db,
+                        &socket_items,
+                        &best_id,
+                        PlacementReason::ActiveBonus,
+                    )
                 } else {
-                    AugmentPlacement::Unusable("暂无适配毕业装")
+                    AugmentPlacement::Unusable(UnusableReason::NoCompatibleTarget)
                 }
             }
             "item_stat_bonus" => {
                 if let Some(best_id) = pick_best_id(&starred_eligible, "item_stat_bonus") {
-                    resolve_target_placement(db, &socket_items, &best_id, "属性收益最高")
+                    resolve_target_placement(
+                        db,
+                        &socket_items,
+                        &best_id,
+                        PlacementReason::StatBonus,
+                    )
                 } else {
-                    AugmentPlacement::Unusable("暂无适配毕业装")
+                    AugmentPlacement::Unusable(UnusableReason::NoCompatibleTarget)
                 }
             }
             "support_adjacent" | "support_all" => {
                 if let Some(best_owned) = pick_best_support_owned(db, ctx) {
                     return AugmentPlacement::BestItem {
-                        item_zh: db.item(&best_owned).map(|i| i.zh.clone()).unwrap_or_default(),
                         item_id: best_owned,
-                        why_zh: "强化已有词条",
+                        reason: PlacementReason::AmplifyExisting,
                     };
                 }
                 let best = starred_eligible
@@ -540,23 +712,33 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
                     })
                     .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2)).then_with(|| b.0.cmp(a.0)));
                 if let Some((best_id, _, _)) = best {
-                    resolve_target_placement(db, &socket_items, best_id, "多孔位收益最高")
+                    resolve_target_placement(
+                        db,
+                        &socket_items,
+                        best_id,
+                        PlacementReason::MostSockets,
+                    )
                 } else {
-                    AugmentPlacement::Unusable("暂无适配毕业装")
+                    AugmentPlacement::Unusable(UnusableReason::NoCompatibleTarget)
                 }
             }
             other => {
                 if !db.augment_item_synergies(other).is_empty() {
                     if let Some(best_id) = pick_best_id(&starred_eligible, other) {
-                        return resolve_target_placement(db, &socket_items, &best_id, "适配强化");
+                        return resolve_target_placement(
+                            db,
+                            &socket_items,
+                            &best_id,
+                            PlacementReason::Synergy,
+                        );
                     }
-                    return AugmentPlacement::Unusable("暂无适配毕业装");
+                    return AugmentPlacement::Unusable(UnusableReason::NoCompatibleTarget);
                 }
                 if socket_items.is_empty() {
                     if ctx.round <= 4 && ctx.bag.iter().all(|b| db.item(b).is_none_or(|i| i.sockets == 0)) {
                         return AugmentPlacement::AnySocket;
                     }
-                    return AugmentPlacement::Unusable("背包暂无空镶孔");
+                    return AugmentPlacement::Unusable(UnusableReason::NoEmptySocket);
                 }
                 AugmentPlacement::AnySocket
             }
@@ -582,47 +764,42 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
                 let (best_id, _) = passive_owned[0];
                 return AugmentPlacement::BestItem {
                     item_id: best_id.to_string(),
-                    item_zh: db.item(&best_id).map(|i| i.zh.clone()).unwrap_or_default(),
-                    why_zh: "必选充能",
+                    reason: PlacementReason::PassiveCharge,
                 };
             }
             if let Some(best_id) = pick_best_id(&socket_items, "item_extra_charge") {
                 return AugmentPlacement::BestItem {
                     item_id: best_id.to_string(),
-                    item_zh: db.item(&best_id).map(|i| i.zh.clone()).unwrap_or_default(),
-                    why_zh: "主动多一次充能",
+                    reason: PlacementReason::ExtraCharge,
                 };
             }
-            AugmentPlacement::Unusable("暂无适配毕业装")
+            AugmentPlacement::Unusable(UnusableReason::NoCompatibleTarget)
         }
         "item_active_bonus" => {
             if let Some(best_id) = pick_best_id(&socket_items, "item_active_bonus") {
                 AugmentPlacement::BestItem {
                     item_id: best_id.to_string(),
-                    item_zh: db.item(&best_id).map(|i| i.zh.clone()).unwrap_or_default(),
-                    why_zh: "强化主动效果",
+                    reason: PlacementReason::ActiveBonus,
                 }
             } else {
-                AugmentPlacement::Unusable("暂无适配毕业装")
+                AugmentPlacement::Unusable(UnusableReason::NoCompatibleTarget)
             }
         }
         "item_stat_bonus" => {
             if let Some(best_id) = pick_best_id(&socket_items, "item_stat_bonus") {
                 AugmentPlacement::BestItem {
                     item_id: best_id.to_string(),
-                    item_zh: db.item(&best_id).map(|i| i.zh.clone()).unwrap_or_default(),
-                    why_zh: "属性收益最高",
+                    reason: PlacementReason::StatBonus,
                 }
             } else {
-                AugmentPlacement::Unusable("暂无适配毕业装")
+                AugmentPlacement::Unusable(UnusableReason::NoCompatibleTarget)
             }
         }
         "support_adjacent" | "support_all" => {
             if let Some(best_owned) = pick_best_support_owned(db, ctx) {
                 return AugmentPlacement::BestItem {
-                    item_zh: db.item(&best_owned).map(|i| i.zh.clone()).unwrap_or_default(),
                     item_id: best_owned,
-                    why_zh: "强化已有词条",
+                    reason: PlacementReason::AmplifyExisting,
                 };
             }
             let best = socket_items
@@ -638,11 +815,10 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
             if let Some((best_id, _, _)) = best {
                 AugmentPlacement::BestItem {
                     item_id: best_id.to_string(),
-                    item_zh: db.item(&best_id).map(|i| i.zh.clone()).unwrap_or_default(),
-                    why_zh: "多孔位收益最高",
+                    reason: PlacementReason::MostSockets,
                 }
             } else {
-                AugmentPlacement::Unusable("暂无适配毕业装")
+                AugmentPlacement::Unusable(UnusableReason::NoCompatibleTarget)
             }
         }
         other => {
@@ -650,17 +826,16 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
                 if let Some(best_id) = pick_best_id(&socket_items, other) {
                     return AugmentPlacement::BestItem {
                         item_id: best_id.to_string(),
-                        item_zh: db.item(&best_id).map(|i| i.zh.clone()).unwrap_or_default(),
-                        why_zh: "适配强化",
+                        reason: PlacementReason::Synergy,
                     };
                 }
-                return AugmentPlacement::Unusable("暂无适配毕业装");
+                return AugmentPlacement::Unusable(UnusableReason::NoCompatibleTarget);
             }
             if socket_items.is_empty() {
                 if ctx.round <= 4 && ctx.bag.iter().all(|b| db.item(b).is_none_or(|i| i.sockets == 0)) {
                     return AugmentPlacement::AnySocket;
                 }
-                return AugmentPlacement::Unusable("背包暂无空镶孔");
+                return AugmentPlacement::Unusable(UnusableReason::NoEmptySocket);
             }
             AugmentPlacement::AnySocket
         }
@@ -681,63 +856,70 @@ pub fn evaluate_augment(
     is_target_part: bool,
 ) -> AugmentEval {
     let affix = db.affix(affix_id);
-    let affix_zh = affix
-        .map(|a| sanitize_affix_label(&a.zh))
-        .unwrap_or_else(|| "强化词条".to_string());
     let short = affix.map(|a| a.short.as_str()).unwrap_or(affix_id);
+    let t_idx = (tier as usize).min(4);
+    let profile = db.classify_arch_skills(ctx.hero_npc, ctx.archetype_id);
+    let actual_premium = if is_part_attachment {
+        ITEM_AFFIX_GOLD_COST[t_idx]
+    } else {
+        price.max(250)
+    };
+    let gold_value = evaluate_augment_gold_value(
+        db,
+        ctx,
+        &profile,
+        affix_id,
+        tier,
+        has_penalty,
+        actual_premium,
+    );
 
     let placement = evaluate_placement(db, ctx, affix_id);
     if matches!(placement, AugmentPlacement::Unusable(_)) {
         return AugmentEval {
             affix_id: affix_id.to_string(),
-            affix_zh,
             tier,
             has_penalty,
             points: -9.0,
             pts_per_1000g: -9.0,
             is_high_value: false,
+            is_passive_charge_synergy: false,
             placement,
-            badge_zh: "强化不适配".to_string(),
+            gold_value,
         };
     }
 
     let is_passive_charge_synergy = short == "item_extra_charge"
-        && matches!(
-            &placement,
-            AugmentPlacement::BestItem { item_id, .. }
-                | AugmentPlacement::BestComponent { final_item_id: item_id, .. }
-                | AugmentPlacement::ReserveForStarred { item_id, .. }
-                if is_passive_charge_synergy_item(item_id)
-        );
+        && placement
+            .target_item_id()
+            .is_some_and(is_passive_charge_synergy_item);
 
     // Bonus from verified empirical (augment x item) synergy when targeting a genuine compatible finished item.
-    let item_synergy_bonus = match &placement {
-        AugmentPlacement::BestItem { item_id, .. }
-        | AugmentPlacement::BestComponent { final_item_id: item_id, .. }
-        | AugmentPlacement::ReserveForStarred { item_id, .. } => db
-            .augment_item_synergy(short, item_id)
-            .map(|syn| (syn.wr_delta * 0.35).clamp(0.0, 2.0))
-            .unwrap_or(0.0),
-        _ => 0.0,
-    };
+    let item_synergy_bonus = placement
+        .target_item_id()
+        .and_then(|item_id| db.augment_item_synergy(short, item_id))
+        .map(|syn| (syn.wr_delta * 0.35).clamp(0.0, 2.0))
+        .unwrap_or(0.0);
 
-    let t_idx = (tier as usize).min(4);
     let arch_aug_pts = db.arch_aug_win_points(ctx.hero_npc, ctx.archetype_id, short);
     let effective_arch_pts = if is_passive_charge_synergy {
         arch_aug_pts.max(0.0)
     } else {
         arch_aug_pts
     };
+    // Snowball contribution in win-point equivalents (`500g ≈ 1% WR`)
+    let snowball_pts = gold_value.snowball_gold / 500.0;
     let points = AUGMENT_BASE_POINTS
         + effective_arch_pts
         + TIER_POINTS[t_idx]
         + item_synergy_bonus
+        + snowball_pts
         + if has_penalty { ELDRITCH_PENALTY_POINTS } else { 0.0 }
         + if is_passive_charge_synergy { 4.5 } else { 0.0 };
 
-    // For a target part you already want to buy, the marginal cost of the augment is only AUG_PREMIUM[tier]!
+    // For a target part you already want to buy, the marginal cost of the augment is only ITEM_AFFIX_GOLD_COST[tier]!
     let eff_price = if is_part_attachment && is_target_part {
-        AUG_PREMIUM[t_idx].max(250)
+        ITEM_AFFIX_GOLD_COST[t_idx].max(250)
     } else {
         price.max(250)
     };
@@ -751,11 +933,6 @@ pub fn evaluate_augment(
     let is_high_value = if is_passive_charge_synergy {
         true
     } else if is_part_attachment {
-        // Attached augments on shop parts must be free of Eldritch penalty and genuinely
-        // positive for the active hero/archetype.
-        // - Rare/Legendary (tier >= 3): standard gold-bar gate.
-        // - Common/Uncommon (tier <= 2): allowed ONLY for high-impact archetype core augments
-        //   (`arch_aug_pts >= 4.0`) that clear a strict ROI bar (`>= 5.0` on target part, `>= 4.0` on non-target).
         if has_penalty || arch_aug_pts <= 0.0 {
             false
         } else if tier >= 3 {
@@ -770,43 +947,20 @@ pub fn evaluate_augment(
             arch_aug_pts >= 4.0 && pts_per_1000g >= 4.0
         }
     } else {
+        // Standalone right-column scroll: also respects 2.0x ROI / gold-value gate
         points > 0.0 && pts_per_1000g >= bar
-    };
-
-    let badge_zh = if is_passive_charge_synergy {
-        match &placement {
-            AugmentPlacement::BestItem { item_zh, .. } => format!("必选充能→{item_zh}"),
-            AugmentPlacement::BestComponent { component_zh, final_item_zh, .. } => {
-                format!("先装 {component_zh} (→{final_item_zh})")
-            }
-            AugmentPlacement::ReserveForStarred { item_zh, .. } => format!("买下留给 {item_zh}"),
-            _ => "必选充能".to_string(),
-        }
-    } else if is_high_value {
-        match &placement {
-            AugmentPlacement::BestItem { item_zh, .. } => format!("装入 {item_zh}"),
-            AugmentPlacement::BestComponent { component_zh, final_item_zh, .. } => {
-                format!("先装 {component_zh} (→{final_item_zh})")
-            }
-            AugmentPlacement::ReserveForStarred { item_zh, .. } => format!("买下留给 {item_zh}"),
-            _ => format!("优质强化·{}", tier_zh(tier)),
-        }
-    } else if points <= 0.0 {
-        "强化一般".to_string()
-    } else {
-        format!("普通强化·{}", tier_zh(tier))
     };
 
     AugmentEval {
         affix_id: affix_id.to_string(),
-        affix_zh,
         tier,
         has_penalty,
         points,
         pts_per_1000g,
         is_high_value,
+        is_passive_charge_synergy,
         placement,
-        badge_zh,
+        gold_value,
     }
 }
 
@@ -836,6 +990,7 @@ mod tests {
             souvenirs: &[],
             used_sockets: &[],
             slot_filled_counts: None,
+            owned_skill_stacks: &[],
         };
         let eval_echo = evaluate_augment(
             &db,
@@ -852,13 +1007,13 @@ mod tests {
         assert!(
             matches!(
                 &eval_echo.placement,
-                AugmentPlacement::BestItem { item_id, why_zh, .. }
-                    if item_id == "item_echo_sabre" && *why_zh == "必选充能"
+                AugmentPlacement::BestItem { item_id, reason }
+                    if item_id == "item_echo_sabre" && *reason == PlacementReason::PassiveCharge
             ),
-            "expected BestItem(item_echo_sabre, 必选充能), got {:?}",
+            "expected BestItem(item_echo_sabre, PassiveCharge), got {:?}",
             eval_echo.placement
         );
-        assert!(eval_echo.badge_zh.starts_with("必选充能→"));
+        assert!(eval_echo.is_passive_charge_synergy);
 
         // 2. Bag has ONLY Ballista (passive CD, no active item!)
         let bag_ballista = vec!["item_dc_ballista".to_string()];
@@ -873,6 +1028,7 @@ mod tests {
             souvenirs: &[],
             used_sockets: &[],
             slot_filled_counts: None,
+            owned_skill_stacks: &[],
         };
         let eval_ballista = evaluate_augment(
             &db,
@@ -988,8 +1144,8 @@ mod tests {
         assert!(
             matches!(
                 placement,
-                AugmentPlacement::ReserveForStarred { ref item_id, why_zh, .. }
-                    if item_id != "item_kaya_and_sange" && why_zh == "留给大件"
+                AugmentPlacement::ReserveForStarred { ref item_id, reason }
+                    if item_id != "item_kaya_and_sange" && reason == PlacementReason::ReserveMajor
             ),
             "Expected ReserveForStarred for an unowned starred item when bag sockets are full at R10, got {placement:?}"
         );
@@ -1029,6 +1185,7 @@ mod tests {
                     souvenirs: &[],
                     used_sockets: &[],
                     slot_filled_counts: None,
+                    owned_skill_stacks: &[],
                 };
                 for a in db.raw.affixes.iter().filter(|a| {
                     a.pool != "EventNPC"
@@ -1050,13 +1207,7 @@ mod tests {
                         }
                         let st = evaluate_augment(&db, &ctx, &a.short, t, false, 2 * AUG_PREMIUM[tier], false, false);
                         let is_usable = !matches!(st.placement, AugmentPlacement::Unusable(_));
-                        let is_passive_charge = matches!(
-                            &st.placement,
-                            AugmentPlacement::BestItem { why_zh, .. }
-                                | AugmentPlacement::BestComponent { why_zh, .. }
-                                | AugmentPlacement::ReserveForStarred { why_zh, .. }
-                                if *why_zh == "必选充能"
-                        );
+                        let is_passive_charge = st.placement.is_passive_charge();
                         let worthy_pin = st.is_high_value
                             && is_usable
                             && (is_passive_charge
