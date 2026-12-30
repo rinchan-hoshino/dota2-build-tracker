@@ -17,12 +17,12 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use async_channel::Sender;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -30,8 +30,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, ReleaseCapture, SetFocus, UnregisterHotKey, HOT_KEY_MODIFIERS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics,
-    GetWindowLongW, GetWindowRect, IsWindowVisible, LoadIconW,
+    CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos,
+    GetSystemMetrics, GetWindowLongW, GetWindowRect, IsWindowVisible, LoadIconW,
     RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowLongW,
     SetWindowPos, ShowWindow, GWL_EXSTYLE, GWLP_WNDPROC, HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST,
     ICON_BIG, ICON_SMALL, MA_NOACTIVATE, SM_CXSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE,
@@ -186,21 +186,39 @@ impl GpuiHwndGlue {
         }
     }
 
-    /// Control whether mouse clicks may activate the GPUI window (only true during IME search).
-    pub fn set_allow_activate(self, allow: bool) {
+    /// Update `WS_EX_NOACTIVATE` and `ALLOW_ACTIVATE` without synchronously sending `WM_ACTIVATE`.
+    /// Call [`Self::focus_foreground`] from a deferred foreground task when enabling IME input.
+    pub fn set_allow_activate_style(self, allow: bool) {
         ALLOW_ACTIVATE.store(allow, Ordering::Release);
         let hwnd = self.hwnd();
         unsafe {
             let mut ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
             if allow {
                 ex &= !WS_EX_NOACTIVATE.0;
-                SetWindowLongW(hwnd, GWL_EXSTYLE, ex as i32);
-                let _ = SetForegroundWindow(hwnd);
-                let _ = SetFocus(hwnd);
             } else {
                 ex |= WS_EX_NOACTIVATE.0;
-                SetWindowLongW(hwnd, GWL_EXSTYLE, ex as i32);
             }
+            SetWindowLongW(hwnd, GWL_EXSTYLE, ex as i32);
+        }
+    }
+
+    /// Bring the overlay to foreground focus for IME typing (call outside `AppCell` borrow).
+    pub fn focus_foreground(self) {
+        if !ALLOW_ACTIVATE.load(Ordering::Acquire) {
+            return;
+        }
+        let hwnd = self.hwnd();
+        unsafe {
+            let _ = SetForegroundWindow(hwnd);
+            let _ = SetFocus(hwnd);
+        }
+    }
+
+    /// Control whether mouse clicks may activate the GPUI window (only true during IME search).
+    pub fn set_allow_activate(self, allow: bool) {
+        self.set_allow_activate_style(allow);
+        if allow {
+            self.focus_foreground();
         }
     }
 
@@ -278,10 +296,15 @@ impl GpuiHwndGlue {
         (rc, self.dpi())
     }
 
-    /// Resize the window in logical DIPs, keeping its top-right corner anchored when `anchor_right`
-    /// is true (used when toggling between expanded panel and compact collapsed strip) and clamped
-    /// to the active monitor work area.
-    pub fn resize_dip_anchored(self, w_dip: f32, h_dip: f32, anchor_right: bool) -> (i32, i32) {
+    /// Compute target physical `(x, y, w, h)` for a DIP resize without sending Win32 messages.
+    /// Pair with [`Self::apply_pos_and_size`] on GPUI's foreground executor so `WM_SIZE`/`WM_MOVE`
+    /// never re-enter while `AppCell` is mutably borrowed.
+    pub fn plan_resize_dip_anchored(
+        self,
+        w_dip: f32,
+        h_dip: f32,
+        anchor_right: bool,
+    ) -> (i32, i32, i32, i32) {
         let hwnd = self.hwnd();
         let scale = self.dpi() / 96.0;
         let pw = (w_dip * scale).round().max(1.0) as i32;
@@ -301,8 +324,15 @@ impl GpuiHwndGlue {
                 x = x.clamp(wa.left, (wa.right - pw).max(wa.left));
                 y = y.clamp(wa.top, (wa.bottom - ph).max(wa.top));
             }
+            (x, y, pw, ph)
+        }
+    }
+
+    /// Apply physical `(x, y, pw, ph)` via `SetWindowPos` (call outside `AppCell` borrow).
+    pub fn apply_pos_and_size(self, x: i32, y: i32, pw: i32, ph: i32) {
+        unsafe {
             let _ = SetWindowPos(
-                hwnd,
+                self.hwnd(),
                 HWND::default(),
                 x,
                 y,
@@ -310,8 +340,16 @@ impl GpuiHwndGlue {
                 ph,
                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
             );
-            (x, y)
         }
+    }
+
+    /// Resize the window in logical DIPs, keeping its top-right corner anchored when `anchor_right`
+    /// is true (used when toggling between expanded panel and compact collapsed strip) and clamped
+    /// to the active monitor work area.
+    pub fn resize_dip_anchored(self, w_dip: f32, h_dip: f32, anchor_right: bool) -> (i32, i32) {
+        let (x, y, pw, ph) = self.plan_resize_dip_anchored(w_dip, h_dip, anchor_right);
+        self.apply_pos_and_size(x, y, pw, ph);
+        (x, y)
     }
 
     /// Resize the window in logical DIPs, keeping its top-left corner inside the current monitor work area.
@@ -320,28 +358,51 @@ impl GpuiHwndGlue {
     }
 
     /// Begin native Win32 caption drag on the frameless overlay window.
+    /// Calls `DefWindowProcW` directly (bypassing GPUI's `WM_NCLBUTTONDOWN` handler) and MUST
+    /// be invoked outside an active `AppCell` borrow (e.g. via `foreground_executor().spawn`).
     pub fn start_drag(self) {
         unsafe {
             let _ = ReleaseCapture();
-            let _ = SendMessageW(
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            let lparam = LPARAM((((pt.y as i16) as u16 as isize) << 16) | ((pt.x as i16) as u16 as isize));
+            let _ = DefWindowProcW(
                 self.hwnd(),
                 WM_NCLBUTTONDOWN,
                 WPARAM(HTCAPTION as usize),
-                LPARAM(0),
+                lparam,
             );
         }
     }
 
-    /// Position the window (or default to top-right with 20px margin if `saved_pos` is `None`).
+    /// Position the window (or default to top-right with 20px margin if `saved_pos` is `None`),
+    /// clamped strictly inside the nearest monitor work area so monitor layout changes can never
+    /// place the overlay off-screen. Call outside `AppCell` borrow.
     pub fn set_initial_position(self, saved_pos: Option<(i32, i32)>, w_dip: f32, h_dip: f32) {
         let scale = self.dpi() / 96.0;
         let pw = (w_dip * scale).round().max(1.0) as i32;
         let ph = (h_dip * scale).round().max(1.0) as i32;
-        let (x, y) = saved_pos.unwrap_or_else(|| unsafe {
+        let (mut x, mut y) = saved_pos.unwrap_or_else(|| unsafe {
             let sw = GetSystemMetrics(SM_CXSCREEN);
             ((sw - pw - 20).max(20), 40)
         });
         unsafe {
+            let hmon = MonitorFromPoint(
+                POINT {
+                    x: x.saturating_add(pw / 2),
+                    y: y.saturating_add(ph / 2),
+                },
+                MONITOR_DEFAULTTONEAREST,
+            );
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                let wa = mi.rcWork;
+                x = x.clamp(wa.left, (wa.right - pw).max(wa.left));
+                y = y.clamp(wa.top, (wa.bottom - ph).max(wa.top));
+            }
             let _ = SetWindowPos(
                 self.hwnd(),
                 HWND::default(),

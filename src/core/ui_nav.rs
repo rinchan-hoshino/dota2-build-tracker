@@ -2058,4 +2058,44 @@ mod tests {
         // Stray WM_LBUTTONUP on floating ct_btn_hwnd without prior DOWN must still be ignored!
         assert_eq!(ct.on_ct_floating_up(Some(CtFloatingButton::ClickThrough)), None);
     }
+
+    #[test]
+    fn v040_gpui_open_window_task_and_win32_reentrancy_gate() {
+        let gpui_app = include_str!("../platform/gpui_app.rs");
+        let gpui_theme = include_str!("../platform/gpui_theme.rs");
+        let hwnd_glue = include_str!("../platform/win32_hwnd_glue.rs");
+
+        // 1. GPUI 0.3.0 `cx.open_window` returns an async `Task` whose Drop cancels window creation.
+        assert!(
+            !gpui_app.contains("let _ = cx.open_window("),
+            "gpui_app.rs must NEVER drop the Task returned by cx.open_window(...)"
+        );
+        assert!(
+            gpui_app.contains("open_task.await") && gpui_app.contains("cx.quit()"),
+            "gpui_app.rs must await cx.open_window Task and quit cleanly if opening fails"
+        );
+
+        // 2. DirectWrite requires exact single family names (no comma-separated CSS fallback lists).
+        for line in gpui_theme.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("pub const FONT_SERIF:")
+                || trimmed.starts_with("pub const FONT_SANS:")
+            {
+                assert!(
+                    !trimmed.contains(','),
+                    "DirectWrite font family constant must not be a comma-separated CSS list: {trimmed}"
+                );
+            }
+        }
+
+        // 3. Initial positioning clamps to monitor work area, and drag bypasses GPUI WM_NCLBUTTONDOWN.
+        assert!(
+            hwnd_glue.contains("MonitorFromPoint"),
+            "win32_hwnd_glue.rs must clamp initial saved position against monitor work area"
+        );
+        assert!(
+            hwnd_glue.contains("DefWindowProcW(") && hwnd_glue.contains("WM_NCLBUTTONDOWN"),
+            "win32_hwnd_glue.rs start_drag must call DefWindowProcW(WM_NCLBUTTONDOWN) directly"
+        );
+    }
 }

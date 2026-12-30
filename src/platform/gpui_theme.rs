@@ -16,9 +16,11 @@ use gpui::{
 use crate::core::model::{AppMode, OpacityPreset};
 use crate::core::ui_nav::HoverTone;
 
-/// Dual-font stack constants (inscribed serif for >=13px titles, sharp UI sans for body/tags).
-pub const FONT_SERIF: &str = "Cinzel, Georgia, Segoe UI, Microsoft YaHei UI";
-pub const FONT_SANS: &str = "Segoe UI, Microsoft YaHei UI, Malgun Gothic, Meiryo";
+/// Dual-font stack constants — single exact DirectWrite family names (DirectWrite resolves
+/// CJK/Korean/Japanese/Cyrillic glyph fallbacks automatically via `GetSystemFontFallback`;
+/// comma-separated CSS font lists fail `IDWriteFontSet::GetMatchingFonts`).
+pub const FONT_SERIF: &str = "Georgia";
+pub const FONT_SANS: &str = "Segoe UI";
 
 /// Forged Bronze Theater & Obsidian Iron color palette (pre-scaled by `OpacityPreset`).
 #[derive(Debug, Clone, Copy)]

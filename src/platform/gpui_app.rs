@@ -44,7 +44,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, LoadCursorW, PostMessageW,
     RegisterClassW, SetCursor, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW, HTCLIENT,
     HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, WM_CANCELMODE, WM_CAPTURECHANGED,
+    SWP_SHOWWINDOW, SW_HIDE, WM_CANCELMODE, WM_CAPTURECHANGED,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT,
     WM_SETCURSOR, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP,
@@ -98,8 +98,8 @@ use crate::platform::win32_hwnd_glue::{
 };
 use crate::platform::winhttp::refresh_hero_stats_incremental;
 use crate::platform::{
-    copy_text_to_clipboard, load_hero_db, load_midway_db, load_prefs, open_url_in_browser,
-    save_local_matrix, save_prefs, to_wide_null,
+    copy_text_to_clipboard, data_dir, load_hero_db, load_midway_db, load_prefs,
+    open_url_in_browser, save_local_matrix, save_prefs, to_wide_null,
 };
 
 const CT_BTN_CLASS_NAME: &str = "FulcrumClickThroughBtnClass";
@@ -517,7 +517,13 @@ impl FulcrumView {
             (EXPANDED_W, EXPANDED_H)
         };
         glue.configure_overlay(shell.pinned_topmost, shell.effective_click_through());
-        glue.set_initial_position(saved_pos, init_w, init_h);
+        // Defer initial SetWindowPos onto GPUI's foreground executor so WM_MOVE/WM_SIZE arrive
+        // after `open_window_sync` releases `AppCell` (preventing GPUI from dropping `bounds_changed`).
+        cx.foreground_executor()
+            .spawn(async move {
+                glue.set_initial_position(saved_pos, init_w, init_h);
+            })
+            .detach();
 
         let dpi = glue.dpi();
         let _ = create_click_through_btn_window(
@@ -674,12 +680,20 @@ impl FulcrumView {
         }
     }
 
-    fn apply_window_size_anchored(&mut self, anchor_right: bool) {
+    fn apply_window_size_anchored(&mut self, anchor_right: bool, cx: &mut Context<Self>) {
         let (w, h) = self.current_dip_size();
-        let (x, y) = self.glue.resize_dip_anchored(w, h, anchor_right);
+        let glue = self.glue;
+        let (x, y, pw, ph) = glue.plan_resize_dip_anchored(w, h, anchor_right);
         self.prefs.window_x = Some(x);
         self.prefs.window_y = Some(y);
         self.last_saved_pos = Some((x, y));
+        // Defer SetWindowPos until after AppCell borrow ends so GPUI's on_resize/on_moved
+        // handlers always succeed and update viewport layout cleanly.
+        cx.foreground_executor()
+            .spawn(async move {
+                glue.apply_pos_and_size(x, y, pw, ph);
+            })
+            .detach();
     }
 
     fn sync_click_through_windows(&mut self) {
@@ -795,7 +809,7 @@ impl FulcrumView {
                 .update(cx, |s, cx| s.set_value("", window, cx));
             self.hero_search_input
                 .update(cx, |s, cx| s.set_value("", window, cx));
-            self.glue.set_allow_activate(false);
+            self.glue.set_allow_activate_style(false);
         }
     }
 
@@ -809,7 +823,7 @@ impl FulcrumView {
             self.shell.collapsed = false;
             self.combat_collapse.on_manual_expand();
             self.sync_prefs_from_shell();
-            self.apply_window_size_anchored(true);
+            self.apply_window_size_anchored(true, cx);
             self.sync_click_through_windows();
         }
         self.settings_open = false;
@@ -821,8 +835,15 @@ impl FulcrumView {
         self.draft_search_input
             .update(cx, |s, cx| s.set_value("", window, cx));
         self.recompute_draft();
-        self.glue.set_visible(true, self.shell.pinned_topmost);
-        self.glue.set_allow_activate(true);
+        self.glue.set_allow_activate_style(true);
+        let glue = self.glue;
+        let pinned = self.shell.pinned_topmost;
+        cx.foreground_executor()
+            .spawn(async move {
+                glue.set_visible(true, pinned);
+                glue.focus_foreground();
+            })
+            .detach();
         let focus_handle = self.draft_search_input.focus_handle(cx);
         window.focus(&focus_handle, cx);
         self.shell.visible = true;
@@ -834,7 +855,7 @@ impl FulcrumView {
             self.shell.collapsed = false;
             self.combat_collapse.on_manual_expand();
             self.sync_prefs_from_shell();
-            self.apply_window_size_anchored(true);
+            self.apply_window_size_anchored(true, cx);
             self.sync_click_through_windows();
         }
         self.settings_open = false;
@@ -844,8 +865,15 @@ impl FulcrumView {
         self.shell.search_active = true;
         self.hero_search_input
             .update(cx, |s, cx| s.set_value("", window, cx));
-        self.glue.set_visible(true, self.shell.pinned_topmost);
-        self.glue.set_allow_activate(true);
+        self.glue.set_allow_activate_style(true);
+        let glue = self.glue;
+        let pinned = self.shell.pinned_topmost;
+        cx.foreground_executor()
+            .spawn(async move {
+                glue.set_visible(true, pinned);
+                glue.focus_foreground();
+            })
+            .detach();
         let focus_handle = self.hero_search_input.focus_handle(cx);
         window.focus(&focus_handle, cx);
         self.shell.visible = true;
@@ -922,7 +950,7 @@ impl FulcrumView {
         self.midway_active_flag
             .store(mode == AppMode::Midway, Ordering::Relaxed);
         if self.shell.collapsed {
-            self.apply_window_size_anchored(true);
+            self.apply_window_size_anchored(true, cx);
             self.sync_click_through_windows();
         }
         self.sync_midway_overlay();
@@ -934,7 +962,7 @@ impl FulcrumView {
         self.shell.toggle_click_through();
         self.close_search_popovers(window, cx);
         if prev_collapsed != self.shell.collapsed {
-            self.apply_window_size_anchored(true);
+            self.apply_window_size_anchored(true, cx);
         }
         self.sync_prefs_from_shell();
         self.sync_click_through_windows();
@@ -954,7 +982,7 @@ impl FulcrumView {
         self.settings_open = false;
         self.about_open = false;
         self.sync_prefs_from_shell();
-        self.apply_window_size_anchored(prev_collapsed != self.shell.collapsed);
+        self.apply_window_size_anchored(prev_collapsed != self.shell.collapsed, cx);
         self.sync_click_through_windows();
         save_prefs(&self.prefs);
         cx.notify();
@@ -974,7 +1002,7 @@ impl FulcrumView {
                 self.settings_open = false;
                 self.about_open = false;
             }
-            self.apply_window_size_anchored(prev_collapsed != self.shell.collapsed);
+            self.apply_window_size_anchored(prev_collapsed != self.shell.collapsed, cx);
             self.sync_click_through_windows();
             cx.notify();
         }
@@ -1145,7 +1173,12 @@ impl FulcrumView {
             }
             ChromeAction::StartDrag => {
                 if !self.shell.effective_click_through() {
-                    self.glue.start_drag();
+                    let glue = self.glue;
+                    cx.foreground_executor()
+                        .spawn(async move {
+                            glue.start_drag();
+                        })
+                        .detach();
                 }
             }
             ChromeAction::SetOpacity(preset) => {
@@ -1165,7 +1198,7 @@ impl FulcrumView {
                     self.shell.collapsed = self.combat_collapse.is_collapsed();
                     self.settings_open = false;
                     self.about_open = false;
-                    self.apply_window_size_anchored(prev_collapsed != self.shell.collapsed);
+                    self.apply_window_size_anchored(prev_collapsed != self.shell.collapsed, cx);
                     self.sync_click_through_windows();
                 }
                 cx.notify();
@@ -1545,7 +1578,7 @@ impl FulcrumView {
             if dirty {
                 self.sync_midway_capture_ctx();
                 if self.shell.collapsed && self.app_mode == AppMode::Midway {
-                    self.apply_window_size_anchored(true);
+                    self.apply_window_size_anchored(true, cx);
                     self.sync_click_through_windows();
                 }
             }
@@ -1658,16 +1691,28 @@ impl FulcrumView {
             self.close_search_popovers(window, cx);
             self.settings_open = false;
             self.about_open = false;
-            self.glue.set_visible(false, self.shell.pinned_topmost);
+            let glue = self.glue;
+            let pinned = self.shell.pinned_topmost;
+            cx.foreground_executor()
+                .spawn(async move {
+                    glue.set_visible(false, pinned);
+                })
+                .detach();
             self.sync_click_through_windows();
         } else {
             if prev_collapsed != self.shell.collapsed {
                 self.combat_collapse.on_manual_expand();
                 self.sync_prefs_from_shell();
-                self.apply_window_size_anchored(true);
+                self.apply_window_size_anchored(true, cx);
                 save_prefs(&self.prefs);
             }
-            self.glue.set_visible(true, self.shell.pinned_topmost);
+            let glue = self.glue;
+            let pinned = self.shell.pinned_topmost;
+            cx.foreground_executor()
+                .spawn(async move {
+                    glue.set_visible(true, pinned);
+                })
+                .detach();
             self.sync_click_through_windows();
         }
         cx.notify();
@@ -1679,17 +1724,21 @@ impl FulcrumView {
         self.combat_collapse.on_manual_expand();
         self.close_search_popovers(window, cx);
         self.sync_prefs_from_shell();
-        self.apply_window_size_anchored(prev_collapsed != self.shell.collapsed);
+        let (w_dip, h_dip) = self.current_dip_size();
+        let glue = self.glue;
+        let (x, y, pw, ph) =
+            glue.plan_resize_dip_anchored(w_dip, h_dip, prev_collapsed != self.shell.collapsed);
+        let pinned = self.shell.pinned_topmost;
 
-        // Clamp restored window strictly inside active monitor work area and bring to front.
-        let (wr, _) = self.glue.rect_and_dpi();
-        let w = (wr.right - wr.left).max(1);
-        let h = (wr.bottom - wr.top).max(1);
+        // Clamp restored window strictly inside active monitor work area and bring to front
+        // asynchronously outside `AppCell` borrow so GPUI processes WM_MOVE/WM_SIZE cleanly.
+        let mut nx = x;
+        let mut ny = y;
         unsafe {
             let mon = MonitorFromPoint(
                 POINT {
-                    x: wr.left + w / 2,
-                    y: wr.top + h / 2,
+                    x: x.saturating_add(pw / 2),
+                    y: y.saturating_add(ph / 2),
                 },
                 MONITOR_DEFAULTTONEAREST,
             );
@@ -1699,25 +1748,30 @@ impl FulcrumView {
             };
             if GetMonitorInfoW(mon, &mut mi).as_bool() {
                 let wa = mi.rcWork;
-                let nx = wr.left.clamp(wa.left, (wa.right - w).max(wa.left));
-                let ny = wr.top.clamp(wa.top, (wa.bottom - h).max(wa.top));
-                let z = if self.shell.pinned_topmost {
-                    HWND_TOPMOST
-                } else {
-                    HWND_TOP
-                };
-                let _ = SetWindowPos(
-                    self.glue.hwnd(),
-                    z,
-                    nx,
-                    ny,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
+                nx = x.clamp(wa.left, (wa.right - pw).max(wa.left));
+                ny = y.clamp(wa.top, (wa.bottom - ph).max(wa.top));
             }
         }
-        self.glue.set_visible(true, self.shell.pinned_topmost);
+        self.prefs.window_x = Some(nx);
+        self.prefs.window_y = Some(ny);
+        self.last_saved_pos = Some((nx, ny));
+        cx.foreground_executor()
+            .spawn(async move {
+                let z = if pinned { HWND_TOPMOST } else { HWND_TOP };
+                unsafe {
+                    let _ = SetWindowPos(
+                        glue.hwnd(),
+                        z,
+                        nx,
+                        ny,
+                        pw,
+                        ph,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                }
+                glue.set_visible(true, pinned);
+            })
+            .detach();
         self.sync_click_through_windows();
         save_prefs(&self.prefs);
         cx.notify();
@@ -1970,7 +2024,32 @@ fn run_self_check_json(out_dir: &PathBuf) -> Result<(), String> {
     .map_err(|e| format!("write self_check.json failed: {e}"))
 }
 
+fn log_startup_error(msg: &str) {
+    use std::io::Write;
+    let path = data_dir().join("startup.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(f, "[{secs}] pid={} {msg}", std::process::id());
+    }
+    eprintln!("Fulcrum startup error: {msg}");
+}
+
 pub fn run_app() -> Result<(), String> {
+    let res = run_app_inner();
+    if let Err(ref e) = res {
+        log_startup_error(e);
+    }
+    res
+}
+
+fn run_app_inner() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
     if let Some(pos) = args.iter().position(|a| a == "--demo-capture") {
         let out_dir = args
@@ -2100,12 +2179,22 @@ pub fn run_app() -> Result<(), String> {
             window_decorations: Some(WindowDecorations::Client),
             ..Default::default()
         };
-        let _ = cx.open_window(opts, move |window, cx| {
+        // GPUI 0.3.0 `cx.open_window` returns an async `Task` whose Drop CANCELS the window
+        // creation request. Await it in a detached foreground task and quit cleanly on error so
+        // Fulcrum can never leave a windowless zombie process running.
+        let open_task = cx.open_window(opts, move |window, cx| {
             let raw = extract_hwnd_raw(window).unwrap_or(0);
             let glue = GpuiHwndGlue::new(raw);
             let view = cx.new(|cx| FulcrumView::new(rt, glue, window, cx));
             cx.new(|cx| Root::new(view, window, cx))
         });
+        cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+            if let Err(err) = open_task.await {
+                log_startup_error(&format!("cx.open_window failed: {err:#}"));
+                let _ = cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
     });
 
     Ok(())
