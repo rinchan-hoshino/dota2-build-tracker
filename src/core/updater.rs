@@ -14,30 +14,41 @@ use sha2::{Digest, Sha256};
 use crate::core::i18n::{tr, Language, UiKey};
 
 /// Official open-source repository URL.
-pub const REPO_URL: &str = "https://github.com/rinchan-hoshino/fulcrum";
+pub const REPO_URL: &str = "https://github.com/rinchan-hoshino/dota2-build-tracker";
 
 /// Default open-source update base URL (GitHub Releases).
-/// When compiled with `--features custom-update-channel`, reads `FULCRUM_UPDATE_BASE_URL`
+/// When compiled with `--features custom-update-channel`, reads `DBT_UPDATE_BASE_URL`
 /// at compile time so private regional mirrors never pollute open-source code.
 #[cfg(not(feature = "custom-update-channel"))]
 pub const UPDATE_BASE_URL: &str =
-    "https://github.com/rinchan-hoshino/fulcrum/releases/download/";
+    "https://github.com/rinchan-hoshino/dota2-build-tracker/releases/download/";
 
 #[cfg(feature = "custom-update-channel")]
-pub const UPDATE_BASE_URL: &str = env!("FULCRUM_UPDATE_BASE_URL");
+pub const UPDATE_BASE_URL: &str = env!("DBT_UPDATE_BASE_URL");
+
+/// Legacy GitHub Releases prefix kept on the default open-source channel so transition manifests
+/// published via GitHub's 301 redirect from `rinchan-hoshino/fulcrum` verify cleanly on both
+/// v0.4.x (`fulcrum.exe`) and v0.5+ (`dbt.exe`) clients without breaking auto-updates.
+#[cfg(not(feature = "custom-update-channel"))]
+pub const LEGACY_UPDATE_BASE_URL: &str =
+    "https://github.com/rinchan-hoshino/fulcrum/releases/download/";
+
+/// Optional compile-time legacy prefix for private mirrors (`custom-update-channel`) during rename transition.
+#[cfg(feature = "custom-update-channel")]
+pub const LEGACY_UPDATE_BASE_URL: Option<&str> = option_env!("DBT_LEGACY_UPDATE_BASE_URL");
 
 /// Public manifest endpoint polled silently after startup.
 #[cfg(not(feature = "custom-update-channel"))]
 pub const LATEST_MANIFEST_URL: &str =
-    "https://github.com/rinchan-hoshino/fulcrum/releases/latest/download/latest.json";
+    "https://github.com/rinchan-hoshino/dota2-build-tracker/releases/latest/download/latest.json";
 
 #[cfg(feature = "custom-update-channel")]
-pub const LATEST_MANIFEST_URL: &str = env!("FULCRUM_LATEST_MANIFEST_URL");
+pub const LATEST_MANIFEST_URL: &str = env!("DBT_LATEST_MANIFEST_URL");
 
 /// Compile-time package version from `Cargo.toml`.
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Sanity bounds for `fulcrum.exe` binary size (100 KB ..= 64 MB).
+/// Sanity bounds for `dbt.exe` binary size (100 KB ..= 64 MB).
 pub const MIN_EXE_SIZE: u64 = 100 * 1024;
 pub const MAX_EXE_SIZE: u64 = 64 * 1024 * 1024;
 
@@ -243,6 +254,8 @@ impl UpdateState {
 }
 
 /// Canonical deterministic signing payload for `ReleaseManifest`.
+/// NOTE: The `"fulcrum-v1"` protocol domain tag is intentionally preserved for Ed25519
+/// wire compatibility with existing v0.4.x clients upgrading in-place to `dbt.exe`.
 pub fn canonical_signing_payload(m: &ReleaseManifest) -> String {
     format!(
         "fulcrum-v1\n{}\n{}\n{}\n{}\n{}\n{}",
@@ -262,7 +275,7 @@ pub fn hex_encode(bytes: &[u8]) -> String {
 
 pub fn hex_decode(hex: &str) -> Result<Vec<u8>, String> {
     let bytes = hex.as_bytes();
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return Err("odd hex length".into());
     }
     let val = |c: u8| -> Result<u8, String> {
@@ -274,7 +287,7 @@ pub fn hex_decode(hex: &str) -> Result<Vec<u8>, String> {
         }
     };
     let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         out.push((val(pair[0])? << 4) | val(pair[1])?);
     }
     Ok(out)
@@ -290,9 +303,10 @@ fn is_valid_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn is_allowed_update_url(url: &str) -> bool {
-    url.starts_with(UPDATE_BASE_URL)
-        && url.len() > UPDATE_BASE_URL.len()
+fn url_matches_any_prefix(url: &str, prefixes: &[&str]) -> bool {
+    prefixes
+        .iter()
+        .any(|p| !p.is_empty() && url.starts_with(p) && url.len() > p.len())
         && !url.contains("..")
         && !url.contains('@')
         && !url.contains('?')
@@ -300,19 +314,39 @@ fn is_allowed_update_url(url: &str) -> bool {
         && !url.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
 }
 
-/// Validate a remote `ReleaseManifest` against all hard security gates.
-pub fn verify_manifest(
+pub fn active_allowed_update_prefixes() -> Vec<&'static str> {
+    let mut out = vec![UPDATE_BASE_URL];
+    #[cfg(not(feature = "custom-update-channel"))]
+    out.push(LEGACY_UPDATE_BASE_URL);
+    #[cfg(feature = "custom-update-channel")]
+    if let Some(legacy) = LEGACY_UPDATE_BASE_URL {
+        if !legacy.is_empty() {
+            out.push(legacy);
+        }
+    }
+    out
+}
+
+pub fn is_allowed_update_url(url: &str) -> bool {
+    let prefixes = active_allowed_update_prefixes();
+    url_matches_any_prefix(url, &prefixes)
+}
+
+/// Validate a remote `ReleaseManifest` against an explicit list of allowed URL prefixes,
+/// SemVer monotonicity, size bounds, SHA-256 format, and strict Ed25519 signature verification.
+pub fn verify_manifest_with_allowed_prefixes(
     manifest: &ReleaseManifest,
     current_version: &str,
     pubkey_bytes: &[u8; 32],
+    allowed_prefixes: &[&str],
 ) -> Result<ManifestCheckOutcome, VerifyError> {
     let cur = SemVer::parse(current_version).map_err(VerifyError::InvalidCurrentVersion)?;
     let rem = SemVer::parse(&manifest.version).map_err(VerifyError::InvalidRemoteVersion)?;
 
-    if !is_allowed_update_url(&manifest.exe_url) {
+    if !url_matches_any_prefix(&manifest.exe_url, allowed_prefixes) {
         return Err(VerifyError::UrlNotAllowed(manifest.exe_url.clone()));
     }
-    if !is_allowed_update_url(&manifest.zip_url) {
+    if !url_matches_any_prefix(&manifest.zip_url, allowed_prefixes) {
         return Err(VerifyError::UrlNotAllowed(manifest.zip_url.clone()));
     }
     if !(MIN_EXE_SIZE..=MAX_EXE_SIZE).contains(&manifest.exe_size) {
@@ -340,6 +374,16 @@ pub fn verify_manifest(
         return Ok(ManifestCheckOutcome::UpToDate);
     }
     Ok(ManifestCheckOutcome::UpdateAvailable)
+}
+
+/// Validate a remote `ReleaseManifest` against all hard security gates.
+pub fn verify_manifest(
+    manifest: &ReleaseManifest,
+    current_version: &str,
+    pubkey_bytes: &[u8; 32],
+) -> Result<ManifestCheckOutcome, VerifyError> {
+    let prefixes = active_allowed_update_prefixes();
+    verify_manifest_with_allowed_prefixes(manifest, current_version, pubkey_bytes, &prefixes)
 }
 
 /// Verify in-memory executable bytes against expected size, PE `MZ` magic, and SHA-256.
@@ -454,11 +498,11 @@ mod tests {
         let mut m = ReleaseManifest {
             version: version.to_string(),
             published_at: "2026-12-26T06:00:00Z".to_string(),
-            exe_url: format!("{UPDATE_BASE_URL}v{version}/fulcrum.exe"),
+            exe_url: format!("{UPDATE_BASE_URL}v{version}/dbt.exe"),
             exe_sha256,
             exe_size: exe_bytes.len() as u64,
             zip_url: format!(
-                "{UPDATE_BASE_URL}v{version}/Fulcrum-v{version}-win64-portable.zip"
+                "{UPDATE_BASE_URL}v{version}/DBT-v{version}-win64-portable.zip"
             ),
             zip_sha256,
             notes: "新增后台静默检查与顶栏一键原地自动更新".to_string(),
@@ -615,9 +659,9 @@ mod tests {
         );
 
         // Streaming file verification + rollback cleanup on failure
-        let tmp_dir = std::env::temp_dir().join("fulcrum_updater_unit_test");
+        let tmp_dir = std::env::temp_dir().join("dbt_updater_unit_test");
         let _ = std::fs::create_dir_all(&tmp_dir);
-        let staged = tmp_dir.join("fulcrum.exe.new");
+        let staged = tmp_dir.join("dbt.exe.new");
         std::fs::write(&staged, &exe).unwrap();
         assert_eq!(
             verify_downloaded_file(&staged, exe.len() as u64, &expected_hash),
@@ -660,5 +704,38 @@ mod tests {
             assert!(!msg.contains(';'));
             assert!(!msg.contains('；'));
         }
+    }
+
+    #[test]
+    fn v05_rename_updater_accepts_new_dbt_and_legacy_fulcrum_transition_urls_while_blocking_evil() {
+        let sk = SigningKey::from_bytes(&[0x42u8; 32]);
+        let pk = sk.verifying_key().to_bytes();
+        let exe = dummy_pe_bytes(128 * 1024);
+
+        // 1. New `dota2-build-tracker` URL verifies cleanly
+        let m_new = make_signed_manifest(&sk, "0.5.0", &exe);
+        assert!(m_new.exe_url.contains("/dota2-build-tracker/releases/download/"));
+        assert_eq!(
+            verify_manifest(&m_new, "0.4.1", &pk),
+            Ok(ManifestCheckOutcome::UpdateAvailable)
+        );
+
+        // 2. Legacy `fulcrum` transition URL (GitHub 301 redirect) ALSO verifies cleanly on default channel
+        #[cfg(not(feature = "custom-update-channel"))]
+        {
+            let mut m_legacy = m_new.clone();
+            m_legacy.exe_url = format!("{LEGACY_UPDATE_BASE_URL}v0.5.0/dbt.exe");
+            m_legacy.zip_url = format!("{LEGACY_UPDATE_BASE_URL}v0.5.0/DBT-v0.5.0-win64-portable.zip");
+            let sig = sk.sign(canonical_signing_payload(&m_legacy).as_bytes());
+            m_legacy.signature = hex_encode(&sig.to_bytes());
+            assert_eq!(
+                verify_manifest(&m_legacy, "0.4.1", &pk),
+                Ok(ManifestCheckOutcome::UpdateAvailable)
+            );
+        }
+
+        // 3. Untrusted or traversal URLs stay strictly blocked
+        assert!(!is_allowed_update_url("https://evil.example.com/dbt.exe"));
+        assert!(!is_allowed_update_url(&format!("{UPDATE_BASE_URL}../evil.exe")));
     }
 }

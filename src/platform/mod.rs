@@ -31,7 +31,7 @@ pub const EMBEDDED_MIDWAY_DATA: &[u8] = include_bytes!("../../assets/midway_data
 /// Embedded Mode 2 (Midway of Madness) 199-item icon atlas (`FPA1` binary format).
 pub const EMBEDDED_MIDWAY_ITEMS: &[u8] = include_bytes!("../../assets/midway_items.bin");
 
-/// Embedded official Fulcrum brand icon PNG (裂地对峙方印).
+/// Embedded official Dota 2 Build Tracker (DBT) brand icon PNG.
 pub const EMBEDDED_BRAND_ICON: &[u8] = include_bytes!("../../assets/icon.png");
 
 pub fn to_wide_null(s: &str) -> Vec<u16> {
@@ -106,26 +106,7 @@ pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    let dir = base.join("Fulcrum");
-    let _ = std::fs::create_dir_all(&dir);
-
-    // One-time migration from legacy %LOCALAPPDATA%\DotaBP if present
-    let legacy = base.join("DotaBP");
-    if legacy.is_dir() {
-        for fname in ["meta_matrix.json", "prefs.json"] {
-            let src = legacy.join(fname);
-            let dst = dir.join(fname);
-            if src.is_file() && !dst.exists() {
-                let _ = std::fs::rename(&src, &dst).or_else(|_| {
-                    std::fs::copy(&src, &dst).and_then(|_| std::fs::remove_file(&src))
-                });
-            } else if src.is_file() {
-                let _ = std::fs::remove_file(&src);
-            }
-        }
-        let _ = std::fs::remove_dir(&legacy);
-    }
-    dir
+    crate::core::model::resolve_and_migrate_data_dir(&base)
 }
 
 pub fn prefs_path() -> PathBuf {
@@ -140,7 +121,7 @@ pub fn load_prefs() -> UserPrefs {
     let p = prefs_path();
     std::fs::read(&p)
         .ok()
-        .and_then(|b| serde_json::from_slice::<UserPrefs>(&b).ok())
+        .and_then(|b| UserPrefs::from_json_bytes(&b).ok())
         .unwrap_or_default()
 }
 

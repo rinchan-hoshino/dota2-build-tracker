@@ -17,11 +17,11 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use fulcrum::core::midway::data::MidwayData;
-use fulcrum::core::model::MetaMatrix;
+use dbt::core::midway::data::MidwayData;
+use dbt::core::model::MetaMatrix;
 use serde::{Deserialize, Serialize};
 
-/// Exact 10-language order matching `fulcrum::core::i18n::Language::ALL`.
+/// Exact 10-language order matching `dbt::core::i18n::Language::ALL`.
 const LANGS: [(&str, &str); 10] = [
     ("zh-CN", "schinese"),
     ("zh-TW", "tchinese"),
@@ -250,7 +250,7 @@ impl OpenCcS2Tw {
             for _ in 0..4 {
                 match agent
                     .get(&url)
-                    .set("User-Agent", "Fulcrum-i18n/0.2")
+                    .set("User-Agent", "DBT-i18n/0.5")
                     .call()
                 {
                     Ok(resp) => {
@@ -974,7 +974,7 @@ pub fn cmd_bake_i18n(repo_root: &Path) -> Result<(), String> {
         let h_url = format!("https://www.dota2.com/datafeed/herolist?language={valve_lang}");
         let h_resp: HeroListResp = agent
             .get(&h_url)
-            .set("User-Agent", "Fulcrum-i18n/0.2")
+            .set("User-Agent", "DBT-i18n/0.5")
             .call()
             .map_err(|e| format!("fetch herolist {code}: {e}"))?
             .into_json()
@@ -993,7 +993,7 @@ pub fn cmd_bake_i18n(repo_root: &Path) -> Result<(), String> {
         let i_url = format!("https://www.dota2.com/datafeed/itemlist?language={valve_lang}");
         let i_resp: ItemListResp = agent
             .get(&i_url)
-            .set("User-Agent", "Fulcrum-i18n/0.2")
+            .set("User-Agent", "DBT-i18n/0.5")
             .call()
             .map_err(|e| format!("fetch itemlist {code}: {e}"))?
             .into_json()

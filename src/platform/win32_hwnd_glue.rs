@@ -1,6 +1,6 @@
 //! Thin Win32 HWND glue for GPUI Window 2 overlay duty + hidden Win32 event bridge.
 //!
-//! Decouples Fulcrum's `windows 0.58` Win32 integration from GPUI's internal `windows 0.62`
+//! Decouples DBT's `windows 0.58` Win32 integration from GPUI's internal `windows 0.62`
 //! by passing raw `isize` HWND handles obtained via `raw_window_handle::HasWindowHandle`.
 //!
 //! Guarantees:
@@ -33,7 +33,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos,
     GetSystemMetrics, GetWindowLongW, GetWindowRect, IsWindowVisible, LoadIconW,
     RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowLongW,
-    SetWindowPos, ShowWindow, GWL_EXSTYLE, GWLP_WNDPROC, HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST,
+    SetWindowPos, SetWindowTextW, ShowWindow, GWL_EXSTYLE, GWLP_WNDPROC, HTCAPTION,
+    HWND_NOTOPMOST, HWND_TOPMOST,
     ICON_BIG, ICON_SMALL, MA_NOACTIVATE, SM_CXSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP,
     WM_DPICHANGED, WM_HOTKEY, WM_MOUSEACTIVATE, WM_MOVE, WM_NCLBUTTONDOWN, WM_SETICON,
@@ -155,9 +156,11 @@ impl GpuiHwndGlue {
                 std::mem::size_of::<u32>() as u32,
             );
 
-            // Apply embedded fulcrum.ico (resource ID 1).
+            // Apply embedded dbt.ico (resource ID 1) and explicit Win32 window title for OBS/task capture.
+            let win_title = to_wide_null("Dota 2 Build Tracker");
+            let _ = SetWindowTextW(hwnd, PCWSTR(win_title.as_ptr()));
             if let Ok(hinst) = GetModuleHandleW(None) {
-                if let Ok(icon) = LoadIconW(hinst, PCWSTR(1usize as *const u16)) {
+                if let Ok(icon) = LoadIconW(hinst, PCWSTR(std::ptr::without_provenance::<u16>(1))) {
                     let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(icon.0 as isize));
                     let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(icon.0 as isize));
                 }
@@ -461,7 +464,7 @@ impl Win32EventBridge {
         unsafe {
             RegisterClassW(&wc);
         }
-        let title = to_wide_null("Fulcrum");
+        let title = to_wide_null("Dota 2 Build Tracker");
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,

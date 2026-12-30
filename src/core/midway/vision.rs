@@ -359,7 +359,7 @@ impl ShopGeometry {
         let k = self.client_h / 2160.0;
         let cx = self.client_w * 0.5;
         let mut out = [(0, 0, 1, 1); 9];
-        for slot in 0..9 {
+        for (slot, item) in out.iter_mut().enumerate() {
             let (col, row) = (slot % 3, slot / 3);
             let x0 = (cx + (294.0 + 132.0 * col as f32) * k).round() as i32;
             let (y0, ih) = if row < 2 {
@@ -368,7 +368,7 @@ impl ShopGeometry {
                 ((2079.0 * k).round() as i32, (66.0 * k).round() as u32)
             };
             let iw = (121.0 * k).round().max(1.0) as u32;
-            out[slot] = (x0, y0, iw, ih.max(1));
+            *item = (x0, y0, iw, ih.max(1));
         }
         out
     }
@@ -840,7 +840,7 @@ pub fn match_affix_ocr(
     best.map(|(id, _)| (id.to_string(), tier, has_penalty))
 }
 
-/// Match top-left 3 teammate portraits against Fulcrum's existing 16:9 hero templates.
+/// Match top-left 3 teammate portraits against DBT's existing 16:9 hero templates.
 pub fn detect_teammate_heroes(
     rgb: &[u8],
     img_w: u32,

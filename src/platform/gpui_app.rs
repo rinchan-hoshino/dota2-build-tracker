@@ -1,4 +1,4 @@
-//! Main GPUI 0.3.0 application shell for Fulcrum Window 2.
+//! Main GPUI 0.3.0 application shell for Dota 2 Build Tracker (DBT) Window 2.
 //!
 //! Orchestrates:
 //! - Window 2 (GPUI Forged Bronze Theater / Obsidian Iron main overlay panel)
@@ -82,7 +82,9 @@ use crate::platform::gpui_chrome::{
     EXPANDED_H, EXPANDED_W, MIDWAY_COLLAPSED_H, MIDWAY_COLLAPSED_W,
 };
 use crate::platform::gpui_draft::{render_draft_body, DraftUiAction, DraftViewProps};
-use crate::platform::gpui_midway::{render_midway_body, MidwayAction, MidwayViewProps};
+use crate::platform::gpui_midway::{
+    render_midway_body, MidwayAction, MidwayDrawerTab, MidwayViewProps,
+};
 use crate::platform::gpui_theme::{forged_armor_shell, ForgedPalette};
 use crate::platform::gsi_server::spawn_gsi_server;
 use crate::platform::midway_overlay::MidwayOverlayWindow;
@@ -102,7 +104,7 @@ use crate::platform::{
     open_url_in_browser, save_local_matrix, save_prefs, to_wide_null,
 };
 
-const CT_BTN_CLASS_NAME: &str = "FulcrumClickThroughBtnClass";
+const CT_BTN_CLASS_NAME: &str = "DbtClickThroughBtnClass";
 
 struct CtBtnState {
     gfx: Rc<GraphicsEngine>,
@@ -138,7 +140,7 @@ fn create_click_through_btn_window(
     collapsed: bool,
 ) -> Result<HWND, String> {
     let class_w = to_wide_null(CT_BTN_CLASS_NAME);
-    let title_w = to_wide_null("FulcrumClickThroughBtn");
+    let title_w = to_wide_null("DbtClickThroughBtn");
     unsafe {
         let hinst = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
         let hcursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
@@ -383,7 +385,7 @@ struct BootstrapRuntime {
     initial_model_status: ModelSyncStatus,
 }
 
-pub struct FulcrumView {
+pub struct DbtView {
     gfx: Rc<GraphicsEngine>,
     _bridge: Win32EventBridge,
     bridge_hwnd_raw: isize,
@@ -419,7 +421,7 @@ pub struct FulcrumView {
     midway_active_flag: Arc<AtomicBool>,
     midway_hero_picker_open: bool,
     midway_hero_query: String,
-    core_augments_expanded: bool,
+    midway_drawer_tab: MidwayDrawerTab,
     hero_search_input: Entity<InputState>,
 
     // Shared Chrome / Modal / Sync state
@@ -452,13 +454,13 @@ pub struct FulcrumView {
     _subscriptions: Vec<Subscription>,
 }
 
-impl Drop for FulcrumView {
+impl Drop for DbtView {
     fn drop(&mut self) {
         destroy_click_through_btn_window();
     }
 }
 
-impl FulcrumView {
+impl DbtView {
     fn new(
         rt: BootstrapRuntime,
         glue: GpuiHwndGlue,
@@ -483,9 +485,9 @@ impl FulcrumView {
 
         let draft = DraftState::default();
         let report = recommend_i18n(&rt.db, &draft, &rt.prefs.comfort_heroes, 5, lang);
-        let midway_session = MidwaySession::new(
+        let midway_session = MidwaySession::new_with_prefs(
             &rt.midway_db,
-            rt.prefs.midway_stars.clone(),
+            rt.prefs.midway_prefs.clone(),
             rt.prefs.midway_early_fill,
         );
 
@@ -592,7 +594,7 @@ impl FulcrumView {
             midway_active_flag: rt.midway_active_flag,
             midway_hero_picker_open: false,
             midway_hero_query: String::new(),
-            core_augments_expanded: false,
+            midway_drawer_tab: MidwayDrawerTab::None,
             hero_search_input,
             settings_open: false,
             about_open: false,
@@ -638,7 +640,9 @@ impl FulcrumView {
         self.prefs.pinned_topmost = self.shell.pinned_topmost;
         self.prefs.opacity_preset = self.shell.opacity_preset;
         self.prefs.combat_auto_collapse = self.combat_collapse.auto_collapse_enabled;
-        self.prefs.midway_stars = self.midway_session.stars_by_bucket.clone();
+        self.prefs.midway_prefs = self.midway_session.midway_prefs.clone();
+        self.prefs.midway_prefs.prune_empty_buckets();
+        self.prefs.midway_stars.clear();
         self.prefs.midway_early_fill = self.midway_session.early_fill_enabled;
     }
 
@@ -1001,6 +1005,7 @@ impl FulcrumView {
                 self.close_search_popovers(window, cx);
                 self.settings_open = false;
                 self.about_open = false;
+                self.midway_drawer_tab = MidwayDrawerTab::None;
             }
             self.apply_window_size_anchored(prev_collapsed != self.shell.collapsed, cx);
             self.sync_click_through_windows();
@@ -1274,6 +1279,13 @@ impl FulcrumView {
                 self.midway_session.manual_hero_preview = true;
                 self.select_midway_hero(&npc, window, cx);
             }
+            MidwayAction::ToggleHeroStar(npc) => {
+                self.midway_session.toggle_hero_star(&self.midway_db, &npc);
+                self.sync_prefs_from_shell();
+                save_prefs(&self.prefs);
+                self.sync_midway_overlay();
+                cx.notify();
+            }
             MidwayAction::BackToHeroPicks => {
                 self.midway_session.manual_hero_preview = false;
                 cx.notify();
@@ -1281,6 +1293,15 @@ impl FulcrumView {
             MidwayAction::SelectArchetype(arch_id) => {
                 self.midway_session
                     .select_archetype_id(&self.midway_db, &arch_id);
+                self.sync_midway_overlay();
+                cx.notify();
+            }
+            MidwayAction::ToggleArchetypeStar(arch_id) => {
+                let hero_npc = self.midway_session.hero_npc.clone();
+                self.midway_session
+                    .toggle_archetype_star(&self.midway_db, &hero_npc, &arch_id);
+                self.sync_prefs_from_shell();
+                save_prefs(&self.prefs);
                 self.sync_midway_overlay();
                 cx.notify();
             }
@@ -1293,8 +1314,58 @@ impl FulcrumView {
                 self.midway_session.dismiss_switch_hint();
                 cx.notify();
             }
-            MidwayAction::ToggleCoreAugments => {
-                self.core_augments_expanded = !self.core_augments_expanded;
+            MidwayAction::ToggleDrawerTab(tab) => {
+                self.midway_drawer_tab = if self.midway_drawer_tab == tab {
+                    MidwayDrawerTab::None
+                } else {
+                    tab
+                };
+                cx.notify();
+            }
+            MidwayAction::ToggleAugmentStar(aug_key) => {
+                self.midway_session
+                    .toggle_augment_star(&self.midway_db, &aug_key);
+                self.sync_prefs_from_shell();
+                save_prefs(&self.prefs);
+                self.sync_midway_overlay();
+                cx.notify();
+            }
+            MidwayAction::PromoteSkillPrio(slot_key) => {
+                self.midway_session
+                    .promote_skill_prio(&self.midway_db, &slot_key);
+                self.sync_prefs_from_shell();
+                save_prefs(&self.prefs);
+                self.sync_midway_overlay();
+                cx.notify();
+            }
+            MidwayAction::ToggleArchSouvenirStar(short) => {
+                self.midway_session
+                    .toggle_arch_souvenir_star(&self.midway_db, &short);
+                self.sync_prefs_from_shell();
+                save_prefs(&self.prefs);
+                self.sync_midway_overlay();
+                cx.notify();
+            }
+            MidwayAction::ToggleGlobalSouvenirStar(short) => {
+                self.midway_session
+                    .toggle_global_souvenir_star(&self.midway_db, &short);
+                self.sync_prefs_from_shell();
+                save_prefs(&self.prefs);
+                self.sync_midway_overlay();
+                cx.notify();
+            }
+            MidwayAction::ResetDimStars(dim) => {
+                self.midway_session.reset_dim_stars(&self.midway_db, dim);
+                self.sync_prefs_from_shell();
+                save_prefs(&self.prefs);
+                self.sync_midway_overlay();
+                cx.notify();
+            }
+            MidwayAction::ResetArchStars => {
+                self.midway_session.reset_arch_stars(&self.midway_db);
+                self.sync_prefs_from_shell();
+                save_prefs(&self.prefs);
+                self.sync_midway_overlay();
                 cx.notify();
             }
             MidwayAction::ToggleKitStar(kit_items) => {
@@ -1823,18 +1894,16 @@ impl FulcrumView {
                     cx.notify();
                 }
             }
-            "up" => {
-                if self.app_mode == AppMode::DraftBp
-                    && self.shell.search_active
-                    && !self.search_hits.is_empty()
-                {
-                    self.selected_hit_idx = if self.selected_hit_idx == 0 {
-                        self.search_hits.len() - 1
-                    } else {
-                        self.selected_hit_idx - 1
-                    };
-                    cx.notify();
-                }
+            "up" if self.app_mode == AppMode::DraftBp
+                && self.shell.search_active
+                && !self.search_hits.is_empty() =>
+            {
+                self.selected_hit_idx = if self.selected_hit_idx == 0 {
+                    self.search_hits.len() - 1
+                } else {
+                    self.selected_hit_idx - 1
+                };
+                cx.notify();
             }
             _ => {}
         }
@@ -1867,7 +1936,7 @@ impl FulcrumView {
     }
 }
 
-impl Render for FulcrumView {
+impl Render for DbtView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = self.lang();
         let ct_effective = self.shell.effective_click_through();
@@ -1923,7 +1992,7 @@ impl Render for FulcrumView {
                     midway_db: &self.midway_db,
                     session: &self.midway_session,
                     assets: &self.assets,
-                    core_augments_expanded: self.core_augments_expanded,
+                    active_drawer: self.midway_drawer_tab,
                     hero_picker_open: self.midway_hero_picker_open,
                     hero_query: &self.midway_hero_query,
                     hero_search_input: &self.hero_search_input,
@@ -2038,7 +2107,7 @@ fn log_startup_error(msg: &str) {
             .unwrap_or(0);
         let _ = writeln!(f, "[{secs}] pid={} {msg}", std::process::id());
     }
-    eprintln!("Fulcrum startup error: {msg}");
+    eprintln!("DBT startup error: {msg}");
 }
 
 pub fn run_app() -> Result<(), String> {
@@ -2181,17 +2250,17 @@ fn run_app_inner() -> Result<(), String> {
         };
         // GPUI 0.3.0 `cx.open_window` returns an async `Task` whose Drop CANCELS the window
         // creation request. Await it in a detached foreground task and quit cleanly on error so
-        // Fulcrum can never leave a windowless zombie process running.
+        // DBT can never leave a windowless zombie process running.
         let open_task = cx.open_window(opts, move |window, cx| {
             let raw = extract_hwnd_raw(window).unwrap_or(0);
             let glue = GpuiHwndGlue::new(raw);
-            let view = cx.new(|cx| FulcrumView::new(rt, glue, window, cx));
+            let view = cx.new(|cx| DbtView::new(rt, glue, window, cx));
             cx.new(|cx| Root::new(view, window, cx))
         });
         cx.spawn(async move |cx: &mut gpui::AsyncApp| {
             if let Err(err) = open_task.await {
                 log_startup_error(&format!("cx.open_window failed: {err:#}"));
-                let _ = cx.update(|cx| cx.quit());
+                cx.update(|cx| cx.quit());
             }
         })
         .detach();

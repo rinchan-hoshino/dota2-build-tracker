@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use flate2::read::GzDecoder;
-use fulcrum::core::midway::data::{
+use dbt::core::midway::data::{
     ArchItemStat, Archetype, HeroBuildArchetype, ItemCategory, MidwayAffix, MidwayHero, MidwayItem,
     MidwaySouvenir, NeutralBuildArchetype,
 };
@@ -993,6 +993,8 @@ fn mine_single_hero(
                     eq_delta: r_eq,
                     pick_rate: r_rate,
                     sample_n: n_it as u32,
+                    miss_drop: 0.0,
+                    miss_eff_n: 0,
                 },
             );
         }
@@ -1520,6 +1522,8 @@ fn mine_neutral_archetypes(
                     eq_delta: r_eq,
                     pick_rate: r_rate,
                     sample_n: n_it as u32,
+                    miss_drop: 0.0,
+                    miss_eff_n: 0,
                 },
             );
         }

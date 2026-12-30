@@ -1,6 +1,6 @@
 use crate::core::gsi::{
     generate_gsi_cfg, has_gsi_launch_option, parse_library_folders_vdf, GSI_CFG_FILENAME, GSI_PORT,
-    LEGACY_GSI_CFG_FILENAME,
+    LEGACY_GSI_CFG_FILENAMES,
 };
 use crate::core::vision::{inspect_vpk_dir, VpkSummary};
 use crate::platform::to_wide_null;
@@ -65,8 +65,10 @@ fn read_hkcu_string(subkey: &str, value_name: &str) -> Option<String> {
             return None;
         }
         let u16s: Vec<u16> = buf
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
             .take_while(|&v| v != 0)
             .collect();
         Some(String::from_utf16_lossy(&u16s))
@@ -108,8 +110,8 @@ pub fn discover_and_setup_steam() -> SteamDiscovery {
         }
     }
 
-    // Ensure gamestate_integration_fulcrum.cfg is installed (never touches localconfig.vdf!)
-    // Also remove legacy gamestate_integration_dotabp.cfg if present so Dota 2 never double-POSTs.
+    // Ensure gamestate_integration_dbt.cfg is installed (never touches localconfig.vdf!)
+    // Also remove legacy gamestate_integration_{fulcrum,dotabp}.cfg if present so Dota 2 never double-POSTs.
     if let Some(ref dota) = out.dota_path {
         let gsi_dir = dota
             .join("game")
@@ -117,9 +119,11 @@ pub fn discover_and_setup_steam() -> SteamDiscovery {
             .join("cfg")
             .join("gamestate_integration");
         let _ = std::fs::create_dir_all(&gsi_dir);
-        let legacy_cfg = gsi_dir.join(LEGACY_GSI_CFG_FILENAME);
-        if legacy_cfg.exists() {
-            let _ = std::fs::remove_file(&legacy_cfg);
+        for legacy_name in LEGACY_GSI_CFG_FILENAMES {
+            let legacy_cfg = gsi_dir.join(legacy_name);
+            if legacy_cfg.exists() {
+                let _ = std::fs::remove_file(&legacy_cfg);
+            }
         }
         let cfg_path = gsi_dir.join(GSI_CFG_FILENAME);
         let desired = generate_gsi_cfg(GSI_PORT);

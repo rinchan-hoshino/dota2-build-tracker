@@ -1,4 +1,4 @@
-//! GPUI image cache for Fulcrum's embedded offline atlases and brand emblem.
+//! GPUI image cache for Dota 2 Build Tracker (DBT) embedded offline atlases and brand emblem.
 //!
 //! Wraps the compiled-in `FPA1` binary atlases (`hero_portraits.bin`, `midway_items.bin`)
 //! and `icon.png` as cached `Arc<gpui::Image>` entries so GPUI's GPU image pipeline decodes

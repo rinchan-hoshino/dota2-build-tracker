@@ -154,7 +154,7 @@ mod t { use super::*;
 }
 
 
-// ---- Fulcrum Disk-Loaded OcrReader (ported from linux/ocr.rs) ----
+// ---- DBT Disk-Loaded OcrReader (ported from linux/ocr.rs) ----
 
 use crate::core::midway::mom::read::Line;
 use crate::core::midway::mom::tongue::Tongue;
@@ -181,14 +181,16 @@ pub fn has_all_models(dir: &Path) -> bool {
 }
 
 /// Resolve the offline PP-OCRv6 models directory in priority order:
-/// 1. `FULCRUM_MODELS_DIR` env var
+/// 1. `DBT_MODELS_DIR` (or legacy `FULCRUM_MODELS_DIR`) env var
 /// 2. `<exe_dir>/models`
-/// 3. `%LOCALAPPDATA%\Fulcrum\models` (or `$HOME/.local/share/Fulcrum/models` on non-Windows)
+/// 3. `%LOCALAPPDATA%\DBT\models` (falling back to legacy `%LOCALAPPDATA%\Fulcrum\models`)
 pub fn resolve_models_dir() -> Option<PathBuf> {
-    if let Ok(env_dir) = std::env::var("FULCRUM_MODELS_DIR") {
-        let p = PathBuf::from(env_dir.trim());
-        if has_all_models(&p) {
-            return Some(p);
+    for var_name in ["DBT_MODELS_DIR", "FULCRUM_MODELS_DIR"] {
+        if let Ok(env_dir) = std::env::var(var_name) {
+            let p = PathBuf::from(env_dir.trim());
+            if has_all_models(&p) {
+                return Some(p);
+            }
         }
     }
     if let Ok(exe) = std::env::current_exe() {
@@ -204,11 +206,33 @@ pub fn resolve_models_dir() -> Option<PathBuf> {
             return Some(fallback);
         }
     }
+    if let Some(legacy) = legacy_local_models_dir() {
+        if has_all_models(&legacy) {
+            return Some(legacy);
+        }
+    }
     None
 }
 
 /// Preferred writable destination directory for auto-downloaded models.
 pub fn default_local_models_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("DBT").join("models"))
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME").map(|h| {
+            PathBuf::from(h)
+                .join(".local")
+                .join("share")
+                .join("DBT")
+                .join("models")
+        })
+    }
+}
+
+fn legacy_local_models_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Fulcrum").join("models"))
@@ -257,7 +281,7 @@ impl OcrReader {
     /// Auto-resolve models directory and initialize `OcrReader`.
     pub fn load_auto(tongue: Option<Arc<Tongue>>) -> Result<Self, String> {
         let dir = resolve_models_dir().ok_or_else(|| {
-            "PP-OCRv6 models not found (checked FULCRUM_MODELS_DIR, <exe_dir>/models, LOCALAPPDATA/Fulcrum/models)".to_string()
+            "PP-OCRv6 models not found (checked DBT_MODELS_DIR, <exe_dir>/models, LOCALAPPDATA/DBT/models)".to_string()
         })?;
         Self::load_from_dir(&dir, tongue)
     }

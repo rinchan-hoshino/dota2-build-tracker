@@ -7,7 +7,7 @@ use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_APP}
 
 use crate::platform::to_wide_null;
 
-pub const MAIN_CLASS_NAME: &str = "RinChan.Fulcrum.MainWindow";
+pub const MAIN_CLASS_NAME: &str = "RinChan.DBT.MainWindow";
 pub const WM_APP_ACTIVATE: u32 = WM_APP + 101;
 
 pub struct SingleInstanceGuard {
@@ -16,7 +16,7 @@ pub struct SingleInstanceGuard {
 
 impl SingleInstanceGuard {
     pub fn acquire() -> Option<Self> {
-        let mutex_name = to_wide_null("Local\\Fulcrum_Dota2DraftAssistant_SingleInstance");
+        let mutex_name = to_wide_null("Local\\DBT_Dota2BuildTracker_SingleInstance");
         unsafe {
             let handle = CreateMutexW(None, false, PCWSTR(mutex_name.as_ptr())).ok()?;
             if GetLastError() == ERROR_ALREADY_EXISTS {
@@ -39,6 +39,12 @@ impl Drop for SingleInstanceGuard {
 
 /// Named handoff mutex held by the exiting old process until OS process termination.
 pub fn update_handoff_mutex_name(pid: u32) -> String {
+    format!("Local\\DBT_UpdateHandoff_{pid}")
+}
+
+/// Legacy v0.4.x handoff mutex name waited on alongside `update_handoff_mutex_name` so
+/// in-place auto-updates from old `fulcrum.exe` -> `dbt.exe` wait cleanly without racing.
+fn legacy_update_handoff_mutex_name(pid: u32) -> String {
     format!("Local\\Fulcrum_UpdateHandoff_{pid}")
 }
 
@@ -55,13 +61,18 @@ pub fn wait_for_old_process_if_requested(args: &[String]) {
     if pid == 0 {
         return;
     }
-    let name = to_wide_null(&update_handoff_mutex_name(pid));
-    unsafe {
-        if let Ok(handle) = CreateMutexW(None, false, PCWSTR(name.as_ptr())) {
-            if !handle.is_invalid() {
-                let _ = WaitForSingleObject(handle, 5_000);
-                let _ = ReleaseMutex(handle);
-                let _ = CloseHandle(handle);
+    for raw_name in [
+        update_handoff_mutex_name(pid),
+        legacy_update_handoff_mutex_name(pid),
+    ] {
+        let name = to_wide_null(&raw_name);
+        unsafe {
+            if let Ok(handle) = CreateMutexW(None, false, PCWSTR(name.as_ptr())) {
+                if !handle.is_invalid() {
+                    let _ = WaitForSingleObject(handle, 5_000);
+                    let _ = ReleaseMutex(handle);
+                    let _ = CloseHandle(handle);
+                }
             }
         }
     }

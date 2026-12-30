@@ -124,6 +124,12 @@ pub struct ArchItemStat {
     /// Pick rate inside this archetype (0.0..=1.0).
     pub pick_rate: f32,
     pub sample_n: u32,
+    /// Counterfactual missing-item win-rate drop `D_arch` in `[-0.5, +0.5]` (probability scale).
+    #[serde(default)]
+    pub miss_drop: f32,
+    /// Effective Mantel-Haenszel sample size `floor(U_arch)` backing `miss_drop`.
+    #[serde(default)]
+    pub miss_eff_n: u32,
 }
 
 /// Complete 6-slot Diff-5 build kit family (4/6 overlap clustered, trap-filtered).
@@ -141,6 +147,9 @@ pub struct ArchKit {
     /// Up to 3 most common swap items within this family (valid shop items in `items` table).
     #[serde(default)]
     pub flex_items: Vec<String>,
+    /// Per-slot Kit-LOO counterfactual win-rate drop `D_kit` aligned with `items` (len 6 when baked).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slot_miss_drop: Vec<f32>,
 }
 
 /// Per-archetype early/mid transition item (valid shop equipment, empirically positive).
@@ -457,11 +466,18 @@ impl MidwayDb {
             hero_by_short.insert(h.short.to_ascii_lowercase(), i);
         }
 
-        let mut item_by_id = HashMap::with_capacity(raw.items.len());
+        let mut item_by_id = HashMap::with_capacity(raw.items.len() * 2);
         let mut item_by_icon = HashMap::with_capacity(raw.items.len());
         for (i, it) in raw.items.iter().enumerate() {
             item_by_id.insert(it.id.clone(), i);
             item_by_icon.insert(it.icon_id, i);
+        }
+        // Automatically register non-`dc_` Valve GSI aliases (`item_<slug>` -> `item_dc_<slug>`)
+        // without overwriting any canonical item ID.
+        for (i, it) in raw.items.iter().enumerate() {
+            if let Some(slug) = it.id.strip_prefix("item_dc_") {
+                item_by_id.entry(format!("item_{slug}")).or_insert(i);
+            }
         }
 
         let mut affix_by_id = HashMap::with_capacity(raw.affixes.len());
@@ -500,20 +516,8 @@ impl MidwayDb {
     }
 
     pub fn item(&self, id: &str) -> Option<&MidwayItem> {
-        let canonical = match id {
-            "item_boots_of_bearing" => "item_dc_boots_of_bearing",
-            "item_tranquil_boots" => "item_dc_tranquil_boots",
-            "item_vambrace" => "item_dc_vambrace",
-            "item_quickening_charm" => "item_dc_quickening_charm",
-            "item_keen_optic" => "item_dc_keen_optic",
-            "item_fairy_trinket" => "item_dc_fairy_trinket",
-            "item_ballista" => "item_dc_ballista",
-            "item_trident" => "item_dc_trident",
-            other => other,
-        };
         self.item_by_id
-            .get(canonical)
-            .or_else(|| self.item_by_id.get(id))
+            .get(id)
             .and_then(|&i| self.raw.items.get(i))
     }
 
@@ -818,19 +822,6 @@ impl MidwayDb {
             .unwrap_or(&[])
     }
 
-    /// Positive-delta shop-buyable transition items for `(hero_npc, arch_id)`.
-    pub fn arch_transitions(&self, hero_npc: &str, arch_id: &str) -> &[ArchTransitionItem] {
-        if arch_id.starts_with("neutral:") {
-            return self
-                .neutral_archetype(arch_id)
-                .map(|n| n.transitions.as_slice())
-                .unwrap_or(&[]);
-        }
-        self.build_archetype(hero_npc, arch_id)
-            .map(|a| a.transitions.as_slice())
-            .unwrap_or(&[])
-    }
-
     /// Silent per-item timing distribution for backend tie-breaking only.
     pub fn arch_item_timing(
         &self,
@@ -879,13 +870,14 @@ impl MidwayDb {
         })
     }
 
-    /// Data-driven gate for late-scaling antiques (e.g. Ballista, Watcher's Gaze, Arcanist's Armor):
+    /// Data-driven gate for late-scaling antiques (e.g. high-cost endgame antiques):
     /// returns `true` ONLY when empirical Diff-5 `item_timings` proves BOTH:
     /// 1. Global cross-archetype consensus confirms the item is genuinely late-scaling
     ///    (`global.p50_round >= 10 && global.late_wr >= global.early_wr + 2.0`, immune to small-n
     ///    single-archetype noise such as 7-game Devil's Will samples), AND
     /// 2. Current `round` (`1..14`) is clearly earlier than the effective archetype/global power spike
     ///    (`eff_p50 >= 10 && round + 2 < eff_p50`).
+    ///
     /// Early-spike antiques (e.g. Devil's Will `early_wr > late_wr`, Treads of Ermacor / Force Boots `p50 <= 9`)
     /// always return `false` and continue prompting immediate purchase.
     pub fn is_early_for_late_antique(
@@ -964,8 +956,64 @@ impl MidwayDb {
             .find(|e| e.item_id == canonical)
     }
 
-    /// Compute Diff-5 four-tier economic priorities (`T0..=T3`) for any 6-slot kit or custom
-    /// starred item set under the real R13 median 22,000g budget envelope (`T0 + T1 <= 19,500g`).
+    /// Three-level counterfactual missing-item win-rate drop `D_miss in [-0.5, +0.5]`
+    /// (probability scale; e.g. `0.12` = missing this item drops win rate by 12pp):
+    /// 1. Matched `ArchKit` (`|kit_ctx ∩ kit.items| >= 5`) -> `kit.slot_miss_drop[i]`
+    /// 2. Archetype `item_stats[item_id].miss_drop` (when counterfactual data is present)
+    /// 3. Prior `mu_0 = clamp(0.45 * eq_delta_prob + 0.04 * pick_rate, -0.05, 0.16)`
+    ///    (falling back to `item_win_points` when archetype stat is absent).
+    pub fn item_miss_drop(
+        &self,
+        hero_npc: &str,
+        arch_id: &str,
+        kit_ctx: &[String],
+        item_id: &str,
+    ) -> f32 {
+        let canonical = self.item(item_id).map(|i| i.id.as_str()).unwrap_or(item_id);
+
+        if kit_ctx.len() >= 5 {
+            let mut best_match: Option<(usize, f32)> = None;
+            for kit in self.arch_kits(hero_npc, arch_id) {
+                if kit.slot_miss_drop.len() != 6 {
+                    continue;
+                }
+                let overlap = kit
+                    .items
+                    .iter()
+                    .filter(|kid| {
+                        kit_ctx.iter().any(|c| {
+                            let cc = self.item(c).map(|i| i.id.as_str()).unwrap_or(c.as_str());
+                            cc == kid.as_str()
+                        })
+                    })
+                    .count();
+                if overlap >= 5 {
+                    if let Some(pos) = kit.items.iter().position(|kid| kid == canonical) {
+                        if best_match.is_none_or(|(best_ov, _)| overlap > best_ov) {
+                            best_match = Some((overlap, kit.slot_miss_drop[pos]));
+                        }
+                    }
+                }
+            }
+            if let Some((_, d_kit)) = best_match {
+                return d_kit.clamp(-0.5, 0.5);
+            }
+        }
+
+        if let Some(st) = self.arch_item_stat(hero_npc, arch_id, canonical) {
+            if st.miss_eff_n > 0 || st.miss_drop != 0.0 {
+                return st.miss_drop.clamp(-0.5, 0.5);
+            }
+            let eq_prob = st.eq_delta / 100.0;
+            return (0.45 * eq_prob + 0.04 * st.pick_rate).clamp(-0.05, 0.16);
+        }
+
+        let (wp, _) = self.item_win_points(hero_npc, canonical);
+        (0.45 * (wp / 100.0)).clamp(-0.05, 0.16)
+    }
+
+    /// Compute counterfactual `miss_drop`-driven four-tier priorities (`T0..=T3`) for any
+    /// 6-slot kit or custom starred target set (zero artificial budget caps, zero single-item hardcoding).
     pub fn compute_kit_tiers(
         &self,
         hero_npc: &str,
@@ -985,86 +1033,103 @@ impl MidwayDb {
             }
         }
 
-        // 1. T0: at most 1 early-game foundation item (`p50_round <= 3 && cost <= 2200g`)
-        let mut t0_cost = 0i32;
-        let t0_candidate = unique_ids
+        struct TierEntry<'a> {
+            id: &'a str,
+            miss_drop: f32,
+            p50_round: u8,
+            cost: i32,
+        }
+
+        let entries: Vec<TierEntry<'_>> = unique_ids
             .iter()
-            .filter_map(|&id| {
-                let it = self.item(id)?;
-                if it.cost > 2200 {
-                    return None;
-                }
-                let p50 = self
+            .map(|&id| {
+                let cost = self.item(id).map(|x| x.cost).unwrap_or(0);
+                let p50_round = self
                     .arch_item_timing(hero_npc, arch_id, id)
                     .map(|t| t.p50_round)
                     .or_else(|| self.global_item_timing(id).map(|t| t.p50_round))
                     .unwrap_or(99);
-                if p50 >= 1 && p50 <= 3 {
-                    Some((id, p50, it.cost))
-                } else {
-                    None
+                let miss_drop = self.item_miss_drop(hero_npc, arch_id, item_ids, id);
+                TierEntry {
+                    id,
+                    miss_drop,
+                    p50_round,
+                    cost,
                 }
-            })
-            .min_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2)).then_with(|| a.0.cmp(b.0)));
-
-        if let Some((t0_id, _, cost)) = t0_candidate {
-            tiers.insert(t0_id.to_string(), KitTier::T0);
-            t0_cost = cost;
-        }
-
-        // 2. Rank remaining items by `eq_delta * sqrt(pick_rate.max(0.05))`
-        let mut ranked: Vec<(&str, f32, bool, i32)> = unique_ids
-            .iter()
-            .filter(|&&id| !tiers.contains_key(id))
-            .map(|&id| {
-                let it = self.item(id);
-                let cost = it.map(|x| x.cost).unwrap_or(0);
-                let is_antique = it.is_some_and(|x| x.category == ItemCategory::Antique);
-                let impact = if let Some(st) = self.arch_item_stat(hero_npc, arch_id, id) {
-                    st.eq_delta * st.pick_rate.max(0.05).sqrt()
-                } else {
-                    let (wp, _) = self.item_win_points(hero_npc, id);
-                    wp * 0.5
-                };
-                (id, impact, is_antique, cost)
             })
             .collect();
 
+        // Identify the overall `D_i` Top-1 item (which is protected from being demoted into T0).
+        let top1_id = entries
+            .iter()
+            .min_by(|a, b| {
+                b.miss_drop
+                    .total_cmp(&a.miss_drop)
+                    .then_with(|| a.p50_round.cmp(&b.p50_round))
+                    .then_with(|| a.cost.cmp(&b.cost))
+                    .then_with(|| a.id.cmp(b.id))
+            })
+            .map(|e| e.id);
+
+        // 1. T0 (`<= 1` item): `cost <= 2200 && (1..=3).contains(&p50_round)` and NOT `D_i` Top-1.
+        let t0_candidate = entries
+            .iter()
+            .filter(|e| {
+                e.cost <= 2200
+                    && (1..=3).contains(&e.p50_round)
+                    && Some(e.id) != top1_id
+            })
+            .min_by(|a, b| {
+                a.p50_round
+                    .cmp(&b.p50_round)
+                    .then_with(|| a.cost.cmp(&b.cost))
+                    .then_with(|| a.id.cmp(b.id))
+            });
+
+        if let Some(t0) = t0_candidate {
+            tiers.insert(t0.id.to_string(), KitTier::T0);
+        }
+
+        // 2. Rank remaining items by `D_i` DESC (tie-break: `p50_round` ASC, `cost` ASC, `id` ASC).
+        let mut ranked: Vec<&TierEntry<'_>> = entries
+            .iter()
+            .filter(|e| !tiers.contains_key(e.id))
+            .collect();
         ranked.sort_by(|a, b| {
-            b.1.total_cmp(&a.1)
-                .then_with(|| b.2.cmp(&a.2))
-                .then_with(|| b.3.cmp(&a.3))
-                .then_with(|| a.0.cmp(b.0))
+            b.miss_drop
+                .total_cmp(&a.miss_drop)
+                .then_with(|| a.p50_round.cmp(&b.p50_round))
+                .then_with(|| a.cost.cmp(&b.cost))
+                .then_with(|| a.id.cmp(b.id))
         });
 
-        // 3. Assign T1 (2..=3 items, keeping `T0 + T1 <= 19,500g`; guarantee at least 2 when available)
-        const T1_BUDGET_CAP: i32 = 19_500;
-        const T2_BUDGET_CAP: i32 = 25_000;
-        let mut cum_cost = t0_cost;
+        // 3. Assign T1: Top-1 mandatory; #2 if `D_2 >= 0.035`; #3 if #2 is T1 and `(D_3 >= 0.075 || D_3 >= 0.70 * D_1)`.
+        let d1 = ranked.first().map(|e| e.miss_drop).unwrap_or(0.0);
         let mut t1_count = 0usize;
-        let mut t2_count = 0usize;
-        let mut assigned_t1: Vec<&str> = Vec::new();
-
-        for &(id, _impact, _ant, cost) in &ranked {
-            if t1_count < 2 || (t1_count < 3 && cum_cost + cost <= T1_BUDGET_CAP) {
-                tiers.insert(id.to_string(), KitTier::T1);
-                cum_cost += cost;
+        for (idx, e) in ranked.iter().enumerate() {
+            let enter_t1 = match idx {
+                0 => true,
+                1 => e.miss_drop >= 0.035,
+                2 => t1_count == 2 && (e.miss_drop >= 0.075 || (d1 > 0.0 && e.miss_drop >= 0.70 * d1)),
+                _ => false,
+            };
+            if enter_t1 {
+                tiers.insert(e.id.to_string(), KitTier::T1);
                 t1_count += 1;
-                assigned_t1.push(id);
             }
         }
 
-        // 4. Assign T2 (1..=2 items within cumulative 25,000g budget) and T3 (remainder)
-        for &(id, _impact, _ant, cost) in &ranked {
-            if tiers.contains_key(id) {
+        // 4. Assign T2 (`D_i >= 0.025` up to 2 items, guaranteed at least 1 when unassigned remain) and T3 (remainder).
+        let mut t2_count = 0usize;
+        for e in &ranked {
+            if tiers.contains_key(e.id) {
                 continue;
             }
-            if t2_count < 2 && (t2_count == 0 || cum_cost + cost <= T2_BUDGET_CAP) {
-                tiers.insert(id.to_string(), KitTier::T2);
-                cum_cost += cost;
+            if t2_count == 0 || (t2_count < 2 && e.miss_drop >= 0.025) {
+                tiers.insert(e.id.to_string(), KitTier::T2);
                 t2_count += 1;
             } else {
-                tiers.insert(id.to_string(), KitTier::T3);
+                tiers.insert(e.id.to_string(), KitTier::T3);
             }
         }
 
@@ -1200,5 +1265,129 @@ impl MidwayDb {
         } else {
             (SkillAffinity::SupportSkill, 0.0)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arch_item_stat_and_kit_serde_backward_compat() {
+        let legacy_stat_json = r#"{"score":4.2,"eq_delta":8.7,"pick_rate":0.62,"sample_n":140}"#;
+        let st: ArchItemStat =
+            serde_json::from_str(legacy_stat_json).expect("legacy ArchItemStat must deserialize");
+        assert!((st.score - 4.2).abs() < 1e-6);
+        assert!((st.eq_delta - 8.7).abs() < 1e-6);
+        assert!((st.pick_rate - 0.62).abs() < 1e-6);
+        assert_eq!(st.sample_n, 140);
+        assert_eq!(st.miss_drop, 0.0);
+        assert_eq!(st.miss_eff_n, 0);
+
+        let legacy_kit_json = r#"{
+            "items":["a","b","c","d","e","f"],
+            "win_rate":61.5,
+            "wr_delta":4.2,
+            "pick_pct":18.0,
+            "sample_n":55
+        }"#;
+        let kit: ArchKit =
+            serde_json::from_str(legacy_kit_json).expect("legacy ArchKit must deserialize");
+        assert!(kit.flex_items.is_empty());
+        assert!(kit.slot_miss_drop.is_empty());
+        let reser = serde_json::to_string(&kit).expect("serialize legacy kit");
+        assert!(
+            !reser.contains("slot_miss_drop"),
+            "empty slot_miss_drop should be skipped during serialization"
+        );
+
+        let populated_stat = ArchItemStat {
+            score: 4.2,
+            eq_delta: 8.7,
+            pick_rate: 0.62,
+            sample_n: 140,
+            miss_drop: 0.145,
+            miss_eff_n: 92,
+        };
+        let stat_rt: ArchItemStat =
+            serde_json::from_str(&serde_json::to_string(&populated_stat).unwrap()).unwrap();
+        assert!((stat_rt.miss_drop - 0.145).abs() < 1e-6);
+        assert_eq!(stat_rt.miss_eff_n, 92);
+
+        let populated_kit = ArchKit {
+            items: [
+                "a".into(),
+                "b".into(),
+                "c".into(),
+                "d".into(),
+                "e".into(),
+                "f".into(),
+            ],
+            win_rate: 61.5,
+            wr_delta: 4.2,
+            pick_pct: 18.0,
+            sample_n: 55,
+            flex_items: vec!["g".into()],
+            slot_miss_drop: vec![0.02, 0.15, 0.09, 0.05, 0.03, -0.01],
+        };
+        let kit_rt: ArchKit =
+            serde_json::from_str(&serde_json::to_string(&populated_kit).unwrap()).unwrap();
+        assert_eq!(kit_rt, populated_kit);
+    }
+
+    #[test]
+    fn v05_real_data_counterfactual_tiers_ballista_t1_and_wind_waker_demoted() {
+        const DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
+        let db = MidwayDb::from_json(DATA_BYTES).expect("baked midway_data.json must parse");
+
+        // 1. Shooter kits with high miss_drop Ballista -> T1
+        for (hero, arch) in [
+            ("npc_dota_hero_mirana", "mirana_phys_leap"),
+            ("npc_dota_hero_windrunner", "windrunner_windrunner_tailwind_dc"),
+            ("npc_dota_hero_windrunner", "windrunner_windrunner_focusfire_dc"),
+        ] {
+            let kit = &db.arch_kits(hero, arch)[0];
+            assert_eq!(kit.slot_miss_drop.len(), 6);
+            let d = db.item_miss_drop(hero, arch, &kit.items, "item_dc_ballista");
+            assert!(
+                d >= 0.065,
+                "{hero}/{arch} ballista miss_drop should exceed 6.5pp bait gate, got {d}"
+            );
+            let tiers = db.compute_kit_tiers(hero, arch, &kit.items);
+            assert_eq!(
+                tiers.get("item_dc_ballista").copied(),
+                Some(KitTier::T1),
+                "{hero}/{arch} ballista must rank T1, tiers={tiers:?}"
+            );
+        }
+
+        // 2. Luxury Wind Waker on CM Freezing / Venomancer Noxious -> miss_drop < 0.05 -> T2/T3 (never T1)
+        for (hero, arch) in [
+            ("npc_dota_hero_crystal_maiden", "crystal_maiden_crystal_maiden_freezing"),
+            ("npc_dota_hero_venomancer", "venomancer_venomancer_noxious_plague"),
+        ] {
+            let kit = &db.arch_kits(hero, arch)[0];
+            let d = db.item_miss_drop(hero, arch, &kit.items, "item_wind_waker");
+            assert!(
+                d < 0.05,
+                "{hero}/{arch} wind_waker miss_drop should be < 0.05, got {d}"
+            );
+            let tiers = db.compute_kit_tiers(hero, arch, &kit.items);
+            let ww_tier = tiers.get("item_wind_waker").copied().expect("wind_waker tier");
+            assert!(
+                matches!(ww_tier, KitTier::T2 | KitTier::T3),
+                "{hero}/{arch} wind_waker must land in T2/T3, got {ww_tier:?}"
+            );
+        }
+
+        // 3. Auto-registered non-dc Valve GSI alias resolves cleanly without hardcoded match arms
+        assert_eq!(
+            db.item("item_ballista").map(|i| i.id.as_str()),
+            Some("item_dc_ballista")
+        );
+        assert_eq!(
+            db.item("item_boots_of_bearing").map(|i| i.id.as_str()),
+            Some("item_dc_boots_of_bearing")
+        );
     }
 }

@@ -25,7 +25,7 @@ use crate::core::midway::ocr_nn::OcrReader;
 use crate::core::midway::pregame::{
     self, HeroPickGridOverlay, HeroPickSlotBadge, HeroSlotAvailability, PerkTreeOverlay,
 };
-use crate::core::midway::recommend::{recommend_hero_picks, RecommendationBoard};
+use crate::core::midway::recommend::RecommendationBoard;
 use crate::core::midway::shop::{
     derive_active_targets_for_shop, plan_shop_overlay, NormRect, OverlayScene,
     RerollTag, ShopPlanAug, ShopPlanColumn, ShopPlanCraft, ShopPlanInput, ShopPlanOffer,
@@ -68,6 +68,13 @@ pub struct RewardCardOverlay {
     pub win_delta: f32,
     /// Strongly typed reason tag formatted exclusively by `i18n::format_reward_reason`.
     pub reason: RewardReasonTag,
+    /// True when this card matches the user's archetype `*` or global `#` starred souvenir.
+    pub is_starred: bool,
+    /// True when starred via global `#` (`MidwayPrefs.global_souvenirs`).
+    pub is_global_star: bool,
+    /// True when the anti-blind-pick circuit breaker triggered (`win_delta < -1.5%` or lags best by `>= 5.0%`),
+    /// keeping `pick_idx` on data-best while dual-badging this card as `★收藏`.
+    pub star_fenced: bool,
 }
 
 /// Overlay state for Crumpy (炸毛怪), Door Prize (入场奖品), and all 17 in-run visitors.
@@ -98,6 +105,10 @@ pub struct SkillUpHint {
     pub slot_index: u8,
     /// Total visible skill slots in the bottom HUD (`4..=6`).
     pub total_slots: u8,
+    /// True when driven by user custom `skill_prio` preference (renders amber-gold `★` frame).
+    pub is_starred_prio: bool,
+    /// When `is_starred_prio` differs from data-optimal key, carries the data key (e.g. `Some("Q")`).
+    pub data_diff_key: Option<String>,
 }
 
 /// Live run context shared between the Win32 main thread (GSI + session) and the Mode 2 WGC scanner.
@@ -574,6 +585,9 @@ pub fn reward_to_overlay(r: &Reward, place: &Place) -> RewardOverlayState {
             raw_win_delta: opt.score as f32,
             win_delta: opt.score as f32,
             reason: parse_reward_reason(&opt.why),
+            is_starred: false,
+            is_global_star: false,
+            star_fenced: false,
         });
     }
     let mut state = RewardOverlayState {
@@ -687,6 +701,7 @@ pub fn apply_archetype_reward_deltas_with_ctx(
                     round: 7,
                     bag,
                     starred_targets: &[],
+                    starred_augments: &[],
                     has_shard: false,
                     has_scepter: false,
                     souvenirs: &[],
@@ -759,6 +774,91 @@ pub fn apply_archetype_reward_deltas_with_ctx(
     finalize_reward_overlay(reward);
 }
 
+/// Apply user-starred souvenirs (archetype `*` and global `#`) onto a finalized `RewardOverlayState`
+/// with the `§2.2 ④` anti-blind-pick circuit breaker:
+/// - Starred card is promoted to `pick_idx` ONLY when `win_delta >= -1.5` AND `(best_data_delta - win_delta) < 5.0`.
+/// - Otherwise `pick_idx` stays on data-best and `card.star_fenced = true` (dual-badge `★收藏` + `数据最优`).
+pub fn apply_starred_souvenirs_to_reward(
+    reward: &mut RewardOverlayState,
+    arch_souvenirs: &[String],
+    global_souvenirs: &std::collections::BTreeSet<String>,
+) {
+    for c in &mut reward.cards {
+        c.is_starred = false;
+        c.is_global_star = false;
+        c.star_fenced = false;
+    }
+    if arch_souvenirs.is_empty() && global_souvenirs.is_empty() {
+        return;
+    }
+
+    fn norm_short(id: &str) -> &str {
+        id.trim()
+            .trim_start_matches("buy_")
+            .trim_start_matches("item_dark_carnival_relic_")
+    }
+
+    let best_data_delta = reward
+        .cards
+        .iter()
+        .filter(|c| !c.id.eq_ignore_ascii_case("leave"))
+        .map(|c| c.win_delta)
+        .fold(f32::NEG_INFINITY, f32::max);
+
+    let mut best_star: Option<(usize, f32, bool)> = None;
+    for (idx, c) in reward.cards.iter_mut().enumerate() {
+        if c.id.eq_ignore_ascii_case("leave") {
+            continue;
+        }
+        let sh = norm_short(&c.id);
+        let in_arch = arch_souvenirs.iter().any(|s| norm_short(s) == sh);
+        let in_global = global_souvenirs.iter().any(|s| norm_short(s) == sh);
+        if in_arch || in_global {
+            c.is_starred = true;
+            c.is_global_star = in_global && !in_arch;
+            let passes_guard = c.win_delta >= -1.5
+                && (best_data_delta.is_infinite() || (best_data_delta - c.win_delta) < 5.0);
+            if passes_guard {
+                let replace = match best_star {
+                    None => true,
+                    Some((_, bd, was_arch)) => {
+                        c.win_delta > bd + 1e-4
+                            || ((c.win_delta - bd).abs() <= 1e-4 && in_arch && !was_arch)
+                    }
+                };
+                if replace {
+                    best_star = Some((idx, c.win_delta, in_arch));
+                }
+            } else {
+                c.star_fenced = true;
+            }
+        }
+    }
+
+    if let Some((star_idx, _, _)) = best_star {
+        reward.pick_idx = Some(star_idx);
+        reward.skip = false;
+        reward.banner = None;
+    }
+}
+
+/// Full star-aware archetype reward delta evaluator combining `apply_archetype_reward_deltas_with_ctx`
+/// and `apply_starred_souvenirs_to_reward`.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_archetype_reward_deltas_with_stars(
+    db: &MidwayDb,
+    hero_npc: &str,
+    arch_id: &str,
+    bag: &[String],
+    starred_items: &HashSet<String>,
+    arch_souvenirs: &[String],
+    global_souvenirs: &std::collections::BTreeSet<String>,
+    reward: &mut RewardOverlayState,
+) {
+    apply_archetype_reward_deltas_with_ctx(db, hero_npc, arch_id, bag, starred_items, reward);
+    apply_starred_souvenirs_to_reward(reward, arch_souvenirs, global_souvenirs);
+}
+
 /// Portable Mode 2 vision & recommendation engine.
 pub struct MomVisionEngine {
     reader: OcrReader,
@@ -775,7 +875,7 @@ impl MomVisionEngine {
         }
     }
 
-    /// Initialize automatically from disk models (`FULCRUM_MODELS_DIR` -> `<exe_dir>/models` -> `%LOCALAPPDATA%\Fulcrum\models`).
+    /// Initialize automatically from disk models (`DBT_MODELS_DIR` -> `<exe_dir>/models` -> `%LOCALAPPDATA%\DBT\models`).
     pub fn load_auto() -> Result<Self, String> {
         let data = embedded_mom_data_zh();
         let tongue = build_zh_tongue(data);
@@ -1107,13 +1207,14 @@ impl MomVisionEngine {
         recommend_skill_up_gsi(self.data, game, owned_souvenirs)
     }
 
-    /// Build a Fulcrum `OverlayScene` from a `MomFrameAnalysis` + active `RecommendationBoard`.
+    /// Build a DBT `OverlayScene` from a `MomFrameAnalysis` + active `RecommendationBoard`.
     ///
     /// Strictly enforces spec §2 & §3 invariants:
     /// - ZERO `1-2-3` purchase order numbers;
     /// - `unread == 0` NEVER triggers `occluded_hint`;
     /// - Partial `unread > 0` STILL highlights every clearly readable column (only suppresses reroll halo!);
     /// - Uses exact OCR/place-measured card rectangles (zero fixed `row_step`!).
+    #[allow(clippy::too_many_arguments)]
     pub fn build_overlay_scene(
         &self,
         analysis: &MomFrameAnalysis,
@@ -1442,6 +1543,128 @@ pub fn recommend_skill_up_gsi_for_arch_with_live_plus(
     frame_w: i32,
     frame_h: i32,
 ) -> Option<SkillUpHint> {
+    recommend_skill_up_gsi_for_arch_with_live_plus_and_prio(
+        data,
+        game,
+        owned_souvenirs,
+        arch_skill_order,
+        gift,
+        plus_buttons,
+        frame_w,
+        frame_h,
+        &[],
+    )
+}
+
+/// Custom-priority (`§2.2 ③`) variant of `recommend_skill_up_gsi_for_arch_with_live_plus`:
+/// when `custom_skill_prio` (e.g. `["R", "W", "Q", "E"]`) is non-empty, picks the highest-priority
+/// currently learnable skill (restricted to visible live `+` buttons when `plus_buttons` is non-empty),
+/// sets `is_starred_prio = true`, and records `data_diff_key = Some(data_key)` whenever it differs
+/// from the data-optimal recommendation.
+#[allow(clippy::too_many_arguments)]
+pub fn recommend_skill_up_gsi_for_arch_with_live_plus_and_prio(
+    data: &MomData,
+    game: &MomGame,
+    owned_souvenirs: &[String],
+    arch_skill_order: Option<&[String]>,
+    gift: i32,
+    plus_buttons: &[NormRect],
+    frame_w: i32,
+    frame_h: i32,
+    custom_skill_prio: &[String],
+) -> Option<SkillUpHint> {
+    let data_hint = recommend_skill_up_gsi_data_only(
+        data,
+        game,
+        owned_souvenirs,
+        arch_skill_order,
+        gift,
+        plus_buttons,
+        frame_w,
+        frame_h,
+    );
+    if custom_skill_prio.is_empty() {
+        return data_hint;
+    }
+
+    // Without unspent points AND without live `+` buttons, do not fabricate a skill-up prompt.
+    if data_hint.is_none() && plus_buttons.is_empty() {
+        return None;
+    }
+
+    let (basic_skills, ult_skill, base) = select_core_hero_skills(data, game, arch_skill_order)?;
+    let place = Place::of(PixelRect::new(0, 0, frame_w.max(640), frame_h.max(360)));
+    let early_ult = owned_souvenirs
+        .iter()
+        .filter_map(|s| data.souvs.get(s))
+        .filter(|v| v.desc.contains("can be learned at level 1") && v.core.contains(&game.hero))
+        .map(|v| if v.desc.contains("+1 max level") { 4 } else { 3 })
+        .max();
+    let learnable_now = |s: &crate::core::midway::mom::game::Skill| -> bool {
+        if s.ult {
+            let reqs: &[i32] = match early_ult {
+                Some(m) => &[1, 6, 12, 18][..m.clamp(1, 4) as usize],
+                None => &[6, 12, 18],
+            };
+            (s.level as usize) < reqs.len() && game.level >= reqs[s.level as usize]
+        } else {
+            s.level < 4 && game.level > 2 * s.level
+        }
+    };
+
+    for raw_key in custom_skill_prio {
+        let key = raw_key.trim().to_ascii_uppercase();
+        let sk_opt = match key.as_str() {
+            "Q" => basic_skills.first().copied(),
+            "W" => basic_skills.get(1).copied(),
+            "E" => basic_skills.get(2).copied(),
+            "R" => Some(ult_skill),
+            _ => None,
+        };
+        let Some(sk_obj) = sk_opt else {
+            continue;
+        };
+        if !learnable_now(sk_obj) {
+            continue;
+        }
+        if let Some(mut h) =
+            build_skill_up_hint(data, game, &basic_skills, ult_skill, &base, sk_obj.name.clone())
+        {
+            if !plus_buttons.is_empty()
+                && pregame::resolve_hud_skill_rects(
+                    &place,
+                    h.slot_index,
+                    h.total_slots,
+                    h.key_label == "R",
+                    plus_buttons,
+                )
+                .is_none()
+            {
+                continue;
+            }
+            h.is_starred_prio = true;
+            h.data_diff_key = data_hint
+                .as_ref()
+                .filter(|dh| dh.key_label != h.key_label)
+                .map(|dh| dh.key_label.clone());
+            return Some(h);
+        }
+    }
+
+    data_hint
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recommend_skill_up_gsi_data_only(
+    data: &MomData,
+    game: &MomGame,
+    owned_souvenirs: &[String],
+    arch_skill_order: Option<&[String]>,
+    gift: i32,
+    plus_buttons: &[NormRect],
+    frame_w: i32,
+    frame_h: i32,
+) -> Option<SkillUpHint> {
     if plus_buttons.is_empty() {
         return recommend_skill_up_gsi_for_arch_with_gift(
             data,
@@ -1612,6 +1835,8 @@ fn build_skill_up_hint(
         next_level,
         slot_index,
         total_slots: visible_slots,
+        is_starred_prio: false,
+        data_diff_key: None,
     })
 }
 
@@ -1693,10 +1918,69 @@ pub fn build_mom_overlay_scene_full(
     unread_elapsed_ms: u64,
     skill_hint: Option<SkillUpHint>,
     session_round: i32,
-    _diff: i32,
+    diff: i32,
     used_sockets: &[(String, i32)],
     session_lives: Option<i32>,
 ) -> OverlayScene {
+    build_mom_overlay_scene_full_with_prefs(
+        analysis,
+        db,
+        board,
+        bag,
+        gold,
+        gsi_gold_authoritative,
+        unread_elapsed_ms,
+        skill_hint,
+        session_round,
+        diff,
+        used_sockets,
+        session_lives,
+        None,
+    )
+}
+
+/// Full-context builder for `OverlayScene` with 5-dimension `MidwayPrefs` wiring (`§2.2`).
+#[allow(clippy::too_many_arguments)]
+pub fn build_mom_overlay_scene_full_with_prefs(
+    analysis: &MomFrameAnalysis,
+    db: &MidwayDb,
+    board: &RecommendationBoard,
+    bag: &[String],
+    gold: i32,
+    gsi_gold_authoritative: bool,
+    unread_elapsed_ms: u64,
+    skill_hint: Option<SkillUpHint>,
+    session_round: i32,
+    _diff: i32,
+    used_sockets: &[(String, i32)],
+    session_lives: Option<i32>,
+    midway_prefs: Option<&crate::core::model::MidwayPrefs>,
+) -> OverlayScene {
+        let bucket_key = crate::core::midway::star_bucket_key_for_id(
+            &board.hero_npc,
+            &board.archetype_id,
+            board.archetype,
+        );
+        let bucket_prefs = midway_prefs.and_then(|p| p.buckets.get(&bucket_key));
+        let starred_augments: &[String] = bucket_prefs
+            .map(|b| b.augments.as_slice())
+            .unwrap_or(&[]);
+        let mut starred_souvenirs_vec: Vec<String> = Vec::new();
+        if let Some(bp) = bucket_prefs {
+            starred_souvenirs_vec.extend(bp.souvenirs.iter().cloned());
+        }
+        if let Some(mp) = midway_prefs {
+            for gs in &mp.global_souvenirs {
+                if !starred_souvenirs_vec.iter().any(|x| x == gs) {
+                    starred_souvenirs_vec.push(gs.clone());
+                }
+            }
+        }
+        let empty_hero_stars = std::collections::BTreeSet::new();
+        let starred_heroes = midway_prefs
+            .map(|p| &p.starred_heroes)
+            .unwrap_or(&empty_hero_stars);
+
         let shop = &analysis.shop;
         if !shop.open {
             let hero_pick_grid = analysis.hero_pick_scan.as_ref().map(|scan| {
@@ -1711,7 +1995,13 @@ pub fn build_mom_overlay_scene_full(
                     }
                 }
                 let avail_vec: Vec<String> = avail_map.keys().map(|s| (*s).to_string()).collect();
-                let all_recs = recommend_hero_picks(db, &analysis.mates, &avail_vec);
+                let all_recs = crate::core::midway::recommend::recommend_hero_picks_with_stars(
+                    db,
+                    &analysis.mates,
+                    &avail_vec,
+                    |_| 0,
+                    starred_heroes,
+                );
                 let mut badges = Vec::new();
                 for rec in all_recs {
                     if let Some(&rect) = avail_map.get(rec.hero_npc.as_str()) {
@@ -1728,6 +2018,7 @@ pub fn build_mom_overlay_scene_full(
                             hero_zh: rec.zh,
                             score_delta: rec.score,
                             badge_text,
+                            starred: rec.starred,
                             rect,
                         });
                         if badges.len() >= 5 {
@@ -1756,7 +2047,7 @@ pub fn build_mom_overlay_scene_full(
 
             let socket_picker = analysis.socket_picker_scan.as_ref().map(|scan| {
                 let place = Place::of(scan.frame_rect);
-                pregame::resolve_socket_picker_overlay(
+                pregame::resolve_socket_picker_overlay_with_stars(
                     &place,
                     db,
                     board,
@@ -1771,6 +2062,7 @@ pub fn build_mom_overlay_scene_full(
                     scan.slot_gears.as_ref(),
                     &scan.affix_id,
                     &scan.affix_zh,
+                    starred_augments,
                 )
             });
 
@@ -2001,6 +2293,8 @@ pub fn build_mom_overlay_scene_full(
             targets: &targets,
             bag,
             starred_targets: &starred_targets,
+            starred_augments,
+            starred_souvenirs: &starred_souvenirs_vec,
             gold: eff_gold,
             round: eff_round,
             lives: eff_lives,
@@ -2436,6 +2730,8 @@ mod tests {
             next_level: 6,
             slot_index: 1,
             total_slots: 4,
+            is_starred_prio: false,
+            data_diff_key: None,
         });
         let scene = build_mom_overlay_scene(
             &analysis,
@@ -4338,6 +4634,9 @@ mod tests {
                     x: 0.42,
                     y: 0.40,
                     card_w: 0.14,
+                    is_starred: false,
+                    is_global_star: false,
+                    star_fenced: false,
                 },
                 RewardCardOverlay {
                     id: "leave".to_string(),
@@ -4348,6 +4647,9 @@ mod tests {
                     x: 0.64,
                     y: 0.40,
                     card_w: 0.14,
+                    is_starred: false,
+                    is_global_star: false,
+                    star_fenced: false,
                 },
             ],
             pick_idx: Some(1),
@@ -5535,5 +5837,152 @@ mod tests {
             "owning 2× Bracer must turn off Bracer highlight; got: {:?}",
             scene_two.boxes
         );
+    }
+
+    #[test]
+    fn v05_souvenir_star_promotion_and_circuit_breaker_at_minus1p5_and_5pp() {
+        let mk_card = |id: &str, delta: f32| RewardCardOverlay {
+            id: id.to_string(),
+            name_zh: id.to_string(),
+            x: 0.5,
+            y: 0.5,
+            card_w: 0.145,
+            raw_win_delta: delta,
+            win_delta: delta,
+            reason: RewardReasonTag::None,
+            is_starred: false,
+            is_global_star: false,
+            star_fenced: false,
+        };
+
+        // Case A: Starred card win_delta = +1.0% vs data-best +4.5% (gap 3.5% < 5.0%, >= -1.5%) -> pick_idx moves to starred
+        let mut rew_pass = RewardOverlayState {
+            npc_en: "Door Prize".to_string(),
+            npc_zh: "入场奖品".to_string(),
+            cards: vec![mk_card("best_souv", 4.5), mk_card("my_fav", 1.0)],
+            pick_idx: Some(0),
+            skip: false,
+            banner: None,
+        };
+        let empty_global = std::collections::BTreeSet::new();
+        apply_starred_souvenirs_to_reward(&mut rew_pass, &["my_fav".to_string()], &empty_global);
+        assert_eq!(rew_pass.pick_idx, Some(1));
+        assert!(rew_pass.cards[1].is_starred && !rew_pass.cards[1].star_fenced);
+
+        // Case B: Starred card win_delta = -2.0% (< -1.5%) -> circuit breaker keeps data-best & sets star_fenced
+        let mut rew_neg = RewardOverlayState {
+            npc_en: "Door Prize".to_string(),
+            npc_zh: "入场奖品".to_string(),
+            cards: vec![mk_card("best_souv", 1.5), mk_card("trap_fav", -2.0)],
+            pick_idx: Some(0),
+            skip: false,
+            banner: None,
+        };
+        apply_starred_souvenirs_to_reward(&mut rew_neg, &["trap_fav".to_string()], &empty_global);
+        assert_eq!(rew_neg.pick_idx, Some(0), "win_delta < -1.5% must trigger circuit breaker");
+        assert!(rew_neg.cards[1].is_starred && rew_neg.cards[1].star_fenced);
+
+        // Case C: Global `#` starred card win_delta = +2.0% vs data-best +8.0% (gap 6.0% >= 5.0%) -> circuit breaker
+        let mut rew_gap = RewardOverlayState {
+            npc_en: "Door Prize".to_string(),
+            npc_zh: "入场奖品".to_string(),
+            cards: vec![mk_card("god_souv", 8.0), mk_card("global_fav", 2.0)],
+            pick_idx: Some(0),
+            skip: false,
+            banner: None,
+        };
+        let global_set: std::collections::BTreeSet<String> =
+            ["global_fav".to_string()].into_iter().collect();
+        apply_starred_souvenirs_to_reward(&mut rew_gap, &[], &global_set);
+        assert_eq!(rew_gap.pick_idx, Some(0), "gap >= 5.0% must trigger circuit breaker");
+        assert!(
+            rew_gap.cards[1].is_starred
+                && rew_gap.cards[1].is_global_star
+                && rew_gap.cards[1].star_fenced
+        );
+    }
+
+    #[test]
+    fn v05_custom_skill_prio_picks_highest_learnable_and_reports_data_diff_key() {
+        let data = embedded_mom_data_zh();
+        let hero = "npc_dota_hero_kunkka";
+        let q_name = "kunkka_torrent".to_string();
+        let w_name = "kunkka_tidebringer".to_string();
+        let e_name = "kunkka_x_marks_the_spot".to_string();
+        let r_name = "kunkka_ghostship".to_string();
+
+        // Lv1 with 1 free skill point: Q/W/E are learnable, R is locked until Lv6.
+        let mk_game = |level: i32| crate::core::midway::mom::game::Game {
+            hero: hero.to_string(),
+            level,
+            ability_points: Some(1),
+            skills: vec![
+                crate::core::midway::mom::game::Skill { name: q_name.clone(), level: 0, ult: false, active: true, passive: false },
+                crate::core::midway::mom::game::Skill { name: w_name.clone(), level: 0, ult: false, active: true, passive: false },
+                crate::core::midway::mom::game::Skill { name: e_name.clone(), level: 0, ult: false, active: true, passive: false },
+                crate::core::midway::mom::game::Skill { name: r_name.clone(), level: 0, ult: true, active: true, passive: false },
+            ],
+            ..Default::default()
+        };
+
+        let g_lv1 = mk_game(1);
+        let data_hint = recommend_skill_up_gsi_for_arch_with_live_plus_and_prio(
+            data,
+            &g_lv1,
+            &[],
+            None,
+            0,
+            &[],
+            1920,
+            1080,
+            &[],
+        )
+        .expect("data hint at Lv1");
+        assert!(!data_hint.is_starred_prio);
+        assert!(data_hint.data_diff_key.is_none());
+
+        // Pick a custom order whose top learnable basic key differs from data_hint.key_label
+        let custom_first = if data_hint.key_label == "E" { "W" } else { "E" };
+        let prio = vec![
+            "R".to_string(),
+            custom_first.to_string(),
+            "Q".to_string(),
+            "W".to_string(),
+        ];
+        let starred_lv1 = recommend_skill_up_gsi_for_arch_with_live_plus_and_prio(
+            data,
+            &g_lv1,
+            &[],
+            None,
+            0,
+            &[],
+            1920,
+            1080,
+            &prio,
+        )
+        .expect("starred hint at Lv1");
+        assert_eq!(starred_lv1.key_label, custom_first);
+        assert!(starred_lv1.is_starred_prio);
+        assert_eq!(
+            starred_lv1.data_diff_key.as_deref(),
+            Some(data_hint.key_label.as_str())
+        );
+
+        // At Lv6, R becomes learnable -> R>custom_first picks R first!
+        let g_lv6 = mk_game(6);
+        let starred_lv6 = recommend_skill_up_gsi_for_arch_with_live_plus_and_prio(
+            data,
+            &g_lv6,
+            &[],
+            None,
+            0,
+            &[],
+            1920,
+            1080,
+            &prio,
+        )
+        .expect("starred hint at Lv6");
+        assert_eq!(starred_lv6.key_label, "R");
+        assert!(starred_lv6.is_starred_prio);
     }
 }

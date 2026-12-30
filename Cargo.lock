@@ -997,6 +997,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
+name = "dbt"
+version = "0.5.0"
+dependencies = [
+ "async-channel",
+ "ed25519-dalek",
+ "embed-resource",
+ "gpui",
+ "gpui-component",
+ "gpui_platform",
+ "proptest",
+ "raw-window-handle",
+ "rten",
+ "rten-tensor",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "windows 0.58.0",
+ "zip",
+ "zune-jpeg",
+]
+
+[[package]]
 name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1538,28 +1560,6 @@ dependencies = [
  "cc",
  "libc",
  "pkg-config",
-]
-
-[[package]]
-name = "fulcrum"
-version = "0.4.1"
-dependencies = [
- "async-channel",
- "ed25519-dalek",
- "embed-resource",
- "gpui",
- "gpui-component",
- "gpui_platform",
- "proptest",
- "raw-window-handle",
- "rten",
- "rten-tensor",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "windows 0.58.0",
- "zip",
- "zune-jpeg",
 ]
 
 [[package]]
@@ -7103,12 +7103,12 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
+ "dbt",
  "ed25519-dalek",
  "flate2",
  "fontdue",
- "fulcrum",
  "getrandom 0.2.17",
  "hmac 0.12.1",
  "ico",

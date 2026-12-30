@@ -149,7 +149,7 @@ impl Drop for WgcSession {
 
 /// Single-path `Windows.Graphics.Capture` (WGC) window-scoped capture surface.
 /// Captures `dota_hwnd` directly via DWM/Direct3D11 (`IGraphicsCaptureItemInterop::CreateForWindow`)
-/// so Fulcrum windows remain normally capturable by screen recorders without occluding vision.
+/// so DBT windows remain normally capturable by screen recorders without occluding vision.
 /// Auto-closes its capture session immediately via `stop()` whenever idle/unfocused/minimized.
 #[derive(Default)]
 pub struct WindowCaptureSurface {
@@ -293,14 +293,10 @@ impl WindowCaptureSurface {
             .as_ref()
             .map(|s| s.hwnd != hwnd || s.item_closed.load(Ordering::Relaxed))
             .unwrap_or(true);
-        let newly_started = if needs_restart {
-            if !self.start_session(hwnd) {
-                return false;
-            }
-            true
-        } else {
-            false
-        };
+        let newly_started = needs_restart;
+        if needs_restart && !self.start_session(hwnd) {
+            return false;
+        }
 
         // Drain the pool to obtain only the latest frame (briefly wait up to 250ms on fresh session)
         let mut latest_frame: Option<Direct3D11CaptureFrame> = None;
@@ -345,8 +341,8 @@ impl WindowCaptureSurface {
                 return false;
             };
 
-            if content_size != sess.pool_size {
-                if sess
+            if content_size != sess.pool_size
+                && sess
                     .pool
                     .Recreate(
                         &dev.winrt_device,
@@ -355,11 +351,10 @@ impl WindowCaptureSurface {
                         content_size,
                     )
                     .is_ok()
-                {
-                    sess.pool_size = content_size;
-                    sess.staging = None;
-                    sess.staging_size = (0, 0);
-                }
+            {
+                sess.pool_size = content_size;
+                sess.staging = None;
+                sess.staging_size = (0, 0);
             }
 
             let Ok(surface) = frame.Surface() else {
@@ -660,7 +655,7 @@ fn spawn_models_sync_download() -> Receiver<Result<PathBuf, String>> {
                     resp.body.len()
                 ));
             }
-            // Prefer `<exe_dir>/models/`, falling back to `%LOCALAPPDATA%\Fulcrum\models\` if unwritable
+            // Prefer `<exe_dir>/models/`, falling back to `%LOCALAPPDATA%\DBT\models\` if unwritable
             let exe_models = std::env::current_exe()
                 .ok()
                 .and_then(|p| p.parent().map(|d| d.join("models")));

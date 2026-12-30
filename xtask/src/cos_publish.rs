@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ed25519_dalek::{Signer, SigningKey};
-use fulcrum::core::updater::{
+use dbt::core::updater::{
     canonical_signing_payload, hex_decode, hex_encode, sha256_hex, validate_release_notes,
-    verify_manifest, ManifestCheckOutcome, ReleaseManifest, CURRENT_VERSION, RELEASE_PUBKEY,
-    UPDATE_BASE_URL,
+    verify_manifest, verify_manifest_with_allowed_prefixes, ManifestCheckOutcome, ReleaseManifest,
+    CURRENT_VERSION, RELEASE_PUBKEY, UPDATE_BASE_URL,
 };
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
@@ -19,15 +19,17 @@ use sha1::{Digest as Sha1Digest, Sha1};
 type HmacSha1 = Hmac<Sha1>;
 
 fn cos_env_path() -> PathBuf {
-    std::env::var("FULCRUM_COS_ENV")
+    std::env::var("DBT_COS_ENV")
+        .or_else(|_| std::env::var("FULCRUM_COS_ENV"))
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(".secrets/cos.env"))
 }
 
 fn ed25519_key_path() -> PathBuf {
-    std::env::var("FULCRUM_SIGNING_KEY")
+    std::env::var("DBT_SIGNING_KEY")
+        .or_else(|_| std::env::var("FULCRUM_SIGNING_KEY"))
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(".secrets/fulcrum-ed25519.json"))
+        .unwrap_or_else(|_| PathBuf::from(".secrets/dbt-ed25519.json"))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -47,13 +49,15 @@ impl CosConfig {
     fn load(path: &Path) -> Result<Self, String> {
         let raw = fs::read_to_string(path).map_err(|e| {
             format!(
-                "Failed to read COS credentials file {} (set FULCRUM_COS_ENV): {e}",
+                "Failed to read COS credentials file {} (set DBT_COS_ENV): {e}",
                 path.display()
             )
         })?;
         let mut secret_id = None;
         let mut secret_key = None;
         let mut host = None;
+        let mut bucket = None;
+        let mut region = None;
 
         for line in raw.lines() {
             let trimmed = line.trim();
@@ -68,20 +72,28 @@ impl CosConfig {
                     "SecretId" => secret_id = Some(v),
                     "SecretKey" => secret_key = Some(v),
                     "Host" | "Endpoint" => host = Some(v),
+                    "Bucket" => bucket = Some(v),
+                    "Region" => region = Some(v),
                     _ => {}
                 }
             }
         }
 
+        let resolved_host = match (host, bucket, region) {
+            (Some(h), _, _) => h,
+            (None, Some(b), Some(r)) => format!("{b}.cos.{r}.myqcloud.com"),
+            _ => return Err("Missing Host (or Bucket+Region) in COS env".into()),
+        };
+
         let cfg = Self {
             secret_id: secret_id.ok_or("Missing SecretId in COS env")?,
             secret_key: secret_key.ok_or("Missing SecretKey in COS env")?,
-            host: host.ok_or("Missing Host in COS env")?,
+            host: resolved_host,
         };
-        let expected_prefix = format!("https://{}/fulcrum/", cfg.host);
-        if expected_prefix != UPDATE_BASE_URL {
+        let expected_host_prefix = format!("https://{}/", cfg.host);
+        if !UPDATE_BASE_URL.starts_with(&expected_host_prefix) {
             return Err(format!(
-                "COS host mismatch: expected {UPDATE_BASE_URL}, got {expected_prefix}"
+                "COS host mismatch: UPDATE_BASE_URL ({UPDATE_BASE_URL}) does not start with {expected_host_prefix}"
             ));
         }
         Ok(cfg)
@@ -126,7 +138,7 @@ fn ensure_ed25519_keypair(path: &Path) -> Result<Ed25519KeyFile, String> {
     let vk = sk.verifying_key();
 
     let key_file = Ed25519KeyFile {
-        purpose: "Fulcrum (Dota 2 HUD) official RFC 8032 Ed25519 release signing keypair".into(),
+        purpose: "Dota 2 Build Tracker (DBT) official RFC 8032 Ed25519 release signing keypair".into(),
         seed_hex: hex_encode(&seed),
         pubkey_hex: hex_encode(&vk.to_bytes()),
     };
@@ -283,7 +295,7 @@ fn verify_public_get(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, String> 
     Ok(buf)
 }
 
-/// Publish `fulcrum.exe`, portable ZIP, and signed `latest.json` to personal Tencent Cloud COS,
+/// Publish `dbt.exe`, portable ZIP, and signed `latest.json` to personal Tencent Cloud COS,
 /// then perform live GET verification on all 3 public URLs.
 pub fn cmd_publish_cos(
     root: &Path,
@@ -295,7 +307,7 @@ pub fn cmd_publish_cos(
         .join("target")
         .join("x86_64-pc-windows-msvc")
         .join("release")
-        .join("fulcrum.exe");
+        .join("dbt.exe");
     let mut out_dir = root.join("dist");
 
     let mut i = 0;
@@ -349,7 +361,7 @@ pub fn cmd_publish_cos(
     package_fn(&pkg_args)?;
 
     let version = CURRENT_VERSION;
-    let zip_name = format!("Fulcrum-v{version}-win64-portable.zip");
+    let zip_name = format!("DBT-v{version}-win64-portable.zip");
     let zip_path = out_dir.join(&zip_name);
     if !zip_path.is_file() {
         return Err(format!("Expected portable ZIP missing at {}", zip_path.display()));
@@ -379,20 +391,24 @@ pub fn cmd_publish_cos(
     let exe_bytes = fs::read(&exe_path).map_err(|e| e.to_string())?;
     let zip_bytes = fs::read(&zip_path).map_err(|e| e.to_string())?;
     if exe_bytes.len() < 2 || &exe_bytes[..2] != b"MZ" {
-        return Err("Refusing to publish non-PE fulcrum.exe (missing MZ header)".into());
+        return Err("Refusing to publish non-PE dbt.exe (missing MZ header)".into());
     }
     let exe_sha256 = sha256_hex(&exe_bytes);
     let zip_sha256 = sha256_hex(&zip_bytes);
     let exe_size = exe_bytes.len() as u64;
 
-    let exe_key = format!("fulcrum/releases/v{version}/fulcrum.exe");
-    let zip_key = format!("fulcrum/releases/v{version}/{zip_name}");
-    let models_key = "fulcrum/midway-models-v1.zip";
-    let manifest_key = "fulcrum/latest.json";
+    let cos_prefix = UPDATE_BASE_URL
+        .strip_prefix(&format!("https://{}/", cos_cfg.host()))
+        .unwrap_or("dbt/")
+        .trim_end_matches('/');
+    let exe_key = format!("{cos_prefix}/releases/v{version}/dbt.exe");
+    let zip_key = format!("{cos_prefix}/releases/v{version}/{zip_name}");
+    let models_key = format!("{cos_prefix}/midway-models-v1.zip");
+    let manifest_key = format!("{cos_prefix}/latest.json");
 
-    let exe_url = format!("{UPDATE_BASE_URL}releases/v{version}/fulcrum.exe");
+    let exe_url = format!("{UPDATE_BASE_URL}releases/v{version}/dbt.exe");
     let zip_url = format!("{UPDATE_BASE_URL}releases/v{version}/{zip_name}");
-    let models_url = fulcrum::core::midway::models_sync::MIDWAY_MODELS_URL;
+    let models_url = dbt::core::midway::models_sync::MIDWAY_MODELS_URL;
     let manifest_url = format!("{UPDATE_BASE_URL}latest.json");
 
     // Verify deterministic `dist/midway-models-v1.zip` exists and matches baked SHA-256
@@ -405,12 +421,12 @@ pub fn cmd_publish_cos(
     }
     let models_bytes = fs::read(&models_zip_path).map_err(|e| e.to_string())?;
     let models_sha256 = sha256_hex(&models_bytes);
-    if !models_sha256.eq_ignore_ascii_case(fulcrum::core::midway::models_sync::MIDWAY_MODELS_SHA256)
+    if !models_sha256.eq_ignore_ascii_case(dbt::core::midway::models_sync::MIDWAY_MODELS_SHA256)
     {
         return Err(format!(
             "dist/midway-models-v1.zip SHA-256 mismatch: local={} vs baked MIDWAY_MODELS_SHA256={}",
             models_sha256,
-            fulcrum::core::midway::models_sync::MIDWAY_MODELS_SHA256
+            dbt::core::midway::models_sync::MIDWAY_MODELS_SHA256
         ));
     }
 
@@ -418,21 +434,19 @@ pub fn cmd_publish_cos(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
+    let published_at = format_utc_rfc3339(now_secs);
 
-    let mut manifest = ReleaseManifest {
-        version: version.to_string(),
-        published_at: format_utc_rfc3339(now_secs),
-        exe_url: exe_url.clone(),
-        exe_sha256: exe_sha256.clone(),
+    let manifest = build_signed_manifest(
+        version,
+        &published_at,
+        &exe_url,
+        &exe_sha256,
         exe_size,
-        zip_url: zip_url.clone(),
-        zip_sha256: zip_sha256.clone(),
-        notes,
-        signature: String::new(),
-    };
-    let payload = canonical_signing_payload(&manifest);
-    let sig = signing_key.sign(payload.as_bytes());
-    manifest.signature = hex_encode(&sig.to_bytes());
+        &zip_url,
+        &zip_sha256,
+        &notes,
+        &signing_key,
+    );
 
     // Self-verify signed manifest against embedded RELEASE_PUBKEY before uploading
     let local_check = verify_manifest(&manifest, "0.0.1", &RELEASE_PUBKEY)
@@ -441,16 +455,57 @@ pub fn cmd_publish_cos(
 
     let manifest_json = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
 
+    // Legacy v0.4.x COS bridge: static COS buckets have no GitHub 301 redirect, and installed
+    // v0.4.1 COS binaries strictly allow only `https://<host>/fulcrum/`. When publishing under a
+    // new prefix (e.g. `dbt`), dual-publish the exact same `dbt.exe`/zip and an independently
+    // signed `fulcrum/latest.json` so existing v0.4.1 COS users upgrade in-place with zero breakage.
+    let need_legacy_cos_bridge = cos_prefix != "fulcrum";
+    let legacy_cos_base = format!("https://{}/fulcrum/", cos_cfg.host());
+    let legacy_exe_key = format!("fulcrum/releases/v{version}/dbt.exe");
+    let legacy_zip_key = format!("fulcrum/releases/v{version}/{zip_name}");
+    let legacy_manifest_key = "fulcrum/latest.json";
+    let legacy_exe_url = format!("{legacy_cos_base}releases/v{version}/dbt.exe");
+    let legacy_zip_url = format!("{legacy_cos_base}releases/v{version}/{zip_name}");
+    let legacy_manifest_url = format!("{legacy_cos_base}latest.json");
+    let legacy_manifest_json = if need_legacy_cos_bridge {
+        let bridge = build_signed_manifest(
+            version,
+            &published_at,
+            &legacy_exe_url,
+            &exe_sha256,
+            exe_size,
+            &legacy_zip_url,
+            &zip_sha256,
+            &notes,
+            &signing_key,
+        );
+        // Simulate exact v0.4.1 COS client verification (strict single `https://<host>/fulcrum/` prefix)
+        let v041_check = verify_manifest_with_allowed_prefixes(
+            &bridge,
+            "0.4.1",
+            &RELEASE_PUBKEY,
+            &[legacy_cos_base.as_str()],
+        )
+        .map_err(|e| format!("Legacy v0.4.1 COS bridge manifest verification failed: {e:?}"))?;
+        assert!(matches!(
+            v041_check,
+            ManifestCheckOutcome::UpdateAvailable | ManifestCheckOutcome::UpToDate
+        ));
+        Some(serde_json::to_vec_pretty(&bridge).map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
+
     // Step 4: Upload exe, zip, and latest.json to COS
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(120))
         .timeout_write(Duration::from_secs(120))
-        .user_agent(&format!("Fulcrum-Publisher/{version}"))
+        .user_agent(&format!("DBT-Publisher/{version}"))
         .build();
 
     println!(
-        "Uploading fulcrum.exe ({:.2} MB) -> {exe_url}",
+        "Uploading dbt.exe ({:.2} MB) -> {exe_url}",
         exe_size as f64 / (1024.0 * 1024.0)
     );
     cos_put_object(
@@ -482,7 +537,7 @@ pub fn cmd_publish_cos(
     cos_put_object(
         &agent,
         &cos_cfg,
-        models_key,
+        &models_key,
         "application/zip",
         Some("public, max-age=31536000, immutable"),
         &models_bytes,
@@ -492,11 +547,41 @@ pub fn cmd_publish_cos(
     cos_put_object(
         &agent,
         &cos_cfg,
-        manifest_key,
+        &manifest_key,
         "application/json; charset=utf-8",
         Some("no-cache, max-age=0"),
         &manifest_json,
     )?;
+
+    if let Some(ref bridge_json) = legacy_manifest_json {
+        println!(
+            "Dual-publishing v0.4.x COS bridge -> {legacy_exe_url}, {legacy_zip_url}, {legacy_manifest_url}"
+        );
+        cos_put_object(
+            &agent,
+            &cos_cfg,
+            &legacy_exe_key,
+            "application/octet-stream",
+            Some("public, max-age=31536000, immutable"),
+            &exe_bytes,
+        )?;
+        cos_put_object(
+            &agent,
+            &cos_cfg,
+            &legacy_zip_key,
+            "application/zip",
+            Some("public, max-age=31536000, immutable"),
+            &zip_bytes,
+        )?;
+        cos_put_object(
+            &agent,
+            &cos_cfg,
+            legacy_manifest_key,
+            "application/json; charset=utf-8",
+            Some("no-cache, max-age=0"),
+            bridge_json,
+        )?;
+    }
 
     // Step 5: Live public GET verification for all 3 URLs
     println!("Verifying public COS downloads...");
@@ -554,5 +639,339 @@ pub fn cmd_publish_cos(
         remote_manifest.version
     );
 
+    if need_legacy_cos_bridge {
+        let remote_bridge_exe = verify_public_get(&agent, &legacy_exe_url)?;
+        if remote_bridge_exe.len() as u64 != exe_size
+            || sha256_hex(&remote_bridge_exe) != exe_sha256
+        {
+            return Err("Remote legacy COS bridge exe mismatch".into());
+        }
+        let bridge_bust = format!("{legacy_manifest_url}?_v={now_secs}");
+        let remote_bridge_bytes = verify_public_get(&agent, &bridge_bust)?;
+        let remote_bridge: ReleaseManifest = serde_json::from_slice(&remote_bridge_bytes)
+            .map_err(|e| format!("Remote legacy COS bridge latest.json parse failed: {e}"))?;
+        verify_manifest_with_allowed_prefixes(
+            &remote_bridge,
+            "0.0.1",
+            &RELEASE_PUBKEY,
+            &[legacy_cos_base.as_str()],
+        )
+        .map_err(|e| format!("Remote legacy COS bridge Ed25519 verify failed: {e:?}"))?;
+        println!(
+            "  [OK] {legacy_manifest_url} (HTTP 200, v{}, v0.4.x COS bridge verified)",
+            remote_bridge.version
+        );
+    }
+
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_signed_manifest(
+    version: &str,
+    published_at: &str,
+    exe_url: &str,
+    exe_sha256: &str,
+    exe_size: u64,
+    zip_url: &str,
+    zip_sha256: &str,
+    notes: &str,
+    signing_key: &SigningKey,
+) -> ReleaseManifest {
+    let mut manifest = ReleaseManifest {
+        version: version.to_string(),
+        published_at: published_at.to_string(),
+        exe_url: exe_url.to_string(),
+        exe_sha256: exe_sha256.to_string(),
+        exe_size,
+        zip_url: zip_url.to_string(),
+        zip_sha256: zip_sha256.to_string(),
+        notes: notes.to_string(),
+        signature: String::new(),
+    };
+    let payload = canonical_signing_payload(&manifest);
+    let sig = signing_key.sign(payload.as_bytes());
+    manifest.signature = hex_encode(&sig.to_bytes());
+    manifest
+}
+
+const GITHUB_NEW_RELEASE_BASE: &str =
+    "https://github.com/rinchan-hoshino/dota2-build-tracker/releases/download/";
+const GITHUB_LEGACY_RELEASE_BASE: &str =
+    "https://github.com/rinchan-hoshino/fulcrum/releases/download/";
+
+/// Build an Ed25519-signed GitHub Releases `ReleaseManifest`.
+/// When `transition_legacy_url == true` (default for the rename transition release), uses the
+/// GitHub-301-redirected `rinchan-hoshino/fulcrum/releases/download/` prefix so BOTH existing
+/// v0.4.x (`fulcrum.exe`) and v0.5+ (`dbt.exe`) clients pass allowlist + signature verification.
+#[allow(clippy::too_many_arguments)]
+fn build_github_manifest(
+    version: &str,
+    published_at: &str,
+    exe_sha256: &str,
+    exe_size: u64,
+    zip_sha256: &str,
+    notes: &str,
+    transition_legacy_url: bool,
+    signing_key: &SigningKey,
+) -> ReleaseManifest {
+    let base = if transition_legacy_url {
+        GITHUB_LEGACY_RELEASE_BASE
+    } else {
+        GITHUB_NEW_RELEASE_BASE
+    };
+    let zip_name = format!("DBT-v{version}-win64-portable.zip");
+    let exe_url = format!("{base}v{version}/dbt.exe");
+    let zip_url = format!("{base}v{version}/{zip_name}");
+    build_signed_manifest(
+        version,
+        published_at,
+        &exe_url,
+        exe_sha256,
+        exe_size,
+        &zip_url,
+        zip_sha256,
+        notes,
+        signing_key,
+    )
+}
+
+/// Sign `dist/latest.json` for GitHub Releases (`xtask sign-github-manifest`).
+/// Defaults to `--transition-legacy-url` (verifying cleanly on BOTH v0.4.1 and v0.5+);
+/// pass `--new-url-only` after the transition window to switch URLs to `dota2-build-tracker`.
+pub fn cmd_sign_github_manifest(
+    root: &Path,
+    args: &[String],
+    package_fn: fn(&[String]) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut notes = String::new();
+    let mut exe_path = root
+        .join("target")
+        .join("x86_64-pc-windows-msvc")
+        .join("release")
+        .join("dbt.exe");
+    let mut out_dir = root.join("dist");
+    let mut transition_legacy_url = true;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--notes" => {
+                if let Some(n) = args.get(i + 1) {
+                    notes = n.clone();
+                    i += 2;
+                    continue;
+                }
+            }
+            "--exe" => {
+                if let Some(p) = args.get(i + 1) {
+                    exe_path = PathBuf::from(p);
+                    i += 2;
+                    continue;
+                }
+            }
+            "--out" => {
+                if let Some(p) = args.get(i + 1) {
+                    out_dir = PathBuf::from(p);
+                    i += 2;
+                    continue;
+                }
+            }
+            "--new-url-only" => {
+                transition_legacy_url = false;
+                i += 1;
+                continue;
+            }
+            "--transition-legacy-url" => {
+                transition_legacy_url = true;
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    if notes.trim().is_empty() {
+        return Err("Missing required --notes \"<player-readable release notes>\"".into());
+    }
+    validate_release_notes(&notes)?;
+
+    if !exe_path.is_file() {
+        return Err(format!(
+            "Release binary not found at {}",
+            exe_path.display()
+        ));
+    }
+
+    let pkg_args = vec![
+        "--exe".to_string(),
+        exe_path.to_string_lossy().to_string(),
+        "--out".to_string(),
+        out_dir.to_string_lossy().to_string(),
+    ];
+    package_fn(&pkg_args)?;
+
+    let version = CURRENT_VERSION;
+    let zip_name = format!("DBT-v{version}-win64-portable.zip");
+    let zip_path = out_dir.join(&zip_name);
+    let exe_bytes = fs::read(&exe_path).map_err(|e| e.to_string())?;
+    let zip_bytes = fs::read(&zip_path).map_err(|e| e.to_string())?;
+    if exe_bytes.len() < 2 || &exe_bytes[..2] != b"MZ" {
+        return Err("Refusing to sign non-PE dbt.exe (missing MZ header)".into());
+    }
+    let exe_sha256 = sha256_hex(&exe_bytes);
+    let zip_sha256 = sha256_hex(&zip_bytes);
+    let exe_size = exe_bytes.len() as u64;
+
+    let key_path = ed25519_key_path();
+    let key_file = ensure_ed25519_keypair(&key_path)?;
+    let seed_vec = hex_decode(&key_file.seed_hex)?;
+    let seed_arr: [u8; 32] = seed_vec
+        .try_into()
+        .map_err(|_| "Invalid 32-byte Ed25519 seed_hex")?;
+    let signing_key = SigningKey::from_bytes(&seed_arr);
+    if signing_key.verifying_key().to_bytes() != RELEASE_PUBKEY {
+        return Err(format!(
+            "Embedded RELEASE_PUBKEY does not match {}",
+            key_path.display()
+        ));
+    }
+
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let manifest = build_github_manifest(
+        version,
+        &format_utc_rfc3339(now_secs),
+        &exe_sha256,
+        exe_size,
+        &zip_sha256,
+        &notes,
+        transition_legacy_url,
+        &signing_key,
+    );
+
+    // Self-verify on v0.5+ allowlist AND (when transitioning) strict v0.4.1 legacy prefix
+    verify_manifest(&manifest, "0.0.1", &RELEASE_PUBKEY)
+        .map_err(|e| format!("GitHub manifest v0.5+ self-verify failed: {e:?}"))?;
+    if transition_legacy_url {
+        verify_manifest_with_allowed_prefixes(
+            &manifest,
+            "0.0.1",
+            &RELEASE_PUBKEY,
+            &[GITHUB_LEGACY_RELEASE_BASE],
+        )
+        .map_err(|e| format!("GitHub manifest v0.4.1 self-verify failed: {e:?}"))?;
+    }
+
+    let out_path = out_dir.join("latest.json");
+    let json = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
+    fs::write(&out_path, &json).map_err(|e| e.to_string())?;
+    println!(
+        "Signed GitHub Releases manifest -> {} (v{version}, transition_legacy_url={transition_legacy_url}, exe_url={})",
+        out_path.display(),
+        manifest.exe_url
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dbt::core::updater::VerifyError;
+
+    #[test]
+    fn v05_rename_cos_dual_bridge_and_github_transition_verify_both_v041_and_v050() {
+        let sk = SigningKey::from_bytes(&[0x55u8; 32]);
+        let pk = sk.verifying_key().to_bytes();
+        let exe_sha = sha256_hex(b"MZ-dummy-dbt-exe");
+        let zip_sha = sha256_hex(b"PK-dummy-dbt-zip");
+        let exe_size = 2 * 1024 * 1024;
+        let notes = "更名为 Dota 2 Build Tracker 并支持五维收藏";
+
+        // 1. COS dual-publish: new `dbt/` manifest for v0.5+, legacy `fulcrum/` bridge for v0.4.1
+        let cos_new_base = "https://cdn.example.com/dbt/";
+        let cos_old_base = "https://cdn.example.com/fulcrum/";
+        let m_cos_new = build_signed_manifest(
+            "0.5.0",
+            "2026-12-30T12:00:00Z",
+            &format!("{cos_new_base}releases/v0.5.0/dbt.exe"),
+            &exe_sha,
+            exe_size,
+            &format!("{cos_new_base}releases/v0.5.0/DBT-v0.5.0-win64-portable.zip"),
+            &zip_sha,
+            notes,
+            &sk,
+        );
+        let m_cos_bridge = build_signed_manifest(
+            "0.5.0",
+            "2026-12-30T12:00:00Z",
+            &format!("{cos_old_base}releases/v0.5.0/dbt.exe"),
+            &exe_sha,
+            exe_size,
+            &format!("{cos_old_base}releases/v0.5.0/DBT-v0.5.0-win64-portable.zip"),
+            &zip_sha,
+            notes,
+            &sk,
+        );
+
+        // Strict v0.4.1 COS client rejects `dbt/` prefix, accepts `fulcrum/` bridge cleanly!
+        assert!(matches!(
+            verify_manifest_with_allowed_prefixes(&m_cos_new, "0.4.1", &pk, &[cos_old_base]),
+            Err(VerifyError::UrlNotAllowed(_))
+        ));
+        assert_eq!(
+            verify_manifest_with_allowed_prefixes(&m_cos_bridge, "0.4.1", &pk, &[cos_old_base]),
+            Ok(ManifestCheckOutcome::UpdateAvailable)
+        );
+        // New v0.5.0 COS client accepts `dbt/` manifest cleanly!
+        assert_eq!(
+            verify_manifest_with_allowed_prefixes(&m_cos_new, "0.4.1", &pk, &[cos_new_base]),
+            Ok(ManifestCheckOutcome::UpdateAvailable)
+        );
+
+        // 2. GitHub Releases transition manifest passes BOTH v0.4.1 (strict legacy) AND v0.5.0 (dual allowlist)
+        let m_gh_transition = build_github_manifest(
+            "0.5.0",
+            "2026-12-30T12:00:00Z",
+            &exe_sha,
+            exe_size,
+            &zip_sha,
+            notes,
+            true,
+            &sk,
+        );
+        assert_eq!(
+            verify_manifest_with_allowed_prefixes(
+                &m_gh_transition,
+                "0.4.1",
+                &pk,
+                &[GITHUB_LEGACY_RELEASE_BASE]
+            ),
+            Ok(ManifestCheckOutcome::UpdateAvailable)
+        );
+        assert_eq!(
+            verify_manifest(&m_gh_transition, "0.4.1", &pk),
+            Ok(ManifestCheckOutcome::UpdateAvailable)
+        );
+
+        // Post-transition (`--new-url-only`) manifest passes v0.5.0 and uses `dota2-build-tracker`
+        let m_gh_new = build_github_manifest(
+            "0.5.1",
+            "2026-12-31T12:00:00Z",
+            &exe_sha,
+            exe_size,
+            &zip_sha,
+            notes,
+            false,
+            &sk,
+        );
+        assert!(m_gh_new.exe_url.starts_with(GITHUB_NEW_RELEASE_BASE));
+        assert_eq!(
+            verify_manifest(&m_gh_new, "0.5.0", &pk),
+            Ok(ManifestCheckOutcome::UpdateAvailable)
+        );
+    }
 }

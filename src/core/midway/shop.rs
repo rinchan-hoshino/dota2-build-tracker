@@ -61,7 +61,7 @@ pub fn should_prompt_reroll(
 /// Round-cap reroll gate (`m_nShopMaxItemCost[round]`):
 /// Returns `true` iff at least one uncompleted starred target, its unowned intermediate,
 /// or one of its missing components has base cost `<= shop_max_item_cost(round)`.
-/// Prevents pointless R1..=R6 rerolling when waiting solely for a 6500g antique like Ballista
+/// Prevents pointless R1..=R6 rerolling when waiting solely for a 6500g endgame antique
 /// whose shop drop chance is strictly 0% until R7 (`max_cost = 10,000g`).
 pub fn has_rollable_target_for_round(db: &MidwayDb, targets: &ActiveTargets, round: i32) -> bool {
     if round >= 14 {
@@ -201,6 +201,12 @@ pub enum OverlayTag {
     SaveSlot,
     /// L2 starred part carrying overpriced off-build affix (`溢价·慎买` / `OVERPRICED`).
     Overpriced,
+    /// R4~R6 pre-staged tier-2 intermediate for a high-`miss_drop` `T1` antique (`◆底材 A→B(-XX%)`).
+    BaitIntermediate {
+        item_id: String,
+        parent_id: String,
+        miss_drop_pct: i32,
+    },
 }
 
 /// Strongly typed reroll button tag.
@@ -226,6 +232,10 @@ pub struct OverlayBox {
     pub pinned_settled: bool,
     /// Metadata flag: true when this shop column or part carries an Eldritch curse.
     pub cursed: bool,
+    /// True when this offer matches a user-starred augment (`★收藏`) or souvenir (`★收藏首选`).
+    pub is_starred: bool,
+    /// Anti-blind-pick verdict when comparing a shop augment against starred augments (`>= 3.0pp` dual badge).
+    pub aug_verdict: Option<crate::core::midway::augment::StarredAugmentVerdict>,
     pub tag: OverlayTag,
 }
 
@@ -282,8 +292,7 @@ pub struct ActiveTargets {
     /// Computed economic priority tier (`T0..=T3`) per starred target `item_id`.
     pub item_tiers: HashMap<String, KitTier>,
     /// Active target `item_id`s sorted descending by `GoalPriority(I, r)`.
-    /// In R4~R6, craftable tier-2 bait intermediates for high-cost `T1` antiques (e.g. `item_dragon_lance`
-    /// and `item_dc_enchanted_quiver` for `item_dc_ballista`) are staged at the top.
+    /// In R4~R6, craftable tier-2 bait intermediates for high-`miss_drop` `T1` antiques are staged at the top.
     pub goal_order: Vec<String>,
     /// Continuous `GoalPriority(I, r)` score per active target / bait intermediate `item_id`.
     pub goal_priority: HashMap<String, f32>,
@@ -304,9 +313,7 @@ pub fn board_has_no_stars(board: &RecommendationBoard) -> bool {
         .kits
         .iter()
         .any(|k| k.slots.iter().any(|s| s.starred) || k.flex_items.iter().any(|f| f.starred));
-    let any_trans_star = board.transitions.iter().any(|t| t.starred);
     !any_kit_star
-        && !any_trans_star
         && board
             .core
             .iter()
@@ -406,8 +413,8 @@ struct PriorityCandidate {
     intermediate_ids: Vec<String>,
 }
 
-/// Compute V2b four-tier `GoalPriority(I, r)` and R4~R6 high-cost `T1` antique bait pre-staging.
-/// Replaces the legacy `Reverse(rem_gold) + 30%` cliff ordering that starved high-cost antiques like Ballista.
+/// Compute counterfactual `miss_drop`-driven `GoalPriority(I, r)` and gated R4~R6 `T1` antique bait pre-staging.
+/// Zero single-item hardcoding: bait pre-staging triggers strictly on empirical `D_miss >= 0.065`.
 fn finalize_target_priorities(
     out: &mut ActiveTargets,
     db: &MidwayDb,
@@ -442,7 +449,6 @@ fn finalize_target_priorities(
     let mut scored: Vec<(String, f32)> = Vec::with_capacity(candidates.len() + 4);
 
     for c in candidates {
-        let tier = out.item_tiers.get(&c.item_id).copied().unwrap_or(KitTier::T2);
         let total = c.total_cost.max(1);
         let rem = c.rem_gold.max(0);
         out.remaining_gold.insert(c.item_id.clone(), rem);
@@ -451,32 +457,38 @@ fn finalize_target_priorities(
         } else {
             ((total - rem) as f32 / total as f32).clamp(0.0, 1.0)
         };
+
+        let tier = out.item_tiers.get(&c.item_id).copied().unwrap_or(KitTier::T2);
         if ratio >= 0.65 || c.antique_wait {
             out.almost_done_ids.insert(c.item_id.clone());
             out.primary_targets.insert(c.item_id.clone());
         }
 
-        let delta_wr = db
-            .arch_item_stat(hero_npc, arch_id, &c.item_id)
-            .map(|st| st.eq_delta)
-            .unwrap_or_else(|| db.item_win_points(hero_npc, &c.item_id).0);
-        let eff_rem = rem.max(400) as f32;
-        let efficiency_bonus = ((delta_wr + 1.0) / eff_rem) * 1000.0;
+        let d = db
+            .item_miss_drop(hero_npc, arch_id, &all_ids, &c.item_id)
+            .clamp(-0.05, 0.35);
+        let rem_k = rem.max(450) as f32 / 1000.0;
+        let efficiency_bonus = ((100.0 * d + 2.0) * 180.0) / rem_k;
         let linear_sunk_bonus = ratio * 280.0;
         let wait_bonus = if c.antique_wait { 150.0 } else { 0.0 };
 
-        let prio = tier_base(tier, eff_round) + efficiency_bonus + linear_sunk_bonus + wait_bonus;
+        let prio = tier_base(tier, eff_round)
+            + d * 2400.0
+            + efficiency_bonus
+            + linear_sunk_bonus
+            + wait_bonus;
         out.goal_priority.insert(c.item_id.clone(), prio);
         scored.push((c.item_id.clone(), prio));
 
-        // R4~R6 High-cost T1 antique bait intermediate pre-staging (V2b §2.2):
-        // When a starred T1 antique (e.g. Ballista 6500g) cannot drop yet because `cost > shop_max_item_cost(r)`,
-        // pre-stage its craftable tier-2 intermediates (e.g. Dragon Lance 2000g, Enchanted Quiver 2700g)
-        // as top-priority R4~R6 crafting targets to condense slots and activate the 9.25x R7+ bait multiplier!
+        // R4~R6 data-gated T1 core antique bait pre-staging:
+        // Strictly gated on `tier == KitTier::T1 && D_miss >= 0.065` (true core whose absence drops
+        // win rate >= 6.5pp) and `total_cost > round_cap`, pre-staging craftable `1400..=round_cap`
+        // tier-2 intermediates to condense slots and activate the 9.25x R7+ roll bait multiplier.
         if (4..=6).contains(&eff_round)
             && c.is_antique
-            && tier == KitTier::T1
             && c.total_cost > round_cap
+            && tier == KitTier::T1
+            && d >= 0.065
         {
             for inter_id in &c.intermediate_ids {
                 if bag_set.contains(inter_id.as_str()) {
@@ -492,8 +504,6 @@ fn finalize_target_priorities(
                     continue;
                 }
                 if out.bait_intermediates.insert(inter_id.clone()) {
-                    // Priority 3600+ sits strictly above normal T1 (3000) so R4~R6 builds the bait first;
-                    // cheaper / more-sunk intermediate finishes first (e.g. Dragon Lance 2000g before Quiver 2700g).
                     let inter_craft =
                         crate::core::midway::recipe::resolve_craft_tree(db, inter_id, bag, None);
                     let inter_rem = inter_craft
@@ -503,13 +513,13 @@ fn finalize_target_priorities(
                     let inter_sunk = ((inter_it.cost - inter_rem).max(0) as f32
                         / inter_it.cost.max(1) as f32)
                         * 200.0;
-                    let bait_prio =
-                        3600.0 + (1000.0 / inter_rem.max(400) as f32) * 100.0 + inter_sunk;
+                    let rem_term = 100_000.0 / inter_rem.max(400) as f32;
+                    let bait_prio = (3350.0 + d * 2200.0 + rem_term + inter_sunk)
+                        .max(prio + 1.0 + rem_term);
                     out.goal_priority.insert(inter_id.clone(), bait_prio);
                     out.primary_targets.insert(inter_id.clone());
                     out.remaining_gold.insert(inter_id.clone(), inter_rem);
                     scored.push((inter_id.clone(), bait_prio));
-                    // Register this bait intermediate's missing parts with the bait as parent
                     if let Some(ref ic) = inter_craft {
                         for p in &ic.missing_any_ids {
                             let entry = out.missing_parts.entry(p.clone()).or_default();
@@ -576,11 +586,6 @@ pub fn derive_active_targets(board: &RecommendationBoard, db: &MidwayDb, round: 
             if slot.starred {
                 add_target(&slot.item_id, slot.category, &slot.craft);
             }
-        }
-    }
-    for tr_item in &board.transitions {
-        if tr_item.starred {
-            add_target(&tr_item.transition.item_id, tr_item.category, &tr_item.craft);
         }
     }
     for item in board
@@ -672,11 +677,6 @@ pub fn derive_active_targets_for_shop(
             }
         }
     }
-    for tr_item in &board.transitions {
-        if tr_item.starred {
-            add_target(&tr_item.transition.item_id, tr_item.category, &tr_item.craft);
-        }
-    }
     for item in board
         .core
         .iter()
@@ -754,6 +754,10 @@ pub struct ShopPlanInput<'a> {
     pub targets: &'a ActiveTargets,
     pub bag: &'a [String],
     pub starred_targets: &'a [String],
+    /// User-starred augments (`affix_id` or `"skill:<id>"`) for the active bucket (`§2.2 ②`).
+    pub starred_augments: &'a [String],
+    /// Combined archetype `*` and global `#` starred souvenir short IDs (`§2.2 ④`).
+    pub starred_souvenirs: &'a [String],
     pub gold: i32,
     pub round: i32,
     pub lives: usize,
@@ -905,6 +909,8 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
         targets,
         bag,
         starred_targets,
+        starred_augments,
+        starred_souvenirs,
         gold,
         round,
         lives,
@@ -945,6 +951,7 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
         round: eff_round,
         bag,
         starred_targets,
+        starred_augments,
         has_shard,
         has_scepter,
         souvenirs,
@@ -1042,7 +1049,7 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
     }
 
     let mut matched_craft_ids: HashSet<String> = HashSet::new();
-    for (_idx, craft) in crafts.iter().enumerate() {
+    for craft in &crafts {
         if matched_craft_ids.contains(&craft.item_id) {
             continue;
         }
@@ -1129,6 +1136,8 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                 is_antique: true,
                 pinned_settled: settled,
                 cursed: cand.cursed,
+                is_starred: false,
+                aug_verdict: None,
                 tag: if settled {
                     OverlayTag::HoldLate
                 } else {
@@ -1155,17 +1164,39 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
             has_mandatory_buy = true;
 
             let is_finish = cand.is_craft_bar || net_delta <= 0;
+            let tag = if targets.bait_intermediates.contains(&cand.item_id) {
+                let parent_id = targets
+                    .intermediate_finished
+                    .get(&cand.item_id)
+                    .and_then(|v| v.first())
+                    .cloned()
+                    .unwrap_or_else(|| cand.parent_id.clone());
+                let miss_drop_pct = (db.item_miss_drop(
+                    &board.hero_npc,
+                    &board.archetype_id,
+                    starred_targets,
+                    &parent_id,
+                ) * 100.0)
+                    .round() as i32;
+                OverlayTag::BaitIntermediate {
+                    item_id: cand.item_id.clone(),
+                    parent_id,
+                    miss_drop_pct,
+                }
+            } else if is_finish {
+                OverlayTag::Finish(step_seq)
+            } else {
+                OverlayTag::Buy(step_seq)
+            };
             boxes.push(OverlayBox {
                 rect: cand.rect,
                 kind: HighlightKind::PrimaryBuy,
                 is_antique: cand.is_antique,
                 pinned_settled: false,
                 cursed: cand.cursed,
-                tag: if is_finish {
-                    OverlayTag::Finish(step_seq)
-                } else {
-                    OverlayTag::Buy(step_seq)
-                },
+                is_starred: false,
+                aug_verdict: None,
+                tag,
             });
         } else if !can_afford && !is_final_shop && col_idx.is_some() {
             let ci = col_idx.unwrap();
@@ -1177,6 +1208,8 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                 is_antique: cand.is_antique,
                 pinned_settled: settled,
                 cursed: cand.cursed,
+                is_starred: false,
+                aug_verdict: None,
                 tag: if settled {
                     OverlayTag::Pinned
                 } else {
@@ -1212,6 +1245,8 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                 is_antique: false,
                 pinned_settled: false,
                 cursed: false,
+                is_starred: false,
+                aug_verdict: None,
                 tag: OverlayTag::BuyLife,
             });
         }
@@ -1268,6 +1303,8 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                     is_antique: false,
                     pinned_settled: false,
                     cursed: false,
+                    is_starred: false,
+                    aug_verdict: None,
                     tag: OverlayTag::Buy(step_seq),
                 });
             }
@@ -1277,7 +1314,17 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                 .unwrap_or_else(|| {
                     db.arch_souv_win_points(&board.hero_npc, &board.archetype_id, &souv.short)
                 });
-            let threshold = if is_final_shop { 0.5 } else { 1.5 };
+            let is_souv_starred = starred_souvenirs.iter().any(|s| {
+                let sh = s.trim_start_matches("item_dark_carnival_relic_");
+                sh == souv.short || s == &offer.item_id
+            });
+            let threshold = if is_souv_starred {
+                -1.5
+            } else if is_final_shop {
+                0.5
+            } else {
+                1.5
+            };
             let free_budget = (sim_gold - keep_gold).max(0);
             if pts >= threshold && (offer.price <= 0 || free_budget >= offer.price) {
                 sim_gold = (sim_gold - offer.price.max(0)).max(0);
@@ -1287,6 +1334,8 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                     is_antique: false,
                     pinned_settled: false,
                     cursed: false,
+                    is_starred: is_souv_starred,
+                    aug_verdict: None,
                     tag: OverlayTag::Souvenir,
                 });
             }
@@ -1311,6 +1360,8 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                                 is_antique,
                                 pinned_settled: false,
                                 cursed: false,
+                                is_starred: false,
+                                aug_verdict: None,
                                 tag: if net_delta <= 0 {
                                     OverlayTag::Finish(step_seq)
                                 } else {
@@ -1339,6 +1390,8 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                                 is_antique: false,
                                 pinned_settled: false,
                                 cursed: false,
+                                is_starred: false,
+                                aug_verdict: None,
                                 tag: if net_delta <= 0 {
                                     OverlayTag::Finish(step_seq)
                                 } else {
@@ -1367,10 +1420,19 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
             );
             let scroll_roi = eval.gold_value.total_gold / (offer.price.max(250) as f32);
             let scroll_gate = (active_t1_roi * 1.30).max(1.20);
-            let passes_scroll_roi = eval.is_high_value
+            let is_usable_aug = !matches!(eval.placement, AugmentPlacement::Unusable(_));
+            let passes_scroll_roi = (eval.is_high_value
                 && (eval.is_passive_charge_synergy
                     || scroll_roi >= scroll_gate
-                    || eval.points >= 4.0);
+                    || eval.points >= 4.0))
+                || (eval.is_starred && is_usable_aug && !offer.has_penalty);
+            let aug_verdict = crate::core::midway::augment::evaluate_starred_augment_comparison(
+                db,
+                &board.hero_npc,
+                &board.archetype_id,
+                &offer.item_id,
+                starred_augments,
+            );
 
             if passes_scroll_roi && (offer.price <= 0 || gold >= offer.price || !is_final_shop) {
                 any_aug_offer_needed = true;
@@ -1408,6 +1470,8 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                         is_antique: false,
                         pinned_settled: false,
                         cursed: false,
+                        is_starred: eval.is_starred,
+                        aug_verdict,
                         tag,
                     });
                 } else if !is_final_shop && offer.price > gold {
@@ -1418,7 +1482,8 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                         &offer.item_id,
                     );
                     let worthy_pin = is_usable
-                        && (eval.is_passive_charge_synergy
+                        && (eval.is_starred
+                            || eval.is_passive_charge_synergy
                             || offer.tier >= 4
                             || (offer.tier >= 3 && !offer.has_penalty && arch_pts >= 2.0)
                             || (offer.tier == 2
@@ -1433,6 +1498,8 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                             is_antique: false,
                             pinned_settled: settled,
                             cursed: false,
+                            is_starred: eval.is_starred,
+                            aug_verdict,
                             tag: if settled {
                                 OverlayTag::Pinned
                             } else {
@@ -1460,6 +1527,8 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
         rect: NormRect,
         is_core_aug_boost: bool,
         is_overpriced_raw: bool,
+        is_starred: bool,
+        aug_verdict: Option<crate::core::midway::augment::StarredAugmentVerdict>,
     }
 
     let mut part_cands: Vec<PartCand> = Vec::new();
@@ -1488,6 +1557,8 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                 let base_cost = db.item(&part.item_id).map(|i| i.cost).unwrap_or(0);
                 let mut is_core_aug_boost = false;
                 let mut is_overpriced_raw = false;
+                let mut is_starred = false;
+                let mut aug_verdict = None;
                 let mut actual_premium = 0i32;
 
                 if let Some(aug) = &part.aug {
@@ -1497,6 +1568,8 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                     } else {
                         ITEM_AFFIX_GOLD_COST[t_idx]
                     };
+                    // Preserve `AugmentGoldValue` truth unmodified; apply starred-augment
+                    // shop-layer exemption & priority boost cleanly on top.
                     let gv = evaluate_augment_gold_value(
                         db,
                         &aug_ctx,
@@ -1509,7 +1582,6 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                     is_core_aug_boost = gv.is_core_part_boost;
                     is_overpriced_raw = gv.is_overpriced_offbuild;
 
-                    // Also check passive-charge synergy attached to a target part
                     let eval = evaluate_augment(
                         db,
                         &aug_ctx,
@@ -1520,7 +1592,16 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                         true,
                         true,
                     );
-                    if eval.is_passive_charge_synergy {
+                    is_starred = eval.is_starred;
+                    aug_verdict =
+                        crate::core::midway::augment::evaluate_starred_augment_comparison(
+                            db,
+                            &board.hero_npc,
+                            &board.archetype_id,
+                            &aug.affix_id,
+                            starred_augments,
+                        );
+                    if eval.is_passive_charge_synergy || (eval.is_starred && !aug.has_penalty) {
                         is_core_aug_boost = true;
                         is_overpriced_raw = false;
                     }
@@ -1551,11 +1632,13 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                     rect: part.rect,
                     is_core_aug_boost,
                     is_overpriced_raw,
+                    is_starred,
+                    aug_verdict,
                 });
             } else if part.price > 0 && part.price <= sim_gold {
                 // Non-target part: V2b §3.2 Rule 1 prohibits boosting non-starred random parts,
-                // EXCEPT ultra-rare passive-charge synergy (`item_extra_charge` for Echo Sabre / Ballista)
-                // or T3/T4 high-value standalone-grade attached augments when affordable.
+                // EXCEPT passive-charge synergy (`item_extra_charge` for passive-cooldown items)
+                // or explicitly starred attached augments (`eval.is_starred`) when usable & affordable.
                 if let Some(aug) = &part.aug {
                     let eval = evaluate_augment(
                         db,
@@ -1567,9 +1650,22 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                         true,
                         false,
                     );
-                    if eval.is_passive_charge_synergy {
+                    let is_usable = !matches!(eval.placement, AugmentPlacement::Unusable(_));
+                    if eval.is_passive_charge_synergy
+                        || (eval.is_starred && is_usable && !aug.has_penalty)
+                    {
                         col_has_active_need[ci] = true;
-                        has_mandatory_buy = true;
+                        if eval.is_passive_charge_synergy {
+                            has_mandatory_buy = true;
+                        }
+                        let aug_verdict =
+                            crate::core::midway::augment::evaluate_starred_augment_comparison(
+                                db,
+                                &board.hero_npc,
+                                &board.archetype_id,
+                                &aug.affix_id,
+                                starred_augments,
+                            );
                         let tag = match &eval.placement {
                             AugmentPlacement::BestItem { item_id, .. } => OverlayTag::CoreAugTo {
                                 item_id: item_id.clone(),
@@ -1592,6 +1688,8 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                             is_antique: false,
                             pinned_settled: false,
                             cursed: false,
+                            is_starred: eval.is_starred,
+                            aug_verdict,
                             tag,
                         });
                     }
@@ -1622,17 +1720,20 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
             rect: offer.rect,
             is_core_aug_boost: false,
             is_overpriced_raw: false,
+            is_starred: false,
+            aug_verdict: None,
         });
     }
 
     // Sort all buyable starred parts by:
     // 1. Target GoalPriority DESC (single-target focus: T0/Bait -> T1 -> T2 -> T3)
-    // 2. Within same target: non-overpriced first, CoreSkill boost first, cheaper first
+    // 2. Within same target: non-overpriced first, starred augment first, CoreSkill boost first, cheaper first
     part_cands.sort_by(|a, b| {
         b.parent_prio
             .total_cmp(&a.parent_prio)
             .then_with(|| a.parent_id.cmp(&b.parent_id))
             .then_with(|| a.is_overpriced_raw.cmp(&b.is_overpriced_raw))
+            .then_with(|| b.is_starred.cmp(&a.is_starred))
             .then_with(|| b.is_core_aug_boost.cmp(&a.is_core_aug_boost))
             .then_with(|| a.price.cmp(&b.price))
             .then_with(|| a.item_id.cmp(&b.item_id))
@@ -1659,6 +1760,8 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                 is_antique: false,
                 pinned_settled: false,
                 cursed: cand.cursed,
+                is_starred: cand.is_starred,
+                aug_verdict: cand.aug_verdict.clone(),
                 tag: OverlayTag::Overpriced,
             });
             continue;
@@ -1681,6 +1784,8 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                 is_antique: false,
                 pinned_settled: false,
                 cursed: cand.cursed,
+                is_starred: cand.is_starred,
+                aug_verdict: cand.aug_verdict.clone(),
                 tag: OverlayTag::SaveSlot,
             });
             continue;
@@ -1718,6 +1823,8 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                 is_antique: false,
                 pinned_settled: false,
                 cursed: cand.cursed,
+                is_starred: cand.is_starred,
+                aug_verdict: cand.aug_verdict.clone(),
                 tag,
             });
         } else {
@@ -1730,6 +1837,8 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                 is_antique: false,
                 pinned_settled: false,
                 cursed: cand.cursed,
+                is_starred: cand.is_starred,
+                aug_verdict: cand.aug_verdict.clone(),
                 tag: OverlayTag::Alt,
             });
         }
@@ -1746,6 +1855,8 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                 is_antique: false,
                 pinned_settled: false,
                 cursed: false,
+                is_starred: false,
+                aug_verdict: None,
                 tag: OverlayTag::Unpin,
             });
         }
@@ -1758,6 +1869,8 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                 is_antique: false,
                 pinned_settled: false,
                 cursed: false,
+                is_starred: false,
+                aug_verdict: None,
                 tag: OverlayTag::Unpin,
             });
         }
@@ -2006,6 +2119,8 @@ impl ShopStabilizer {
         board: &RecommendationBoard,
         bag: &[String],
         starred_targets: &[String],
+        starred_augments: &[String],
+        starred_souvenirs: &[String],
         gold: i32,
         round: i32,
         lives: Option<i32>,
@@ -2097,6 +2212,8 @@ impl ShopStabilizer {
             targets: &targets,
             bag,
             starred_targets,
+            starred_augments,
+            starred_souvenirs,
             gold,
             round,
             lives: lives.unwrap_or(3).max(0) as usize,
@@ -2223,6 +2340,8 @@ mod tests {
             targets: &targets,
             bag: &bag,
             starred_targets: &starred_vec,
+            starred_augments: &[],
+            starred_souvenirs: &[],
             gold: budget,
             round: 8,
             lives: 3,
@@ -2405,6 +2524,28 @@ mod tests {
             "R7+ must not keep R4~R6 bait_intermediates active: {:?}",
             targets_r7.bait_intermediates
         );
+
+        // Low-miss_drop antique (`D < 0.065`) must NOT trigger R4~R6 bait pre-staging even in R5.
+        let low_hero = "npc_dota_hero_crystal_maiden";
+        let low_arch = "crystal_maiden_crystal_maiden_freezing";
+        let low_kit = &db.arch_kits(low_hero, low_arch)[0];
+        let low_stars: HashSet<String> = low_kit.items.iter().cloned().collect();
+        let low_board = build_recommendation_board_for_archetype(
+            &db,
+            low_hero,
+            Archetype::Magic,
+            low_arch,
+            &[],
+            &low_stars,
+            &HashSet::new(),
+            &HashMap::new(),
+        );
+        let low_targets_r5 = derive_active_targets(&low_board, &db, 5);
+        assert!(
+            low_targets_r5.bait_intermediates.is_empty(),
+            "CM Freezing antiques with D < 0.065 must NOT pre-stage R4~R6 bait intermediates: {:?}",
+            low_targets_r5.bait_intermediates
+        );
     }
 
     #[test]
@@ -2452,6 +2593,8 @@ mod tests {
             targets: &targets,
             bag: &bag,
             starred_targets: &starred_vec,
+            starred_augments: &[],
+            starred_souvenirs: &[],
             gold: 3000,
             round: 5,
             lives: 3,
@@ -2578,6 +2721,8 @@ mod tests {
             targets: &targets,
             bag: &[],
             starred_targets: &starred_vec,
+            starred_augments: &[],
+            starred_souvenirs: &[],
             gold: 6000,
             round: 7,
             lives: 3,
@@ -2692,6 +2837,8 @@ mod tests {
             targets: &targets_r5,
             bag: &bag,
             starred_targets: &starred_vec,
+            starred_augments: &[],
+            starred_souvenirs: &[],
             gold: 5000,
             round: 5,
             lives: 3,
@@ -2736,6 +2883,8 @@ mod tests {
             targets: &targets_r7,
             bag: &bag,
             starred_targets: &starred_vec,
+            starred_augments: &[],
+            starred_souvenirs: &[],
             gold: 5000,
             round: 7,
             lives: 3,
@@ -2763,6 +2912,262 @@ mod tests {
         assert!(
             scene_r7.show_reroll_hint,
             "R7 with rollable Ballista and free reroll must prompt reroll"
+        );
+    }
+
+    #[test]
+    fn v05_review_p0_1_starred_attached_parts_and_stabilizer_preserve_gold_value_and_highlight() {
+        let db = real_db();
+        let hero = "npc_dota_hero_axe";
+        let arch = "axe_counter_helix";
+        let profile = db.classify_arch_skills(hero, arch);
+        let off_skill = profile
+            .off_build_skills
+            .first()
+            .expect("axe_counter_helix must have an off_build skill")
+            .clone();
+        // Find a real affix targeting `off_skill`
+        let off_affix = db
+            .raw
+            .affixes
+            .iter()
+            .find(|a| a.target == off_skill)
+            .expect("must have an affix targeting Axe off_build skill")
+            .id
+            .clone();
+
+        // Pick a real starred 6-slot kit target and one of its active missing leaf parts
+        let mut starred = HashSet::new();
+        let kit0 = &db.arch_kits(hero, arch)[0].items;
+        for id in kit0 {
+            starred.insert(id.clone());
+        }
+
+        let board = build_recommendation_board_for_archetype(
+            &db,
+            hero,
+            Archetype::Frontline,
+            arch,
+            &[],
+            &starred,
+            &HashSet::new(),
+            &HashMap::new(),
+        );
+        let targets = derive_active_targets(&board, &db, 6);
+        let mut missing_cands: Vec<(&String, &Vec<String>)> =
+            targets.missing_parts.iter().collect();
+        missing_cands.sort_by(|a, b| a.0.cmp(b.0));
+        let (target_part, target_parent, target_parents) = missing_cands
+            .into_iter()
+            .find_map(|(part_id, parents)| {
+                let cost = db.item(part_id).map(|i| i.cost).unwrap_or(9999);
+                if cost <= 1500 && !targets.finished.contains_key(part_id) {
+                    parents
+                        .first()
+                        .map(|p| (part_id.clone(), p.clone(), parents.clone()))
+                } else {
+                    None
+                }
+            })
+            .expect("targets must contain an affordable missing leaf part");
+        let part_base_cost = db.item(&target_part).map(|i| i.cost).unwrap_or(500);
+        let starred_vec: Vec<String> = starred.iter().cloned().collect();
+        let starred_augs = vec![format!("skill:{off_skill}")];
+
+        // 1. AugmentGoldValue truth stays strictly unmodified (`is_overpriced_offbuild == true` for T4 premium)
+        let aug_ctx = crate::core::midway::augment::AugmentCtx {
+            hero_npc: hero,
+            archetype_id: arch,
+            bag: &[],
+            starred_targets: &starred_vec,
+            starred_augments: &starred_augs,
+            round: 6,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &[],
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            slot_filled_counts: None,
+        };
+        let gv = crate::core::midway::augment::evaluate_augment_gold_value(
+            &db,
+            &aug_ctx,
+            &profile,
+            &off_affix,
+            4,
+            false,
+            1000,
+        );
+        assert!(
+            gv.is_overpriced_offbuild,
+            "AugmentGoldValue truth must NOT be falsified by starring an off_build skill"
+        );
+
+        // 2. Shop layer: target part with starred off_build affix is NOT marked Overpriced;
+        //    non-target part with starred affix lights up CoreAugment; unaffordable right-col offer SuggestPin!
+        let non_target_part = "item_branches".to_string();
+        let owned_other = kit0
+            .iter()
+            .find(|id| !target_parents.contains(*id) && **id != target_part)
+            .cloned()
+            .unwrap_or_else(|| "item_blink".to_string());
+        let scene = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &board,
+            targets: &targets,
+            bag: std::slice::from_ref(&owned_other), // own a different kit item so augment has a valid socket without owning `target_parent`
+            starred_targets: &starred_vec,
+            starred_augments: &starred_augs,
+            starred_souvenirs: &[],
+            gold: 3000,
+            round: 6,
+            lives: 3,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &[],
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            columns: vec![
+                ShopPlanColumn {
+                    item_id: target_parent.clone(),
+                    total_price: 9000,
+                    pinned: Some(false),
+                    header_rect: rect_at(0, 0),
+                    parts: vec![ShopPlanPart {
+                        item_id: target_part.clone(),
+                        price: part_base_cost + 1000,
+                        owned: false,
+                        cursed: false,
+                        rect: rect_at(0, 1),
+                        aug_rect: Some(rect_at(0, 2)),
+                        aug: Some(ShopPlanAug {
+                            affix_id: off_affix.clone(),
+                            tier: 4,
+                            has_penalty: false,
+                        }),
+                    }],
+                },
+                ShopPlanColumn {
+                    item_id: "item_dagon".to_string(),
+                    total_price: 9000,
+                    pinned: Some(false),
+                    header_rect: rect_at(1, 0),
+                    parts: vec![ShopPlanPart {
+                        item_id: non_target_part,
+                        price: 800,
+                        owned: false,
+                        cursed: false,
+                        rect: rect_at(1, 1),
+                        aug_rect: Some(rect_at(1, 2)),
+                        aug: Some(ShopPlanAug {
+                            affix_id: off_affix.clone(),
+                            tier: 3,
+                            has_penalty: false,
+                        }),
+                    }],
+                },
+            ],
+            crafts: vec![],
+            offers: vec![ShopPlanOffer {
+                item_id: off_affix.clone(),
+                price: 5000, // unaffordable with 3000g -> must SuggestPin via worthy_pin!
+                was_price: 5000,
+                lto: false,
+                tier: 2,
+                has_penalty: false,
+                rect: rect_at(3, 1),
+            }],
+            aug_pinned: Some(false),
+            first_aug_rect: Some(rect_at(3, 1)),
+            life_offer: None,
+            reroll: None,
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+
+        let target_box = scene
+            .boxes
+            .iter()
+            .find(|b| b.rect == rect_at(0, 1))
+            .expect("target part with starred off_build affix must be highlighted");
+        assert_ne!(
+            target_box.tag,
+            OverlayTag::Overpriced,
+            "starred off_build attached part must be exempt from Overpriced in shop layer"
+        );
+        assert_eq!(target_box.kind, HighlightKind::PrimaryBuy);
+        assert!(target_box.is_starred, "target part box must carry is_starred=true");
+
+        let non_target_box = scene
+            .boxes
+            .iter()
+            .find(|b| b.rect == rect_at(1, 2))
+            .expect("non-target part with starred affix must light up");
+        assert_eq!(non_target_box.kind, HighlightKind::CoreAugment);
+        assert!(non_target_box.is_starred);
+
+        let pin_box = scene
+            .boxes
+            .iter()
+            .find(|b| b.rect == rect_at(3, 1))
+            .expect("unaffordable starred right-col offer must trigger worthy_pin");
+        assert_eq!(pin_box.kind, HighlightKind::SuggestPin);
+        assert!(pin_box.is_starred);
+
+        // 3. ShopStabilizer::plan_overlay preserves starred_augments (never drops them to &[])
+        let mut stab = ShopStabilizer::default();
+        let make_col = |slot_index: usize| ObservedColumn {
+            slot_index,
+            item_id: Some("item_dagon".to_string()),
+            total_price: 9000,
+            pinned: false,
+            header_rect: rect_at(slot_index, 0),
+            parts: vec![],
+        };
+        let raw_frame = RawShopFrame {
+            shop_open: true,
+            expected_columns: 3,
+            columns: vec![make_col(0), make_col(1), make_col(2)],
+            standalone_augments: vec![ObservedAugment {
+                affix_id: off_affix,
+                tier: 2,
+                price: 5000,
+                has_penalty: false,
+                rect: rect_at(3, 1),
+            }],
+            pending_standalone_ocr: false,
+            reroll_cost: None,
+            reroll_free_left: 0,
+            reroll_rect: None,
+            timestamp_ms: 100,
+        };
+        stab.ingest(raw_frame.clone());
+        stab.ingest(RawShopFrame {
+            timestamp_ms: 200,
+            ..raw_frame
+        });
+        let stab_scene = stab.plan_overlay(
+            &db,
+            &board,
+            &[target_parent],
+            &starred_vec,
+            &starred_augs,
+            &[],
+            3000,
+            6,
+            Some(3),
+            false,
+            false,
+            &[],
+            &[],
+            200,
+        );
+        assert!(
+            stab_scene
+                .boxes
+                .iter()
+                .any(|b| b.rect == rect_at(3, 1) && b.is_starred),
+            "ShopStabilizer::plan_overlay must forward starred_augments cleanly"
         );
     }
 }

@@ -6,17 +6,17 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use fontdue::{Font, FontSettings};
-use fulcrum::core::atlas::PortraitAtlas;
-use fulcrum::core::i18n::Language;
-use fulcrum::core::midway::data::{ItemCategory, MidwayDb};
-use fulcrum::core::midway::recipe::CraftNode;
-use fulcrum::core::midway::recommend::{
+use dbt::core::atlas::PortraitAtlas;
+use dbt::core::i18n::Language;
+use dbt::core::midway::data::{ItemCategory, MidwayDb};
+use dbt::core::midway::recipe::CraftNode;
+use dbt::core::midway::recommend::{
     format_win_points, item_matches_other_category, rounded_win_points_tenths, OtherCategory,
     RecommendedItem, RECOMMEND_WIN_POINTS_TENTHS_THRESHOLD,
 };
-use fulcrum::core::midway::{search_midway_heroes, MidwaySession};
-use fulcrum::core::model::{AppMode, HeroDb};
-use fulcrum::core::ui_nav::TopBarLayout;
+use dbt::core::midway::{search_midway_heroes, MidwaySession};
+use dbt::core::model::{AppMode, HeroDb};
+use dbt::core::ui_nav::TopBarLayout;
 use image::imageops::FilterType;
 use image::{DynamicImage, Rgba, RgbaImage};
 
@@ -386,11 +386,11 @@ pub fn cmd_render_fix_verify(repo_root: &Path, args: &[String]) -> Result<(), St
 }
 
 pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(), String> {
-    use fulcrum::core::midway::mom::build::Ctx;
-    use fulcrum::core::midway::mom_engine::{build_mom_overlay_scene, MomVisionEngine};
-    use fulcrum::core::midway::mom_place::Shot;
-    use fulcrum::core::midway::recommend::recommend_hero_picks_with_ids;
-    use fulcrum::core::midway::shop::HighlightKind;
+    use dbt::core::midway::mom::build::Ctx;
+    use dbt::core::midway::mom_engine::{build_mom_overlay_scene, MomVisionEngine};
+    use dbt::core::midway::mom_place::Shot;
+    use dbt::core::midway::recommend::recommend_hero_picks_with_ids;
+    use dbt::core::midway::shop::HighlightKind;
     use std::collections::HashMap;
 
     let out_path = args
@@ -461,10 +461,10 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
         ..Ctx::default()
     };
     let shop_analysis = engine.analyze_shot(&shop_shot, &shop_ctx, 1.0)?;
-    let shop_board = fulcrum::core::midway::recommend::build_recommendation_board(
+    let shop_board = dbt::core::midway::recommend::build_recommendation_board(
         &db,
         "npc_dota_hero_kunkka",
-        fulcrum::core::midway::data::Archetype::Physical,
+        dbt::core::midway::data::Archetype::Physical,
         &[],
         &HashSet::new(),
         &HashSet::new(),
@@ -597,7 +597,7 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
             HighlightKind::KitOption => Rgba([104, 204, 212, 230]),
         };
         canvas.stroke_rect(bx, by, bw, bh, 2, col);
-        let lbl = fulcrum::core::i18n::format_overlay_tag(Language::ZhCn, &b.tag);
+        let lbl = dbt::core::i18n::format_overlay_tag(Language::ZhCn, &b.tag);
         let pill_w = ((lbl.chars().count() as i32) * 9 + 12).clamp(48, 128);
         let pill_y = (by - 15).max(p3y + 2);
         canvas.fill_rect(bx, pill_y, pill_w, 14, Rgba([14, 17, 23, 240]));
@@ -644,7 +644,7 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
             } else {
                 format!("{:.1}%", card.win_delta)
             };
-            let short_why = fulcrum::core::i18n::format_reward_reason(Language::ZhCn, &card.reason);
+            let short_why = dbt::core::i18n::format_reward_reason(Language::ZhCn, &card.reason);
             if is_win {
                 let cw = max_win_w;
                 let ch = 32;
@@ -766,7 +766,7 @@ fn draw_unified_top_bar(
     c.fill_rect(ox + 1, oy + 36, pw - 2, 1, C_BRONZE_DARK);
 
     c.blit_rgba(brand_icon, ox + 12, oy + 9, 18, 18);
-    c.draw_text_clipped("FULCRUM", ox + 36, oy + 11, 68, 12.5, C_IVORY);
+    c.draw_text_clipped("DBT", ox + 36, oy + 11, 68, 12.5, C_IVORY);
 
     let tb = TopBarLayout::expanded(mode, false);
     if let Some(sr) = tb.sync_rect {
@@ -1255,7 +1255,7 @@ fn draw_hero_pick_card(
     x: i32,
     y: i32,
     w: i32,
-    rec: &fulcrum::core::midway::recommend::HeroPickRec,
+    rec: &dbt::core::midway::recommend::HeroPickRec,
     hero_db: &HeroDb,
     hero_atlas: &PortraitAtlas<'_>,
 ) {
@@ -1288,7 +1288,7 @@ fn draw_collapsed_capsule(
     c.fill_rect(ox, oy, w, h, C_BG_OBSIDIAN);
     c.stroke_rect(ox, oy, w, h, 1, if click_through { C_BRONZE } else { C_BRONZE_DIM });
     c.blit_rgba(brand_icon, ox + 8, oy + 8, 16, 16);
-    c.draw_text_clipped("FULCRUM", ox + 28, oy + 10, 66, 11.0, C_IVORY);
+    c.draw_text_clipped("DBT", ox + 28, oy + 10, 66, 11.0, C_IVORY);
 
     // Strictly ONLY `[穿透]` (x=98, w=36) and `[展开]` (x=138, w=38) — ZERO `×`, ZERO other items!
     c.fill_rect(ox + 98, oy + 6, 36, 20, if click_through { C_BRONZE_WELL } else { C_SLATE_2 });
@@ -1304,13 +1304,13 @@ fn draw_collapsed_capsule(
 /// in exact DIP space (`w_dip = client_w / scale`, `h_dip = client_h / scale`).
 fn render_midway_overlay_exact(
     c: &mut Canvas,
-    scene: &fulcrum::core::midway::shop::OverlayScene,
+    scene: &dbt::core::midway::shop::OverlayScene,
     client_w: u32,
     client_h: u32,
     scale: f32,
 ) {
-    use fulcrum::core::midway::mom_place::{PixelRect, Place};
-    use fulcrum::core::midway::shop::HighlightKind;
+    use dbt::core::midway::mom_place::{PixelRect, Place};
+    use dbt::core::midway::shop::HighlightKind;
 
     let place = Place::of(PixelRect::new(0, 0, client_w as i32, client_h as i32));
     let w_dip = client_w as f32 / scale;
@@ -1345,11 +1345,11 @@ fn render_midway_overlay_exact(
     let emerald_wash = Rgba([74, 222, 128, 30]);
     let dark_halo = Rgba([10, 12, 16, 205]);
 
-    let draw_skill_hint = |c: &mut Canvas, hint: &fulcrum::core::midway::mom_engine::SkillUpHint| {
+    let draw_skill_hint = |c: &mut Canvas, hint: &dbt::core::midway::mom_engine::SkillUpHint| {
         if !hint.ready_now {
             return;
         }
-        let Some((_icon_nr, plus_nr)) = fulcrum::core::midway::pregame::resolve_hud_skill_rects(
+        let Some((_icon_nr, plus_nr)) = dbt::core::midway::pregame::resolve_hud_skill_rects(
             &place,
             hint.slot_index,
             hint.total_slots,
@@ -1398,7 +1398,7 @@ fn render_midway_overlay_exact(
                     let cx = (min_x + max_x) * 0.5;
                     let skip_lbl = reward
                         .banner
-                        .map(|b| fulcrum::core::i18n::format_reward_banner(Language::ZhCn, b))
+                        .map(|b| dbt::core::i18n::format_reward_banner(Language::ZhCn, b))
                         .unwrap_or_else(|| "建议跳过".to_string());
                     let cw = (skip_lbl.chars().count() as f32 * 11.5 + 36.0).clamp(220.0, 360.0);
                     let ch = 34.0f32;
@@ -1432,7 +1432,7 @@ fn render_midway_overlay_exact(
                     let col_cap = (card.card_w * w_dip - 8.0).max(80.0).min(max_slot_w);
 
                     let reason_txt =
-                        fulcrum::core::i18n::format_reward_reason(Language::ZhCn, &card.reason);
+                        dbt::core::i18n::format_reward_reason(Language::ZhCn, &card.reason);
                     if is_winner {
                         let line2_txt = if reason_txt.is_empty() {
                             card.name_zh.clone()
@@ -1575,12 +1575,12 @@ fn render_midway_overlay_exact(
             return;
         }
         if let Some(ref picker) = scene.socket_picker {
-            use fulcrum::core::midway::pregame::SocketPickerKind;
+            use dbt::core::midway::pregame::SocketPickerKind;
             let rl = (picker.rect.x * w_dip).round() as i32;
             let rt = (picker.rect.y * h_dip).round() as i32;
             let rw = (picker.rect.w * w_dip).round().max(16.0) as i32;
             let rh = (picker.rect.h * h_dip).round().max(14.0) as i32;
-            let picker_lbl = fulcrum::core::i18n::format_socket_hint(Language::ZhCn, &picker.tag);
+            let picker_lbl = dbt::core::i18n::format_socket_hint(Language::ZhCn, &picker.tag);
             let pill_w =
                 ((picker_lbl.chars().count() as f32 * 10.2 + 16.0).clamp(86.0, 210.0)).round()
                     as i32;
@@ -1681,7 +1681,7 @@ fn render_midway_overlay_exact(
         }
 
         // Top tag pill aligned above top edge of box (V2b single corner tag, zero sub_label)
-        let tag_lbl = fulcrum::core::i18n::format_overlay_tag(Language::ZhCn, &b.tag);
+        let tag_lbl = dbt::core::i18n::format_overlay_tag(Language::ZhCn, &b.tag);
         let pill_w = (tag_lbl.chars().count() as f32 * 10.5 + 16.0).clamp(52.0, 200.0);
         let pill_h = 19.0f32;
         let px = rl.round() as i32;
@@ -1715,7 +1715,7 @@ fn render_midway_overlay_exact(
             c.fill_rect(ox, oy, ow, oh, reroll_wash);
             c.stroke_rect(ox, oy, ow, oh, 2, reroll_halo);
             let formatted_reroll =
-                fulcrum::core::i18n::format_reroll_tag(Language::ZhCn, scene.reroll_tag);
+                dbt::core::i18n::format_reroll_tag(Language::ZhCn, scene.reroll_tag);
             let lbl = if formatted_reroll.is_empty() {
                 "刷新商店"
             } else {
@@ -1779,7 +1779,7 @@ fn render_midway_overlay_exact(
 
     // 4d. Visitor item-custody pill (`访客寄存 · {item}`)
     if let Some(ref item_id) = scene.held_visitor_item_id {
-        let notice = fulcrum::core::i18n::format_visitor_custody(Language::ZhCn, item_id);
+        let notice = dbt::core::i18n::format_visitor_custody(Language::ZhCn, item_id);
         let (x0, y0) = place.shop_norm_to_screen(0.72, 0.082);
         let pill_w = (notice.chars().count() as i32 * 11 + 20).clamp(118, 230);
         let pill_h = 22;
@@ -1809,12 +1809,12 @@ fn render_midway_overlay_exact(
 
 /// Render the 3-panel v0.2.6 real 4K overlay verification sheet + 3 standalone full-DIP images.
 pub fn cmd_render_v026_3x4k(repo_root: &Path, args: &[String]) -> Result<(), String> {
-    use fulcrum::core::midway::data::Archetype;
-    use fulcrum::core::midway::mom::build::Ctx;
-    use fulcrum::core::midway::mom::game::{Game as MomGame, Skill as MomSkill};
-    use fulcrum::core::midway::mom_engine::{build_mom_overlay_scene, MomVisionEngine};
-    use fulcrum::core::midway::mom_place::Shot;
-    use fulcrum::core::midway::recommend::build_recommendation_board;
+    use dbt::core::midway::data::Archetype;
+    use dbt::core::midway::mom::build::Ctx;
+    use dbt::core::midway::mom::game::{Game as MomGame, Skill as MomSkill};
+    use dbt::core::midway::mom_engine::{build_mom_overlay_scene, MomVisionEngine};
+    use dbt::core::midway::mom_place::Shot;
+    use dbt::core::midway::recommend::build_recommendation_board;
 
     let out_path = args
         .first()
@@ -1841,7 +1841,7 @@ pub fn cmd_render_v026_3x4k(repo_root: &Path, args: &[String]) -> Result<(), Str
     let crumpy_png = fixture_path("v026_crumpy_4k.png");
 
     let render_single = |src_rgba: &RgbaImage,
-                         scene: &fulcrum::core::midway::shop::OverlayScene,
+                         scene: &dbt::core::midway::shop::OverlayScene,
                          save_name: &str|
      -> Result<RgbaImage, String> {
         // 3840x2160 @ 200% Windows DPI => 1920x1080 exact 1:1 DIP canvas
@@ -2103,11 +2103,11 @@ pub fn cmd_render_v026_3x4k(repo_root: &Path, args: &[String]) -> Result<(), Str
 /// - Panel 4: Real 4K shop overlay (exact runtime `build_mom_overlay_scene_full`: core/part/augment, bottom `craft_at` at `x=0.475, y=0.855` never covering hero portrait, right-bottom `+1` heart `必买命` at `y=0.752`)
 /// - Panel 5: R14 final shop (`末关清仓`, 0 SuggestPin, Shard + Life-buy + aggressive reroll)
 pub fn cmd_render_v027_grid(repo_root: &Path, args: &[String]) -> Result<(), String> {
-    use fulcrum::core::midway::mom::build::Ctx;
-    use fulcrum::core::midway::mom::read::Offer;
-    use fulcrum::core::midway::mom_engine::{build_mom_overlay_scene_full, MomVisionEngine};
-    use fulcrum::core::midway::mom_place::Shot;
-    use fulcrum::core::midway::MidwaySession;
+    use dbt::core::midway::mom::build::Ctx;
+    use dbt::core::midway::mom::read::Offer;
+    use dbt::core::midway::mom_engine::{build_mom_overlay_scene_full, MomVisionEngine};
+    use dbt::core::midway::mom_place::Shot;
+    use dbt::core::midway::MidwaySession;
     use std::collections::BTreeMap;
 
     let out_path = args
@@ -2249,7 +2249,7 @@ pub fn cmd_render_v027_grid(repo_root: &Path, args: &[String]) -> Result<(), Str
             if iy + 42 > py + ph - 8 {
                 break;
             }
-            let is_ant = item.category == fulcrum::core::midway::data::ItemCategory::Antique;
+            let is_ant = item.category == dbt::core::midway::data::ItemCategory::Antique;
             c.fill_rect(ix, iy, col_w, 42, if is_ant { C_ANTIQUE_WELL } else { C_SLATE_1 });
             c.stroke_rect(ix, iy, col_w, 42, 1, if is_ant { C_ANTIQUE } else { C_BRONZE_DARK });
             c.draw_text_clipped(&item.zh, ix + 8, iy + 5, col_w - 64, 11.5, C_IVORY);
@@ -2352,7 +2352,7 @@ pub fn cmd_render_v027_grid(repo_root: &Path, args: &[String]) -> Result<(), Str
         Some(1),
     );
 
-    let render_shop_panel = |scene: &fulcrum::core::midway::shop::OverlayScene| -> Result<RgbaImage, String> {
+    let render_shop_panel = |scene: &dbt::core::midway::shop::OverlayScene| -> Result<RgbaImage, String> {
         let dip_w = 1920u32;
         let dip_h = 1080u32;
         let scale = shop_rgba.width() as f32 / dip_w as f32;
@@ -2444,7 +2444,7 @@ fn draw_v028_window2_panel(
     hero_atlas: &PortraitAtlas<'_>,
     sess: &MidwaySession,
 ) {
-    use fulcrum::core::midway::recommend::ItemBucket;
+    use dbt::core::midway::recommend::ItemBucket;
 
     let pw = 460;
     let ph = 600;
@@ -2777,9 +2777,9 @@ fn draw_v028_window2_panel(
 /// 1) `verify-v028-ui-grid.png` (4-panel Window 2 dual-column UI verification)
 /// 2) `verify-v028-shop-overlay.png` (3-panel real 4K narrow + 0-star + wide 5-col shop overlay verification)
 pub fn cmd_render_v028_grid(repo_root: &Path, args: &[String]) -> Result<(), String> {
-    use fulcrum::core::midway::mom::build::Ctx;
-    use fulcrum::core::midway::mom_engine::{build_mom_overlay_scene_full, MomVisionEngine};
-    use fulcrum::core::midway::mom_place::Shot;
+    use dbt::core::midway::mom::build::Ctx;
+    use dbt::core::midway::mom_engine::{build_mom_overlay_scene_full, MomVisionEngine};
+    use dbt::core::midway::mom_place::Shot;
 
     let out_dir = args
         .first()
@@ -2936,10 +2936,10 @@ pub fn cmd_render_v028_grid(repo_root: &Path, args: &[String]) -> Result<(), Str
     let mut stars_a = HashSet::new();
     stars_a.insert("item_echo_sabre".to_string());
     stars_a.insert("item_pers".to_string());
-    let board_a = fulcrum::core::midway::recommend::build_recommendation_board(
+    let board_a = dbt::core::midway::recommend::build_recommendation_board(
         &db,
         "npc_dota_hero_kunkka",
-        fulcrum::core::midway::data::Archetype::Physical,
+        dbt::core::midway::data::Archetype::Physical,
         &bag_a,
         &stars_a,
         &HashSet::new(),
@@ -2977,10 +2977,10 @@ pub fn cmd_render_v028_grid(repo_root: &Path, args: &[String]) -> Result<(), Str
     };
     let mut analysis_b = engine.analyze_shot(&shot_b, &ctx_b, 1.0)?;
     analysis_b.lives = Some(2);
-    let board_b_empty = fulcrum::core::midway::recommend::build_recommendation_board(
+    let board_b_empty = dbt::core::midway::recommend::build_recommendation_board(
         &db,
         "npc_dota_hero_kunkka",
-        fulcrum::core::midway::data::Archetype::Physical,
+        dbt::core::midway::data::Archetype::Physical,
         &[],
         &HashSet::new(),
         &HashSet::new(),
@@ -3026,10 +3026,10 @@ pub fn cmd_render_v028_grid(repo_root: &Path, args: &[String]) -> Result<(), Str
     stars_c.insert("item_ristuls_devotion".to_string());
     stars_c.insert("item_dc_spell_prism".to_string());
     stars_c.insert("item_greater_crit".to_string());
-    let board_c = fulcrum::core::midway::recommend::build_recommendation_board(
+    let board_c = dbt::core::midway::recommend::build_recommendation_board(
         &db,
         "npc_dota_hero_legion_commander",
-        fulcrum::core::midway::data::Archetype::Physical,
+        dbt::core::midway::data::Archetype::Physical,
         &bag_c,
         &stars_c,
         &HashSet::new(),
@@ -3072,7 +3072,7 @@ pub fn cmd_render_v028_grid(repo_root: &Path, args: &[String]) -> Result<(), Str
     );
 
     let render_overlay_1080 = |bg: &RgbaImage,
-                               scene: &fulcrum::core::midway::shop::OverlayScene|
+                               scene: &dbt::core::midway::shop::OverlayScene|
      -> Result<RgbaImage, String> {
         let dip_w = 1920u32;
         let dip_h = 1080u32;
@@ -3205,7 +3205,7 @@ fn draw_v029_collapsed_strip(
     click_through: bool,
     show_ct_bounds: bool,
 ) -> (i32, i32) {
-    use fulcrum::core::ui_nav::CollapsedStripLayout;
+    use dbt::core::ui_nav::CollapsedStripLayout;
 
     let strip = if guide_zh.trim().is_empty() {
         CollapsedStripLayout::standard()
@@ -3221,7 +3221,7 @@ fn draw_v029_collapsed_strip(
     c.blit_rgba(brand_icon, ox + 8, oy + 8, 16, 16);
 
     if strip.guide_rect.is_none() {
-        c.draw_text_clipped("FULCRUM", ox + 28, oy + 10, 66, 10.5, C_IVORY);
+        c.draw_text_clipped("DBT", ox + 28, oy + 10, 66, 10.5, C_IVORY);
     } else {
         let title = truncate_chars(&format!("{hero_zh} · {arch_zh}"), 14);
         c.draw_text_clipped(&title, ox + 28, oy + 10, 162, 10.5, C_IVORY);
@@ -3296,11 +3296,11 @@ fn draw_v029_collapsed_strip(
 /// 2) `verify-v029-pregame-overlays.png` — Real 4K Hero Pick Grid direct overlay + Real 8×8 Perk Tree gold ring overlay
 /// 3) `verify-v029-hud-skill-and-shop.png` — 2×2 grid: HUD skill-up (1pt vs 0pt) + Timbersaw Owned-Part 4K + Timbersaw 7g Eul's 4K
 pub fn cmd_render_v029_verify(repo_root: &Path, args: &[String]) -> Result<(), String> {
-    use fulcrum::core::midway::data::Archetype;
-    use fulcrum::core::midway::mom::build::Ctx;
-    use fulcrum::core::midway::mom_engine::{MomVisionEngine, SkillUpHint};
-    use fulcrum::core::midway::mom_place::Shot;
-    use fulcrum::core::midway::recommend::build_recommendation_board;
+    use dbt::core::midway::data::Archetype;
+    use dbt::core::midway::mom::build::Ctx;
+    use dbt::core::midway::mom_engine::{MomVisionEngine, SkillUpHint};
+    use dbt::core::midway::mom_place::Shot;
+    use dbt::core::midway::recommend::build_recommendation_board;
     use std::collections::{HashMap, HashSet};
 
     let out_dir = args
@@ -3518,7 +3518,7 @@ pub fn cmd_render_v029_verify(repo_root: &Path, args: &[String]) -> Result<(), S
 
     // ==================== SHEET 2: verify-v029-pregame-overlays.png (1640 × 1540) ====================
     let render_overlay_1080 = |bg: &RgbaImage,
-                               scene: &fulcrum::core::midway::shop::OverlayScene|
+                               scene: &dbt::core::midway::shop::OverlayScene|
      -> Result<RgbaImage, String> {
         let dip_w = 1920u32;
         let dip_h = 1080u32;
@@ -3658,7 +3658,7 @@ pub fn cmd_render_v029_verify(repo_root: &Path, args: &[String]) -> Result<(), S
         .to_rgba8();
 
     // Panel (1) & (2): Bottom HUD Q/W/E/R direct skill-up on real 4K Timbersaw capture (1pt vs 0pt)
-    let skill_scene_on = fulcrum::core::midway::shop::OverlayScene {
+    let skill_scene_on = dbt::core::midway::shop::OverlayScene {
         shop_open: false,
         skill_hint: Some(SkillUpHint {
             ability_id: "shredder_timber_chain".to_string(),
@@ -3668,10 +3668,12 @@ pub fn cmd_render_v029_verify(repo_root: &Path, args: &[String]) -> Result<(), S
             ready_now: true,
             slot_index: 1,
             total_slots: 4,
+            is_starred_prio: false,
+            data_diff_key: None,
         }),
         ..Default::default()
     };
-    let skill_scene_off = fulcrum::core::midway::shop::OverlayScene {
+    let skill_scene_off = dbt::core::midway::shop::OverlayScene {
         shop_open: false,
         skill_hint: None,
         ..Default::default()
@@ -3858,12 +3860,12 @@ pub fn cmd_render_v029_verify(repo_root: &Path, args: &[String]) -> Result<(), S
 /// (3) Real Windranger 5-skill 4K (`1586728135129432236`) bottom `Q W E D R` alignment (Q vs R skipping Shard D) + Real Timbersaw 4K zero-regression;
 /// (4) Real 4K Windranger shop bottom `可从物品栏合成` (`魔龙枪 合→弩炮 · 550g`) + Real 4K Timbersaw `锁定此列 · 合→风之杖` + 0-skill-point zero-drawing check.
 pub fn cmd_render_v0210_verify(root: &Path, args: &[String]) -> Result<(), String> {
-    use fulcrum::core::midway::data::Archetype;
-    use fulcrum::core::midway::mom::build::Ctx;
-    use fulcrum::core::midway::mom::game::{Game as MomGame, Skill as MomSkill};
-    use fulcrum::core::midway::mom_engine::{MomVisionEngine, SkillUpHint};
-    use fulcrum::core::midway::mom_place::Shot;
-    use fulcrum::core::midway::recommend::build_recommendation_board;
+    use dbt::core::midway::data::Archetype;
+    use dbt::core::midway::mom::build::Ctx;
+    use dbt::core::midway::mom::game::{Game as MomGame, Skill as MomSkill};
+    use dbt::core::midway::mom_engine::{MomVisionEngine, SkillUpHint};
+    use dbt::core::midway::mom_place::Shot;
+    use dbt::core::midway::recommend::build_recommendation_board;
     use std::collections::{HashMap, HashSet};
 
     let out_dir = args
@@ -3881,7 +3883,7 @@ pub fn cmd_render_v0210_verify(root: &Path, args: &[String]) -> Result<(), Strin
     let engine = MomVisionEngine::load_from_dir(&models_dir)?;
 
     let render_overlay_1080 = |bg: &RgbaImage,
-                               scene: &fulcrum::core::midway::shop::OverlayScene|
+                               scene: &dbt::core::midway::shop::OverlayScene|
      -> Result<RgbaImage, String> {
         let dip_w = 1920u32;
         let dip_h = 1080u32;
@@ -3917,7 +3919,7 @@ pub fn cmd_render_v0210_verify(root: &Path, args: &[String]) -> Result<(), Strin
         wr_crop_rgba.as_raw(),
         0,
     );
-    let detected_btns = fulcrum::core::midway::pregame::scan_hud_plus_buttons_in_roi(
+    let detected_btns = dbt::core::midway::pregame::scan_hud_plus_buttons_in_roi(
         &wr_crop_shot,
         0,
         0,
@@ -3992,7 +3994,7 @@ pub fn cmd_render_v0210_verify(root: &Path, args: &[String]) -> Result<(), Strin
         image::imageops::crop_imm(img, cx0, cy0, cw, ch).to_image()
     };
 
-    let mom_data = fulcrum::core::midway::mom_engine::embedded_mom_data_zh();
+    let mom_data = dbt::core::midway::mom_engine::embedded_mom_data_zh();
     let mk_wr_game = |q: i32, w: i32, e: i32, r: i32, lvl: i32, has_shard: bool| MomGame {
         event: true,
         id: "wr_verify".into(),
@@ -4014,13 +4016,13 @@ pub fn cmd_render_v0210_verify(root: &Path, args: &[String]) -> Result<(), Strin
     };
 
     // ==================== PANEL (2): Same 4-skill Windranger recommending W (top) vs R (bottom) ====================
-    let wr4_w = fulcrum::core::midway::mom_engine::recommend_skill_up_gsi(
+    let wr4_w = dbt::core::midway::mom_engine::recommend_skill_up_gsi(
         mom_data,
         &mk_wr_game(1, 0, 2, 0, 4, false),
         &[],
     )
     .ok_or("wr4_w None")?;
-    let wr4_r = fulcrum::core::midway::mom_engine::recommend_skill_up_gsi(
+    let wr4_r = dbt::core::midway::mom_engine::recommend_skill_up_gsi(
         mom_data,
         &mk_wr_game(0, 2, 3, 0, 6, false),
         &[],
@@ -4028,7 +4030,7 @@ pub fn cmd_render_v0210_verify(root: &Path, args: &[String]) -> Result<(), Strin
     .ok_or("wr4_r None")?;
     let wr4_w_crop = crop_hud_bar(&render_overlay_1080(
         &wr_full_rgba,
-        &fulcrum::core::midway::shop::OverlayScene {
+        &dbt::core::midway::shop::OverlayScene {
             shop_open: false,
             skill_hint: Some(wr4_w),
             ..Default::default()
@@ -4036,7 +4038,7 @@ pub fn cmd_render_v0210_verify(root: &Path, args: &[String]) -> Result<(), Strin
     )?);
     let wr4_r_crop = crop_hud_bar(&render_overlay_1080(
         &wr_full_rgba,
-        &fulcrum::core::midway::shop::OverlayScene {
+        &dbt::core::midway::shop::OverlayScene {
             shop_open: false,
             skill_hint: Some(wr4_r),
             ..Default::default()
@@ -4044,13 +4046,13 @@ pub fn cmd_render_v0210_verify(root: &Path, args: &[String]) -> Result<(), Strin
     )?);
 
     // ==================== PANEL (3): 5-skill Windranger Q vs R (skipping Shard D) + Timbersaw 4K ====================
-    let wr5_q = fulcrum::core::midway::mom_engine::recommend_skill_up_gsi(
+    let wr5_q = dbt::core::midway::mom_engine::recommend_skill_up_gsi(
         mom_data,
         &mk_wr_game(0, 4, 4, 1, 10, true),
         &[],
     )
     .ok_or("wr5_q None")?;
-    let wr5_r = fulcrum::core::midway::mom_engine::recommend_skill_up_gsi(
+    let wr5_r = dbt::core::midway::mom_engine::recommend_skill_up_gsi(
         mom_data,
         &mk_wr_game(0, 2, 3, 0, 6, true),
         &[],
@@ -4058,7 +4060,7 @@ pub fn cmd_render_v0210_verify(root: &Path, args: &[String]) -> Result<(), Strin
     .ok_or("wr5_r None")?;
     let wr5_q_crop = crop_hud_bar(&render_overlay_1080(
         &wr_5skill_rgba,
-        &fulcrum::core::midway::shop::OverlayScene {
+        &dbt::core::midway::shop::OverlayScene {
             shop_open: false,
             skill_hint: Some(wr5_q),
             ..Default::default()
@@ -4066,7 +4068,7 @@ pub fn cmd_render_v0210_verify(root: &Path, args: &[String]) -> Result<(), Strin
     )?);
     let wr5_r_crop = crop_hud_bar(&render_overlay_1080(
         &wr_5skill_rgba,
-        &fulcrum::core::midway::shop::OverlayScene {
+        &dbt::core::midway::shop::OverlayScene {
             shop_open: false,
             skill_hint: Some(wr5_r),
             ..Default::default()
@@ -4074,7 +4076,7 @@ pub fn cmd_render_v0210_verify(root: &Path, args: &[String]) -> Result<(), Strin
     )?);
     let timber_w_crop = crop_hud_bar(&render_overlay_1080(
         &timber_4k_rgba,
-        &fulcrum::core::midway::shop::OverlayScene {
+        &dbt::core::midway::shop::OverlayScene {
             shop_open: false,
             skill_hint: Some(SkillUpHint {
                 ability_id: "shredder_timber_chain_dc".to_string(),
@@ -4084,6 +4086,8 @@ pub fn cmd_render_v0210_verify(root: &Path, args: &[String]) -> Result<(), Strin
                 ready_now: true,
                 slot_index: 1,
                 total_slots: 4,
+                is_starred_prio: false,
+                data_diff_key: None,
             }),
             ..Default::default()
         },
@@ -4141,7 +4145,7 @@ pub fn cmd_render_v0210_verify(root: &Path, args: &[String]) -> Result<(), Strin
         true,
         0,
         Some(
-            fulcrum::core::midway::mom_engine::recommend_skill_up_gsi(
+            dbt::core::midway::mom_engine::recommend_skill_up_gsi(
                 mom_data,
                 &mk_wr_game(0, 4, 4, 1, 10, true),
                 &[],
@@ -4207,7 +4211,7 @@ pub fn cmd_render_v0210_verify(root: &Path, args: &[String]) -> Result<(), Strin
 
     let wr_zero_crop = crop_hud_bar(&render_overlay_1080(
         &wr_full_rgba,
-        &fulcrum::core::midway::shop::OverlayScene {
+        &dbt::core::midway::shop::OverlayScene {
             shop_open: false,
             skill_hint: None,
             ..Default::default()
@@ -4340,12 +4344,12 @@ pub fn cmd_render_v0210_verify(root: &Path, args: &[String]) -> Result<(), Strin
 /// (3) `Unusable` (Shard augment without Shard -> zero cell frame, title-bar right `暂不建议 · 需要先买魔晶`);
 /// (4) Normal non-modal 4K in-game frame -> zero socket-picker drawing (zero false positive).
 pub fn cmd_render_v0211_verify(root: &Path, args: &[String]) -> Result<(), String> {
-    use fulcrum::core::midway::data::Archetype;
-    use fulcrum::core::midway::mom::build::Ctx;
-    use fulcrum::core::midway::mom_engine::MomVisionEngine;
-    use fulcrum::core::midway::mom_place::{PixelRect, Place, Shot};
-    use fulcrum::core::midway::pregame::resolve_socket_picker_overlay;
-    use fulcrum::core::midway::recommend::build_recommendation_board;
+    use dbt::core::midway::data::Archetype;
+    use dbt::core::midway::mom::build::Ctx;
+    use dbt::core::midway::mom_engine::MomVisionEngine;
+    use dbt::core::midway::mom_place::{PixelRect, Place, Shot};
+    use dbt::core::midway::pregame::resolve_socket_picker_overlay;
+    use dbt::core::midway::recommend::build_recommendation_board;
     use std::collections::{HashMap, HashSet};
 
     let out_dir = args
@@ -4363,7 +4367,7 @@ pub fn cmd_render_v0211_verify(root: &Path, args: &[String]) -> Result<(), Strin
     let engine = MomVisionEngine::load_from_dir(&models_dir)?;
 
     let render_overlay_1080 = |bg: &RgbaImage,
-                               scene: &fulcrum::core::midway::shop::OverlayScene|
+                               scene: &dbt::core::midway::shop::OverlayScene|
      -> Result<RgbaImage, String> {
         let dip_w = 1920u32;
         let dip_h = 1080u32;
@@ -4483,7 +4487,7 @@ pub fn cmd_render_v0211_verify(root: &Path, args: &[String]) -> Result<(), Strin
     );
     let p2_crop = crop_modal(&render_overlay_1080(
         &socket_4k_rgba,
-        &fulcrum::core::midway::shop::OverlayScene {
+        &dbt::core::midway::shop::OverlayScene {
             shop_open: false,
             socket_picker: Some(any_picker),
             ..Default::default()
@@ -4515,7 +4519,7 @@ pub fn cmd_render_v0211_verify(root: &Path, args: &[String]) -> Result<(), Strin
     );
     let p3_crop = crop_modal(&render_overlay_1080(
         &socket_4k_rgba,
-        &fulcrum::core::midway::shop::OverlayScene {
+        &dbt::core::midway::shop::OverlayScene {
             shop_open: false,
             socket_picker: Some(unusable_picker),
             ..Default::default()
@@ -4715,9 +4719,9 @@ pub fn cmd_render_v0211_verify(root: &Path, args: &[String]) -> Result<(), Strin
 /// proving end-to-end pure-GSI (omitted `ability_points`, `PRE_GAME`) + live 5-slot `[0,1,2,4]` gold `+`
 /// anchor rendering to `target/verify/v0212/verify-v0212-oracle-skill.png`.
 pub fn cmd_render_v0212_verify(root: &Path, args: &[String]) -> Result<(), String> {
-    use fulcrum::core::midway::mom::build::Ctx;
-    use fulcrum::core::midway::mom_engine::MomVisionEngine;
-    use fulcrum::core::midway::mom_place::{PixelRect, Place, Shot};
+    use dbt::core::midway::mom::build::Ctx;
+    use dbt::core::midway::mom_engine::MomVisionEngine;
+    use dbt::core::midway::mom_place::{PixelRect, Place, Shot};
 
     let out_dir = args
         .first()
@@ -4734,7 +4738,7 @@ pub fn cmd_render_v0212_verify(root: &Path, args: &[String]) -> Result<(), Strin
     let engine = MomVisionEngine::load_from_dir(&models_dir)?;
 
     let render_overlay_1080 = |bg: &RgbaImage,
-                               scene: &fulcrum::core::midway::shop::OverlayScene|
+                               scene: &dbt::core::midway::shop::OverlayScene|
      -> Result<RgbaImage, String> {
         let dip_w = 1920u32;
         let dip_h = 1080u32;
@@ -4770,7 +4774,7 @@ pub fn cmd_render_v0212_verify(root: &Path, args: &[String]) -> Result<(), Strin
     };
     let oracle_res = engine.analyze_shot_with_skill_points(&oracle_shot, &oracle_ctx, 1.0, true)?;
 
-    let hero_db = fulcrum::core::model::HeroDb::load_with_embedded_baseline(
+    let hero_db = dbt::core::model::HeroDb::load_with_embedded_baseline(
         None,
         include_bytes!("../../assets/meta_matrix.json"),
     )?;
@@ -4799,8 +4803,8 @@ pub fn cmd_render_v0212_verify(root: &Path, args: &[String]) -> Result<(), Strin
             "ability4": { "name": "oracle_false_promise_dc", "level": 0, "ultimate": true, "passive": false, "ability_active": true }
         }
     });
-    let snap = fulcrum::core::gsi::parse_gsi_payload(gsi_json.to_string().as_bytes(), &hero_db)?;
-    let mut sess = fulcrum::core::midway::MidwaySession::new(&db, std::collections::BTreeMap::new(), false);
+    let snap = dbt::core::gsi::parse_gsi_payload(gsi_json.to_string().as_bytes(), &hero_db)?;
+    let mut sess = dbt::core::midway::MidwaySession::new(&db, std::collections::BTreeMap::new(), false);
     sess.apply_gsi(&db, &snap, 1000);
     sess.apply_mom_analysis(&db, oracle_res, 1100);
 
@@ -4810,7 +4814,7 @@ pub fn cmd_render_v0212_verify(root: &Path, args: &[String]) -> Result<(), Strin
         .as_ref()
         .ok_or("oracle overlay.skill_hint is None")?;
     let place = Place::of(PixelRect::new(0, 0, oracle_shot.w, oracle_shot.h));
-    let (icon_nr, plus_nr) = fulcrum::core::midway::pregame::resolve_hud_skill_rects(
+    let (icon_nr, plus_nr) = dbt::core::midway::pregame::resolve_hud_skill_rects(
         &place,
         hint.slot_index,
         hint.total_slots,
@@ -4860,7 +4864,7 @@ fn draw_n5_window2_tile(
     cv: &mut Canvas,
     ox: i32,
     oy: i32,
-    lang: fulcrum::core::i18n::Language,
+    lang: dbt::core::i18n::Language,
     db: &MidwayDb,
     hero_db: &HeroDb,
     session: &MidwaySession,
@@ -4869,10 +4873,10 @@ fn draw_n5_window2_tile(
     brand_icon: Option<&RgbaImage>,
     settings_open: bool,
 ) {
-    use fulcrum::core::i18n::{
+    use dbt::core::i18n::{
         archetype_guide, archetype_name, hero_name, item_name, tr, Language, UiKey,
     };
-    use fulcrum::core::ui_nav::SettingsPopoverLayout;
+    use dbt::core::ui_nav::SettingsPopoverLayout;
 
     let pw = 460i32;
     let ph = 600i32;
@@ -4889,7 +4893,7 @@ fn draw_n5_window2_tile(
     if let Some(ic) = brand_icon {
         cv.blit_rgba(ic, ox + 10, oy + 10, 16, 16);
     }
-    cv.draw_text_clipped("FULCRUM", ox + 30, oy + 11, 68, 11.0, C_IVORY);
+    cv.draw_text_clipped("DBT", ox + 30, oy + 11, 68, 11.0, C_IVORY);
 
     let draw_chip_box = |cv: &mut Canvas, x: i32, y: i32, w: i32, h: i32, lbl: &str, active: bool| {
         cv.fill_rect(x, y, w, h, if active { C_BRONZE_WELL } else { C_SLATE_2 });
@@ -5169,34 +5173,6 @@ fn draw_n5_window2_tile(
         }
     }
 
-    // 4d. Transitions section (`过渡装`)
-    if !session.board.transitions.is_empty() && cy + 62 <= max_y {
-        cy += 4;
-        cv.draw_text_clipped(tr(lang, UiKey::TransitionsTitle), ox + pad, cy + 2, content_w, 10.2, C_TEAL);
-        cy += 18;
-        for pair in session.board.transitions.chunks(2) {
-            if cy + 42 > max_y {
-                break;
-            }
-            for (ci, tr_item) in pair.iter().enumerate() {
-                let cx = ox + pad + (ci as i32) * 220;
-                cv.fill_rect(cx, cy, 212, 40, C_SLATE_1);
-                cv.stroke_rect(cx, cy, 212, 40, 1, C_BRONZE_DARK);
-                if let Some(ic) = decode_atlas_image(item_atlas, tr_item.icon_id) {
-                    cv.blit_rgba(&ic, cx + 5, cy + 7, 36, 26);
-                    cv.stroke_rect(cx + 5, cy + 7, 36, 26, 1, C_BRONZE_DIM);
-                }
-                let nm = item_name(lang, &tr_item.transition.item_id, &tr_item.zh, &tr_item.en);
-                let snm = truncate_chars(&nm, if lang.is_zh() { 8 } else { 14 });
-                cv.draw_text_clipped(&snm, cx + 46, cy + 5, 138, 10.2, C_IVORY);
-                cv.draw_text_centered(if tr_item.starred { "★" } else { "☆" }, cx + 190, cy + 2, 18, 18, 11.0, if tr_item.starred { C_BRONZE } else { Rgba([115, 120, 130, 255]) });
-                cv.draw_text_clipped(&format_win_points(tr_item.transition.delta_pct), cx + 46, cy + 22, 60, 9.5, C_WIN_POS);
-                cv.draw_text_right(&format!("{}g", tr_item.cost), cx + 206, cy + 22, 9.5, Rgba([150, 154, 164, 255]));
-            }
-            cy += 44;
-        }
-    }
-
     // 5. Footer (`y = 576..600`)
     cv.fill_rect(ox, oy + 576, pw, 24, C_SLATE_1);
     cv.fill_rect(ox, oy + 576, pw, 1, C_BRONZE_DARK);
@@ -5259,7 +5235,7 @@ fn draw_n5_window2_tile(
             );
         }
 
-        let draw_row_btn = |cv: &mut Canvas, r: fulcrum::core::ui_nav::NavRect, lbl: &str| {
+        let draw_row_btn = |cv: &mut Canvas, r: dbt::core::ui_nav::NavRect, lbl: &str| {
             cv.fill_rect(ox + r.left as i32, oy + r.top as i32, r.width() as i32, r.height() as i32, C_SLATE_1);
             cv.stroke_rect(ox + r.left as i32, oy + r.top as i32, r.width() as i32, r.height() as i32, 1, C_BRONZE_DARK);
             cv.draw_text_clipped(lbl, ox + r.left as i32 + 8, oy + r.top as i32 + 6, r.width() as i32 - 16, 9.8, C_IVORY);
@@ -5268,7 +5244,7 @@ fn draw_n5_window2_tile(
         draw_row_btn(cv, pop.btn_reset_panel, tr(lang, UiKey::ResetPanel));
         draw_row_btn(cv, pop.btn_refresh_meta, tr(lang, UiKey::RefreshMeta));
         draw_row_btn(cv, pop.btn_check_update, tr(lang, UiKey::CheckUpdates));
-        draw_row_btn(cv, pop.btn_about, tr(lang, UiKey::AboutFulcrum));
+        draw_row_btn(cv, pop.btn_about, tr(lang, UiKey::AboutApp));
     }
 
     // Outer border
@@ -5277,7 +5253,7 @@ fn draw_n5_window2_tile(
 
 /// Render 2×2 multi-language Diff-5 Window 2 visual verification grid (`<= 1800px` wide).
 pub fn cmd_render_n5_ui_grid(repo_root: &Path, args: &[String]) -> Result<(), String> {
-    use fulcrum::core::i18n::Language;
+    use dbt::core::i18n::Language;
 
     let out_path = args
         .first()
@@ -5292,7 +5268,7 @@ pub fn cmd_render_n5_ui_grid(repo_root: &Path, args: &[String]) -> Result<(), St
     let db = MidwayDb::from_json(&db_bytes)?;
     let meta_bytes = std::fs::read(repo_root.join("assets/meta_matrix.json"))
         .map_err(|e| format!("read meta_matrix.json: {e}"))?;
-    let meta: fulcrum::core::model::MetaMatrix =
+    let meta: dbt::core::model::MetaMatrix =
         serde_json::from_slice(&meta_bytes).map_err(|e| format!("parse meta_matrix: {e}"))?;
     let hero_db = HeroDb::from_matrix(meta);
 
@@ -5387,13 +5363,13 @@ pub fn cmd_render_n5_ui_grid(repo_root: &Path, args: &[String]) -> Result<(), St
 /// 5) Real 4K Shop (图 E): 0 SuggestPin / 0 false highlight on Fluffy Hat & Morbid Mask
 /// 6) Lina Window 2 dual archetypes (`物理炽魂` vs `法核炽魂`) + `满装/占比` labels + single-box `+` skill-up
 pub fn cmd_render_v031_verify(root: &Path, args: &[String]) -> Result<(), String> {
-    use fulcrum::core::i18n::Language;
-    use fulcrum::core::midway::mom::build::Ctx;
-    use fulcrum::core::midway::mom_engine::{
+    use dbt::core::i18n::Language;
+    use dbt::core::midway::mom::build::Ctx;
+    use dbt::core::midway::mom_engine::{
         apply_archetype_reward_deltas, build_mom_overlay_scene_full, MomVisionEngine,
     };
-    use fulcrum::core::midway::mom_place::Shot;
-    use fulcrum::core::midway::shop::HighlightKind;
+    use dbt::core::midway::mom_place::Shot;
+    use dbt::core::midway::shop::HighlightKind;
 
     let out_path = args
         .first()
@@ -5409,7 +5385,7 @@ pub fn cmd_render_v031_verify(root: &Path, args: &[String]) -> Result<(), String
     let db = MidwayDb::from_json(
         &std::fs::read(root.join("assets/midway_data.json")).map_err(|e| e.to_string())?,
     )?;
-    let meta: fulcrum::core::model::MetaMatrix = serde_json::from_slice(
+    let meta: dbt::core::model::MetaMatrix = serde_json::from_slice(
         &std::fs::read(root.join("assets/meta_matrix.json")).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
@@ -5436,7 +5412,7 @@ pub fn cmd_render_v031_verify(root: &Path, args: &[String]) -> Result<(), String
     let img_e_path = media_base.join("v031_case_e.png");
 
     let render_overlay_1080 = |bg: &RgbaImage,
-                               scene: &fulcrum::core::midway::shop::OverlayScene|
+                               scene: &dbt::core::midway::shop::OverlayScene|
      -> Result<RgbaImage, String> {
         let dip_w = 1920u32;
         let dip_h = 1080u32;
@@ -5479,7 +5455,7 @@ pub fn cmd_render_v031_verify(root: &Path, args: &[String]) -> Result<(), String
             res_a.socket_picker_scan.is_some()
         ));
     }
-    let panel1 = render_overlay_1080(&img_a, &fulcrum::core::midway::shop::OverlayScene::default())?;
+    let panel1 = render_overlay_1080(&img_a, &dbt::core::midway::shop::OverlayScene::default())?;
 
     // Panel 2: Image B (In-Game 8×8 Perk Modal)
     let img_b = image::open(&img_b_path).map_err(|e| format!("open B: {e}"))?.to_rgba8();
@@ -5515,7 +5491,7 @@ pub fn cmd_render_v031_verify(root: &Path, args: &[String]) -> Result<(), String
     if rew_c.skip || rew_c.pick_idx.is_none() || rew_c.cards.len() < 2 {
         return Err(format!("Panel 3 (Pogo C) invalid reward: {:?}", rew_c));
     }
-    let scene_c = fulcrum::core::midway::shop::OverlayScene {
+    let scene_c = dbt::core::midway::shop::OverlayScene {
         reward: Some(rew_c.clone()),
         ..Default::default()
     };
@@ -5534,7 +5510,7 @@ pub fn cmd_render_v031_verify(root: &Path, args: &[String]) -> Result<(), String
     if rew_d.cards.len() != 2 || rew_d.npc_zh != "阿斯摩蒂尔" {
         return Err(format!("Panel 4 (Asmodeal D) unexpected reward: {:?}", rew_d));
     }
-    let scene_d = fulcrum::core::midway::shop::OverlayScene {
+    let scene_d = dbt::core::midway::shop::OverlayScene {
         reward: Some(rew_d.clone()),
         ..Default::default()
     };
@@ -5650,7 +5626,7 @@ pub fn cmd_render_v031_verify(root: &Path, args: &[String]) -> Result<(), String
                 "ability4": { "name": "oracle_false_promise_dc", "level": 0, "ultimate": true, "passive": false, "ability_active": true }
             }
         });
-        let snap = fulcrum::core::gsi::parse_gsi_payload(gsi_json.to_string().as_bytes(), &hero_db)?;
+        let snap = dbt::core::gsi::parse_gsi_payload(gsi_json.to_string().as_bytes(), &hero_db)?;
         let mut sess_or = MidwaySession::new(&db, BTreeMap::new(), false);
         sess_or.apply_gsi(&db, &snap, 1000);
         sess_or.apply_mom_analysis(&db, oracle_res, 1100);
@@ -5805,7 +5781,7 @@ pub fn cmd_render_v031_verify(root: &Path, args: &[String]) -> Result<(), String
         );
         let has_maelstrom_craft = scene_hw.boxes.iter().any(|b| {
             b.kind == HighlightKind::PrimaryBuy
-                && matches!(b.tag, fulcrum::core::midway::shop::OverlayTag::Finish(_))
+                && matches!(b.tag, dbt::core::midway::shop::OverlayTag::Finish(_))
         });
         if !has_maelstrom_craft {
             return Err(format!(
@@ -5846,10 +5822,10 @@ pub fn cmd_render_v031_verify(root: &Path, args: &[String]) -> Result<(), String
 /// 3) Real 4K Dawnbreaker Shop (2-3 1750g -> purchased-dimmed right Augment filter + scroll-faded parts)
 /// 4) Real 4K Dawnbreaker Grand Finale Doozy (4424g -> Echo Sabre charge synergy + pure Chinese Augment Amplifier)
 pub fn cmd_render_v032_verify(root: &Path, args: &[String]) -> Result<(), String> {
-    use fulcrum::core::midway::mom::build::Ctx;
-    use fulcrum::core::midway::mom_engine::{build_mom_overlay_scene_full, MomVisionEngine};
-    use fulcrum::core::midway::mom_place::Shot;
-    use fulcrum::core::midway::shop::HighlightKind;
+    use dbt::core::midway::mom::build::Ctx;
+    use dbt::core::midway::mom_engine::{build_mom_overlay_scene_full, MomVisionEngine};
+    use dbt::core::midway::mom_place::Shot;
+    use dbt::core::midway::shop::HighlightKind;
 
     let out_path = args
         .first()
@@ -5872,7 +5848,7 @@ pub fn cmd_render_v032_verify(root: &Path, args: &[String]) -> Result<(), String
     let engine = MomVisionEngine::load_from_dir(&models_dir)?;
 
     let render_overlay_1080 = |bg: &RgbaImage,
-                               scene: &fulcrum::core::midway::shop::OverlayScene|
+                               scene: &dbt::core::midway::shop::OverlayScene|
      -> Result<RgbaImage, String> {
         let dip_w = 1920u32;
         let dip_h = 1080u32;
@@ -5929,15 +5905,6 @@ pub fn cmd_render_v032_verify(root: &Path, args: &[String]) -> Result<(), String
         Some(3),
     );
     println!("=== [1/3] Venomancer 4K (205g) ===");
-    println!(
-        "  transitions: {:?}",
-        sess_v
-            .board
-            .transitions
-            .iter()
-            .map(|t| format!("{} (+{:.1}%)", t.zh, t.transition.delta_pct))
-            .collect::<Vec<_>>()
-    );
     println!(
         "  unread={} aug_pin={:?} cols={} offers={:?}",
         res_v.shop.unread, res_v.shop.aug_pin, res_v.shop.cols.len(), res_v.shop.offers
@@ -6003,15 +5970,6 @@ pub fn cmd_render_v032_verify(root: &Path, args: &[String]) -> Result<(), String
         Some(3),
     );
     println!("=== [2/3] Dawnbreaker 4K (1-2 678g) ===");
-    println!(
-        "  transitions: {:?}",
-        sess_d
-            .board
-            .transitions
-            .iter()
-            .map(|t| format!("{} (+{:.1}%)", t.zh, t.transition.delta_pct))
-            .collect::<Vec<_>>()
-    );
     println!(
         "  unread={} aug_pin={:?} cols={} offers={:?} save_gold_hint={}",
         res_d.shop.unread, res_d.shop.aug_pin, res_d.shop.cols.len(), res_d.shop.offers, scene_d.save_gold_hint
@@ -6154,7 +6112,7 @@ pub fn cmd_render_v032_verify(root: &Path, args: &[String]) -> Result<(), String
         .map(|k| k.kit.items.iter().cloned().collect())
         .unwrap_or_default();
     if let Some(ref mut rew) = res_dz.reward {
-        fulcrum::core::midway::mom_engine::apply_archetype_reward_deltas_with_ctx(
+        dbt::core::midway::mom_engine::apply_archetype_reward_deltas_with_ctx(
             &db,
             "npc_dota_hero_dawnbreaker",
             &sess_d.selected_archetype_id,
@@ -6182,7 +6140,7 @@ pub fn cmd_render_v032_verify(root: &Path, args: &[String]) -> Result<(), String
     }
     if !matches!(
         &dz_rew.cards[charge_idx].reason,
-        fulcrum::core::midway::mom_engine::RewardReasonTag::PassiveChargeFor { item_id }
+        dbt::core::midway::mom_engine::RewardReasonTag::PassiveChargeFor { item_id }
             if item_id == "item_echo_sabre"
     ) {
         return Err(format!(
@@ -6192,7 +6150,7 @@ pub fn cmd_render_v032_verify(root: &Path, args: &[String]) -> Result<(), String
     }
     if let Some(amp) = dz_rew.cards.iter().find(|c| c.id == "amplifier") {
         let amp_reason_zh =
-            fulcrum::core::i18n::format_reward_reason(Language::ZhCn, &amp.reason);
+            dbt::core::i18n::format_reward_reason(Language::ZhCn, &amp.reason);
         if amp_reason_zh.chars().any(|ch| ch.is_ascii_alphabetic()) {
             return Err(format!(
                 "Dawnbreaker Doozy 4K FAILED: amplifier card leaked English text: {:?}",
@@ -6294,10 +6252,10 @@ pub fn cmd_render_v032_verify(root: &Path, args: &[String]) -> Result<(), String
 /// Render the v0.3.3 unified hover & cursor visual audit grid (`1444 × 940`, <= 1800px wide).
 /// Mirrors the exact RGB tokens in `src/platform/ui_chrome.rs::theme` & `resolve_interactive_style`.
 pub fn cmd_render_hover_audit(repo_root: &Path, args: &[String]) -> Result<(), String> {
-    use fulcrum::core::i18n::{archetype_name, hero_name, Language};
-    use fulcrum::core::midway::search_midway_heroes;
-    use fulcrum::core::model::AppMode;
-    use fulcrum::core::ui_nav::{
+    use dbt::core::i18n::{archetype_name, hero_name, Language};
+    use dbt::core::midway::search_midway_heroes;
+    use dbt::core::model::AppMode;
+    use dbt::core::ui_nav::{
         AboutModalLayout, CollapsedStripLayout, HoverTone, SettingsPopoverLayout, TopBarLayout,
     };
 
@@ -6315,7 +6273,7 @@ pub fn cmd_render_hover_audit(repo_root: &Path, args: &[String]) -> Result<(), S
     let db = MidwayDb::from_json(&db_bytes)?;
     let meta_bytes = std::fs::read(repo_root.join("assets/meta_matrix.json"))
         .map_err(|e| format!("read meta_matrix.json: {e}"))?;
-    let meta: fulcrum::core::model::MetaMatrix =
+    let meta: dbt::core::model::MetaMatrix =
         serde_json::from_slice(&meta_bytes).map_err(|e| format!("parse meta_matrix: {e}"))?;
     let hero_db = HeroDb::from_matrix(meta);
 
@@ -6449,7 +6407,7 @@ pub fn cmd_render_hover_audit(repo_root: &Path, args: &[String]) -> Result<(), S
         if let Some(ref ic) = brand_icon {
             cv.blit_rgba(ic, ox + 12, oy + 9, 18, 18);
         }
-        cv.draw_text_clipped("FULCRUM", ox + 36, oy + 11, 68, 11.5, C_IVORY);
+        cv.draw_text_clipped("DBT", ox + 36, oy + 11, 68, 11.5, C_IVORY);
         if let Some(sr) = tb.sync_rect {
             cv.fill_rect(ox + sr.left as i32, oy + sr.top as i32, sr.width() as i32, 20, C_SLATE_2);
             cv.stroke_rect(ox + sr.left as i32, oy + sr.top as i32, sr.width() as i32, 20, 1, C_BRONZE_DARK);
@@ -6552,7 +6510,7 @@ pub fn cmd_render_hover_audit(repo_root: &Path, args: &[String]) -> Result<(), S
         if let Some(ref ic) = brand_icon {
             cv.blit_rgba(ic, sx1 + 8, sy1 + 8, 16, 16);
         }
-        cv.draw_text_clipped("FULCRUM", sx1 + 28, sy1 + 10, 66, 10.2, C_IVORY);
+        cv.draw_text_clipped("DBT", sx1 + 28, sy1 + 10, 66, 10.2, C_IVORY);
         draw_hover_chip(&mut cv, sx1 + s_std.btn_click_through.left as i32, sy1 + 6, 36, 20, "穿透", HoverTone::Standard, false, false);
         draw_hover_chip(&mut cv, sx1 + s_std.btn_expand.left as i32, sy1 + 6, 38, 20, "展开", HoverTone::Standard, false, true);
 
@@ -6564,7 +6522,7 @@ pub fn cmd_render_hover_audit(repo_root: &Path, args: &[String]) -> Result<(), S
         if let Some(ref ic) = brand_icon {
             cv.blit_rgba(ic, sx1 + 8, sy2 + 8, 16, 16);
         }
-        cv.draw_text_clipped("FULCRUM", sx1 + 28, sy2 + 10, 66, 10.2, C_IVORY);
+        cv.draw_text_clipped("DBT", sx1 + 28, sy2 + 10, 66, 10.2, C_IVORY);
         draw_hover_chip(&mut cv, sx1 + s_std.btn_click_through.left as i32, sy2 + 6, 36, 20, "穿透", HoverTone::Active, true, true);
         draw_hover_chip(&mut cv, sx1 + s_std.btn_expand.left as i32, sy2 + 6, 38, 20, "展开", HoverTone::Standard, false, false);
         cv.draw_text_clipped("← [展开] 穿透锁死：无 Hover / 无手型光标", sx1 + 194, sy2 + 10, 250, 9.2, C_ASH);
@@ -6619,7 +6577,7 @@ pub fn cmd_render_hover_audit(repo_root: &Path, args: &[String]) -> Result<(), S
             draw_hover_chip(&mut cv, ox + r.left as i32, oy + r.top as i32, r.width() as i32, r.height() as i32, l.native_label(), HoverTone::Standard, false, is_hov);
         }
 
-        let draw_set_row = |cv: &mut Canvas, r: fulcrum::core::ui_nav::NavRect, lbl: &str, is_hov: bool| {
+        let draw_set_row = |cv: &mut Canvas, r: dbt::core::ui_nav::NavRect, lbl: &str, is_hov: bool| {
             let (bg, bdr, fg) = resolve_box(HoverTone::CardRow, false, is_hov);
             let rx = ox + r.left as i32;
             let ry = oy + r.top as i32;
@@ -6846,8 +6804,8 @@ pub fn cmd_render_hover_audit(repo_root: &Path, args: &[String]) -> Result<(), S
 }
 
 /// Real-PNG `1587092882651619597` (1936×1078) 9-cell rects inside the cropped Discord screenshot.
-fn real_1587092882651619597_cell_rects() -> [fulcrum::core::midway::mom_place::PixelRect; 9] {
-    use fulcrum::core::midway::mom_place::PixelRect;
+fn real_1587092882651619597_cell_rects() -> [dbt::core::midway::mom_place::PixelRect; 9] {
+    use dbt::core::midway::mom_place::PixelRect;
     let mut rects = [PixelRect::new(0, 0, 0, 0); 9];
     for (idx, slot) in rects.iter_mut().enumerate() {
         let row = (idx / 3) as i32;
@@ -6865,8 +6823,8 @@ fn real_1587092882651619597_cell_rects() -> [fulcrum::core::midway::mom_place::P
 /// - Bottom: Shop priority border tiers (Primary `主攻`/`快合完` thick bright vs Secondary muted thin,
 ///   2nd Bracer whole-column direct buy `护腕 · 505g`, and Eldritch red frame + `邪异` badge).
 pub fn cmd_render_v035_verify(repo_root: &Path, args: &[String]) -> Result<(), String> {
-    use fulcrum::core::midway::mom_place::{PixelRect, Place, Shot};
-    use fulcrum::core::midway::pregame;
+    use dbt::core::midway::mom_place::{PixelRect, Place, Shot};
+    use dbt::core::midway::pregame;
 
     let out_path = args
         .first()
@@ -6909,10 +6867,10 @@ pub fn cmd_render_v035_verify(repo_root: &Path, args: &[String]) -> Result<(), S
     let (affix_id, affix_zh) = ("item_dark_carnival_affix_support_all", "强化增幅");
 
     let place = Place::of(PixelRect::new(0, 0, shot.w, shot.h));
-    let board = fulcrum::core::midway::recommend::build_recommendation_board(
+    let board = dbt::core::midway::recommend::build_recommendation_board(
         &db,
         "npc_dota_hero_hoodwink",
-        fulcrum::core::midway::data::Archetype::Magic,
+        dbt::core::midway::data::Archetype::Magic,
         &[],
         &HashSet::new(),
         &HashSet::new(),
@@ -6945,7 +6903,7 @@ pub fn cmd_render_v035_verify(repo_root: &Path, args: &[String]) -> Result<(), S
             g.empty
         );
     }
-    let overlay_lbl = fulcrum::core::i18n::format_socket_hint(Language::ZhCn, &overlay.tag);
+    let overlay_lbl = dbt::core::i18n::format_socket_hint(Language::ZhCn, &overlay.tag);
     println!(
         "  support_all recommendation: slot={:?} label={}",
         overlay.target_slot, overlay_lbl
@@ -7210,13 +7168,13 @@ pub fn cmd_render_v035_verify(repo_root: &Path, args: &[String]) -> Result<(), S
 
 #[cfg(test)]
 mod tests {
-    use fulcrum::core::midway::data::MidwayDb;
-    use fulcrum::core::midway::mom::game::{Game as MomGame, Skill};
-    use fulcrum::core::midway::mom_engine::{
+    use dbt::core::midway::data::MidwayDb;
+    use dbt::core::midway::mom::game::{Game as MomGame, Skill};
+    use dbt::core::midway::mom_engine::{
         embedded_mom_data_zh, recommend_skill_up_gsi_for_arch_with_live_plus,
     };
-    use fulcrum::core::midway::mom_place::{PixelRect, Place, Shot};
-    use fulcrum::core::midway::pregame;
+    use dbt::core::midway::mom_place::{PixelRect, Place, Shot};
+    use dbt::core::midway::pregame;
 
     #[test]
     fn v035_real_socket_picker_png_9of9_regression() {
@@ -7269,10 +7227,10 @@ mod tests {
         let (affix_id, affix_zh) = ("item_dark_carnival_affix_support_all", "强化增幅");
 
         let place = Place::of(PixelRect::new(0, 0, shot.w, shot.h));
-        let board = fulcrum::core::midway::recommend::build_recommendation_board(
+        let board = dbt::core::midway::recommend::build_recommendation_board(
             &db,
             "npc_dota_hero_hoodwink",
-            fulcrum::core::midway::data::Archetype::Magic,
+            dbt::core::midway::data::Archetype::Magic,
             &[],
             &std::collections::HashSet::new(),
             &std::collections::HashSet::new(),

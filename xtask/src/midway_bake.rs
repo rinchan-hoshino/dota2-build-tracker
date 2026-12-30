@@ -4,8 +4,8 @@ use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use fulcrum::core::atlas::encode_atlas;
-use fulcrum::core::midway::data::{
+use dbt::core::atlas::encode_atlas;
+use dbt::core::midway::data::{
     Archetype, AuraGroup, ItemCategory, MidwayAffix, MidwayData, MidwayHero, MidwayItem,
     MidwaySouvenir, OverlapGroup,
 };
@@ -591,7 +591,7 @@ fn fetch_or_cache_icon(
 
     for url in urls {
         for attempt in 0..2 {
-            match agent.get(&url).set("User-Agent", "Fulcrum-AssetPipeline/0.2").call() {
+            match agent.get(&url).set("User-Agent", "DBT-AssetPipeline/0.5").call() {
                 Ok(resp) => {
                     let mut raw = Vec::new();
                     if resp.into_reader().take(5 * 1024 * 1024).read_to_end(&mut raw).is_ok()
@@ -659,7 +659,8 @@ fn fallback_placeholder_jpg(icon_id: u16, category: ItemCategory) -> Vec<u8> {
 }
 
 pub fn cmd_build_midway(repo_root: &Path, args: &[String]) -> Result<(), String> {
-    let mut src_root = std::env::var("FULCRUM_MOM_SRC")
+    let mut src_root = std::env::var("DBT_MOM_SRC")
+        .or_else(|_| std::env::var("FULCRUM_MOM_SRC"))
         .map(PathBuf::from)
         .unwrap_or_else(|_| repo_root.join("../midway-of-madness-cn"));
     let mut skip_download = false;

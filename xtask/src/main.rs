@@ -13,8 +13,8 @@ use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use fulcrum::core::atlas::{encode_atlas, PortraitAtlas};
-use fulcrum::core::model::{HeroData, MetaMatrix};
+use dbt::core::atlas::{encode_atlas, PortraitAtlas};
+use dbt::core::model::{HeroData, MetaMatrix};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
@@ -28,13 +28,14 @@ fn repo_root() -> PathBuf {
 
 fn usage() {
     eprintln!(
-        "Fulcrum Pure-Rust Asset & Release Pipeline (xtask)\n\
+        "Dota 2 Build Tracker (DBT) Pure-Rust Asset & Release Pipeline (xtask)\n\
          Usage:\n\
          \x20 cargo run -p xtask -- build-icon [--input <1024px.png>]\n\
          \x20 cargo run -p xtask -- build-portraits [--quality <70..100>]\n\
          \x20 cargo run -p xtask -- fetch-meta\n\
-         \x20 cargo run -p xtask -- package [--exe <path/to/fulcrum.exe>] [--out <dir>]\n\
+         \x20 cargo run -p xtask -- package [--exe <path/to/dbt.exe>] [--out <dir>]\n\
          \x20 cargo run -p xtask -- init-signing-key\n\
+         \x20 cargo run -p xtask -- sign-github-manifest --notes \"<release notes>\" [--exe <path>] [--out <dir>] [--new-url-only]\n\
          \x20 cargo run -p xtask -- publish-cos --notes \"<release notes>\" [--exe <path>] [--out <dir>]\n\
          \x20 cargo run -p xtask -- build-midway [--src <midway-repo>] [--offline]\n\
          \x20 cargo run -p xtask -- build-models-pack [--src <dir>] [--out <zip>]\n\
@@ -58,6 +59,9 @@ fn main() {
         "fetch-meta" => cmd_fetch_meta(),
         "package" => cmd_package(&args[1..]),
         "init-signing-key" => cos_publish::cmd_init_signing_key(),
+        "sign-github-manifest" => {
+            cos_publish::cmd_sign_github_manifest(&repo_root(), &args[1..], cmd_package)
+        }
         "publish-cos" => cos_publish::cmd_publish_cos(&repo_root(), &args[1..], cmd_package),
         "build-midway" => midway_bake::cmd_build_midway(&repo_root(), &args[1..]),
         "bake-midway-n5" => midway_n5::cmd_bake_midway_n5(&repo_root(), &args[1..]),
@@ -92,7 +96,7 @@ fn main() {
     }
 }
 
-/// Bake 256px `assets/icon.png` and multi-resolution `assets/fulcrum.ico` (256/64/48/32/16px)
+/// Bake 256px `assets/icon.png` and multi-resolution `assets/dbt.ico` (256/64/48/32/16px)
 /// from a transparent square PNG source, with targeted small-size sharpening and contrast lift
 /// for 32px/16px Windows taskbar & system tray crispness.
 fn cmd_build_icon(args: &[String]) -> Result<(), String> {
@@ -177,7 +181,7 @@ fn cmd_build_icon(args: &[String]) -> Result<(), String> {
         icon_dir.add_entry(entry);
     }
 
-    let out_ico = assets.join("fulcrum.ico");
+    let out_ico = assets.join("dbt.ico");
     let mut f = File::create(&out_ico).map_err(|e| e.to_string())?;
     icon_dir
         .write(&mut f)
@@ -437,7 +441,7 @@ fn cmd_build_portraits(args: &[String]) -> Result<(), String> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(Duration::from_secs(20))
-        .user_agent("Fulcrum-AssetPipeline/0.2")
+        .user_agent("DBT-AssetPipeline/0.5")
         .build();
 
     println!(
@@ -639,7 +643,7 @@ fn cmd_fetch_meta() -> Result<(), String> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(Duration::from_secs(25))
-        .user_agent("Fulcrum-MatrixBuilder/0.2")
+        .user_agent("DBT-MatrixBuilder/0.5")
         .build();
 
     let stats_cache = cache_dir.join("heroStats.json");
@@ -904,7 +908,7 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         .join("target")
         .join("x86_64-pc-windows-msvc")
         .join("release")
-        .join("fulcrum.exe");
+        .join("dbt.exe");
     let mut out_dir = root.join("dist");
 
     let mut i = 0;
@@ -937,8 +941,8 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
     }
 
     fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
-    let version = fulcrum::core::updater::CURRENT_VERSION;
-    let zip_path = out_dir.join(format!("Fulcrum-v{version}-win64-portable.zip"));
+    let version = dbt::core::updater::CURRENT_VERSION;
+    let zip_path = out_dir.join(format!("DBT-v{version}-win64-portable.zip"));
     let file = File::create(&zip_path).map_err(|e| e.to_string())?;
     let mut zip = zip::ZipWriter::new(file);
     let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -947,11 +951,11 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
     const MAX_EXE_BYTES: usize = 64 * 1024 * 1024;
     if exe_bytes.len() >= MAX_EXE_BYTES {
         return Err(format!(
-            "fulcrum.exe exceeds 64 MB single-binary limit ({:.2} MB)",
+            "dbt.exe exceeds 64 MB single-binary limit ({:.2} MB)",
             exe_bytes.len() as f64 / (1024.0 * 1024.0)
         ));
     }
-    zip.start_file("Fulcrum/fulcrum.exe", opts)
+    zip.start_file("DBT/dbt.exe", opts)
         .map_err(|e| e.to_string())?;
     zip.write_all(&exe_bytes).map_err(|e| e.to_string())?;
 
@@ -961,27 +965,28 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
             return Err(format!("Required release notice file missing: {}", fpath.display()));
         }
         let bytes = fs::read(&fpath).map_err(|e| e.to_string())?;
-        zip.start_file(format!("Fulcrum/{fname}"), opts)
+        zip.start_file(format!("DBT/{fname}"), opts)
             .map_err(|e| e.to_string())?;
         zip.write_all(&bytes).map_err(|e| e.to_string())?;
     }
 
     // Bundle offline PP-OCRv6 models (`models/` 4 files) into the portable zip
-    let models_dir = std::env::var("FULCRUM_MODELS_DIR")
+    let models_dir = std::env::var("DBT_MODELS_DIR")
+        .or_else(|_| std::env::var("FULCRUM_MODELS_DIR"))
         .ok()
         .map(PathBuf::from)
         .filter(|d| d.is_dir())
         .unwrap_or_else(|| root.join("models"));
-    for mfile in fulcrum::core::midway::models_sync::ALLOWED_MODEL_FILES {
+    for mfile in dbt::core::midway::models_sync::ALLOWED_MODEL_FILES {
         let mpath = models_dir.join(mfile);
         if !mpath.is_file() {
             return Err(format!(
-                "Required PP-OCRv6 model file missing: {} (set FULCRUM_MODELS_DIR if needed)",
+                "Required PP-OCRv6 model file missing: {} (set DBT_MODELS_DIR if needed)",
                 mpath.display()
             ));
         }
         let bytes = fs::read(&mpath).map_err(|e| e.to_string())?;
-        zip.start_file(format!("Fulcrum/models/{mfile}"), opts)
+        zip.start_file(format!("DBT/models/{mfile}"), opts)
             .map_err(|e| e.to_string())?;
         zip.write_all(&bytes).map_err(|e| e.to_string())?;
     }
@@ -990,7 +995,7 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
     let exe_mb = exe_bytes.len() as f64 / (1024.0 * 1024.0);
     let mb = fs::metadata(&zip_path).map(|m| m.len()).unwrap_or(0) as f64 / (1024.0 * 1024.0);
     println!(
-        "Packaged portable release -> {} ({:.2} MB; fulcrum.exe = {:.2} MB, +4 PP-OCRv6 model files)",
+        "Packaged portable release -> {} ({:.2} MB; dbt.exe = {:.2} MB, +4 PP-OCRv6 model files)",
         zip_path.display(),
         mb,
         exe_mb

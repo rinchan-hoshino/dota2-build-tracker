@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-/// Binary magic for Fulcrum Portrait Atlas v1.
+/// Binary magic for DBT Portrait Atlas v1 (legacy `FPA1` wire magic preserved).
 /// Layout:
 /// - 4 bytes: b"FPA1"
 /// - 2 bytes (LE u16): format version (1)

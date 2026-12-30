@@ -1,4 +1,4 @@
-//! Shared GPUI chrome for Fulcrum Window 2 (Forged Bronze Theater & Obsidian Iron).
+//! Shared GPUI chrome for Dota 2 Build Tracker (DBT) Window 2 (Forged Bronze Theater & Obsidian Iron).
 //!
 //! Renders the 38px top bar, dual-form collapsed strip, Settings popover (248x356),
 //! four-quadrant About modal (344x316), and subtle 22px status footer.
@@ -111,10 +111,11 @@ where
     let d_col = dispatch.clone();
     let d_close = dispatch.clone();
 
+    type ClickHandler = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>;
     let mode_tab = |id: &'static str,
                     label: &'static str,
                     active: bool,
-                    on_click: Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>| {
+                    on_click: ClickHandler| {
         let tone = if active {
             HoverTone::Active
         } else {
@@ -383,7 +384,7 @@ where
                         .text_color(p.text_ivory)
                         .truncate()
                         .child(SharedString::from(
-                            midway_title.unwrap_or_else(|| "Fulcrum".to_string()),
+                            midway_title.unwrap_or_else(|| "DBT".to_string()),
                         )),
                 ),
         )
@@ -578,10 +579,11 @@ where
     };
     let update_highlight = matches!(update_state, UpdateState::Available(_));
 
+    type ActionClick = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>;
     let action_row = |id: &'static str,
                       label: String,
                       highlight: bool,
-                      on_click: Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>| {
+                      on_click: ActionClick| {
         let (bg, border, fg) = if highlight {
             (p.gold_plate_bg, p.gold_plate_border, p.gold_bright)
         } else {
@@ -802,7 +804,7 @@ where
                         ))
                         .child(action_row(
                             "cfg-about",
-                            tr(lang, UiKey::AboutFulcrum).to_string(),
+                            tr(lang, UiKey::AboutApp).to_string(),
                             false,
                             Box::new(move |_, w, cx| d_about(ChromeAction::OpenAbout, w, cx)),
                         )),
@@ -900,7 +902,7 @@ where
                                                 .font_family(FONT_SERIF)
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_color(p.text_ivory)
-                                                .child("Fulcrum"),
+                                                .child("Dota 2 Build Tracker"),
                                         )
                                         .child(
                                             div()

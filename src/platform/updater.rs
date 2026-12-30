@@ -44,7 +44,7 @@ fn sibling_with_suffix(exe_path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// Silently remove any leftover `fulcrum.exe.old` or `fulcrum.exe.new` from previous updates.
+/// Silently remove any leftover `.old` or `.new` update staging artifacts (both `dbt.exe` and legacy `fulcrum.exe`).
 pub fn cleanup_update_artifacts() {
     let Ok(cur) = std::env::current_exe() else {
         return;
@@ -53,6 +53,14 @@ pub fn cleanup_update_artifacts() {
         let p = sibling_with_suffix(&cur, suffix);
         if p.exists() {
             let _ = std::fs::remove_file(&p);
+        }
+    }
+    if let Some(dir) = cur.parent() {
+        for legacy in ["fulcrum.exe.old", "fulcrum.exe.new"] {
+            let p = dir.join(legacy);
+            if p.exists() {
+                let _ = std::fs::remove_file(&p);
+            }
         }
     }
 }
@@ -104,7 +112,7 @@ fn check_for_update_now() -> Result<Option<ReleaseManifest>, UiKey> {
     }
 }
 
-/// Stream-download the new executable to `fulcrum.exe.new` and verify size, PE `MZ`, and SHA-256.
+/// Stream-download the new executable to `<exe>.new` and verify size, PE `MZ`, and SHA-256.
 pub fn spawn_update_download(
     hwnd_raw: isize,
     tx: Sender<UpdateEvent>,

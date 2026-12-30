@@ -641,6 +641,71 @@ fn default_true() -> bool {
     true
 }
 
+/// Resettable per-bucket preference dimensions for Mode 2 (Midway of Madness).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MidwayStarDim {
+    Items,
+    Augments,
+    SkillPrio,
+    Souvenirs,
+}
+
+/// Cross-match per-bucket (`"hero_npc|arch_id"`) favorites across dimensions ①..④.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MidwayArchPrefs {
+    /// ① Finished equipment stars (migrated from legacy `midway_stars`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<String>,
+    /// ② Starred augment affix IDs or `"skill:<skill_target_id>"`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub augments: Vec<String>,
+    /// ③ Custom skill-up priority order (e.g. `["R", "W", "Q", "E"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skill_prio: Vec<String>,
+    /// ④ Archetype-scoped starred souvenir short IDs (`*`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub souvenirs: Vec<String>,
+}
+
+impl MidwayArchPrefs {
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+            && self.augments.is_empty()
+            && self.skill_prio.is_empty()
+            && self.souvenirs.is_empty()
+    }
+}
+
+/// Equal 5-dimension cross-match favorites for Mode 2 (Midway of Madness).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MidwayPrefs {
+    /// ⑤ Global starred/pinned heroes (`hero_npc`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub starred_heroes: std::collections::BTreeSet<String>,
+    /// ⑤ Cross-match default archetype per hero (`hero_npc -> arch_id`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub starred_archetypes: std::collections::BTreeMap<String, String>,
+    /// ④ Global `#` starred souvenir short IDs.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub global_souvenirs: std::collections::BTreeSet<String>,
+    /// Per-bucket (`"hero_npc|arch_id"`) favorites for dimensions ①..④.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub buckets: std::collections::BTreeMap<String, MidwayArchPrefs>,
+}
+
+impl MidwayPrefs {
+    pub fn is_empty(&self) -> bool {
+        self.starred_heroes.is_empty()
+            && self.starred_archetypes.is_empty()
+            && self.global_souvenirs.is_empty()
+            && self.buckets.values().all(MidwayArchPrefs::is_empty)
+    }
+
+    pub fn prune_empty_buckets(&mut self) {
+        self.buckets.retain(|_, v| !v.is_empty());
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UserPrefs {
     pub comfort_heroes: HashSet<u16>,
@@ -653,9 +718,12 @@ pub struct UserPrefs {
     pub click_through: bool,
     #[serde(default)]
     pub opacity_preset: OpacityPreset,
-    /// Per-(hero, archetype) independent Star lists for Mode 2 (Midway of Madness).
-    #[serde(default)]
+    /// Legacy per-(hero, archetype) Star lists; migrated losslessly into `midway_prefs.buckets[k].items` on load.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub midway_stars: std::collections::BTreeMap<String, Vec<String>>,
+    /// Equal 5-dimension cross-match favorites for Mode 2 (Midway of Madness).
+    #[serde(default, skip_serializing_if = "MidwayPrefs::is_empty")]
+    pub midway_prefs: MidwayPrefs,
     /// Legacy R1..=R10 early transition filler toggle kept for silent backward compatibility.
     #[serde(default = "default_true")]
     pub midway_early_fill: bool,
@@ -671,6 +739,33 @@ impl UserPrefs {
     pub fn resolved_language(&self) -> Language {
         self.language.resolve()
     }
+
+    /// Losslessly merge legacy `midway_stars` into `midway_prefs.buckets[k].items` and clear `midway_stars`.
+    pub fn migrate_legacy_midway_stars(&mut self) {
+        if self.midway_stars.is_empty() {
+            return;
+        }
+        let legacy = std::mem::take(&mut self.midway_stars);
+        for (bucket_key, items) in legacy {
+            if items.is_empty() {
+                continue;
+            }
+            let entry = self.midway_prefs.buckets.entry(bucket_key).or_default();
+            for item_id in items {
+                if !entry.items.iter().any(|x| x == &item_id) {
+                    entry.items.push(item_id);
+                }
+            }
+        }
+        self.midway_prefs.prune_empty_buckets();
+    }
+
+    /// Parse `prefs.json` bytes and run lossless legacy migrations.
+    pub fn from_json_bytes(bytes: &[u8]) -> Result<Self, serde_json::Error> {
+        let mut prefs: Self = serde_json::from_slice(bytes)?;
+        prefs.migrate_legacy_midway_stars();
+        Ok(prefs)
+    }
 }
 
 impl Default for UserPrefs {
@@ -685,11 +780,61 @@ impl Default for UserPrefs {
             click_through: false,
             opacity_preset: OpacityPreset::Standard,
             midway_stars: std::collections::BTreeMap::new(),
+            midway_prefs: MidwayPrefs::default(),
             midway_early_fill: true,
             combat_auto_collapse: true,
             language: LanguagePref::Auto,
         }
     }
+}
+
+/// Unified app data directory name under `%LOCALAPPDATA%` (Windows) or `$HOME/.local/share`.
+pub const APP_DATA_DIR_NAME: &str = "DBT";
+/// Legacy app data directory names migrated losslessly in newest-first order.
+pub const LEGACY_DATA_DIR_NAMES: [&str; 2] = ["Fulcrum", "DotaBP"];
+
+fn copy_file_if_missing_atomic(src: &std::path::Path, dst: &std::path::Path) {
+    if !src.is_file() || dst.exists() {
+        return;
+    }
+    if let Some(parent) = dst.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = dst.with_extension("migrate.tmp");
+    if std::fs::copy(src, &tmp).is_ok() {
+        if std::fs::rename(&tmp, dst).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+/// Resolve `%LOCALAPPDATA%\DBT` under `base` and non-destructively migrate legacy
+/// `Fulcrum` / `DotaBP` `prefs.json`, `meta_matrix.json`, and `models/` files when missing.
+/// Never overwrites existing files in `DBT/` and keeps legacy directories intact as fallback backup.
+pub fn resolve_and_migrate_data_dir(base: &std::path::Path) -> std::path::PathBuf {
+    let dir = base.join(APP_DATA_DIR_NAME);
+    let _ = std::fs::create_dir_all(&dir);
+
+    for legacy_name in LEGACY_DATA_DIR_NAMES {
+        let legacy = base.join(legacy_name);
+        if !legacy.is_dir() {
+            continue;
+        }
+        for fname in ["prefs.json", "meta_matrix.json"] {
+            copy_file_if_missing_atomic(&legacy.join(fname), &dir.join(fname));
+        }
+        let legacy_models = legacy.join("models");
+        if legacy_models.is_dir() {
+            let dst_models = dir.join("models");
+            for mfile in crate::core::midway::models_sync::ALLOWED_MODEL_FILES {
+                copy_file_if_missing_atomic(&legacy_models.join(mfile), &dst_models.join(mfile));
+            }
+        }
+    }
+
+    dir
 }
 
 #[cfg(test)]
@@ -773,9 +918,11 @@ mod tests {
 
     #[test]
     fn user_prefs_roundtrip_preserves_click_through_and_opacity() {
-        let mut prefs = UserPrefs::default();
-        prefs.click_through = true;
-        prefs.opacity_preset = OpacityPreset::LightGlass;
+        let mut prefs = UserPrefs {
+            click_through: true,
+            opacity_preset: OpacityPreset::LightGlass,
+            ..Default::default()
+        };
         prefs.comfort_heroes.insert(123);
 
         let json = serde_json::to_string_pretty(&prefs).expect("serialize prefs");
@@ -820,5 +967,156 @@ mod tests {
         let db2 = HeroDb::load_with_embedded_baseline(Some(&newer_json), embedded_bytes).unwrap();
         assert_eq!(db2.hero_id_by_npc("npc_dota_hero_bex"), Some(150));
         assert!(db2.matrix.heroes.len() >= 128);
+    }
+
+    #[test]
+    fn v05_user_prefs_lossless_midway_stars_migration_and_5dim_roundtrip() {
+        // Legacy prefs.json with `midway_stars` AND an obsolete `"transitions"` key inside a bucket
+        let legacy_json = br#"{
+            "comfort_heroes": [11],
+            "window_x": 100,
+            "window_y": 200,
+            "pinned_topmost": true,
+            "collapsed": false,
+            "hotkey": "Alt+B",
+            "midway_stars": {
+                "npc_dota_hero_windrunner|windrunner_windrunner_focusfire_dc": [
+                    "item_dc_ballista",
+                    "item_greater_crit"
+                ]
+            },
+            "midway_prefs": {
+                "starred_heroes": ["npc_dota_hero_windrunner"],
+                "starred_archetypes": {
+                    "npc_dota_hero_windrunner": "windrunner_windrunner_focusfire_dc"
+                },
+                "global_souvenirs": ["refresher_shard"],
+                "buckets": {
+                    "npc_dota_hero_windrunner|windrunner_windrunner_focusfire_dc": {
+                        "items": ["item_greater_crit", "item_satanic"],
+                        "transitions": ["item_falcon_blade"],
+                        "augments": ["skill:windrunner_focusfire", "item_extra_charge"],
+                        "skill_prio": ["R", "W", "Q", "E"],
+                        "souvenirs": ["anvil"]
+                    }
+                }
+            }
+        }"#;
+
+        let prefs = UserPrefs::from_json_bytes(legacy_json)
+            .expect("legacy prefs with midway_stars + ignored transitions must parse");
+        assert!(
+            prefs.midway_stars.is_empty(),
+            "legacy midway_stars must be cleared after lossless merge"
+        );
+        let bucket = prefs
+            .midway_prefs
+            .buckets
+            .get("npc_dota_hero_windrunner|windrunner_windrunner_focusfire_dc")
+            .expect("migrated bucket must exist");
+        // Merged without duplicates or loss
+        assert_eq!(
+            bucket.items,
+            vec!["item_greater_crit", "item_satanic", "item_dc_ballista"]
+        );
+        assert_eq!(
+            bucket.augments,
+            vec!["skill:windrunner_focusfire", "item_extra_charge"]
+        );
+        assert_eq!(bucket.skill_prio, vec!["R", "W", "Q", "E"]);
+        assert_eq!(bucket.souvenirs, vec!["anvil"]);
+        assert!(prefs
+            .midway_prefs
+            .starred_heroes
+            .contains("npc_dota_hero_windrunner"));
+        assert_eq!(
+            prefs
+                .midway_prefs
+                .starred_archetypes
+                .get("npc_dota_hero_windrunner")
+                .map(|s| s.as_str()),
+            Some("windrunner_windrunner_focusfire_dc")
+        );
+        assert!(prefs
+            .midway_prefs
+            .global_souvenirs
+            .contains("refresher_shard"));
+
+        let saved = serde_json::to_vec(&prefs).expect("serialize migrated prefs");
+        let reloaded = UserPrefs::from_json_bytes(&saved).expect("reload migrated prefs");
+        assert_eq!(reloaded, prefs);
+    }
+
+    #[test]
+    fn v05_rename_migrates_legacy_fulcrum_prefs_and_models_losslessly() {
+        let root = std::env::temp_dir().join(format!(
+            "dbt_legacy_migration_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let legacy_fulcrum = root.join("Fulcrum");
+        let legacy_models = legacy_fulcrum.join("models");
+        std::fs::create_dir_all(&legacy_models).unwrap();
+
+        // Write legacy Fulcrum prefs with v0.5 5-dim stars + legacy meta_matrix + 4 model files
+        let mut legacy_prefs = UserPrefs::default();
+        legacy_prefs
+            .midway_prefs
+            .starred_heroes
+            .insert("npc_dota_hero_mirana".to_string());
+        legacy_prefs
+            .midway_prefs
+            .global_souvenirs
+            .insert("refresher_shard".to_string());
+        legacy_prefs.midway_prefs.buckets.insert(
+            "npc_dota_hero_mirana|mirana_phys_leap".to_string(),
+            MidwayArchPrefs {
+                items: vec!["item_dc_ballista".to_string()],
+                augments: vec!["skill:mirana_leap".to_string()],
+                skill_prio: vec!["R".into(), "Q".into(), "E".into(), "W".into()],
+                souvenirs: vec!["anvil".to_string()],
+            },
+        );
+        std::fs::write(
+            legacy_fulcrum.join("prefs.json"),
+            serde_json::to_vec_pretty(&legacy_prefs).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(legacy_fulcrum.join("meta_matrix.json"), b"{\"cached\":1}").unwrap();
+        for f in crate::core::midway::models_sync::ALLOWED_MODEL_FILES {
+            std::fs::write(legacy_models.join(f), b"model-payload").unwrap();
+        }
+
+        // 1. First launch creates DBT/ and losslessly copies prefs, meta_matrix, and models
+        let dbt_dir = resolve_and_migrate_data_dir(&root);
+        assert_eq!(dbt_dir, root.join("DBT"));
+        let migrated_bytes = std::fs::read(dbt_dir.join("prefs.json")).unwrap();
+        let migrated_prefs = UserPrefs::from_json_bytes(&migrated_bytes).unwrap();
+        assert_eq!(migrated_prefs, legacy_prefs);
+        assert_eq!(
+            std::fs::read(dbt_dir.join("meta_matrix.json")).unwrap(),
+            b"{\"cached\":1}"
+        );
+        assert!(crate::core::midway::ocr_nn::has_all_models(
+            &dbt_dir.join("models")
+        ));
+
+        // 2. Idempotency: updating DBT/prefs.json must NEVER be clobbered on subsequent launches
+        let mut newer_prefs = migrated_prefs.clone();
+        newer_prefs
+            .midway_prefs
+            .starred_heroes
+            .insert("npc_dota_hero_axe".to_string());
+        std::fs::write(
+            dbt_dir.join("prefs.json"),
+            serde_json::to_vec_pretty(&newer_prefs).unwrap(),
+        )
+        .unwrap();
+        let _ = resolve_and_migrate_data_dir(&root);
+        let after_bytes = std::fs::read(dbt_dir.join("prefs.json")).unwrap();
+        let after_prefs = UserPrefs::from_json_bytes(&after_bytes).unwrap();
+        assert_eq!(after_prefs, newer_prefs);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

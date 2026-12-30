@@ -4,20 +4,20 @@
 use crate::core::midway::ocr_nn::{
     has_all_models, DET_MODEL_FILE, LETTERS_FILE, REC_MODEL_FILE,
 };
-use crate::core::updater::UPDATE_BASE_URL;
+use crate::core::updater::is_allowed_update_url;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
 /// Default open-source GitHub Releases URL for `midway-models-v1.zip`.
-/// When compiled with `--features custom-update-channel`, reads `FULCRUM_MODELS_URL` at compile time.
+/// When compiled with `--features custom-update-channel`, reads `DBT_MODELS_URL` at compile time.
 #[cfg(not(feature = "custom-update-channel"))]
 pub const MIDWAY_MODELS_URL: &str =
-    "https://github.com/rinchan-hoshino/fulcrum/releases/download/models-v1/midway-models-v1.zip";
+    "https://github.com/rinchan-hoshino/dota2-build-tracker/releases/download/models-v1/midway-models-v1.zip";
 
 #[cfg(feature = "custom-update-channel")]
-pub const MIDWAY_MODELS_URL: &str = env!("FULCRUM_MODELS_URL");
+pub const MIDWAY_MODELS_URL: &str = env!("DBT_MODELS_URL");
 
 /// Expected lowercase hex SHA-256 of deterministic `midway-models-v1.zip` produced by `xtask build-models-pack`.
 pub const MIDWAY_MODELS_SHA256: &str =
@@ -43,15 +43,12 @@ pub enum ModelSyncStatus {
     Failed,
 }
 
-/// Validate that a model pack URL strictly resides under `UPDATE_BASE_URL`.
+/// Validate that a model pack URL strictly resides under the release allowlist.
 pub fn validate_models_url(url: &str) -> Result<(), String> {
-    if !url.starts_with(UPDATE_BASE_URL) {
+    if !is_allowed_update_url(url) {
         return Err(format!(
             "model pack URL outside release allowlist: {url}"
         ));
-    }
-    if url.contains("..") {
-        return Err("model pack URL contains path traversal".into());
     }
     Ok(())
 }
@@ -124,7 +121,11 @@ mod tests {
     fn release_url_allowlist_enforced() {
         assert!(validate_models_url(MIDWAY_MODELS_URL).is_ok());
         assert!(validate_models_url("https://evil.example.com/midway-models-v1.zip").is_err());
-        assert!(validate_models_url(&format!("{UPDATE_BASE_URL}../secret.zip")).is_err());
+        assert!(validate_models_url(&format!(
+            "{}../secret.zip",
+            crate::core::updater::UPDATE_BASE_URL
+        ))
+        .is_err());
     }
 
     #[test]
@@ -149,7 +150,7 @@ mod tests {
         let good_sha = sha256_hex(&zip_bytes);
 
         let tmp_dir = std::env::temp_dir().join(format!(
-            "fulcrum_models_sync_test_{}",
+            "dbt_models_sync_test_{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&tmp_dir);

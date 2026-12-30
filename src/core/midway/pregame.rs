@@ -10,7 +10,7 @@ use crate::core::midway::augment::{evaluate_placement, AugmentCtx, AugmentPlacem
 use crate::core::midway::data::{Archetype, MidwayDb};
 use crate::core::midway::mom::read::Line;
 use crate::core::midway::mom_place::{PixelRect, Place, Shot};
-use crate::core::midway::recommend::{recommend_hero_picks, RecommendationBoard};
+use crate::core::midway::recommend::RecommendationBoard;
 use crate::core::midway::shop::NormRect;
 use std::collections::HashSet;
 
@@ -85,6 +85,8 @@ pub struct HeroPickSlotBadge {
     pub score_delta: f32,
     /// ASCII badge text e.g. `#1 +12%`
     pub badge_text: String,
+    /// True when this hero is starred in `MidwayPrefs.starred_heroes` (renders `★`).
+    pub starred: bool,
     /// Full-screen normalized rect (already mapped through `Place::mid_norm_to_screen`).
     pub rect: NormRect,
 }
@@ -231,6 +233,19 @@ pub fn scan_hero_pick_grid(
     teammates: &[String],
     max_badges: usize,
 ) -> HeroPickGridOverlay {
+    let empty_stars = std::collections::BTreeSet::new();
+    scan_hero_pick_grid_with_stars(shot, place, db, teammates, max_badges, &empty_stars)
+}
+
+/// Scan the 31-hero pick grid on `shot` with cross-match `starred_heroes` (same-tier priority).
+pub fn scan_hero_pick_grid_with_stars(
+    shot: &Shot,
+    place: &Place,
+    db: &MidwayDb,
+    teammates: &[String],
+    max_badges: usize,
+    starred_heroes: &std::collections::BTreeSet<String>,
+) -> HeroPickGridOverlay {
     let teammate_set: HashSet<&str> = teammates.iter().map(|s| s.as_str()).collect();
     let mut available_npcs = HashSet::new();
     let mut slot_rects = std::collections::HashMap::with_capacity(31);
@@ -263,9 +278,15 @@ pub fn scan_hero_pick_grid(
         };
     }
 
-    // Score ONLY truly available heroes with the existing synergy-aware engine!
+    // Score ONLY truly available heroes with the existing synergy-aware + same-tier star engine!
     let avail_vec: Vec<String> = available_npcs.iter().map(|s| (*s).to_string()).collect();
-    let all_recs = recommend_hero_picks(db, teammates, &avail_vec);
+    let all_recs = crate::core::midway::recommend::recommend_hero_picks_with_stars(
+        db,
+        teammates,
+        &avail_vec,
+        |_| 0,
+        starred_heroes,
+    );
     let mut badges = Vec::new();
     for rec in all_recs {
         let Some(&rect) = slot_rects.get(rec.hero_npc.as_str()) else {
@@ -284,6 +305,7 @@ pub fn scan_hero_pick_grid(
             hero_zh: rec.zh,
             score_delta: rec.score,
             badge_text,
+            starred: rec.starred,
             rect,
         });
         if badges.len() >= max_badges.clamp(1, 5) {
@@ -845,6 +867,7 @@ fn is_hud_dark_plus_cross_pixel(r: f32, g: f32, b: f32) -> bool {
 /// an arbitrary pixel ROI `(rx0..rx1, ry0..ry1)`.
 /// Returns detected button bounding boxes in `shot`-normalized `[0, 1]` coords sorted left-to-right.
 /// Runs in `< 0.2ms` at 4K.
+#[allow(clippy::too_many_arguments)]
 pub fn scan_hud_plus_buttons_in_roi(
     shot: &Shot,
     rx0: i32,
@@ -866,8 +889,8 @@ pub fn scan_hud_plus_buttons_in_roi(
     }
 
     let step = ((roi_h / 48).max(1)) as usize;
-    let cols = ((roi_w as usize) + step - 1) / step;
-    let rows = ((roi_h as usize) + step - 1) / step;
+    let cols = (roi_w as usize).div_ceil(step);
+    let rows = (roi_h as usize).div_ceil(step);
     if cols == 0 || rows == 0 {
         return Vec::new();
     }
@@ -1260,6 +1283,10 @@ pub struct SocketPickerOverlay {
     pub rect: NormRect,
     /// Strongly typed overlay corner tag formatted by `i18n::format_socket_hint_tag`.
     pub tag: SocketHintTag,
+    /// True when the offered augment matches a user-starred augment or `"skill:<id>"`.
+    pub is_starred: bool,
+    /// Anti-blind-pick comparison against starred augments (`<1.5pp` keep starred / `>=3.0pp` dual badge).
+    pub dual_badge: Option<crate::core::midway::augment::StarredAugmentVerdict>,
 }
 
 /// Visual socket-gear scan result for one cell of Dota 2's 3×3 augment socket-picker modal.
@@ -1436,7 +1463,47 @@ pub fn resolve_socket_picker_overlay(
     used_sockets: &[(String, i32)],
     slot_gears: Option<&[SocketSlotVisual; 9]>,
     affix_id: &str,
+    affix_hint: &str,
+) -> SocketPickerOverlay {
+    resolve_socket_picker_overlay_with_stars(
+        place,
+        db,
+        board,
+        hero_npc,
+        round,
+        item_slots,
+        bag_fallback,
+        has_shard,
+        has_scepter,
+        souvenirs,
+        used_sockets,
+        slot_gears,
+        affix_id,
+        affix_hint,
+        &[],
+    )
+}
+
+/// Star-aware 3×3 socket-picker resolver (`§2.2 ②`):
+/// preserves starred preference when `< 1.5pp` apart and attaches `DualBadgeDataStronger`
+/// when the offered augment beats starred augments by `>= 3.0pp` without mutating `AugmentGoldValue`.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_socket_picker_overlay_with_stars(
+    place: &Place,
+    db: &MidwayDb,
+    board: &RecommendationBoard,
+    hero_npc: &str,
+    round: i32,
+    item_slots: &[Option<String>; 9],
+    bag_fallback: &[String],
+    has_shard: bool,
+    has_scepter: bool,
+    souvenirs: &[String],
+    used_sockets: &[(String, i32)],
+    slot_gears: Option<&[SocketSlotVisual; 9]>,
+    affix_id: &str,
     _affix_hint: &str,
+    starred_augments: &[String],
 ) -> SocketPickerOverlay {
     // Prefer authoritative GSI `slot0..slot8`; fall back to `bag_fallback[0..9]` only when all 9 slots are None.
     let mut eff_slots: [Option<String>; 9] = item_slots.clone();
@@ -1487,6 +1554,7 @@ pub fn resolve_socket_picker_overlay(
         round,
         bag: &eff_bag,
         starred_targets: &starred_targets,
+        starred_augments,
         has_shard,
         has_scepter,
         souvenirs,
@@ -1494,6 +1562,15 @@ pub fn resolve_socket_picker_overlay(
         slot_filled_counts: visual_slot_counts.as_deref(),
         owned_skill_stacks: &[],
     };
+    let is_starred =
+        crate::core::midway::augment::is_augment_starred(db, affix_id, starred_augments);
+    let dual_badge = crate::core::midway::augment::evaluate_starred_augment_comparison(
+        db,
+        hero_npc,
+        &board.archetype_id,
+        affix_id,
+        starred_augments,
+    );
 
     let slot_has_free_socket = |slot_idx: usize, item_id: &str| -> bool {
         if let Some(gears) = slot_gears {
@@ -1530,6 +1607,8 @@ pub fn resolve_socket_picker_overlay(
                     target_item_id: Some(item_id),
                     rect: socket_picker_cell_rect(place, slot_idx),
                     tag: SocketHintTag::Socket { reason },
+                    is_starred,
+                    dual_badge,
                 }
             } else {
                 SocketPickerOverlay {
@@ -1539,6 +1618,8 @@ pub fn resolve_socket_picker_overlay(
                     target_item_id: None,
                     rect: socket_picker_title_hint_rect(place),
                     tag: SocketHintTag::FullHold,
+                    is_starred,
+                    dual_badge,
                 }
             }
         }
@@ -1586,6 +1667,8 @@ pub fn resolve_socket_picker_overlay(
                     target_item_id: Some(component_id),
                     rect: socket_picker_cell_rect(place, slot_idx),
                     tag: SocketHintTag::InheritTo { final_item_id },
+                    is_starred,
+                    dual_badge,
                 }
             } else {
                 SocketPickerOverlay {
@@ -1597,6 +1680,8 @@ pub fn resolve_socket_picker_overlay(
                     tag: SocketHintTag::HoldFor {
                         item_id: final_item_id,
                     },
+                    is_starred,
+                    dual_badge,
                 }
             }
         }
@@ -1642,6 +1727,8 @@ pub fn resolve_socket_picker_overlay(
                     } else {
                         SocketHintTag::SocketAny
                     },
+                    is_starred,
+                    dual_badge,
                 }
             } else {
                 SocketPickerOverlay {
@@ -1657,6 +1744,8 @@ pub fn resolve_socket_picker_overlay(
                             crate::core::midway::augment::UnusableReason::NoEmptySocket,
                         )
                     },
+                    is_starred,
+                    dual_badge,
                 }
             }
         }
@@ -1667,6 +1756,8 @@ pub fn resolve_socket_picker_overlay(
             target_item_id: None,
             rect: socket_picker_title_hint_rect(place),
             tag: SocketHintTag::HoldFor { item_id },
+            is_starred,
+            dual_badge,
         },
         AugmentPlacement::Unusable(reason) => SocketPickerOverlay {
             affix_id: affix_id.to_string(),
@@ -1675,6 +1766,8 @@ pub fn resolve_socket_picker_overlay(
             target_item_id: None,
             rect: socket_picker_title_hint_rect(place),
             tag: SocketHintTag::Unusable(reason),
+            is_starred,
+            dual_badge,
         },
     }
 }

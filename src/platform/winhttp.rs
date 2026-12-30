@@ -63,7 +63,7 @@ pub fn http_get_nocache(url: &str, timeout_ms: i32) -> Result<HttpResponse, Stri
 fn http_get_inner(url: &str, timeout_ms: i32, no_cache: bool) -> Result<HttpResponse, String> {
     let (is_secure, host, port, path_and_query) = parse_http_url(url)?;
 
-    let ua = to_wide_null(concat!("Fulcrum/", env!("CARGO_PKG_VERSION")));
+    let ua = to_wide_null(concat!("DBT/", env!("CARGO_PKG_VERSION")));
     let host_w = to_wide_null(&host);
     let method_w = to_wide_null("GET");
     let path_w = to_wide_null(&path_and_query);
@@ -183,7 +183,7 @@ where
         return Err("Only HTTPS downloads are permitted".into());
     }
 
-    let ua = to_wide_null(concat!("Fulcrum/", env!("CARGO_PKG_VERSION")));
+    let ua = to_wide_null(concat!("DBT/", env!("CARGO_PKG_VERSION")));
     let host_w = to_wide_null(&host);
     let method_w = to_wide_null("GET");
     let path_w = to_wide_null(&path_and_query);

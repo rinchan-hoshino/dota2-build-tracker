@@ -4,12 +4,24 @@
 use crate::core::i18n::{Language, LanguagePref};
 use crate::core::model::{AppMode, OpacityPreset};
 
-/// Expanded and ultra-minimal collapsed logical DIP dimensions for Fulcrum HUD.
+/// Expanded and ultra-minimal collapsed logical DIP dimensions for DBT HUD.
 pub const DRAFT_WINDOW_W: f32 = 460.0;
 pub const COLLAPSED_WINDOW_W: f32 = 184.0;
 pub const COLLAPSED_WINDOW_H: f32 = 32.0;
 pub const MIDWAY_COLLAPSED_W: f32 = 280.0;
 pub const TOP_BAR_H: f32 = 36.0;
+
+/// v0.5 Hard pixel locks for Mode 2 GPUI sidebar (`DIVERGE_DESIGN.md` §3):
+/// - Archetype capsule strip: `28 DIP` (`+0px` overhead)
+/// - 3-in-1 micro-bar: `<= 26 DIP` single line (reusing core augment strip slot)
+/// - On-demand mutex drawer: `<= 76 DIP` (auto-collapsed on combat)
+/// - 6-slot kit row: strictly `== 56 DIP` (`28×28` icon + `11px` localized item name + `T0..T3` & `缺-XX%`)
+pub const MIDWAY_ARCH_CAPSULE_H_DIP: f32 = 28.0;
+pub const MIDWAY_MICRO_BAR_H_DIP: f32 = 26.0;
+pub const MIDWAY_DRAWER_MAX_H_DIP: f32 = 76.0;
+pub const MIDWAY_KIT_ROW_H_DIP: f32 = 56.0;
+pub const MIDWAY_KIT_ICON_PX: f32 = 28.0;
+pub const MIDWAY_KIT_NAME_FONT_PX: f32 = 11.0;
 
 /// Official Valve Dota 2 launch option required for local Game State Integration.
 pub const GSI_LAUNCH_OPTION: &str = "-gamestateintegration";
@@ -79,7 +91,7 @@ pub enum TopBarAction {
     DragWindow,
 }
 
-/// Visual hover semantic tone shared across every interactive control in Fulcrum.
+/// Visual hover semantic tone shared across every interactive control in DBT.
 /// Single source of truth for `gpui_theme.rs`, `gpui_chrome.rs`, `gpui_draft.rs`, `gpui_midway.rs`, and `d2d.rs`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HoverTone {
@@ -105,7 +117,7 @@ pub enum CursorKind {
     Hand,
 }
 
-/// Closed exhaustive catalog of every clickable / hoverable interactive target across Fulcrum.
+/// Closed exhaustive catalog of every clickable / hoverable interactive target across DBT.
 /// Any newly added interactive control MUST be registered here; wildcard-free `match` arms
 /// guarantee compile-time errors if hover tone or cursor mapping is omitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -623,7 +635,7 @@ impl TopBarLayout {
 }
 
 /// Ultra-minimal collapsed strip geometry (`184 × 32 DIP`, spec §7.2):
-/// Left `0..96`: icon + `FULCRUM` drag handle (transparent when click-through ON).
+/// Left `0..96`: icon + `DBT` drag handle (transparent when click-through ON).
 /// Right `98..176`: ONLY `[穿透]` (`x=98, w=36`) + `[展开]` (`x=138, w=38`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CollapsedStripLayout {
@@ -2096,6 +2108,69 @@ mod tests {
         assert!(
             hwnd_glue.contains("DefWindowProcW(") && hwnd_glue.contains("WM_NCLBUTTONDOWN"),
             "win32_hwnd_glue.rs start_drag must call DefWindowProcW(WM_NCLBUTTONDOWN) directly"
+        );
+    }
+
+    #[test]
+    fn v05_hard_pixel_locks_transitions_removed_and_no_wda_exclude() {
+        assert_eq!(MIDWAY_ARCH_CAPSULE_H_DIP, 28.0);
+        assert!(std::hint::black_box(MIDWAY_MICRO_BAR_H_DIP) <= 26.0);
+        assert!(std::hint::black_box(MIDWAY_DRAWER_MAX_H_DIP) <= 76.0);
+        assert_eq!(MIDWAY_KIT_ROW_H_DIP, 56.0);
+        assert_eq!(MIDWAY_KIT_ICON_PX, 28.0);
+        assert_eq!(MIDWAY_KIT_NAME_FONT_PX, 11.0);
+
+        let gpui_midway = include_str!("../platform/gpui_midway.rs");
+        let gpui_app = include_str!("../platform/gpui_app.rs");
+        let overlay = include_str!("../platform/midway_overlay.rs");
+
+        // 1. Hard pixel lock constants & exact 56px outer height (54px inner + 2px border_1()) wired into gpui_midway.rs
+        for sym in [
+            "MIDWAY_ARCH_CAPSULE_H_DIP",
+            "MIDWAY_MICRO_BAR_H_DIP",
+            "MIDWAY_DRAWER_MAX_H_DIP",
+            "MIDWAY_KIT_ROW_H_DIP - 2.0",
+            "MIDWAY_KIT_ICON_PX",
+            "MIDWAY_KIT_NAME_FONT_PX",
+            "off_build_skills",
+            "effective_skill_prio(db)",
+            "resolve_hero_id(props.hero_db, &rec.hero_npc)",
+        ] {
+            assert!(
+                gpui_midway.contains(sym),
+                "gpui_midway.rs must enforce v0.5 invariant {sym}"
+            );
+        }
+        assert!(
+            !gpui_midway.contains("\"R>Q>W>E\""),
+            "gpui_midway.rs must derive default skill order from arch_skill_order, never hardcode R>Q>W>E"
+        );
+
+        // 2. Standalone transition row UI & dead symbols are completely removed (`#395`)
+        assert!(
+            !gpui_midway.contains("render_transition_row")
+                && !gpui_midway.contains("RecommendedTransitionItem")
+                && !gpui_midway.contains("TransitionsTitle"),
+            "gpui_midway.rs must not contain removed standalone transition row UI"
+        );
+
+        // 3. Non-starred strong-card dual badge preserves base_label action command
+        assert!(
+            overlay.contains("format!(\"{base_label} · {dual}\")"),
+            "midway_overlay.rs must preserve base_label when rendering dual augment verdict"
+        );
+
+        // 4. Mutex drawer collapses automatically when entering combat
+        assert!(
+            gpui_app.contains("self.midway_drawer_tab = MidwayDrawerTab::None"),
+            "gpui_app.rs must collapse mutex drawer on combat auto-collapse"
+        );
+
+        // 5. Zero WDA_EXCLUDEFROMCAPTURE calls anywhere in overlay or window glue
+        assert!(
+            !overlay.contains("SetWindowDisplayAffinity")
+                && !gpui_app.contains("SetWindowDisplayAffinity"),
+            "DBT must NEVER call SetWindowDisplayAffinity / WDA_EXCLUDEFROMCAPTURE"
         );
     }
 }

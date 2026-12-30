@@ -38,8 +38,8 @@ pub fn effective_snowball_rounds(stacks: u32, round: i32) -> u32 {
     let next_bonus = (stacks.saturating_add(1) as f32) * WEIGHT_BONUS_PER_AFFIX;
     let start_r = (round.max(1) + 1) as usize;
     let mut count = 0u32;
-    for r in start_r..=13 {
-        if next_bonus <= MAX_WEIGHT_BONUS[r] + 1e-4 {
+    for &cap in &MAX_WEIGHT_BONUS[start_r..=13] {
+        if next_bonus <= cap + 1e-4 {
             count += 1;
         }
     }
@@ -230,6 +230,146 @@ impl AugmentPlacement {
     }
 }
 
+/// Anti-blind-pick verdict comparing an offered augment against the user's starred augments (`§2.2 ②`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum StarredAugmentVerdict {
+    /// Offered augment itself matches a starred `affix_id` or `"skill:<id>"`.
+    StarredMatch { affix_id: String, delta_pp: f32 },
+    /// Offered augment is within `< 1.5pp` of the best starred augment -> preserve starred preference.
+    KeepStarred {
+        starred_affix_id: String,
+        starred_delta_pp: f32,
+        offered_delta_pp: f32,
+    },
+    /// Offered augment beats the starred augment by `>= 3.0pp` -> dual-badge `★收藏(+X%)/数据推(+Y%)`.
+    DualBadgeDataStronger {
+        starred_affix_id: String,
+        starred_delta_pp: f32,
+        offered_affix_id: String,
+        offered_delta_pp: f32,
+    },
+}
+
+/// Check whether `affix_id` matches any entry in `starred_augments` (either `affix_id`/`short`
+/// or `"skill:<target_skill_id>"`).
+pub fn is_augment_starred(
+    db: &MidwayDb,
+    affix_id: &str,
+    starred_augments: &[String],
+) -> bool {
+    if starred_augments.is_empty() {
+        return false;
+    }
+    let affix = db.affix(affix_id);
+    let short = affix.map(|a| a.short.as_str()).unwrap_or(affix_id);
+    let target = affix.map(|a| a.target.trim()).unwrap_or("");
+    starred_augments.iter().any(|s| {
+        if let Some(sk) = s.strip_prefix("skill:") {
+            !target.is_empty() && sk == target
+        } else {
+            s == affix_id
+                || s == short
+                || s.trim_start_matches("item_dark_carnival_affix_") == short
+        }
+    })
+}
+
+/// Promote `"skill:<id>"` entries from `starred_augments` into `CoreSkill` on a copy of
+/// `ArchSkillProfile` (strictly for UI/routing display; NEVER alters `AugmentGoldValue` truth).
+pub fn effective_skill_profile(
+    db: &MidwayDb,
+    hero_npc: &str,
+    arch_id: &str,
+    starred_augments: &[String],
+) -> ArchSkillProfile {
+    let mut profile = db.classify_arch_skills(hero_npc, arch_id);
+    for entry in starred_augments {
+        if let Some(sk) = entry.strip_prefix("skill:") {
+            let sk = sk.trim();
+            if sk.is_empty() {
+                continue;
+            }
+            profile.support_skills.retain(|x| x != sk);
+            profile.off_build_skills.retain(|x| x != sk);
+            if !profile.core_skills.iter().any(|(x, _)| x == sk) {
+                profile.core_skills.insert(0, (sk.to_string(), 1.0));
+            }
+        }
+    }
+    profile
+}
+
+/// Compare an offered augment against the user's starred augments under `§2.2 ②` rules:
+/// - Matched star -> `StarredMatch`
+/// - `offered_delta - best_starred_delta < 1.5pp` -> `KeepStarred`
+/// - `offered_delta - best_starred_delta >= 3.0pp` -> `DualBadgeDataStronger` (`★收藏(+X%)/数据推(+Y%)`)
+pub fn evaluate_starred_augment_comparison(
+    db: &MidwayDb,
+    hero_npc: &str,
+    arch_id: &str,
+    offered_affix_id: &str,
+    starred_augments: &[String],
+) -> Option<StarredAugmentVerdict> {
+    if starred_augments.is_empty() {
+        return None;
+    }
+    let offered_short = db
+        .affix(offered_affix_id)
+        .map(|a| a.short.as_str())
+        .unwrap_or(offered_affix_id);
+    let offered_delta = db.arch_aug_win_points(hero_npc, arch_id, offered_short);
+
+    if is_augment_starred(db, offered_affix_id, starred_augments) {
+        return Some(StarredAugmentVerdict::StarredMatch {
+            affix_id: offered_short.to_string(),
+            delta_pp: offered_delta,
+        });
+    }
+
+    let mut best_starred: Option<(String, f32)> = None;
+    for entry in starred_augments {
+        if let Some(skill_id) = entry.strip_prefix("skill:") {
+            let skill_id = skill_id.trim();
+            for af in &db.raw.affixes {
+                if (af.hero.is_empty() || af.hero == hero_npc) && af.target.trim() == skill_id {
+                    let d = db.arch_aug_win_points(hero_npc, arch_id, &af.short);
+                    if best_starred.as_ref().is_none_or(|(_, bd)| d > *bd) {
+                        best_starred = Some((af.short.clone(), d));
+                    }
+                }
+            }
+        } else {
+            let sh = db
+                .affix(entry)
+                .map(|a| a.short.as_str())
+                .unwrap_or(entry.trim_start_matches("item_dark_carnival_affix_"));
+            let d = db.arch_aug_win_points(hero_npc, arch_id, sh);
+            if best_starred.as_ref().is_none_or(|(_, bd)| d > *bd) {
+                best_starred = Some((sh.to_string(), d));
+            }
+        }
+    }
+
+    let (starred_affix_id, starred_delta_pp) = best_starred?;
+    let diff = offered_delta - starred_delta_pp;
+    if diff < 1.5 {
+        Some(StarredAugmentVerdict::KeepStarred {
+            starred_affix_id,
+            starred_delta_pp,
+            offered_delta_pp: offered_delta,
+        })
+    } else if diff >= 3.0 {
+        Some(StarredAugmentVerdict::DualBadgeDataStronger {
+            starred_affix_id,
+            starred_delta_pp,
+            offered_affix_id: offered_short.to_string(),
+            offered_delta_pp: offered_delta,
+        })
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AugmentEval {
     pub affix_id: String,
@@ -239,6 +379,8 @@ pub struct AugmentEval {
     pub pts_per_1000g: f32,
     pub is_high_value: bool,
     pub is_passive_charge_synergy: bool,
+    /// True when this augment matches a user-starred `affix_id` or `"skill:<id>"` (never mutates `gold_value`).
+    pub is_starred: bool,
     pub placement: AugmentPlacement,
     pub gold_value: AugmentGoldValue,
 }
@@ -251,6 +393,8 @@ pub struct AugmentCtx<'a> {
     pub bag: &'a [String],
     /// Current starred finished target items (used to emit ReserveForStarred when bag holds only transitions).
     pub starred_targets: &'a [String],
+    /// User-starred augments for the active bucket (`affix_id` or `"skill:<id>"`).
+    pub starred_augments: &'a [String],
     pub has_shard: bool,
     pub has_scepter: bool,
     pub souvenirs: &'a [String],
@@ -845,6 +989,7 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
 /// Score a standalone augment offer (right side of shop) or an augment attached to a shop part card.
 /// - `is_target_part`: true when the part itself is already a needed component of the player's target build.
 /// - `price`: actual shop price (for a part card, the full part+augment price; for standalone offer, the offer price).
+#[allow(clippy::too_many_arguments)]
 pub fn evaluate_augment(
     db: &MidwayDb,
     ctx: &AugmentCtx<'_>,
@@ -874,6 +1019,8 @@ pub fn evaluate_augment(
         actual_premium,
     );
 
+    let is_starred = is_augment_starred(db, affix_id, ctx.starred_augments);
+
     let placement = evaluate_placement(db, ctx, affix_id);
     if matches!(placement, AugmentPlacement::Unusable(_)) {
         return AugmentEval {
@@ -884,6 +1031,7 @@ pub fn evaluate_augment(
             pts_per_1000g: -9.0,
             is_high_value: false,
             is_passive_charge_synergy: false,
+            is_starred,
             placement,
             gold_value,
         };
@@ -959,6 +1107,7 @@ pub fn evaluate_augment(
         pts_per_1000g,
         is_high_value,
         is_passive_charge_synergy,
+        is_starred,
         placement,
         gold_value,
     }
@@ -985,6 +1134,7 @@ mod tests {
             round: 8,
             bag: &bag_echo,
             starred_targets: &[],
+            starred_augments: &[],
             has_shard: false,
             has_scepter: false,
             souvenirs: &[],
@@ -1023,6 +1173,7 @@ mod tests {
             round: 10,
             bag: &bag_ballista,
             starred_targets: &[],
+            starred_augments: &[],
             has_shard: false,
             has_scepter: false,
             souvenirs: &[],
@@ -1180,6 +1331,7 @@ mod tests {
                     round: 10,
                     bag: &bag,
                     starred_targets: &starred,
+                    starred_augments: &[],
                     has_shard: true,
                     has_scepter: true,
                     souvenirs: &[],
@@ -1243,5 +1395,102 @@ mod tests {
         );
         assert!(pin_hits[2] > 0 && pin_hits[2] * 100 < total_pairs * 40, "T2 worthy_pin should be selective (<40%)");
         assert!(pin_hits[3] > 0 && pin_hits[3] * 100 < total_pairs * 60, "T3 worthy_pin should be selective (<60%)");
+    }
+
+    #[test]
+    fn v05_starred_augments_keep_gold_value_truth_and_emit_dual_badge_at_3pp() {
+        let db = real_db();
+        let hero = "npc_dota_hero_shredder";
+        let arch = "shredder_shredder_chakram_damage";
+
+        // Pick two real augments for Shredder separated by >= 3.0pp, plus a pair within < 1.5pp.
+        let mut hero_augs: Vec<(&str, f32)> = db
+            .raw
+            .affixes
+            .iter()
+            .filter(|a| a.hero == hero && a.pool != "Eldritch")
+            .map(|a| (a.short.as_str(), db.arch_aug_win_points(hero, arch, &a.short)))
+            .collect();
+        hero_augs.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let (strong_aug, strong_d) = hero_augs[0];
+        let (weak_aug, weak_d) = hero_augs
+            .iter()
+            .copied()
+            .find(|&(_, d)| strong_d - d >= 3.5)
+            .expect("shredder must have augments >= 3.5pp apart");
+        let (near_aug, _) = hero_augs
+            .iter()
+            .copied()
+            .find(|&(s, d)| s != strong_aug && (strong_d - d).abs() < 1.4)
+            .expect("shredder must have two augments within 1.4pp");
+
+        // 1. Starring an augment or `"skill:<id>"` NEVER mutates AugmentGoldValue ground truth
+        let bag = vec!["item_kaya_and_sange".to_string()];
+        let ctx_plain = AugmentCtx {
+            hero_npc: hero,
+            archetype_id: arch,
+            round: 8,
+            bag: &bag,
+            ..Default::default()
+        };
+        let starred_list = vec![weak_aug.to_string(), "skill:shredder_timber_chain".to_string()];
+        let ctx_starred = AugmentCtx {
+            starred_augments: &starred_list,
+            ..ctx_plain.clone()
+        };
+        let ev_plain = evaluate_augment(&db, &ctx_plain, weak_aug, 3, false, 1200, false, false);
+        let ev_starred = evaluate_augment(&db, &ctx_starred, weak_aug, 3, false, 1200, false, false);
+        assert_eq!(
+            ev_plain.gold_value, ev_starred.gold_value,
+            "starred augments must NEVER alter AugmentGoldValue ground truth"
+        );
+        assert!(!ev_plain.is_starred && ev_starred.is_starred);
+
+        // 2. effective_skill_profile promotes `skill:<id>` into core_skills
+        let eff_prof = effective_skill_profile(&db, hero, arch, &starred_list);
+        assert!(
+            eff_prof
+                .core_skills
+                .iter()
+                .any(|(s, _)| s == "shredder_timber_chain"),
+            "starred skill:<id> must promote to core_skills"
+        );
+
+        // 3. >= 3.0pp stronger offered augment emits DualBadgeDataStronger
+        let verdict_3pp = evaluate_starred_augment_comparison(
+            &db,
+            hero,
+            arch,
+            strong_aug,
+            &[weak_aug.to_string()],
+        );
+        assert!(
+            matches!(
+                verdict_3pp,
+                Some(StarredAugmentVerdict::DualBadgeDataStronger {
+                    ref starred_affix_id,
+                    starred_delta_pp,
+                    ref offered_affix_id,
+                    offered_delta_pp,
+                }) if starred_affix_id == weak_aug
+                    && offered_affix_id == strong_aug
+                    && (offered_delta_pp - starred_delta_pp) >= 3.0
+                    && (starred_delta_pp - weak_d).abs() < 1e-4
+            ),
+            "expected DualBadgeDataStronger when offered beats starred by >=3.0pp, got {verdict_3pp:?}"
+        );
+
+        // 4. < 1.5pp difference preserves starred preference (`KeepStarred`)
+        let verdict_near = evaluate_starred_augment_comparison(
+            &db,
+            hero,
+            arch,
+            near_aug,
+            &[strong_aug.to_string()],
+        );
+        assert!(
+            matches!(verdict_near, Some(StarredAugmentVerdict::KeepStarred { .. })),
+            "expected KeepStarred when diff < 1.5pp, got {verdict_near:?}"
+        );
     }
 }

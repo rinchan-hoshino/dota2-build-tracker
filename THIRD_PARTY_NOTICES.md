@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-Fulcrum is released under the MIT License and incorporates or builds upon the following open-source libraries, models, and public read-only game data sources:
+Dota 2 Build Tracker (DBT) is released under the MIT License and incorporates or builds upon the following open-source libraries, models, and public read-only game data sources:
 
 ## 1. OpenDota Public API (`api.opendota.com`)
 - **Usage**: Public keyless high-MMR hero statistics and matchup matrices used by `xtask fetch-meta` and incremental WinHTTP refresh (`assets/meta_matrix.json`).
@@ -22,4 +22,4 @@ Fulcrum is released under the MIT License and incorporates or builds upon the fo
 
 ## 6. GPUI & GPUI Component (`gpui`, `gpui_platform`, `gpui-component`)
 - **License**: Apache-2.0
-- **Usage**: GPU-accelerated native Rust UI framework powering Window 2 (Fulcrum Forged Bronze Theater / Obsidian Iron side panel, native IME search inputs, and inline SVG chrome).
+- **Usage**: GPU-accelerated native Rust UI framework powering Window 2 (DBT Forged Bronze Theater / Obsidian Iron side panel, native IME search inputs, and inline SVG chrome).

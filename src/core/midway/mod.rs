@@ -20,18 +20,18 @@ use crate::core::midway::archetype::{
 use crate::core::midway::data::{Archetype, MidwayDb, MidwayHero};
 use crate::core::midway::mom::game::Game as MomGame;
 use crate::core::midway::mom_engine::{
-    apply_archetype_reward_deltas_with_ctx, build_mom_overlay_scene_full, compute_skill_gift,
-    embedded_mom_data_zh, recommend_skill_up_gsi_for_arch_with_gift,
-    recommend_skill_up_gsi_for_arch_with_live_plus, CombatDebounce, MidwayCaptureCtx,
-    MomFrameAnalysis, RewardOverlayState, SkillUpHint,
+    apply_archetype_reward_deltas_with_stars, build_mom_overlay_scene_full_with_prefs,
+    compute_skill_gift, embedded_mom_data_zh, recommend_skill_up_gsi_for_arch_with_live_plus_and_prio,
+    CombatDebounce, MidwayCaptureCtx, MomFrameAnalysis, RewardOverlayState, SkillUpHint,
 };
 use crate::core::midway::recommend::{
-    build_recommendation_board_for_archetype, recommend_hero_picks_with_ids, HeldVisitorItem,
+    build_recommendation_board_for_archetype, recommend_hero_picks_with_stars, HeldVisitorItem,
     HeroPickRec, OtherCategory, RecommendationBoard,
 };
 use crate::core::midway::shop::{
     NormRect, OverlayScene, RawShopFrame, ShopStabilizer, StabilityState,
 };
+use crate::core::model::{MidwayPrefs, MidwayStarDim};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// One visible build-archetype capsule in the top bar (hero-native, owned neutral, or optional Aghanim).
@@ -43,6 +43,8 @@ pub struct ArchetypeCapsule {
     pub role_archetype: Archetype,
     pub is_neutral: bool,
     pub is_aghanim: bool,
+    /// True when this archetype is pinned as the cross-match default for the current hero (`§2.2 ⑤`).
+    pub is_starred_default: bool,
     pub guide_zh: String,
 }
 
@@ -91,7 +93,7 @@ pub struct SwitchHint {
 }
 
 /// Unified runtime session for Mode 2 (Midway of Madness).
-/// Drives both the unified side panel (Fulcrum main window) and the full-screen transparent overlay.
+/// Drives both the unified side panel (DBT main window) and the full-screen transparent overlay.
 #[derive(Debug, Clone)]
 pub struct MidwaySession {
     pub hero_npc: String,
@@ -118,11 +120,8 @@ pub struct MidwaySession {
     pub manually_excluded_auras: HashSet<String>,
     /// Session-tracked used socket counts per item_id (since Valve GSI does not report socketed augments).
     pub estimated_used_sockets: Vec<(String, i32)>,
-    /// Per-(hero, exact archetype_id) independent Star lists.
-    pub stars_by_bucket: BTreeMap<String, Vec<String>>,
-    /// Per-bucket transition items explicitly starred by the user via `toggle_star`,
-    /// preserved when toggling/switching a 6-slot kit that shares an overlapping item (e.g. Power Treads).
-    pub manual_transition_stars: HashMap<String, HashSet<String>>,
+    /// Equal 5-dimension cross-match favorites (`§2.1`: items, augments, skill_prio, souvenirs, heroes/archetypes).
+    pub midway_prefs: MidwayPrefs,
     /// Active selected archetype (auto-selected from opening recommendation unless manually switched).
     pub selected_archetype: Archetype,
     pub archetype_manually_pinned: bool,
@@ -214,6 +213,20 @@ impl MidwaySession {
         stars_by_bucket: BTreeMap<String, Vec<String>>,
         early_fill_enabled: bool,
     ) -> Self {
+        let mut prefs = MidwayPrefs::default();
+        for (k, items) in stars_by_bucket {
+            if !items.is_empty() {
+                prefs.buckets.entry(k).or_default().items = items;
+            }
+        }
+        Self::new_with_prefs(db, prefs, early_fill_enabled)
+    }
+
+    pub fn new_with_prefs(
+        db: &MidwayDb,
+        midway_prefs: MidwayPrefs,
+        early_fill_enabled: bool,
+    ) -> Self {
         let default_hero = db
             .raw
             .heroes
@@ -222,10 +235,8 @@ impl MidwaySession {
             .unwrap_or_else(|| "npc_dota_hero_sniper".to_string());
         let rec = recommend_archetype(db, &default_hero, &[], &[]);
         let arch = rec.recommended;
-        let default_arch_id = db
-            .default_build_archetype(&default_hero)
-            .map(|a| a.id.clone())
-            .unwrap_or_default();
+        let (default_arch_id, starred_locked) =
+            resolve_initial_archetype_for_hero(db, &midway_prefs, &default_hero);
         let mut s = Self {
             hero_npc: default_hero.clone(),
             round: 1,
@@ -243,14 +254,13 @@ impl MidwaySession {
             teammate_auras: HashSet::new(),
             manually_excluded_auras: HashSet::new(),
             estimated_used_sockets: Vec::new(),
-            stars_by_bucket,
-            manual_transition_stars: HashMap::new(),
+            midway_prefs,
             selected_archetype: arch,
-            archetype_manually_pinned: false,
+            archetype_manually_pinned: starred_locked,
             archetype_rec: rec,
             selected_archetype_id: default_arch_id.clone(),
             opening_auto_switched: false,
-            manual_archetype_locked: false,
+            manual_archetype_locked: starred_locked,
             switch_hint: None,
             dismissed_switch_hints: HashSet::new(),
             visible_archetypes: Vec::new(),
@@ -293,11 +303,9 @@ impl MidwaySession {
                 archetype: arch,
                 archetype_id: default_arch_id,
                 kits: Vec::new(),
-                transitions: Vec::new(),
                 core: Vec::new(),
                 utility: Vec::new(),
                 other: Vec::new(),
-                early_fillers: Vec::new(),
                 core_skill_profile: Default::default(),
             },
             overlay: OverlayScene::default(),
@@ -314,72 +322,318 @@ impl MidwaySession {
         )
     }
 
+    pub fn current_item_stars(&self) -> &[String] {
+        let key = self.current_star_bucket_key();
+        self.midway_prefs
+            .buckets
+            .get(&key)
+            .map(|b| b.items.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// Starred finished items for the active `(hero|arch)` bucket.
     pub fn current_stars(&self) -> HashSet<String> {
         let key = self.current_star_bucket_key();
-        self.stars_by_bucket
+        self.midway_prefs
+            .buckets
             .get(&key)
-            .map(|v| v.iter().cloned().collect())
+            .map(|b| b.items.iter().cloned().collect())
             .unwrap_or_default()
     }
 
     pub fn toggle_star(&mut self, db: &MidwayDb, item_id: &str) {
         let key = self.current_star_bucket_key();
-        let is_transition = db
-            .arch_transitions(&self.hero_npc, &self.selected_archetype_id)
+        let bucket = self.midway_prefs.buckets.entry(key).or_default();
+        if let Some(pos) = bucket.items.iter().position(|x| x == item_id) {
+            bucket.items.remove(pos);
+        } else {
+            bucket.items.push(item_id.to_string());
+        }
+        self.midway_prefs.prune_empty_buckets();
+        self.recompute(db, 0);
+    }
+
+    /// One-click whole-kit Star toggle on `buckets[k].items`.
+    pub fn toggle_kit_star(&mut self, db: &MidwayDb, kit_items: &[String; 6]) {
+        let key = self.current_star_bucket_key();
+        let bucket = self.midway_prefs.buckets.entry(key).or_default();
+        let all_starred = kit_items
             .iter()
-            .any(|t| t.item_id == item_id);
-        let entry = self.stars_by_bucket.entry(key.clone()).or_default();
-        if let Some(pos) = entry.iter().position(|x| x == item_id) {
-            entry.remove(pos);
-            if let Some(m) = self.manual_transition_stars.get_mut(&key) {
-                m.remove(item_id);
+            .all(|id| bucket.items.iter().any(|x| x == id));
+        if all_starred {
+            bucket.items.retain(|x| !kit_items.iter().any(|k| k == x));
+        } else {
+            bucket.items.clear();
+            for id in kit_items {
+                if !bucket.items.iter().any(|x| x == id) {
+                    bucket.items.push(id.clone());
+                }
+            }
+        }
+        self.midway_prefs.prune_empty_buckets();
+        self.recompute(db, 0);
+    }
+
+    /// ② Toggle a starred augment (`affix_id` or `"skill:<skill_target_id>"`) in the active bucket.
+    pub fn toggle_augment_star(&mut self, db: &MidwayDb, aug_key: &str) {
+        let trimmed = aug_key.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let key = self.current_star_bucket_key();
+        let bucket = self.midway_prefs.buckets.entry(key).or_default();
+        if let Some(pos) = bucket.augments.iter().position(|x| x == trimmed) {
+            bucket.augments.remove(pos);
+        } else {
+            bucket.augments.push(trimmed.to_string());
+        }
+        self.midway_prefs.prune_empty_buckets();
+        self.recompute(db, 0);
+    }
+
+    pub fn current_starred_augments(&self) -> &[String] {
+        let key = self.current_star_bucket_key();
+        self.midway_prefs
+            .buckets
+            .get(&key)
+            .map(|b| b.augments.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// ③ Set custom skill-up priority order (e.g. `["R", "W", "Q", "E"]`) for the active bucket.
+    pub fn set_skill_prio(&mut self, db: &MidwayDb, prio: Vec<String>) {
+        let mut norm = Vec::with_capacity(4);
+        for k in prio {
+            let up = k.trim().to_ascii_uppercase();
+            if matches!(up.as_str(), "Q" | "W" | "E" | "R") && !norm.contains(&up) {
+                norm.push(up);
+            }
+        }
+        let key = self.current_star_bucket_key();
+        let bucket = self.midway_prefs.buckets.entry(key).or_default();
+        bucket.skill_prio = norm;
+        self.midway_prefs.prune_empty_buckets();
+        self.refresh_skill_hint_from_last_game(db);
+        self.recompute(db, 0);
+    }
+
+    /// Derive the archetype's real default `Q/W/E/R` skill priority order from `db.arch_skill_order`
+    /// (falling back to `skills.json` when an archetype omits `skill_order`). Zero hardcoded `"R>Q>W>E"`.
+    pub fn default_skill_prio(&self, db: &MidwayDb) -> Vec<String> {
+        default_arch_skill_prio_keys(db, &self.hero_npc, &self.selected_archetype_id)
+    }
+
+    /// Effective skill priority order: user's saved `skill_prio` if non-empty, else real archetype default.
+    pub fn effective_skill_prio(&self, db: &MidwayDb) -> Vec<String> {
+        let custom = self.current_skill_prio();
+        if custom.is_empty() {
+            self.default_skill_prio(db)
+        } else {
+            custom.to_vec()
+        }
+    }
+
+    /// ③ Click-to-promote helper for the 1-line `[1.R]>[2.W]>[3.Q]>[4.E]` skill priority bar:
+    /// moves `slot_key` one slot earlier, initializing from the archetype's real `arch_skill_order` if unset.
+    pub fn promote_skill_prio(&mut self, db: &MidwayDb, slot_key: &str) {
+        let up = slot_key.trim().to_ascii_uppercase();
+        if !matches!(up.as_str(), "Q" | "W" | "E" | "R") {
+            return;
+        }
+        let default_order = self.default_skill_prio(db);
+        let key = self.current_star_bucket_key();
+        let bucket = self.midway_prefs.buckets.entry(key).or_default();
+        if bucket.skill_prio.is_empty() {
+            bucket.skill_prio = default_order;
+        }
+        if let Some(pos) = bucket.skill_prio.iter().position(|x| x == &up) {
+            if pos > 0 {
+                bucket.skill_prio.swap(pos - 1, pos);
             }
         } else {
-            entry.push(item_id.to_string());
-            if is_transition {
-                self.manual_transition_stars
-                    .entry(key)
-                    .or_default()
-                    .insert(item_id.to_string());
+            bucket.skill_prio.insert(0, up);
+        }
+        self.refresh_skill_hint_from_last_game(db);
+        self.recompute(db, 0);
+    }
+
+    pub fn current_skill_prio(&self) -> &[String] {
+        let key = self.current_star_bucket_key();
+        self.midway_prefs
+            .buckets
+            .get(&key)
+            .map(|b| b.skill_prio.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// ④ Left-click `*`: toggle an archetype-scoped starred souvenir in the active bucket.
+    pub fn toggle_arch_souvenir_star(&mut self, db: &MidwayDb, souv_short: &str) {
+        let short = souv_short
+            .trim()
+            .trim_start_matches("item_dark_carnival_relic_");
+        if short.is_empty() {
+            return;
+        }
+        let key = self.current_star_bucket_key();
+        let bucket = self.midway_prefs.buckets.entry(key).or_default();
+        if let Some(pos) = bucket.souvenirs.iter().position(|x| x == short) {
+            bucket.souvenirs.remove(pos);
+        } else {
+            bucket.souvenirs.push(short.to_string());
+        }
+        self.midway_prefs.prune_empty_buckets();
+        self.recompute(db, 0);
+    }
+
+    /// ④ Right-click `#`: toggle a global starred souvenir across all heroes & archetypes.
+    pub fn toggle_global_souvenir_star(&mut self, db: &MidwayDb, souv_short: &str) {
+        let short = souv_short
+            .trim()
+            .trim_start_matches("item_dark_carnival_relic_");
+        if short.is_empty() {
+            return;
+        }
+        if !self.midway_prefs.global_souvenirs.remove(short) {
+            self.midway_prefs.global_souvenirs.insert(short.to_string());
+        }
+        self.recompute(db, 0);
+    }
+
+    pub fn current_arch_souvenirs(&self) -> &[String] {
+        let key = self.current_star_bucket_key();
+        self.midway_prefs
+            .buckets
+            .get(&key)
+            .map(|b| b.souvenirs.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// Returns `(is_arch_starred, is_global_starred)` for `souv_short` in the active bucket.
+    pub fn is_souvenir_starred(&self, souv_short: &str) -> (bool, bool) {
+        let short = souv_short
+            .trim()
+            .trim_start_matches("item_dark_carnival_relic_");
+        let arch_star = self.current_arch_souvenirs().iter().any(|s| s == short);
+        let global_star = self.midway_prefs.global_souvenirs.contains(short);
+        (arch_star, global_star)
+    }
+
+    /// ⑤ Toggle a globally pinned hero (`MidwayPrefs.starred_heroes`).
+    pub fn toggle_hero_star(&mut self, db: &MidwayDb, hero_npc: &str) {
+        let canonical = db
+            .hero(hero_npc)
+            .map(|h| h.npc.clone())
+            .unwrap_or_else(|| hero_npc.trim().to_string());
+        if canonical.is_empty() {
+            return;
+        }
+        if !self.midway_prefs.starred_heroes.remove(&canonical) {
+            self.midway_prefs.starred_heroes.insert(canonical);
+        }
+        if !self.hero_pick_recs.is_empty() {
+            self.hero_pick_recs = recommend_hero_picks_with_stars(
+                db,
+                &self.teammates,
+                &[],
+                |_| 0,
+                &self.midway_prefs.starred_heroes,
+            );
+        }
+        self.recompute(db, 0);
+    }
+
+    pub fn is_hero_starred(&self, hero_npc: &str) -> bool {
+        self.midway_prefs.starred_heroes.contains(hero_npc)
+    }
+
+    /// ⑤ Toggle cross-match default archetype for `hero_npc`:
+    /// - Clicking `*` on an unstarred archetype sets it as default, switches into it, and locks it.
+    /// - Clicking `*` again on the already-starred archetype clears the cross-match pin.
+    pub fn toggle_archetype_star(&mut self, db: &MidwayDb, hero_npc: &str, arch_id: &str) {
+        let canonical = db
+            .hero(hero_npc)
+            .map(|h| h.npc.clone())
+            .unwrap_or_else(|| hero_npc.trim().to_string());
+        if canonical.is_empty() || arch_id.is_empty() {
+            return;
+        }
+        if self.midway_prefs.starred_archetypes.get(&canonical).map(|s| s.as_str())
+            == Some(arch_id)
+        {
+            self.midway_prefs.starred_archetypes.remove(&canonical);
+            if self.hero_npc == canonical {
+                self.manual_archetype_locked = false;
+            }
+        } else {
+            self.midway_prefs
+                .starred_archetypes
+                .insert(canonical.clone(), arch_id.to_string());
+            if self.hero_npc == canonical {
+                self.selected_archetype_id = arch_id.to_string();
+                self.archetype_manually_pinned = true;
+                self.manual_archetype_locked = true;
+                self.switch_hint = None;
             }
         }
         self.recompute(db, 0);
     }
 
-    /// One-click whole-kit Star toggle (SPEC §3.1):
-    /// - If all 6 items in `kit_items` are already starred -> unstar this kit's items EXCEPT any
-    ///   transition item explicitly manually starred via `toggle_star` (P2 #9 protection).
-    /// - Otherwise -> star all 6 items in this kit, replacing any previous kit's non-transition
-    ///   starred items while preserving manually starred transition items.
-    pub fn toggle_kit_star(&mut self, db: &MidwayDb, kit_items: &[String; 6]) {
+    pub fn starred_archetype_for(&self, hero_npc: &str) -> Option<&str> {
+        self.midway_prefs
+            .starred_archetypes
+            .get(hero_npc)
+            .map(|s| s.as_str())
+    }
+
+    /// `[↺]` Single-dimension reset (`ResetDimStars`) for the active `(hero|arch)` bucket.
+    pub fn reset_dim_stars(&mut self, db: &MidwayDb, dim: MidwayStarDim) {
         let key = self.current_star_bucket_key();
-        let manual_trans = self
-            .manual_transition_stars
-            .get(&key)
-            .cloned()
-            .unwrap_or_default();
-        let entry = self.stars_by_bucket.entry(key.clone()).or_default();
-        let all_starred = kit_items.iter().all(|id| entry.iter().any(|x| x == id));
-        if all_starred {
-            let before_len = entry.len();
-            entry.retain(|x| !kit_items.iter().any(|k| k == x) || manual_trans.contains(x));
-            if entry.len() == before_len {
-                entry.retain(|x| !kit_items.iter().any(|k| k == x));
-                if let Some(m) = self.manual_transition_stars.get_mut(&key) {
-                    for id in kit_items {
-                        m.remove(id);
-                    }
-                }
-            }
-        } else {
-            entry.retain(|x| manual_trans.contains(x));
-            for id in kit_items {
-                if !entry.iter().any(|x| x == id) {
-                    entry.push(id.clone());
-                }
+        if let Some(bucket) = self.midway_prefs.buckets.get_mut(&key) {
+            match dim {
+                MidwayStarDim::Items => bucket.items.clear(),
+                MidwayStarDim::Augments => bucket.augments.clear(),
+                MidwayStarDim::SkillPrio => bucket.skill_prio.clear(),
+                MidwayStarDim::Souvenirs => bucket.souvenirs.clear(),
             }
         }
+        self.midway_prefs.prune_empty_buckets();
+        if dim == MidwayStarDim::SkillPrio {
+            self.refresh_skill_hint_from_last_game(db);
+        }
         self.recompute(db, 0);
+    }
+
+    /// `[↺]` Whole-bucket reset (`ResetArchStars`) clearing all dimensions ①..④ for the active `(hero|arch)`.
+    pub fn reset_arch_stars(&mut self, db: &MidwayDb) {
+        let key = self.current_star_bucket_key();
+        self.midway_prefs.buckets.remove(&key);
+        self.refresh_skill_hint_from_last_game(db);
+        self.recompute(db, 0);
+    }
+
+    pub fn current_bucket_has_any_stars(&self) -> bool {
+        let key = self.current_star_bucket_key();
+        self.midway_prefs
+            .buckets
+            .get(&key)
+            .is_some_and(|b| !b.is_empty())
+    }
+
+    fn refresh_skill_hint_from_last_game(&mut self, db: &MidwayDb) {
+        if let Some(ref game) = self.last_mom_game {
+            let prio = self.current_skill_prio().to_vec();
+            self.skill_hint = recommend_skill_up_gsi_for_arch_with_live_plus_and_prio(
+                embedded_mom_data_zh(),
+                game,
+                &self.souvenirs,
+                db.arch_skill_order(&self.hero_npc, &self.selected_archetype_id),
+                self.skill_gift,
+                &self.last_hud_plus_buttons,
+                1920,
+                1080,
+                &prio,
+            );
+        }
     }
 
     pub fn toggle_expand_kit(&mut self, idx: usize) {
@@ -392,10 +646,6 @@ impl MidwaySession {
 
     pub fn starred_count(&self) -> usize {
         self.current_stars().len()
-    }
-
-    pub fn starred_transition_count(&self) -> usize {
-        self.board.transitions.iter().filter(|t| t.starred).count()
     }
 
     pub fn select_archetype(&mut self, db: &MidwayDb, arch: Archetype) {
@@ -499,7 +749,8 @@ impl MidwaySession {
         }
         if self.skill_hint.is_none() {
             if let Some(ref game) = self.last_mom_game {
-                self.skill_hint = recommend_skill_up_gsi_for_arch_with_live_plus(
+                let prio = self.current_skill_prio().to_vec();
+                self.skill_hint = recommend_skill_up_gsi_for_arch_with_live_plus_and_prio(
                     embedded_mom_data_zh(),
                     game,
                     &self.souvenirs,
@@ -508,6 +759,7 @@ impl MidwaySession {
                     &btns,
                     1920,
                     1080,
+                    &prio,
                 );
             }
         }
@@ -552,12 +804,11 @@ impl MidwaySession {
         if let Some(h) = db.hero(hero_npc) {
             if self.hero_npc != h.npc {
                 self.hero_npc = h.npc.clone();
-                self.selected_archetype_id = db
-                    .default_build_archetype(&h.npc)
-                    .map(|a| a.id.clone())
-                    .unwrap_or_default();
-                self.archetype_manually_pinned = false;
-                self.manual_archetype_locked = false;
+                let (init_arch_id, starred_locked) =
+                    resolve_initial_archetype_for_hero(db, &self.midway_prefs, &h.npc);
+                self.selected_archetype_id = init_arch_id;
+                self.archetype_manually_pinned = starred_locked;
+                self.manual_archetype_locked = starred_locked;
                 self.opening_auto_switched = false;
                 self.round_confirmed = false;
                 self.rubick_stage1_seen = false;
@@ -676,8 +927,10 @@ impl MidwaySession {
         self.souvenirs.clear();
         self.expanded_items.clear();
         self.forced_variants.clear();
-        self.archetype_manually_pinned = false;
-        self.manual_archetype_locked = false;
+        let (init_arch_id, starred_locked) =
+            resolve_initial_archetype_for_hero(db, &self.midway_prefs, &self.hero_npc);
+        self.archetype_manually_pinned = starred_locked;
+        self.manual_archetype_locked = starred_locked;
         self.opening_auto_switched = false;
         self.rubick_stage1_seen = false;
         self.held_visitor_items.clear();
@@ -693,10 +946,7 @@ impl MidwaySession {
         self.rubick_scroll_seen_in_bag = false;
         self.switch_hint = None;
         self.dismissed_switch_hints.clear();
-        self.selected_archetype_id = db
-            .default_build_archetype(&self.hero_npc)
-            .map(|a| a.id.clone())
-            .unwrap_or_default();
+        self.selected_archetype_id = init_arch_id;
         self.lives = None;
         self.hero_pick_recs.clear();
         self.manual_hero_preview = false;
@@ -846,12 +1096,11 @@ impl MidwaySession {
             if let Some(h) = db.hero(hero_npc) {
                 if self.hero_npc != h.npc {
                     self.hero_npc = h.npc.clone();
-                    self.selected_archetype_id = db
-                        .default_build_archetype(&h.npc)
-                        .map(|a| a.id.clone())
-                        .unwrap_or_default();
-                    self.archetype_manually_pinned = false;
-                    self.manual_archetype_locked = false;
+                    let (init_arch_id, starred_locked) =
+                        resolve_initial_archetype_for_hero(db, &self.midway_prefs, &h.npc);
+                    self.selected_archetype_id = init_arch_id;
+                    self.archetype_manually_pinned = starred_locked;
+                    self.manual_archetype_locked = starred_locked;
                     self.opening_auto_switched = false;
                     self.round_confirmed = false;
                     self.rubick_stage1_seen = false;
@@ -1006,8 +1255,13 @@ impl MidwaySession {
             if prev_phase != GamePhase::HeroSelection {
                 self.manual_hero_preview = false;
             }
-            self.hero_pick_recs =
-                recommend_hero_picks_with_ids(db, &self.teammates, &[], &hero_id_of);
+            self.hero_pick_recs = recommend_hero_picks_with_stars(
+                db,
+                &self.teammates,
+                &[],
+                &hero_id_of,
+                &self.midway_prefs.starred_heroes,
+            );
             self.combat_debounce.force_safe();
             self.in_combat = false;
             self.skill_hint = None;
@@ -1030,7 +1284,7 @@ impl MidwaySession {
                 .my_hero_npc
                 .as_deref()
                 .is_some_and(|npc| db.hero(npc).is_some());
-            let gsi_allows_skill_points = snap.mom_game.ability_points.map_or(true, |ap| ap > 0);
+            let gsi_allows_skill_points = snap.mom_game.ability_points.is_none_or(|ap| ap > 0);
             if snap.phase == GamePhase::InGame
                 && snap.is_dark_carnival()
                 && valid_midway_hero
@@ -1046,12 +1300,17 @@ impl MidwaySession {
                 }
                 self.last_mom_game = Some(snap.mom_game.clone());
                 if gsi_allows_skill_points {
-                    self.skill_hint = recommend_skill_up_gsi_for_arch_with_gift(
+                    let prio = self.current_skill_prio().to_vec();
+                    self.skill_hint = recommend_skill_up_gsi_for_arch_with_live_plus_and_prio(
                         embedded_mom_data_zh(),
                         &snap.mom_game,
                         &self.souvenirs,
                         arch_order,
                         self.skill_gift,
+                        &[],
+                        1920,
+                        1080,
+                        &prio,
                     );
                 } else {
                     self.skill_hint = None;
@@ -1139,7 +1398,8 @@ impl MidwaySession {
         if !skill_hud_blocked && self.skill_hint.is_none() && !analysis.hud_plus_buttons.is_empty()
         {
             if let Some(ref game) = self.last_mom_game {
-                self.skill_hint = recommend_skill_up_gsi_for_arch_with_live_plus(
+                let prio = self.current_skill_prio().to_vec();
+                self.skill_hint = recommend_skill_up_gsi_for_arch_with_live_plus_and_prio(
                     embedded_mom_data_zh(),
                     game,
                     &self.souvenirs,
@@ -1148,6 +1408,7 @@ impl MidwaySession {
                     &analysis.hud_plus_buttons,
                     1920,
                     1080,
+                    &prio,
                 );
             }
         }
@@ -1284,6 +1545,11 @@ impl MidwaySession {
     /// - R1+ (`round > 1`) OR already switched / manually locked:
     ///   NEVER mutate `selected_archetype_id`; dynamically append owned neutral capsule and emit `switch_hint`.
     fn refresh_archetypes_and_transitions(&mut self, db: &MidwayDb) {
+        let starred_arch_id = self
+            .midway_prefs
+            .starred_archetypes
+            .get(&self.hero_npc)
+            .map(|s| s.as_str());
         let mut capsules: Vec<ArchetypeCapsule> = Vec::new();
         let hero_archs = db.hero_build_archetypes(&self.hero_npc);
         if !hero_archs.is_empty() {
@@ -1295,13 +1561,16 @@ impl MidwaySession {
                     role_archetype: a.role_archetype,
                     is_neutral: false,
                     is_aghanim: false,
+                    is_starred_default: starred_arch_id == Some(a.id.as_str()),
                     guide_zh: a.guide_zh.clone(),
                 });
             }
         } else {
             for &a in &self.archetype_rec.available {
+                let id = format!("legacy:{}", a.key());
                 capsules.push(ArchetypeCapsule {
-                    id: format!("legacy:{}", a.key()),
+                    is_starred_default: starred_arch_id == Some(id.as_str()),
+                    id,
                     name_zh: a.zh().to_string(),
                     win_rate: 0.0,
                     role_archetype: a,
@@ -1324,6 +1593,7 @@ impl MidwaySession {
                         role_archetype: n.role_archetype,
                         is_neutral: true,
                         is_aghanim: false,
+                        is_starred_default: starred_arch_id == Some(n.id.as_str()),
                         guide_zh: n.guide_zh.clone(),
                     });
                 }
@@ -1342,6 +1612,7 @@ impl MidwaySession {
                         role_archetype: ag.role_archetype,
                         is_neutral: false,
                         is_aghanim: true,
+                        is_starred_default: starred_arch_id == Some(ag.id.as_str()),
                         guide_zh: ag.guide_zh.clone(),
                     });
                 }
@@ -1446,6 +1717,70 @@ impl MidwaySession {
             }
         }
 
+        // §2.2 ⑤ Core item deviation soft hint: when locked on a default/manual archetype and no
+        // souvenir switch hint is active, if bag holds >= 2 non-boot core items exclusive to another
+        // archetype's top kit, emit a non-intrusive soft `switch_hint` (NEVER auto-switches!).
+        if self.manual_archetype_locked && self.switch_hint.is_none() && self.bag.len() >= 2 {
+            let hero_archs = db.hero_build_archetypes(&self.hero_npc);
+            let cur_kit_set: HashSet<&str> = db
+                .arch_kits(&self.hero_npc, &self.selected_archetype_id)
+                .first()
+                .map(|k| k.items.iter().map(|s| s.as_str()).collect())
+                .unwrap_or_default();
+            let bag_non_boots: HashSet<&str> = self
+                .bag
+                .iter()
+                .map(|s| db.item(s).map(|i| i.id.as_str()).unwrap_or(s.as_str()))
+                .filter(|id| db.item(id).is_some_and(|i| !i.is_boots && i.cost >= 2200))
+                .collect();
+            let cur_hits = bag_non_boots
+                .iter()
+                .filter(|&&id| cur_kit_set.contains(id))
+                .count();
+            let mut best_dev: Option<(usize, f32, &crate::core::midway::data::HeroBuildArchetype)> =
+                None;
+            for other in hero_archs {
+                if other.id == self.selected_archetype_id
+                    || self.dismissed_switch_hints.contains(&other.id)
+                {
+                    continue;
+                }
+                let Some(ok) = other.kits.first() else {
+                    continue;
+                };
+                let exclusive_hits = ok
+                    .items
+                    .iter()
+                    .filter(|id| {
+                        let s = id.as_str();
+                        bag_non_boots.contains(s) && !cur_kit_set.contains(s)
+                    })
+                    .count();
+                let other_total_hits = ok
+                    .items
+                    .iter()
+                    .filter(|id| bag_non_boots.contains(id.as_str()))
+                    .count();
+                if exclusive_hits >= 2 && other_total_hits > cur_hits {
+                    let better = best_dev.is_none_or(|(bh, bwr, _)| {
+                        exclusive_hits > bh
+                            || (exclusive_hits == bh && other.win_rate > bwr)
+                    });
+                    if better {
+                        best_dev = Some((exclusive_hits, other.win_rate, other));
+                    }
+                }
+            }
+            if let Some((_, _, other)) = best_dev {
+                self.switch_hint = Some(SwitchHint {
+                    archetype_id: other.id.clone(),
+                    name_zh: other.name_zh.clone(),
+                    win_rate: other.win_rate,
+                    trigger_souvenir: "core_deviation".to_string(),
+                });
+            }
+        }
+
         if let Some(cap) = self
             .visible_archetypes
             .iter()
@@ -1458,12 +1793,11 @@ impl MidwaySession {
     pub fn recompute(&mut self, db: &MidwayDb, now_ms: u64) {
         self.archetype_rec =
             recommend_archetype(db, &self.hero_npc, &self.teammates, &self.souvenirs);
-        if db.hero_build_archetypes(&self.hero_npc).is_empty() {
-            if !self.archetype_manually_pinned
-                || !self.archetype_rec.available.contains(&self.selected_archetype)
-            {
-                self.selected_archetype = self.archetype_rec.recommended;
-            }
+        if db.hero_build_archetypes(&self.hero_npc).is_empty()
+            && (!self.archetype_manually_pinned
+                || !self.archetype_rec.available.contains(&self.selected_archetype))
+        {
+            self.selected_archetype = self.archetype_rec.recommended;
         }
         self.refresh_archetypes_and_transitions(db);
 
@@ -1480,13 +1814,16 @@ impl MidwaySession {
             &self.forced_variants,
         );
 
+        let arch_souvs = self.current_arch_souvenirs().to_vec();
         if let Some(ref mut rew) = self.reward {
-            apply_archetype_reward_deltas_with_ctx(
+            apply_archetype_reward_deltas_with_stars(
                 db,
                 &self.hero_npc,
                 &self.selected_archetype_id,
                 &self.bag,
                 &stars,
+                &arch_souvs,
+                &self.midway_prefs.global_souvenirs,
                 rew,
             );
         }
@@ -1497,12 +1834,14 @@ impl MidwaySession {
 
         if let Some(ref mut analysis) = self.last_mom_analysis {
             if let Some(ref mut rew) = analysis.reward {
-                apply_archetype_reward_deltas_with_ctx(
+                apply_archetype_reward_deltas_with_stars(
                     db,
                     &self.hero_npc,
                     &self.selected_archetype_id,
                     &self.bag,
                     &stars,
+                    &arch_souvs,
+                    &self.midway_prefs.global_souvenirs,
                     rew,
                 );
             }
@@ -1523,7 +1862,7 @@ impl MidwaySession {
                 .unread_since_ms
                 .map(|t0| now_ms.saturating_sub(t0))
                 .unwrap_or(0);
-            self.overlay = build_mom_overlay_scene_full(
+            self.overlay = build_mom_overlay_scene_full_with_prefs(
                 analysis,
                 db,
                 &self.board,
@@ -1536,15 +1875,25 @@ impl MidwaySession {
                 self.difficulty,
                 &self.estimated_used_sockets,
                 self.lives,
+                Some(&self.midway_prefs),
             );
             self.overlay.held_visitor_item_id = held_item_id;
         } else if self.stabilizer.state != StabilityState::Idle {
             let starred_vec: Vec<String> = stars.iter().cloned().collect();
+            let starred_augs: Vec<String> = self.current_starred_augments().to_vec();
+            let mut starred_souvs: Vec<String> = self.current_arch_souvenirs().to_vec();
+            for gs in &self.midway_prefs.global_souvenirs {
+                if !starred_souvs.iter().any(|s| s == gs) {
+                    starred_souvs.push(gs.clone());
+                }
+            }
             let mut scene = self.stabilizer.plan_overlay(
                 db,
                 &self.board,
                 &effective_bag,
                 &starred_vec,
+                &starred_augs,
+                &starred_souvs,
                 self.gold,
                 self.round,
                 self.lives,
@@ -1580,6 +1929,127 @@ impl MidwaySession {
             };
         }
     }
+}
+
+/// Resolve initial `(archetype_id, starred_locked)` when entering a hero or starting a match:
+/// honors cross-match `midway_prefs.starred_archetypes[hero_npc]` (locking it) before data default.
+fn resolve_initial_archetype_for_hero(
+    db: &MidwayDb,
+    prefs: &MidwayPrefs,
+    hero_npc: &str,
+) -> (String, bool) {
+    if let Some(starred_id) = prefs.starred_archetypes.get(hero_npc) {
+        let valid_hero_arch = db
+            .hero_build_archetypes(hero_npc)
+            .iter()
+            .any(|a| a.id == *starred_id);
+        let valid_legacy = starred_id.starts_with("legacy:");
+        if valid_hero_arch || valid_legacy {
+            return (starred_id.clone(), true);
+        }
+    }
+    let def_id = db
+        .default_build_archetype(hero_npc)
+        .map(|a| a.id.clone())
+        .unwrap_or_default();
+    (def_id, false)
+}
+
+/// Canonical `[Q, W, E, R]` bare skill slugs (without `_dc` suffix) for all 31 Midway heroes.
+fn hero_qwer_slots(hero_npc: &str) -> Option<[&'static str; 4]> {
+    match hero_npc {
+        "npc_dota_hero_arc_warden" => Some(["arc_warden_flux", "arc_warden_magnetic_field", "arc_warden_spark_wraith", "arc_warden_tempest_double"]),
+        "npc_dota_hero_axe" => Some(["axe_berserkers_call", "axe_battle_hunger", "axe_counter_helix", "axe_culling_blade"]),
+        "npc_dota_hero_bex" => Some(["bex_shriek", "bex_eldritch_grasp", "bex_cosmic_horrors", "bex_howling_mass"]),
+        "npc_dota_hero_crystal_maiden" => Some(["crystal_maiden_crystal_nova", "crystal_maiden_frostbite", "crystal_maiden_brilliance_aura", "crystal_maiden_freezing_field"]),
+        "npc_dota_hero_dark_seer" => Some(["dark_seer_vacuum", "dark_seer_ion_shell", "dark_seer_surge", "dark_seer_wall_of_replica"]),
+        "npc_dota_hero_dawnbreaker" => Some(["dawnbreaker_fire_wreath", "dawnbreaker_celestial_hammer", "dawnbreaker_luminosity", "dawnbreaker_solar_guardian"]),
+        "npc_dota_hero_dazzle" => Some(["dazzle_poison_touch", "dazzle_shallow_grave", "dazzle_shadow_wave", "dazzle_nothl_projection"]),
+        "npc_dota_hero_gyrocopter" => Some(["gyrocopter_rocket_barrage", "gyrocopter_homing_missile", "gyrocopter_flak_cannon", "gyrocopter_call_down"]),
+        "npc_dota_hero_hoodwink" => Some(["hoodwink_acorn_shot", "hoodwink_bushwhack", "hoodwink_scurry", "hoodwink_sharpshooter"]),
+        "npc_dota_hero_invoker" => Some(["invoker_quas", "invoker_wex", "invoker_exort", ""]),
+        "npc_dota_hero_keeper_of_the_light" => Some(["keeper_of_the_light_illuminate", "keeper_of_the_light_blinding_light", "keeper_of_the_light_chakra_magic", "keeper_of_the_light_spirit_form"]),
+        "npc_dota_hero_kez" => Some(["kez_echo_slash", "kez_grappling_claw", "kez_kazurai_katana", "kez_raptor_dance"]),
+        "npc_dota_hero_kunkka" => Some(["kunkka_torrent", "kunkka_tidebringer", "kunkka_x_marks_the_spot", "kunkka_ghostship"]),
+        "npc_dota_hero_largo" => Some(["largo_dc_catchy_lick", "largo_frogstomp", "largo_croak_of_genius", "largo_amphibian_rhapsody"]),
+        "npc_dota_hero_legion_commander" => Some(["legion_commander_overwhelming_odds", "legion_commander_press_the_attack", "legion_commander_moment_of_courage", "legion_commander_gladiators_unite"]),
+        "npc_dota_hero_lina" => Some(["lina_dragon_slave", "lina_light_strike_array", "lina_fiery_soul", "lina_laguna_blade"]),
+        "npc_dota_hero_marci" => Some(["marci_grapple", "marci_companion_run", "marci_bodyguard", "marci_unleash"]),
+        "npc_dota_hero_mars" => Some(["mars_spear", "mars_gods_rebuke", "mars_bulwark", "mars_arena_of_blood"]),
+        "npc_dota_hero_mirana" => Some(["mirana_starfall", "mirana_arrow", "mirana_leap", "mirana_solar_flare"]),
+        "npc_dota_hero_muerta" => Some(["muerta_dead_shot", "muerta_the_calling", "muerta_gunslinger", "muerta_pierce_the_veil"]),
+        "npc_dota_hero_oracle" => Some(["oracle_fortunes_end", "oracle_fates_edict", "oracle_purifying_flames", "oracle_false_promise"]),
+        "npc_dota_hero_shredder" => Some(["shredder_whirling_death", "shredder_timber_chain", "shredder_reactive_armor", "shredder_chakram"]),
+        "npc_dota_hero_snapfire" => Some(["snapfire_scatterblast", "snapfire_firesnap_cookie", "snapfire_lil_shredder", "snapfire_mortimer_kisses"]),
+        "npc_dota_hero_sniper" => Some(["sniper_shrapnel", "sniper_headshot", "sniper_take_aim", "sniper_assassinate"]),
+        "npc_dota_hero_spirit_breaker" => Some(["spirit_breaker_charge_of_darkness", "spirit_breaker_bulldoze", "spirit_breaker_greater_bash", "spirit_breaker_nether_strike"]),
+        "npc_dota_hero_techies" => Some(["techies_sticky_bomb", "techies_reactive_tazer", "techies_suicide", "techies_land_mines"]),
+        "npc_dota_hero_troll_warlord" => Some(["troll_warlord_berserkers_rage", "troll_warlord_whirling_axes_ranged", "troll_warlord_fervor", "troll_warlord_battle_trance"]),
+        "npc_dota_hero_ursa" => Some(["ursa_earthshock", "ursa_overpower", "ursa_fury_swipes", "ursa_enrage"]),
+        "npc_dota_hero_venomancer" => Some(["venomancer_venomous_gale", "venomancer_snakekiss", "venomancer_plague_ward", "venomancer_noxious_plague"]),
+        "npc_dota_hero_void_spirit" => Some(["void_spirit_aether_remnant", "void_spirit_dissimilate", "void_spirit_resonant_pulse", "void_spirit_astral_step"]),
+        "npc_dota_hero_windrunner" => Some(["windrunner_shackleshot", "windrunner_powershot", "windrunner_windrun", "windrunner_focusfire"]),
+        _ => None,
+    }
+}
+
+/// Derive the real data-driven `Q/W/E/R` skill priority order for `(hero_npc, arch_id)` from
+/// `db.arch_skill_order` (falling back to embedded `skills.json["o"]`).
+pub fn default_arch_skill_prio_keys(
+    db: &MidwayDb,
+    hero_npc: &str,
+    arch_id: &str,
+) -> Vec<String> {
+    let Some(slots) = hero_qwer_slots(hero_npc) else {
+        return vec!["R".into(), "Q".into(), "W".into(), "E".into()];
+    };
+    let mom_fallback: Vec<String> = embedded_mom_data_zh().skills[hero_npc]["o"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    let order_slice: &[String] = db
+        .arch_skill_order(hero_npc, arch_id)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&mom_fallback);
+
+    let mut counts = [0usize; 4];
+    let mut first_pos = [usize::MAX; 4];
+    for (idx, raw) in order_slice.iter().enumerate() {
+        let bare = raw.strip_suffix("_dc").unwrap_or(raw);
+        for (si, &canon) in slots.iter().enumerate() {
+            if !canon.is_empty() && (bare == canon || raw == canon) {
+                counts[si] += 1;
+                if first_pos[si] == usize::MAX {
+                    first_pos[si] = idx;
+                }
+                break;
+            }
+        }
+    }
+
+    const LABELS: [&str; 4] = ["Q", "W", "E", "R"];
+    let mut basics: Vec<usize> = (0..3).filter(|&i| !slots[i].is_empty()).collect();
+    basics.sort_by(|&a, &b| {
+        counts[b]
+            .cmp(&counts[a])
+            .then_with(|| first_pos[a].cmp(&first_pos[b]))
+            .then_with(|| a.cmp(&b))
+    });
+
+    let mut out = Vec::with_capacity(4);
+    let has_ult_slot = !slots[3].is_empty();
+    if has_ult_slot && counts[3] > 0 {
+        out.push("R".to_string());
+    }
+    for i in basics {
+        out.push(LABELS[i].to_string());
+    }
+    if has_ult_slot && counts[3] == 0 {
+        out.push("R".to_string());
+    }
+    out
 }
 
 /// Filter the 31 Midway heroes by Chinese name, English name, short slug, or NPC name.
@@ -2408,13 +2878,15 @@ mod tests {
         assert!(!sess.archetype_manually_pinned);
 
         assert!(sess
-            .stars_by_bucket
+            .midway_prefs
+            .buckets
             .get(&phys_key)
-            .is_some_and(|v| v.contains(&"item_dc_ballista".to_string())));
+            .is_some_and(|b| b.items.contains(&"item_dc_ballista".to_string())));
         assert!(sess
-            .stars_by_bucket
+            .midway_prefs
+            .buckets
             .get(&magic_key)
-            .is_some_and(|v| v.contains(&"item_octarine_core".to_string())));
+            .is_some_and(|b| b.items.contains(&"item_octarine_core".to_string())));
     }
 
     #[test]
@@ -2430,6 +2902,7 @@ mod tests {
             round: 4,
             bag: &[],
             starred_targets: &[],
+            starred_augments: &[],
             has_shard: false,
             has_scepter: false,
             souvenirs: &[],
@@ -2614,6 +3087,7 @@ mod tests {
             round: sess.round,
             bag: &sess.bag,
             starred_targets: &[],
+            starred_augments: &[],
             has_shard: false,
             has_scepter: false,
             souvenirs: &[],
@@ -2634,6 +3108,7 @@ mod tests {
             round: sess.round,
             bag: &sess.bag,
             starred_targets: &[],
+            starred_augments: &[],
             has_shard: false,
             has_scepter: false,
             souvenirs: &[],
@@ -3519,19 +3994,14 @@ mod tests {
         let mut sess_ov = MidwaySession::new(&db, BTreeMap::new(), false);
         sess_ov.select_hero(&db, &overlap_hero);
         sess_ov.select_archetype_id(&db, &overlap_arch_id);
-        // User manually stars the transition item first
+        // Standalone transitions were removed in v0.5 (`RecommendationBoard.transitions` deleted);
+        // whole-kit star/unstar toggles all 6 items cleanly.
         sess_ov.toggle_star(&db, &overlap_item);
         assert!(sess_ov.current_stars().contains(&overlap_item));
-        // Then stars the whole 6-slot kit, then unstars the whole 6-slot kit
         sess_ov.toggle_kit_star(&db, &overlap_kit);
         assert_eq!(sess_ov.current_stars().len(), 6);
         sess_ov.toggle_kit_star(&db, &overlap_kit);
-        assert!(
-            sess_ov.current_stars().contains(&overlap_item),
-            "manually starred transition item {} must survive unstarring the 6-slot kit",
-            overlap_item
-        );
-        assert_eq!(sess_ov.current_stars().len(), 1);
+        assert!(sess_ov.current_stars().is_empty());
 
         // 4. P0 #1: Archetype skill_order drives recommend_skill_up_gsi_for_arch
         let mom_data = embedded_mom_data_zh();
@@ -3645,6 +4115,9 @@ mod tests {
                                             raw_win_delta: 0.0,
                                             win_delta: 0.0,
                                             reason: crate::core::midway::mom_engine::RewardReasonTag::None,
+                                            is_starred: false,
+                                            is_global_star: false,
+                                            star_fenced: false,
                                         }],
                                         pick_idx: Some(0),
                                         skip: false,
@@ -3683,6 +4156,7 @@ mod tests {
                                     round: 6,
                                     bag: &bag,
                                     starred_targets: &[],
+                                    starred_augments: &[],
                                     has_shard: false,
                                     has_scepter: false,
                                     souvenirs: &[],
@@ -3808,6 +4282,9 @@ mod tests {
                     raw_win_delta: 0.0,
                     win_delta: 0.0,
                     reason: crate::core::midway::mom_engine::RewardReasonTag::None,
+                    is_starred: false,
+                    is_global_star: false,
+                    star_fenced: false,
                 }],
                 pick_idx: Some(0),
                 skip: false,
@@ -3964,6 +4441,9 @@ mod tests {
                     raw_win_delta: 0.0,
                     win_delta: 0.0,
                     reason: crate::core::midway::mom_engine::RewardReasonTag::None,
+                    is_starred: false,
+                    is_global_star: false,
+                    star_fenced: false,
                 }],
                 pick_idx: Some(0),
                 skip: false,
@@ -4182,6 +4662,7 @@ mod tests {
             round: 2,
             bag: &bag,
             starred_targets: &[],
+            starred_augments: &[],
             has_shard: false,
             has_scepter: false,
             souvenirs: &[],
@@ -4264,25 +4745,12 @@ mod tests {
             }
         }
 
-        // 3. Dawnbreaker Kit #1 starred: crafting components (Phase Boots / Desolator / Demon Edge)
-        // must NEVER duplicate in `board.transitions`.
+        // 3. Dawnbreaker Kit #1 starred: whole-kit star covers all 6 items (standalone transitions removed in v0.5).
         let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
         sess.select_hero(&db, "npc_dota_hero_dawnbreaker");
         if let Some(kit0) = sess.board.kits.first().map(|k| k.kit.items.clone()) {
             sess.toggle_kit_star(&db, &kit0);
-            let mut kit_tree = HashSet::new();
-            for id in &kit0 {
-                kit_tree.insert(id.clone());
-                crate::core::midway::augment::collect_recipe_components(&db, id, &mut kit_tree);
-            }
-            for tr in &sess.board.transitions {
-                assert!(
-                    !kit_tree.contains(&tr.transition.item_id),
-                    "Dawnbreaker transition {} duplicates a recursive component of starred kit {:?}",
-                    tr.transition.item_id,
-                    kit0
-                );
-            }
+            assert_eq!(sess.current_stars().len(), 6);
         }
     }
 
@@ -4318,6 +4786,7 @@ mod tests {
             round: 4,
             bag: &bag_with_comp,
             starred_targets: &starred,
+            starred_augments: &[],
             has_shard: false,
             has_scepter: false,
             souvenirs: &[],
@@ -4435,9 +4904,11 @@ mod tests {
             "item_veil_of_discord".to_string(),
             "item_kaya".to_string(),
         ];
-        let mut shop = ShopRead::default();
-        shop.open = true;
-        shop.gold = Some(205);
+        let mut shop = ShopRead {
+            open: true,
+            gold: Some(205),
+            ..Default::default()
+        };
         shop.offers.push(Offer {
             id: "item_dark_carnival_affix_item_active_bonus".to_string(),
             tier: 4,
@@ -4505,6 +4976,7 @@ mod tests {
                 round: 7,
                 bag: &vbag,
                 starred_targets: &vsess.board.kits[0].kit.items,
+                starred_augments: &[],
                 has_shard: false,
                 has_scepter: false,
                 souvenirs: &[],
@@ -4579,6 +5051,9 @@ mod tests {
                     raw_win_delta: 0.0,
                     win_delta: 0.0,
                     reason: crate::core::midway::mom_engine::RewardReasonTag::None,
+                    is_starred: false,
+                    is_global_star: false,
+                    star_fenced: false,
                 }],
                 pick_idx: Some(0),
                 skip: false,
@@ -4804,5 +5279,174 @@ mod tests {
         sess.select_archetype_id(&db, "shredder_shredder_chakram_damage");
         assert_eq!(chakram_deltas(&sess), first);
         assert_eq!(sess.overlay.reward.as_ref().unwrap().pick_idx, Some(2));
+    }
+
+    #[test]
+    fn v05_5dim_bucket_isolation_reset_default_arch_lock_and_core_deviation_soft_hint() {
+        const DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
+        let db = MidwayDb::from_json(DATA_BYTES).expect("baked midway_data.json must parse");
+
+        let mut sess = MidwaySession::new_with_prefs(&db, MidwayPrefs::default(), false);
+        sess.select_hero(&db, "npc_dota_hero_lina");
+
+        // Switch to lina_magic_fiery and populate all 4 bucket dimensions + global # souvenir + hero star
+        sess.select_archetype_id(&db, "lina_magic_fiery");
+        sess.toggle_star(&db, "item_octarine_core");
+        sess.toggle_augment_star(&db, "skill:lina_dragon_slave");
+        sess.set_skill_prio(&db, vec!["R".into(), "Q".into(), "W".into(), "E".into()]);
+        sess.toggle_arch_souvenir_star(&db, "anvil");
+        sess.toggle_global_souvenir_star(&db, "refresher_shard");
+        sess.toggle_hero_star(&db, "npc_dota_hero_lina");
+        sess.toggle_archetype_star(&db, "npc_dota_hero_lina", "lina_magic_fiery");
+        assert!(sess.current_bucket_has_any_stars());
+        assert_eq!(sess.is_souvenir_starred("anvil"), (true, false));
+        assert_eq!(sess.is_souvenir_starred("refresher_shard"), (false, true));
+
+        // Bucket isolation: switch to lina_phys_fiery -> bucket dims are empty, global # still visible
+        sess.select_archetype_id(&db, "lina_phys_fiery");
+        assert!(!sess.current_bucket_has_any_stars());
+        assert!(sess.current_stars().is_empty());
+        assert!(sess.current_starred_augments().is_empty());
+        assert!(sess.current_skill_prio().is_empty());
+        assert_eq!(sess.is_souvenir_starred("anvil"), (false, false));
+        assert_eq!(sess.is_souvenir_starred("refresher_shard"), (false, true));
+
+        // Hero pick star: Lina is flagged as starred when within the selectable pool
+        let lina_pool = vec!["npc_dota_hero_lina".to_string()];
+        let picks = recommend_hero_picks_with_stars(
+            &db,
+            &[],
+            &lina_pool,
+            |_| 0,
+            &sess.midway_prefs.starred_heroes,
+        );
+        assert_eq!(picks[0].hero_npc, "npc_dota_hero_lina");
+        assert!(picks[0].starred);
+
+        // Fresh session restores starred default archetype & locks it
+        let mut sess2 = MidwaySession::new_with_prefs(&db, sess.midway_prefs.clone(), false);
+        sess2.select_hero(&db, "npc_dota_hero_lina");
+        assert_eq!(sess2.selected_archetype_id, "lina_magic_fiery");
+        assert!(sess2.manual_archetype_locked);
+        assert!(sess2
+            .visible_archetypes
+            .iter()
+            .any(|c| c.id == "lina_magic_fiery" && c.is_starred_default));
+
+        // Mid-run owning >= 2 exclusive non-boot core items of lina_phys_fiery emits soft switch_hint ONLY (never auto-switches!)
+        let magic_kit: HashSet<&str> = db
+            .arch_kits("npc_dota_hero_lina", "lina_magic_fiery")[0]
+            .items
+            .iter()
+            .map(|s| s.as_str())
+            .collect();
+        let phys_exclusive: Vec<String> = db
+            .arch_kits("npc_dota_hero_lina", "lina_phys_fiery")[0]
+            .items
+            .iter()
+            .filter(|id| {
+                !magic_kit.contains(id.as_str())
+                    && db.item(id).is_some_and(|i| !i.is_boots && i.cost >= 2200)
+            })
+            .take(2)
+            .cloned()
+            .collect();
+        assert!(phys_exclusive.len() >= 2);
+        sess2.bag = phys_exclusive;
+        sess2.recompute(&db, 100);
+        assert_eq!(
+            sess2.selected_archetype_id, "lina_magic_fiery",
+            "locked default archetype must NEVER auto-switch"
+        );
+        assert_eq!(
+            sess2.switch_hint.as_ref().map(|h| h.archetype_id.as_str()),
+            Some("lina_phys_fiery"),
+            "owning >= 2 exclusive core items of another archetype must emit soft switch_hint"
+        );
+
+        // ResetDimStars clears only targeted dim; ResetArchStars clears whole bucket without touching globals
+        sess2.reset_dim_stars(&db, MidwayStarDim::Augments);
+        assert!(sess2.current_starred_augments().is_empty());
+        assert!(!sess2.current_stars().is_empty());
+        assert!(!sess2.current_skill_prio().is_empty());
+
+        sess2.reset_arch_stars(&db);
+        assert!(!sess2.current_bucket_has_any_stars());
+        assert!(sess2.is_hero_starred("npc_dota_hero_lina"));
+        assert_eq!(sess2.is_souvenir_starred("refresher_shard"), (false, true));
+
+        // Clicking starred archetype again clears default lock
+        sess2.toggle_archetype_star(&db, "npc_dota_hero_lina", "lina_magic_fiery");
+        assert!(sess2.starred_archetype_for("npc_dota_hero_lina").is_none());
+        assert!(!sess2.manual_archetype_locked);
+    }
+
+    #[test]
+    fn v05_review_p1_1_and_p1_2_real_arch_skill_prio_and_same_tier_hero_star() {
+        const DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
+        let db = MidwayDb::from_json(DATA_BYTES).expect("baked midway_data.json must parse");
+
+        // P1-1: Real default skill priority derived from `db.arch_skill_order` (never hardcoded R>Q>W>E)
+        let axe_def = default_arch_skill_prio_keys(&db, "npc_dota_hero_axe", "axe_counter_helix");
+        assert_eq!(axe_def, vec!["R", "E", "W", "Q"]);
+        let arc_def = default_arch_skill_prio_keys(
+            &db,
+            "npc_dota_hero_arc_warden",
+            db.default_build_archetype("npc_dota_hero_arc_warden")
+                .unwrap()
+                .id
+                .as_str(),
+        );
+        assert_eq!(arc_def, vec!["R", "E", "W", "Q"]);
+
+        let mut sess = MidwaySession::new_with_prefs(&db, MidwayPrefs::default(), false);
+        sess.select_hero(&db, "npc_dota_hero_axe");
+        sess.select_archetype_id(&db, "axe_counter_helix");
+        assert_eq!(sess.effective_skill_prio(&db), vec!["R", "E", "W", "Q"]);
+        // First click promoting W moves W ahead of E cleanly without scrambling to fake R>Q>W>E
+        sess.promote_skill_prio(&db, "W");
+        assert_eq!(sess.current_skill_prio(), &["R", "W", "E", "Q"]);
+
+        // P1-2: 31-hero pick grid obeys strict "same-tier priority":
+        // starring a negative-WR hero must NEVER force it to #1 ahead of positive-WR heroes!
+        let neg_hero = db
+            .raw
+            .heroes
+            .iter()
+            .min_by(|a, b| a.team_base.total_cmp(&b.team_base))
+            .expect("must have 31 heroes");
+        assert!(
+            neg_hero.team_base < 0.0,
+            "expected at least one negative team_base hero"
+        );
+        let mut neg_stars = std::collections::BTreeSet::new();
+        neg_stars.insert(neg_hero.npc.clone());
+        let recs_neg = recommend_hero_picks_with_stars(&db, &[], &[], |_| 0, &neg_stars);
+        assert_ne!(
+            recs_neg[0].hero_npc, neg_hero.npc,
+            "negative-WR starred hero {} ({:.1}%) must NEVER be forced to #1",
+            neg_hero.npc, neg_hero.team_base
+        );
+
+        // Starring a same-tier positive-WR hero (within 1.5% of #1) floats it to #1 cleanly
+        let base_recs = recommend_hero_picks_with_stars(
+            &db,
+            &[],
+            &[],
+            |_| 0,
+            &std::collections::BTreeSet::new(),
+        );
+        let top_score = base_recs[0].score;
+        if let Some(peer) = base_recs
+            .iter()
+            .skip(1)
+            .find(|r| r.win_delta >= 0.0 && (top_score - r.score) <= 1.5)
+        {
+            let mut peer_stars = std::collections::BTreeSet::new();
+            peer_stars.insert(peer.hero_npc.clone());
+            let recs_peer = recommend_hero_picks_with_stars(&db, &[], &[], |_| 0, &peer_stars);
+            assert_eq!(recs_peer[0].hero_npc, peer.hero_npc);
+            assert!(recs_peer[0].starred);
+        }
     }
 }

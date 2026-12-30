@@ -3,30 +3,30 @@ members = [".", "xtask"]
 resolver = "2"
 
 [package]
-name = "fulcrum"
-version = "0.4.1"
+name = "dbt"
+version = "0.5.0"
 edition = "2021"
 authors = ["RinChan"]
-description = "Fulcrum — Zero-login native GPUI & DirectComposition Dota 2 Midway of Madness & Draft overlay assistant"
+description = "Dota 2 Build Tracker (DBT) — Zero-login native GPUI & DirectComposition Dota 2 Midway of Madness & Draft overlay assistant"
 license = "MIT"
-repository = "https://github.com/rinchan-hoshino/fulcrum"
+repository = "https://github.com/rinchan-hoshino/dota2-build-tracker"
 
 [features]
 default = []
 # Optional compile-time private update/models mirror channel (e.g. regional CDN).
-# Requires compile-time env vars: FULCRUM_UPDATE_BASE_URL, FULCRUM_LATEST_MANIFEST_URL, FULCRUM_MODELS_URL.
+# Requires compile-time env vars: DBT_UPDATE_BASE_URL, DBT_LATEST_MANIFEST_URL, DBT_MODELS_URL.
 custom-update-channel = []
 
 [package.metadata.icon]
 png = "assets/icon.png"
-ico = "assets/fulcrum.ico"
+ico = "assets/dbt.ico"
 
 [[bin]]
-name = "fulcrum"
+name = "dbt"
 path = "src/main.rs"
 
 [lib]
-name = "fulcrum"
+name = "dbt"
 path = "src/lib.rs"
 
 [dependencies]

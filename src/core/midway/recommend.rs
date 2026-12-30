@@ -1,7 +1,6 @@
 use crate::core::i18n::{tr, Language, UiKey};
 use crate::core::midway::data::{
-    ArchKit, ArchSkillProfile, ArchTransitionItem, Archetype, ItemCategory, KitTier, MidwayDb,
-    MidwayItem,
+    ArchKit, ArchSkillProfile, Archetype, ItemCategory, KitTier, MidwayDb, MidwayItem,
 };
 use crate::core::midway::recipe::{has_any_owned_component, resolve_craft_tree, CraftTree};
 use std::collections::HashSet;
@@ -140,6 +139,8 @@ pub struct RecommendedKitSlot {
     pub en: String,
     pub category: ItemCategory,
     pub tier: KitTier,
+    /// Counterfactual Kit-LOO missing-item win-rate drop `D_kit` (e.g. `0.12` = `-12%` when missing).
+    pub miss_drop: f32,
     pub cost: i32,
     pub starred: bool,
     pub owned: bool,
@@ -166,21 +167,6 @@ pub struct RecommendedKit {
     pub all_starred: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct RecommendedTransitionItem {
-    pub transition: ArchTransitionItem,
-    pub icon_id: u16,
-    pub zh: String,
-    pub en: String,
-    pub blurb_zh: String,
-    pub category: ItemCategory,
-    pub cost: i32,
-    pub starred: bool,
-    pub owned: bool,
-    pub has_owned_parts: bool,
-    pub craft: CraftTree,
-}
-
 /// An item temporarily held by a 2-round item-custody visitor (e.g. Ditto).
 /// Treated as temporarily owned for shop recommendations so neither the item nor its parts are re-bought.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,8 +185,6 @@ pub struct RecommendationBoard {
     pub archetype_id: String,
     /// Diff-5 trap-filtered complete 6-slot kits (`1..=8`, sorted by `win_rate` desc).
     pub kits: Vec<RecommendedKit>,
-    /// Diff-5 positive-delta shop-buyable transition items (max 6, default unstarred).
-    pub transitions: Vec<RecommendedTransitionItem>,
     /// Primary Core items (`in_native_pool && win_points >= +2.0% && arch ∈ core_archetypes`, or starred).
     pub core: Vec<RecommendedItem>,
     /// Primary Utility items (`in_native_pool && win_points >= +2.0% && arch ∈ utility_archetypes`, or starred).
@@ -208,8 +192,6 @@ pub struct RecommendationBoard {
     /// ALL remaining finished candidate items (out-of-archetype, out-of-native-pool, or `< +2.0%`),
     /// untruncated and strictly sorted descending by `win_points`.
     pub other: Vec<RecommendedItem>,
-    /// Deprecated transition fillers (always empty in v0.2.5; kept for Slice B transitional compatibility).
-    pub early_fillers: Vec<String>,
     /// Clustered skill affinity profile (`CoreSkill` / `SupportSkill` / `OffBuildSkill`) for this archetype.
     pub core_skill_profile: ArchSkillProfile,
 }
@@ -223,6 +205,8 @@ pub struct HeroPickRec {
     pub win_delta: f32,
     pub score: f32,
     pub reason_zh: String,
+    /// True when the user starred this hero in `MidwayPrefs.starred_heroes` (pinned to top).
+    pub starred: bool,
 }
 
 /// Build the real-data dual-column recommendation board for `(hero_npc, arch)`.
@@ -598,6 +582,7 @@ pub fn build_recommendation_board_for_archetype(
                     continue;
                 };
                 let has_owned_parts = has_any_owned_component(db, item_id, bag);
+                let miss_drop = db.item_miss_drop(hero_npc, arch_id, &k.items, item_id);
                 slots.push(RecommendedKitSlot {
                     item_id: item_id.clone(),
                     icon_id: it.map(|x| x.icon_id).unwrap_or(0),
@@ -605,6 +590,7 @@ pub fn build_recommendation_board_for_archetype(
                     en: it.map(|x| x.en.clone()).unwrap_or_else(|| item_id.clone()),
                     category: it.map(|x| x.category).unwrap_or(ItemCategory::Normal),
                     tier: kit_tiers.get(item_id).copied().unwrap_or(KitTier::T2),
+                    miss_drop,
                     cost: it.map(|x| x.cost).unwrap_or(0),
                     starred,
                     owned,
@@ -637,71 +623,6 @@ pub fn build_recommendation_board_for_archetype(
         })
         .collect();
 
-    // ---- 5. Build Diff-5 shop-buyable transition items (default unstarred) ----
-    // Exclude any item that is already a target or recursive intermediate/base component
-    // of the currently starred build (or top 6-slot kit if nothing is starred yet),
-    // so crafting ingredients of the active 6-slot kit never duplicate in `过渡装`.
-    let raw_transitions = db.arch_transitions(hero_npc, arch_id);
-    let transition_id_set: HashSet<&str> = raw_transitions
-        .iter()
-        .map(|t| t.item_id.as_str())
-        .collect();
-    let mut active_kit_tree: HashSet<String> = HashSet::new();
-    fn collect_recipe_tree_ids(db: &MidwayDb, item_id: &str, out: &mut HashSet<String>) {
-        if !out.insert(item_id.to_string()) {
-            return;
-        }
-        if let Some(it) = db.item(item_id) {
-            for recipe in &it.recipes {
-                for ing in recipe {
-                    collect_recipe_tree_ids(db, ing, out);
-                }
-            }
-        }
-    }
-    let non_trans_stars: Vec<&str> = starred_ids
-        .iter()
-        .map(|s| s.as_str())
-        .filter(|id| !transition_id_set.contains(id))
-        .collect();
-    if !non_trans_stars.is_empty() {
-        for id in non_trans_stars {
-            collect_recipe_tree_ids(db, id, &mut active_kit_tree);
-        }
-    } else if let Some(top_kit) = kits.first() {
-        for slot in &top_kit.slots {
-            collect_recipe_tree_ids(db, &slot.item_id, &mut active_kit_tree);
-        }
-    }
-
-    let transitions: Vec<RecommendedTransitionItem> = raw_transitions
-        .iter()
-        .filter_map(|t| {
-            if active_kit_tree.contains(&t.item_id) {
-                return None;
-            }
-            let it = db.item(&t.item_id)?;
-            if it.category == ItemCategory::Special || it.icon_id == 0 {
-                return None;
-            }
-            let forced = forced_variants.get(&it.id).copied();
-            let craft = resolve_craft_tree(db, &it.id, bag, forced)?;
-            Some(RecommendedTransitionItem {
-                transition: t.clone(),
-                icon_id: it.icon_id,
-                zh: it.zh.clone(),
-                en: it.en.clone(),
-                blurb_zh: it.blurb_zh.clone(),
-                category: it.category,
-                cost: it.cost,
-                starred: starred_ids.contains(&it.id),
-                owned: bag_set.contains(it.id.as_str()),
-                has_owned_parts: has_any_owned_component(db, &it.id, bag),
-                craft,
-            })
-        })
-        .collect();
-
     let core_skill_profile = db.classify_arch_skills(hero_npc, arch_id);
 
     RecommendationBoard {
@@ -709,11 +630,9 @@ pub fn build_recommendation_board_for_archetype(
         archetype: arch,
         archetype_id: arch_id.to_string(),
         kits,
-        transitions,
         core,
         utility,
         other,
-        early_fillers: Vec::new(),
         core_skill_profile,
     }
 }
@@ -734,6 +653,21 @@ pub fn recommend_hero_picks_with_ids<F>(
     picked_allies: &[String],
     available_pool: &[String],
     hero_id_of: F,
+) -> Vec<HeroPickRec>
+where
+    F: Fn(&str) -> u16,
+{
+    let empty_stars = std::collections::BTreeSet::new();
+    recommend_hero_picks_with_stars(db, picked_allies, available_pool, hero_id_of, &empty_stars)
+}
+
+/// Recommend Top 5 heroes with cross-match `starred_heroes` pinned to the top (same-tier priority).
+pub fn recommend_hero_picks_with_stars<F>(
+    db: &MidwayDb,
+    picked_allies: &[String],
+    available_pool: &[String],
+    hero_id_of: F,
+    starred_heroes: &std::collections::BTreeSet<String>,
 ) -> Vec<HeroPickRec>
 where
     F: Fn(&str) -> u16,
@@ -802,6 +736,7 @@ where
             }
         };
 
+        let starred = starred_heroes.contains(&h.npc);
         out.push(HeroPickRec {
             hero_npc: h.npc.clone(),
             hero_id: hero_id_of(&h.npc),
@@ -810,10 +745,27 @@ where
             win_delta,
             score,
             reason_zh,
+            starred,
         });
     }
 
-    out.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.hero_npc.cmp(&b.hero_npc)));
+    // §2.2 ⑤ Same-tier priority: a starred hero gets a bounded `+1.5%` same-tier lift ONLY when
+    // its synergy-adjusted `win_delta >= 0.0 && score >= 0.0`, so negative-WR starred picks NEVER
+    // get forced to `#1` ahead of positive-WR teammates' synergy picks.
+    const HERO_STAR_SAME_TIER_BONUS: f32 = 1.5;
+    let rank_score = |r: &HeroPickRec| -> f32 {
+        if r.starred && r.win_delta >= 0.0 && r.score >= 0.0 {
+            r.score + HERO_STAR_SAME_TIER_BONUS
+        } else {
+            r.score
+        }
+    };
+    out.sort_by(|a, b| {
+        rank_score(b)
+            .total_cmp(&rank_score(a))
+            .then_with(|| b.starred.cmp(&a.starred))
+            .then_with(|| a.hero_npc.cmp(&b.hero_npc))
+    });
     out.truncate(5);
     out
 }
@@ -1074,7 +1026,6 @@ mod tests {
             "expected untruncated `other` pool (>40 items), got {}",
             board.other.len()
         );
-        assert!(board.early_fillers.is_empty());
 
         assert_eq!(rounded_win_points_tenths(1.993), 20);
         assert_eq!(format_win_points(1.993), "+2.0%");
@@ -1206,34 +1157,15 @@ mod tests {
         assert!(t0.missing_parts.is_empty());
         assert!(sess.board.kits.len() >= 2, "arc_warden should have >= 2 kits");
 
-        // Manually star a transition item if present
-        let maybe_trans = sess
-            .board
-            .transitions
-            .first()
-            .map(|t| t.transition.item_id.clone());
-        if let Some(ref tid) = maybe_trans {
-            sess.toggle_star(&db, tid);
-            assert!(sess.current_stars().contains(tid));
-            let t_tr = derive_active_targets(&sess.board, &db, 0);
-            assert!(t_tr.finished.contains_key(tid));
-        }
-
-        // One-click whole-kit Star on kit #0 -> stars all 6, preserves starred transition item
+        // One-click whole-kit Star on kit #0 -> stars all 6
         let kit0 = sess.board.kits[0].kit.items.clone();
         sess.toggle_kit_star(&db, &kit0);
         assert!(sess.board.kits[0].all_starred);
         for id in &kit0 {
             assert!(sess.current_stars().contains(id));
         }
-        if let Some(ref tid) = maybe_trans {
-            assert!(
-                sess.current_stars().contains(tid),
-                "whole-kit star must preserve manually starred transition item"
-            );
-        }
 
-        // Switch to kit #1 -> replaces kit #0 non-transition items, keeps transition item
+        // Switch to kit #1 -> replaces kit #0 items
         let kit1 = sess.board.kits[1].kit.items.clone();
         sess.toggle_kit_star(&db, &kit1);
         assert!(sess.board.kits[1].all_starred);
@@ -1241,15 +1173,12 @@ mod tests {
             assert!(sess.current_stars().contains(id));
         }
         for id in &kit0 {
-            if !kit1.contains(id) && maybe_trans.as_deref() != Some(id.as_str()) {
+            if !kit1.contains(id) {
                 assert!(
                     !sess.current_stars().contains(id),
                     "old kit item {id} should be replaced on kit switch"
                 );
             }
-        }
-        if let Some(ref tid) = maybe_trans {
-            assert!(sess.current_stars().contains(tid));
         }
 
         // Single-item toggle unstars 1 slot independently

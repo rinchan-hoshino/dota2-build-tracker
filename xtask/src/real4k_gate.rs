@@ -4,12 +4,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use fulcrum::core::midway::data::{Archetype, MidwayDb};
-use fulcrum::core::midway::models_sync::{sha256_hex, ALLOWED_MODEL_FILES};
-use fulcrum::core::midway::mom::build::Ctx;
-use fulcrum::core::midway::mom_engine::MomVisionEngine;
-use fulcrum::core::midway::mom_place::Shot;
-use fulcrum::core::midway::recommend::build_recommendation_board;
+use dbt::core::midway::data::{Archetype, MidwayDb};
+use dbt::core::midway::models_sync::{sha256_hex, ALLOWED_MODEL_FILES};
+use dbt::core::midway::mom::build::Ctx;
+use dbt::core::midway::mom_engine::MomVisionEngine;
+use dbt::core::midway::mom_place::Shot;
+use dbt::core::midway::recommend::build_recommendation_board;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime};
 
@@ -317,9 +317,9 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         .filter(|b| {
             matches!(
                 b.kind,
-                fulcrum::core::midway::shop::HighlightKind::PrimaryBuy
-                    | fulcrum::core::midway::shop::HighlightKind::KitOption
-                    | fulcrum::core::midway::shop::HighlightKind::SuggestPin
+                dbt::core::midway::shop::HighlightKind::PrimaryBuy
+                    | dbt::core::midway::shop::HighlightKind::KitOption
+                    | dbt::core::midway::shop::HighlightKind::SuggestPin
             )
         })
         .count();
@@ -502,9 +502,9 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         .filter(|b| {
             matches!(
                 b.kind,
-                fulcrum::core::midway::shop::HighlightKind::PrimaryBuy
-                    | fulcrum::core::midway::shop::HighlightKind::KitOption
-                    | fulcrum::core::midway::shop::HighlightKind::SuggestPin
+                dbt::core::midway::shop::HighlightKind::PrimaryBuy
+                    | dbt::core::midway::shop::HighlightKind::KitOption
+                    | dbt::core::midway::shop::HighlightKind::SuggestPin
             )
         })
         .count();
@@ -541,8 +541,8 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         .filter(|b| {
             matches!(
                 b.kind,
-                fulcrum::core::midway::shop::HighlightKind::PrimaryBuy
-                    | fulcrum::core::midway::shop::HighlightKind::KitOption
+                dbt::core::midway::shop::HighlightKind::PrimaryBuy
+                    | dbt::core::midway::shop::HighlightKind::KitOption
             )
         })
         .count();
@@ -590,7 +590,7 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
     for c in &rubick_rw.cards {
         if matches!(
             c.reason,
-            fulcrum::core::midway::mom_engine::RewardReasonTag::InsufficientGold
+            dbt::core::midway::mom_engine::RewardReasonTag::InsufficientGold
         ) {
             return Err(format!("FAIL: Rubick 893g reported InsufficientGold on {}", c.name_zh));
         }
@@ -635,7 +635,7 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
     if crumpy2_rw.cards.iter().any(|c| {
         matches!(
             c.reason,
-            fulcrum::core::midway::mom_engine::RewardReasonTag::MissingSouvenir
+            dbt::core::midway::mom_engine::RewardReasonTag::MissingSouvenir
         )
     }) {
         return Err("FAIL: v0.2.6 Crumpy Souvenir Augment still falsely says MissingSouvenir".into());
@@ -722,8 +722,8 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
                 let bad = timber1_overlay.boxes.iter().any(|b| {
                     matches!(
                         b.kind,
-                        fulcrum::core::midway::shop::HighlightKind::CoreAugment
-                            | fulcrum::core::midway::shop::HighlightKind::SuggestPin
+                        dbt::core::midway::shop::HighlightKind::CoreAugment
+                            | dbt::core::midway::shop::HighlightKind::SuggestPin
                     ) && (b.rect.x + b.rect.w * 0.5 - col.x as f32).abs() < 0.08
                         && (b.rect.y - p.y as f32).abs() < 0.12
                 });
@@ -811,7 +811,7 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
     if eul_overlay_pinned
         .boxes
         .iter()
-        .any(|b| b.kind == fulcrum::core::midway::shop::HighlightKind::SuggestUnpin)
+        .any(|b| b.kind == dbt::core::midway::shop::HighlightKind::SuggestUnpin)
     {
         return Err(format!(
             "FAIL: Timbersaw 7g Eul's (pinned & needed for Wind Waker) must NEVER emit SuggestUnpin; got: {:?}",
@@ -828,8 +828,8 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
     let eul_overlay =
         engine.build_overlay_scene(&timber_eul_unpinned, &db, &eul_board, &[], 7, true, 0, None);
     let has_eul_pin = eul_overlay.boxes.iter().any(|b| {
-        b.kind == fulcrum::core::midway::shop::HighlightKind::SuggestPin
-            && b.tag == fulcrum::core::midway::shop::OverlayTag::Pin
+        b.kind == dbt::core::midway::shop::HighlightKind::SuggestPin
+            && b.tag == dbt::core::midway::shop::OverlayTag::Pin
     });
     if !has_eul_pin {
         return Err(format!(
@@ -859,8 +859,8 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         None,
     );
     if !eul_unpin_overlay.boxes.iter().any(|b| {
-        b.kind == fulcrum::core::midway::shop::HighlightKind::SuggestUnpin
-            && b.tag == fulcrum::core::midway::shop::OverlayTag::Unpin
+        b.kind == dbt::core::midway::shop::HighlightKind::SuggestUnpin
+            && b.tag == dbt::core::midway::shop::OverlayTag::Unpin
     }) {
         return Err(format!(
             "FAIL: Timbersaw 7g Eul's (real pinned, Wind Waker owned) must emit SuggestUnpin/Unpin; got: {:?}",
@@ -909,13 +909,13 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         return Err("FAIL: pregame-heropick-ref.png expected >= 1 recommended hero badge".into());
     }
     // Verify ZERO locked or picked heroes appear in badges
-    let pick_place = fulcrum::core::midway::mom_place::Place::of(
-        fulcrum::core::midway::mom_place::PixelRect::new(0, 0, pick_shot.w, pick_shot.h),
+    let pick_place = dbt::core::midway::mom_place::Place::of(
+        dbt::core::midway::mom_place::PixelRect::new(0, 0, pick_shot.w, pick_shot.h),
     );
     for badge in &pick_grid.badges {
         let (status, sat, white) =
-            fulcrum::core::midway::pregame::classify_hero_pick_slot(&pick_shot, badge.rect);
-        if status != fulcrum::core::midway::pregame::HeroSlotAvailability::Available {
+            dbt::core::midway::pregame::classify_hero_pick_slot(&pick_shot, badge.rect);
+        if status != dbt::core::midway::pregame::HeroSlotAvailability::Available {
             return Err(format!(
                 "FAIL: recommended hero {} is {:?} (sat={sat:.3}, white={white:.3})",
                 badge.hero_npc, status
@@ -1075,8 +1075,8 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         None,
     );
     let has_dragon_lance_craft = wr_scene.boxes.iter().any(|b| {
-        b.kind == fulcrum::core::midway::shop::HighlightKind::PrimaryBuy
-            && matches!(b.tag, fulcrum::core::midway::shop::OverlayTag::Finish(_))
+        b.kind == dbt::core::midway::shop::HighlightKind::PrimaryBuy
+            && matches!(b.tag, dbt::core::midway::shop::OverlayTag::Finish(_))
     });
     if !has_dragon_lance_craft {
         return Err(format!(
@@ -1107,8 +1107,8 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         None,
     );
     if !wr_stale_scene.boxes.iter().any(|b| {
-        b.kind == fulcrum::core::midway::shop::HighlightKind::PrimaryBuy
-            && matches!(b.tag, fulcrum::core::midway::shop::OverlayTag::Finish(_))
+        b.kind == dbt::core::midway::shop::HighlightKind::PrimaryBuy
+            && matches!(b.tag, dbt::core::midway::shop::OverlayTag::Finish(_))
     }) {
         return Err(format!(
             "FAIL: Fix 12b stale GSI bag must still trust visually recognized Dragon Lance icon: {:?}",
@@ -1128,7 +1128,7 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         None,
     );
     if wr_no_icon_scene.boxes.iter().any(|b| {
-        matches!(b.tag, fulcrum::core::midway::shop::OverlayTag::Finish(_))
+        matches!(b.tag, dbt::core::midway::shop::OverlayTag::Finish(_))
     }) {
         return Err(format!(
             "FAIL: Fix 12b unrecognized craft icon (`None`) must NEVER guess by price: {:?}",
@@ -1219,12 +1219,12 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
     let Some(ref picker) = socket_scene.socket_picker else {
         return Err("FAIL: socket_scene.socket_picker is None".into());
     };
-    if picker.kind != fulcrum::core::midway::pregame::SocketPickerKind::BestItem
+    if picker.kind != dbt::core::midway::pregame::SocketPickerKind::BestItem
         || picker.target_slot != Some(5)
         || picker.target_item_id.as_deref() != Some("item_dc_ballista")
         || !matches!(
             picker.tag,
-            fulcrum::core::midway::pregame::SocketHintTag::Socket { .. }
+            dbt::core::midway::pregame::SocketHintTag::Socket { .. }
         )
     {
         return Err(format!(
@@ -1311,8 +1311,8 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         None,
     );
     let has_bracer_craft = wg_scene.boxes.iter().any(|b| {
-        b.kind == fulcrum::core::midway::shop::HighlightKind::PrimaryBuy
-            && matches!(b.tag, fulcrum::core::midway::shop::OverlayTag::Finish(_))
+        b.kind == dbt::core::midway::shop::HighlightKind::PrimaryBuy
+            && matches!(b.tag, dbt::core::midway::shop::OverlayTag::Finish(_))
     });
     if !has_bracer_craft {
         return Err(format!(
@@ -1391,10 +1391,10 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
             oracle_res.hud_plus_buttons
         ));
     }
-    let oracle_place = fulcrum::core::midway::mom_place::Place::of(
-        fulcrum::core::midway::mom_place::PixelRect::new(0, 0, oracle_shot.w, oracle_shot.h),
+    let oracle_place = dbt::core::midway::mom_place::Place::of(
+        dbt::core::midway::mom_place::PixelRect::new(0, 0, oracle_shot.w, oracle_shot.h),
     );
-    let mut sess = fulcrum::core::midway::MidwaySession::new(&db, std::collections::BTreeMap::new(), false);
+    let mut sess = dbt::core::midway::MidwaySession::new(&db, std::collections::BTreeMap::new(), false);
     let oracle_gsi_json = serde_json::json!({
         "map": {
             "customgamename": "dark_carnival",
@@ -1420,11 +1420,11 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
             "ability4": { "name": "oracle_false_promise_dc", "level": 0, "ultimate": true, "passive": false, "ability_active": true }
         }
     });
-    let hero_db = fulcrum::core::model::HeroDb::load_with_embedded_baseline(
+    let hero_db = dbt::core::model::HeroDb::load_with_embedded_baseline(
         None,
         include_bytes!("../../assets/meta_matrix.json"),
     )?;
-    let oracle_snap = fulcrum::core::gsi::parse_gsi_payload(
+    let oracle_snap = dbt::core::gsi::parse_gsi_payload(
         oracle_gsi_json.to_string().as_bytes(),
         &hero_db,
     )?;
@@ -1439,7 +1439,7 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
     if hint_r.key_label != "R" || hint_r.ability_id != "oracle_false_promise_dc" {
         return Err(format!("FAIL: expected R (oracle_false_promise_dc), got {:?}", hint_r));
     }
-    let (r_icon, r_plus) = fulcrum::core::midway::pregame::resolve_hud_skill_rects(
+    let (r_icon, r_plus) = dbt::core::midway::pregame::resolve_hud_skill_rects(
         &oracle_place,
         hint_r.slot_index,
         hint_r.total_slots,
@@ -1450,7 +1450,7 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
     if (r_plus.x - 0.524).abs() > 0.006 || ((r_icon.x + r_icon.w * 0.5) - (r_plus.x + r_plus.w * 0.5)).abs() > 0.002 {
         return Err(format!("FAIL: Oracle R box misaligned: icon={:?} plus={:?}", r_icon, r_plus));
     }
-    let (q_icon, q_plus) = fulcrum::core::midway::pregame::resolve_hud_skill_rects(
+    let (q_icon, q_plus) = dbt::core::midway::pregame::resolve_hud_skill_rects(
         &oracle_place,
         0,
         4,

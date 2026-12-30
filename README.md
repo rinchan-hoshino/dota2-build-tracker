@@ -1,4 +1,4 @@
-# Fulcrum
+# Dota 2 Build Tracker (DBT)
 
 English | [简体中文](README.zh-CN.md)
 
@@ -19,12 +19,13 @@ A free, open-source, native Windows overlay for Dota 2 supporting **Ranked Draft
 - **Click-to-Override**: click any pick or ban slot to search and override manually (supports English names, Chinese names, and common abbreviations), or right-click to clear.
 
 ### Mode 2: Midway of Madness
-- **Diff-5 Per-Archetype 6-Slot Kits & Transitions**: built from 143,000+ Difficulty-5 runs across all 31 Midway heroes. Each archetype provides trap-filtered complete 6-slot kits (with flex swaps, inline recursive craft trees, one-click whole-kit Star, and per-item Star) plus positive-lift early transition items.
-- **Stage 1 Rubick Aghanim Route (31 Heroes)**: when Stage 1 Rubick appears (or Tome of Aghanim is in your bag), an optional `Aghanim` archetype capsule appears in the top bar with its own 6-slot kits, transitions, skill order, visitor/LTO deltas, and isolated Star list. It never auto-switches so you stay in full control.
+- **Counterfactual Miss-Drop 6-Slot Kits**: built from Diff 5–8 runs across all 31 Midway heroes. Each archetype provides trap-filtered complete 6-slot kits (with flex swaps, inline recursive craft trees, counterfactual `T0..T3` & missing-item win-rate drop `缺-XX%`, and craftable tier-2 core antique bait pre-staging).
+- **Equal 5-Dimension Cross-Match Favorites**: star items, augments (`skill:<id>` or `affix_id`), custom skill-up order, archetype/global souvenirs (`*`/`#` with anti-blind-pick circuit breaker), and preferred heroes/default archetypes — persisted across matches with automatic lossless migration from legacy `%LOCALAPPDATA%\Fulcrum`.
+- **Stage 1 Rubick Aghanim Route (31 Heroes)**: when Stage 1 Rubick appears (or Tome of Aghanim is in your bag), an optional `Aghanim` archetype capsule appears in the top bar with its own 6-slot kits, skill order, visitor/LTO deltas, and isolated Star list. It never auto-switches so you stay in full control.
 - **Two-Window Architecture**:
-  - **Side Panel (GPUI Forged Bronze Theater)**: hero & archetype switcher, collapsible Core Augments micro-bar, playstyle guide, complete 6-slot kit cards, transition items, and collapsible Other item pool. Star (`☆`) the items you want to track.
-  - **Transparent In-Game Overlay (DirectComposition)**: highlights starred targets, budget-prioritized purchases, and missing recipe components directly on the shop screen (4-state color-coded frames), marks bottom-bar craftable items, scores right-column augments/souvenirs/life-buy offers, recommends the best slot in the 3×3 Augment Socket-Picker modal, and shows direct skill-up hints on the bottom HUD when you have unspent skill points.
-- **Pre-Game Assistance**: overlays hero recommendations directly on the 31-hero pick grid (skipping locked and already-picked heroes) and step-by-step upgrade order on the 8×8 Strange Exchange perk tree.
+  - **Side Panel (GPUI Forged Bronze Theater)**: compact `28px` archetype switcher, single-line 3-in-1 `[Augments · Skill Order · Souvenirs]` micro-bar with on-demand drawers, `56px` 6-slot kit cards showing `28×28` icons + localized names + `T0..T3`/`缺-XX%`, and collapsible Other item pool.
+  - **Transparent In-Game Overlay (DirectComposition)**: highlights starred targets, budget-prioritized purchases, core antique bait intermediates (`◆`), and missing recipe components directly on the shop screen, scores right-column augments/souvenirs/life-buy offers (with starred badges & dual data-comparison alerts), recommends the best slot in the 3×3 Augment Socket-Picker modal, and shows direct skill-up hints on the bottom HUD when you have unspent skill points.
+- **Pre-Game Assistance**: overlays hero recommendations directly on the 31-hero pick grid (skipping locked and already-picked heroes, with same-tier starred priority) and step-by-step upgrade order on the 8×8 Strange Exchange perk tree.
 - **Offline OCR**: runs `PP-OCRv6` locally via `rten` with zero cloud uploads and zero external API keys.
 
 ### Overlay Controls & Ergonomics
@@ -34,14 +35,14 @@ A free, open-source, native Windows overlay for Dota 2 supporting **Ranked Draft
 
 ## Quick Start
 
-1. Download `Fulcrum-v0.4.1-win64-portable.zip` from [GitHub Releases](https://github.com/rinchan-hoshino/fulcrum/releases).
-2. Extract the folder anywhere and run `fulcrum.exe`.
-3. Add `-gamestateintegration` to your Dota 2 Steam launch options (Steam → Library → right-click Dota 2 → Properties → Launch Options) so Valve's local GSI can send live match state to Fulcrum.
+1. Download `DBT-v0.5.0-win64-portable.zip` from [GitHub Releases](https://github.com/rinchan-hoshino/dota2-build-tracker/releases).
+2. Extract the folder anywhere and run `dbt.exe`.
+3. Add `-gamestateintegration` to your Dota 2 Steam launch options (Steam → Library → right-click Dota 2 → Properties → Launch Options) so Valve's local GSI can send live match state to DBT.
 4. Press `Alt+B` at any time to hide or show the overlay.
 
 ## Building from Source
 
-Fulcrum uses a pure-Rust toolchain (`xtask`) for asset generation, cross-compilation, and packaging:
+Dota 2 Build Tracker (DBT) uses a pure-Rust toolchain (`xtask`) for asset generation, cross-compilation, and packaging:
 
 ```bash
 # Run core library unit tests
@@ -58,7 +59,7 @@ cargo build --release --target x86_64-pc-windows-msvc
 cargo xwin check --target x86_64-pc-windows-msvc
 GPUI_SHADERS_DIR=/path/to/gpui_d3d11_cso cargo xwin build --release --target x86_64-pc-windows-msvc
 
-# Package portable ZIP (expects PP-OCRv6 models in ./models or FULCRUM_MODELS_DIR)
+# Package portable ZIP (expects PP-OCRv6 models in ./models or DBT_MODELS_DIR)
 cargo run -p xtask -- package
 ```
 
