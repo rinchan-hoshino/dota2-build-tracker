@@ -36,14 +36,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, SetWindowTextW, ShowWindow, GWL_EXSTYLE, GWLP_WNDPROC, HTCAPTION,
     HWND_NOTOPMOST, HWND_TOPMOST,
     ICON_BIG, ICON_SMALL, MA_NOACTIVATE, SM_CXSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP,
-    WM_DPICHANGED, WM_HOTKEY, WM_MOUSEACTIVATE, WM_MOVE, WM_NCLBUTTONDOWN, WM_SETICON,
+    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
+    WINDOWPOS, WM_APP, WM_DPICHANGED, WM_HOTKEY, WM_MOUSEACTIVATE, WM_NCLBUTTONDOWN, WM_SETICON,
     WM_WINDOWPOSCHANGED, WNDCLASSW, WNDPROC, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE,
-    WS_POPUP,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_WINDOWEDGE, WS_POPUP,
 };
 
 use crate::core::hotkey::HotkeySpec;
+use crate::core::ui_nav::{
+    compute_click_through_exstyle, compute_topmost_changed, windowposchanged_affects_geometry,
+};
 use crate::platform::capture::{WM_APP_MIDWAY_VISION, WM_APP_VISION_UPDATE};
 use crate::platform::gsi_server::WM_APP_GSI_UPDATE;
 use crate::platform::single_instance::{MAIN_CLASS_NAME, WM_APP_ACTIVATE};
@@ -73,6 +75,34 @@ pub enum BridgeEvent {
 
 static ALLOW_ACTIVATE: AtomicBool = AtomicBool::new(false);
 static ORIG_GPUI_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+static MOVE_EVENT_QUEUED: AtomicBool = AtomicBool::new(false);
+
+/// Clear the in-flight move/resize coalescing token right before draining the event on the UI thread.
+pub fn clear_move_event_queued() {
+    MOVE_EVENT_QUEUED.store(false, Ordering::Release);
+}
+
+/// Disable Windows 11 automatic rounded corners and 1px DWM border on a frameless overlay HWND.
+/// Used by both Window 2 (`GpuiHwndGlue`) and Window 3 (`ct_btn_hwnd`) so circular/rounded
+/// DirectComposition surfaces render with zero grey/white DWM outline.
+pub fn strip_dwm_frame_and_rounding(hwnd: HWND) {
+    unsafe {
+        let corner_pref: u32 = DWMWCP_DONOTROUND.0 as u32;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner_pref as *const u32 as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+        let border_none: u32 = DWMWA_COLOR_NONE_VALUE;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &border_none as *const u32 as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
 
 thread_local! {
     static EVENT_TX: RefCell<Option<Sender<BridgeEvent>>> = const { RefCell::new(None) };
@@ -122,7 +152,7 @@ impl GpuiHwndGlue {
     }
 
     /// Apply overlay extended styles, strip DWM border/rounding, set app icon, and subclass
-    /// `WM_MOUSEACTIVATE` / `WM_MOVE` / `WM_WINDOWPOSCHANGED`.
+    /// `WM_MOUSEACTIVATE` / `WM_WINDOWPOSCHANGED` / `WM_DPICHANGED`.
     pub fn configure_overlay(self, topmost: bool, click_through: bool) {
         let hwnd = self.hwnd();
         unsafe {
@@ -134,27 +164,12 @@ impl GpuiHwndGlue {
             } else {
                 ex &= !WS_EX_TOPMOST.0;
             }
-            if click_through {
-                ex |= WS_EX_TRANSPARENT.0;
-            } else {
-                ex &= !WS_EX_TRANSPARENT.0;
+            if let Some(ct_ex) = compute_click_through_exstyle(ex, click_through) {
+                ex = ct_ex;
             }
             SetWindowLongW(hwnd, GWL_EXSTYLE, ex as i32);
 
-            let corner_pref: u32 = DWMWCP_DONOTROUND.0 as u32;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                &corner_pref as *const u32 as *const _,
-                std::mem::size_of::<u32>() as u32,
-            );
-            let border_none: u32 = DWMWA_COLOR_NONE_VALUE;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_BORDER_COLOR,
-                &border_none as *const u32 as *const _,
-                std::mem::size_of::<u32>() as u32,
-            );
+            strip_dwm_frame_and_rounding(hwnd);
 
             // Apply embedded dbt.ico (resource ID 1) and explicit Win32 window title for OBS/task capture.
             let win_title = to_wide_null("Dota 2 Build Tracker");
@@ -225,16 +240,17 @@ impl GpuiHwndGlue {
         }
     }
 
-    pub fn set_click_through(self, enabled: bool) {
+    /// Toggle paired `WS_EX_LAYERED | WS_EX_TRANSPARENT` on Window 2 while preserving
+    /// `WS_EX_NOREDIRECTIONBITMAP`. Strictly idempotent: performs 0 syscalls when unchanged.
+    /// Call outside `AppCell` borrow (via `schedule_win32_shell_sync`).
+    pub fn set_click_through(self, enabled: bool) -> bool {
         let hwnd = self.hwnd();
         unsafe {
-            let mut ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-            if enabled {
-                ex |= WS_EX_TRANSPARENT.0;
-            } else {
-                ex &= !WS_EX_TRANSPARENT.0;
-            }
-            SetWindowLongW(hwnd, GWL_EXSTYLE, ex as i32);
+            let cur = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            let Some(next) = compute_click_through_exstyle(cur, enabled) else {
+                return false;
+            };
+            SetWindowLongW(hwnd, GWL_EXSTYLE, next as i32);
             let _ = SetWindowPos(
                 hwnd,
                 HWND::default(),
@@ -244,14 +260,22 @@ impl GpuiHwndGlue {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
+            true
         }
     }
 
-    pub fn set_topmost(self, topmost: bool) {
-        let z = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    /// Update `HWND_TOPMOST` / `HWND_NOTOPMOST` only when `WS_EX_TOPMOST` actually differs.
+    /// Call outside `AppCell` borrow (via `schedule_win32_shell_sync`).
+    pub fn set_topmost(self, topmost: bool) -> bool {
+        let hwnd = self.hwnd();
         unsafe {
+            let cur = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            if !compute_topmost_changed(cur, topmost) {
+                return false;
+            }
+            let z = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
             let _ = SetWindowPos(
-                self.hwnd(),
+                hwnd,
                 z,
                 0,
                 0,
@@ -259,6 +283,7 @@ impl GpuiHwndGlue {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             );
+            true
         }
     }
 
@@ -435,7 +460,15 @@ unsafe extern "system" fn gpui_overlay_subclass_proc(
     } else {
         DefWindowProcW(hwnd, msg, wparam, lparam)
     };
-    if matches!(msg, WM_MOVE | WM_WINDOWPOSCHANGED | WM_DPICHANGED) {
+    let should_emit_move = match msg {
+        WM_WINDOWPOSCHANGED => {
+            let wp = lparam.0 as *const WINDOWPOS;
+            !wp.is_null() && windowposchanged_affects_geometry((*wp).flags.0)
+        }
+        WM_DPICHANGED => true,
+        _ => false,
+    };
+    if should_emit_move && !MOVE_EVENT_QUEUED.swap(true, Ordering::AcqRel) {
         emit_event(BridgeEvent::MainWindowMovedOrResized);
     }
     res

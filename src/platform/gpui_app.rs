@@ -12,11 +12,14 @@
 //! zero `WDA_EXCLUDEFROMCAPTURE`.
 
 use std::cell::RefCell;
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
+use std::task::{Context as TaskContext, Poll};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -41,11 +44,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, LoadCursorW, PostMessageW,
-    RegisterClassW, SetCursor, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW, HTCLIENT,
-    HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SW_HIDE, WM_CANCELMODE, WM_CAPTURECHANGED,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, IsWindow, LoadCursorW,
+    PostMessageW, RegisterClassW, SetCursor, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW,
+    HTCLIENT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MA_NOACTIVATE,
+    SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_CANCELMODE,
+    WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT,
     WM_SETCURSOR, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP,
 };
@@ -66,8 +69,8 @@ use crate::core::model::{
 };
 use crate::core::search::{search_heroes, SearchHit};
 use crate::core::ui_nav::{
-    ClickThroughPressMachine, CombatCollapseController, CtFloatingButton, WindowShellState,
-    GSI_LAUNCH_OPTION,
+    ClickThroughPressMachine, CombatCollapseController, CtFloatingButton, CtPaintKey,
+    CtPlacementKey, CtWindowSyncTracker, WindowShellState, GSI_LAUNCH_OPTION,
 };
 use crate::core::updater::{UpdateState, REPO_URL};
 use crate::core::vision::build_hero_templates_from_atlas;
@@ -95,8 +98,9 @@ use crate::platform::updater::{
     spawn_update_download, UpdateEvent,
 };
 use crate::platform::win32_hwnd_glue::{
-    extract_hwnd_raw, install_event_sender, notify_floating_ct_clicked, BridgeEvent, GpuiHwndGlue,
-    Win32EventBridge, WM_APP_META_REFRESHED,
+    clear_move_event_queued, extract_hwnd_raw, install_event_sender, notify_floating_ct_clicked,
+    strip_dwm_frame_and_rounding, BridgeEvent, GpuiHwndGlue, Win32EventBridge,
+    WM_APP_META_REFRESHED,
 };
 use crate::platform::winhttp::refresh_hero_stats_incremental;
 use crate::platform::{
@@ -106,29 +110,79 @@ use crate::platform::{
 
 const CT_BTN_CLASS_NAME: &str = "DbtClickThroughBtnClass";
 
+/// One-shot cooperative yield future so `bridge_rx` micro-batches never starve GPUI's
+/// 10ms `MAIN_TASK_TIMEOUT` or the Win32 message pump.
+struct YieldOnce(bool);
+
+impl YieldOnce {
+    #[inline]
+    fn new() -> Self {
+        Self(false)
+    }
+}
+
+impl Future for YieldOnce {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<()> {
+        if self.0 {
+            Poll::Ready(())
+        } else {
+            self.0 = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    }
+}
+
 struct CtBtnState {
     gfx: Rc<GraphicsEngine>,
     hwnd: HWND,
     renderer: ClickThroughBtnRenderer,
-    size: (u32, u32),
     dpi: f32,
     lang: Language,
+    mode: AppMode,
     collapsed: bool,
     hovered_btn: Option<CtFloatingButton>,
+    pressed_inside: bool,
     tracking_leave: bool,
     press: ClickThroughPressMachine,
+    tracker: CtWindowSyncTracker,
+    healthy: bool,
 }
 
 impl CtBtnState {
-    fn render(&self) {
+    fn render(&mut self) -> bool {
         let scale = (self.dpi / 96.0).max(0.5);
-        self.renderer
-            .render(&self.gfx, scale, self.lang, self.collapsed, self.hovered_btn);
+        let hovered = self.hovered_btn == Some(CtFloatingButton::ClickThrough);
+        let pressed = self.press.ct_btn_pressed && self.pressed_inside;
+        let ok = self.renderer.render(
+            &self.gfx,
+            scale,
+            self.lang,
+            self.mode,
+            self.collapsed,
+            hovered,
+            pressed,
+        );
+        self.healthy = ok;
+        ok
     }
 }
 
 thread_local! {
     static CT_BTN_STATE: RefCell<Option<CtBtnState>> = const { RefCell::new(None) };
+}
+
+fn is_ct_btn_window_alive() -> bool {
+    CT_BTN_STATE.with(|slot| {
+        slot.try_borrow()
+            .ok()
+            .and_then(|g| g.as_ref().map(|st| (st.hwnd, st.healthy)))
+            .is_some_and(|(hwnd, healthy)| {
+                healthy && !hwnd.0.is_null() && unsafe { IsWindow(hwnd).as_bool() }
+            })
+    })
 }
 
 fn create_click_through_btn_window(
@@ -137,6 +191,7 @@ fn create_click_through_btn_window(
     pinned: bool,
     dpi: f32,
     lang: Language,
+    mode: AppMode,
     collapsed: bool,
 ) -> Result<HWND, String> {
     let class_w = to_wide_null(CT_BTN_CLASS_NAME);
@@ -181,18 +236,27 @@ fn create_click_through_btn_window(
         )
         .map_err(|e| format!("CreateWindowExW (ct_btn) failed: {e}"))?;
 
+        // Strip Windows 11 1px DWM border and automatic corner rounding so circular/rounded
+        // DirectComposition edges stay crisp and transparent.
+        strip_dwm_frame_and_rounding(ct_hwnd);
+
         let renderer = ClickThroughBtnRenderer::new(&gfx, ct_hwnd, bw as u32, bh as u32, dpi)?;
+        let mut tracker = CtWindowSyncTracker::default();
+        tracker.seed_surface(bw as u32, bh as u32, dpi.to_bits());
         let st = CtBtnState {
             gfx,
             hwnd: ct_hwnd,
             renderer,
-            size: (bw as u32, bh as u32),
             dpi,
             lang,
+            mode,
             collapsed,
             hovered_btn: None,
+            pressed_inside: false,
             tracking_leave: false,
             press: ClickThroughPressMachine::default(),
+            tracker,
+            healthy: true,
         };
         CT_BTN_STATE.with(|slot| {
             *slot.borrow_mut() = Some(st);
@@ -223,15 +287,23 @@ unsafe extern "system" fn ct_btn_wndproc(
         WM_PAINT => {
             let _ = ValidateRect(hwnd, None);
             CT_BTN_STATE.with(|slot| {
-                if let Ok(guard) = slot.try_borrow() {
-                    if let Some(st) = guard.as_ref() {
-                        st.render();
+                if let Ok(mut guard) = slot.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        let _ = st.render();
                     }
                 }
             });
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
+            let px = (lparam.0 & 0xFFFF) as i16 as i32;
+            let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut rc = RECT::default();
+            let inside = GetClientRect(hwnd, &mut rc).is_ok()
+                && px >= rc.left
+                && px < rc.right
+                && py >= rc.top
+                && py < rc.bottom;
             let mut need_track = false;
             CT_BTN_STATE.with(|slot| {
                 if let Ok(mut guard) = slot.try_borrow_mut() {
@@ -240,9 +312,16 @@ unsafe extern "system" fn ct_btn_wndproc(
                             st.tracking_leave = true;
                             need_track = true;
                         }
-                        if st.hovered_btn != Some(CtFloatingButton::ClickThrough) {
-                            st.hovered_btn = Some(CtFloatingButton::ClickThrough);
-                            st.render();
+                        let next_hov = if inside {
+                            Some(CtFloatingButton::ClickThrough)
+                        } else {
+                            None
+                        };
+                        let next_pressed_inside = st.press.ct_btn_pressed && inside;
+                        if st.hovered_btn != next_hov || st.pressed_inside != next_pressed_inside {
+                            st.hovered_btn = next_hov;
+                            st.pressed_inside = next_pressed_inside;
+                            let _ = st.render();
                         }
                     }
                 }
@@ -263,9 +342,10 @@ unsafe extern "system" fn ct_btn_wndproc(
                 if let Ok(mut guard) = slot.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         st.tracking_leave = false;
-                        if st.hovered_btn.is_some() {
+                        if st.hovered_btn.is_some() || st.pressed_inside {
                             st.hovered_btn = None;
-                            st.render();
+                            st.pressed_inside = false;
+                            let _ = st.render();
                         }
                     }
                 }
@@ -299,6 +379,9 @@ unsafe extern "system" fn ct_btn_wndproc(
                             need_capture = st
                                 .press
                                 .on_ct_floating_down(CtFloatingButton::ClickThrough);
+                            st.hovered_btn = Some(CtFloatingButton::ClickThrough);
+                            st.pressed_inside = true;
+                            let _ = st.render();
                         }
                     }
                 });
@@ -330,10 +413,15 @@ unsafe extern "system" fn ct_btn_wndproc(
                         } else {
                             None
                         };
+                        let was_pressed_inside = st.pressed_inside;
+                        st.pressed_inside = false;
                         if st.press.on_ct_floating_up(hit).is_some() {
                             st.hovered_btn = None;
                             st.tracking_leave = false;
                             triggered = true;
+                        } else if was_pressed_inside {
+                            st.hovered_btn = hit;
+                            let _ = st.render();
                         }
                     }
                 }
@@ -350,7 +438,12 @@ unsafe extern "system" fn ct_btn_wndproc(
             CT_BTN_STATE.with(|slot| {
                 if let Ok(mut guard) = slot.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
+                        let was_pressed = st.pressed_inside;
                         st.press.on_ct_btn_cancel();
+                        st.pressed_inside = false;
+                        if was_pressed {
+                            let _ = st.render();
+                        }
                     }
                 }
             });
@@ -438,6 +531,10 @@ pub struct DbtView {
     update_state: UpdateState,
     status_toast: Option<String>,
     last_saved_pos: Option<(i32, i32)>,
+    win32_sync_pending: bool,
+    pending_initial_pos: Option<(Option<(i32, i32)>, f32, f32)>,
+    pending_pos_size: Option<(i32, i32, i32, i32, bool)>,
+    pending_focus_ime: bool,
 
     // Background worker channels & flags
     gsi_rx: Receiver<GsiSnapshot>,
@@ -471,7 +568,7 @@ impl DbtView {
         let shell = WindowShellState {
             visible: true,
             collapsed: rt.prefs.collapsed,
-            click_through: rt.prefs.click_through && !rt.prefs.collapsed,
+            click_through: false,
             dragging: false,
             search_active: false,
             pinned_topmost: rt.prefs.pinned_topmost,
@@ -518,14 +615,7 @@ impl DbtView {
         } else {
             (EXPANDED_W, EXPANDED_H)
         };
-        glue.configure_overlay(shell.pinned_topmost, shell.effective_click_through());
-        // Defer initial SetWindowPos onto GPUI's foreground executor so WM_MOVE/WM_SIZE arrive
-        // after `open_window_sync` releases `AppCell` (preventing GPUI from dropping `bounds_changed`).
-        cx.foreground_executor()
-            .spawn(async move {
-                glue.set_initial_position(saved_pos, init_w, init_h);
-            })
-            .detach();
+        glue.configure_overlay(shell.pinned_topmost, false);
 
         let dpi = glue.dpi();
         let _ = create_click_through_btn_window(
@@ -534,22 +624,48 @@ impl DbtView {
             shell.pinned_topmost,
             dpi,
             lang,
+            AppMode::DraftBp,
             shell.collapsed,
         );
 
         let bridge_hwnd_raw = rt.bridge.hwnd_raw();
         let bridge_rx = rt.bridge_rx;
 
-        // Drive Win32EventBridge messages into the GPUI UI loop asynchronously.
+        // Drive Win32EventBridge messages into the GPUI UI loop in bounded micro-batches (<= 16),
+        // coalescing duplicate moves and yielding via `YieldOnce` so GPUI's 10ms foreground budget
+        // and the Win32 message pump can never be starved.
         let view_weak = cx.entity().downgrade();
         window
             .spawn(cx, async move |cx| {
-                while let Ok(ev) = bridge_rx.recv().await {
+                while let Ok(first) = bridge_rx.recv().await {
+                    let mut batch = Vec::with_capacity(16);
+                    batch.push(first);
+                    while batch.len() < 16 {
+                        match bridge_rx.try_recv() {
+                            Ok(ev) => batch.push(ev),
+                            Err(_) => break,
+                        }
+                    }
+                    let mut saw_move = false;
+                    let mut deduped = Vec::with_capacity(batch.len());
+                    for ev in batch {
+                        if ev == BridgeEvent::MainWindowMovedOrResized {
+                            saw_move = true;
+                        } else {
+                            deduped.push(ev);
+                        }
+                    }
+                    if saw_move {
+                        clear_move_event_queued();
+                        deduped.push(BridgeEvent::MainWindowMovedOrResized);
+                    }
                     let keep_going = cx
                         .update(|window, app| {
                             if let Some(view) = view_weak.upgrade() {
                                 view.update(app, |this, cx| {
-                                    this.handle_bridge_event(ev, window, cx);
+                                    for ev in deduped {
+                                        this.handle_bridge_event(ev, window, cx);
+                                    }
                                 });
                                 true
                             } else {
@@ -559,6 +675,9 @@ impl DbtView {
                         .unwrap_or(false);
                     if !keep_going {
                         break;
+                    }
+                    if !bridge_rx.is_empty() {
+                        YieldOnce::new().await;
                     }
                 }
             })
@@ -609,6 +728,10 @@ impl DbtView {
             update_state: UpdateState::Idle,
             status_toast: None,
             last_saved_pos: saved_pos,
+            win32_sync_pending: false,
+            pending_initial_pos: Some((saved_pos, init_w, init_h)),
+            pending_pos_size: None,
+            pending_focus_ime: false,
             gsi_rx: rt.gsi_rx,
             vision_rx: rt.vision_rx,
             midway_vision_rx: rt.midway_vision_rx,
@@ -622,7 +745,7 @@ impl DbtView {
             _subscriptions: vec![sub_draft, sub_midway],
         };
         this.sync_midway_capture_ctx();
-        this.sync_click_through_windows();
+        this.schedule_win32_shell_sync(cx);
         this
     }
 
@@ -636,7 +759,7 @@ impl DbtView {
 
     fn sync_prefs_from_shell(&mut self) {
         self.prefs.collapsed = self.shell.collapsed;
-        self.prefs.click_through = self.shell.click_through;
+        self.prefs.click_through = false;
         self.prefs.pinned_topmost = self.shell.pinned_topmost;
         self.prefs.opacity_preset = self.shell.opacity_preset;
         self.prefs.combat_auto_collapse = self.combat_collapse.auto_collapse_enabled;
@@ -686,78 +809,217 @@ impl DbtView {
 
     fn apply_window_size_anchored(&mut self, anchor_right: bool, cx: &mut Context<Self>) {
         let (w, h) = self.current_dip_size();
-        let glue = self.glue;
-        let (x, y, pw, ph) = glue.plan_resize_dip_anchored(w, h, anchor_right);
+        let (x, y, pw, ph) = self.glue.plan_resize_dip_anchored(w, h, anchor_right);
         self.prefs.window_x = Some(x);
         self.prefs.window_y = Some(y);
         self.last_saved_pos = Some((x, y));
-        // Defer SetWindowPos until after AppCell borrow ends so GPUI's on_resize/on_moved
-        // handlers always succeed and update viewport layout cleanly.
-        cx.foreground_executor()
-            .spawn(async move {
-                glue.apply_pos_and_size(x, y, pw, ph);
-            })
-            .detach();
+        self.pending_pos_size = Some((x, y, pw, ph, false));
+        self.schedule_win32_shell_sync(cx);
     }
 
-    fn sync_click_through_windows(&mut self) {
-        let active_ct = self.shell.visible && self.shell.effective_click_through();
-        self.glue.set_click_through(active_ct);
+    /// Single-flight asynchronous Win32 shell sync (coalesces all same-tick mutations into one
+    /// foreground task executed strictly outside GPUI's `AppCell` borrow):
+    /// 1. Position / resize Window 2 first (eliminating collapse/expand jump on Window 3)
+    /// 2. Sync Window 2 visibility / topmost / IME focus
+    /// 3. Guard Window 3 liveness & sync Window 2 `WS_EX_LAYERED | WS_EX_TRANSPARENT`
+    /// 4. Read fresh `rect_and_dpi()` and run dual-key idempotent `CtWindowSyncTracker` on Window 3
+    fn schedule_win32_shell_sync(&mut self, cx: &mut Context<Self>) {
+        if self.win32_sync_pending {
+            return;
+        }
+        self.win32_sync_pending = true;
+        cx.spawn(async move |this, cx| {
+            struct Win32ShellSyncSnapshot {
+                glue: GpuiHwndGlue,
+                initial_pos: Option<(Option<(i32, i32)>, f32, f32)>,
+                pos_size: Option<(i32, i32, i32, i32, bool)>,
+                visible: bool,
+                pinned_topmost: bool,
+                click_through: bool,
+                focus_ime: bool,
+                lang: Language,
+                mode: AppMode,
+                collapsed: bool,
+                has_mw_guide: bool,
+            }
 
-        let lang = self.lang();
-        let collapsed = self.shell.collapsed;
-        let has_mw_guide = self.midway_collapsed_guide().is_some();
-        let pinned = self.shell.pinned_topmost;
+            let Ok(snap) = this.update(cx, |this, _cx| {
+                this.win32_sync_pending = false;
+                Win32ShellSyncSnapshot {
+                    glue: this.glue,
+                    initial_pos: this.pending_initial_pos.take(),
+                    pos_size: this.pending_pos_size.take(),
+                    visible: this.shell.visible,
+                    pinned_topmost: this.shell.pinned_topmost,
+                    click_through: this.shell.effective_click_through(),
+                    focus_ime: std::mem::take(&mut this.pending_focus_ime),
+                    lang: this.lang(),
+                    mode: this.app_mode,
+                    collapsed: this.shell.collapsed,
+                    has_mw_guide: this.midway_collapsed_guide().is_some(),
+                }
+            }) else {
+                return;
+            };
 
-        if active_ct {
-            let (wr, dpi) = self.glue.rect_and_dpi();
+            // Strictly outside AppCell borrow from here onward.
+            // 1. Apply Window 2 initial placement or deferred move/resize.
+            let mut forced_show = false;
+            if let Some((saved_pos, w_dip, h_dip)) = snap.initial_pos {
+                snap.glue.set_initial_position(saved_pos, w_dip, h_dip);
+            } else if let Some((x, y, pw, ph, bring_to_top)) = snap.pos_size {
+                if bring_to_top {
+                    forced_show = true;
+                    let z = if snap.pinned_topmost {
+                        HWND_TOPMOST
+                    } else {
+                        HWND_TOP
+                    };
+                    unsafe {
+                        let _ = SetWindowPos(
+                            snap.glue.hwnd(),
+                            z,
+                            x,
+                            y,
+                            pw,
+                            ph,
+                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        );
+                    }
+                } else {
+                    snap.glue.apply_pos_and_size(x, y, pw, ph);
+                }
+            }
+
+            // 2. Sync Window 2 visibility, topmost Z-order, and optional IME focus.
+            if forced_show || snap.glue.is_visible() != snap.visible {
+                snap.glue.set_visible(snap.visible, snap.pinned_topmost);
+            }
+            let _ = snap.glue.set_topmost(snap.pinned_topmost);
+            if snap.focus_ime && snap.visible {
+                snap.glue.focus_foreground();
+            }
+
+            // 3. Survival guard: only enable Win2 click-through when Win3 is alive & healthy.
+            let mut want_ct = snap.visible && snap.click_through;
+            let mut ct_failed = false;
+            if want_ct && !is_ct_btn_window_alive() {
+                want_ct = false;
+                ct_failed = true;
+            }
+            let _ = snap.glue.set_click_through(want_ct);
+
+            // 4. Sync Window 3 using fresh Win2 rect & dual-key idempotent tracker.
+            let (wr, dpi) = snap.glue.rect_and_dpi();
             let scale = (dpi / 96.0).max(0.5);
-            let btn = ct_floating_rect_dip(collapsed, has_mw_guide);
+            let btn = ct_floating_rect_dip(snap.collapsed, snap.has_mw_guide);
             let bx = wr.left + (btn.left * scale).round() as i32;
             let by = wr.top + (btn.top * scale).round() as i32;
-            let bw = ((btn.right - btn.left) * scale).round().max(1.0) as i32;
-            let bh = ((btn.bottom - btn.top) * scale).round().max(1.0) as i32;
+            let bw = ((btn.right - btn.left) * scale).round().max(1.0) as u32;
+            let bh = ((btn.bottom - btn.top) * scale).round().max(1.0) as u32;
 
             CT_BTN_STATE.with(|slot| {
                 if let Ok(mut guard) = slot.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
-                        st.lang = lang;
-                        st.collapsed = collapsed;
-                        if (bw as u32, bh as u32) != st.size || (dpi - st.dpi).abs() > 0.5 {
-                            let _ = st.renderer.resize(bw as u32, bh as u32, dpi);
-                            st.size = (bw as u32, bh as u32);
-                            st.dpi = dpi;
+                        st.lang = snap.lang;
+                        st.mode = snap.mode;
+                        st.collapsed = snap.collapsed;
+
+                        let placement = CtPlacementKey {
+                            visible: want_ct,
+                            x: bx,
+                            y: by,
+                            w: bw,
+                            h: bh,
+                            topmost: snap.pinned_topmost,
+                            dpi_bits: dpi.to_bits(),
+                        };
+                        let paint = CtPaintKey {
+                            w: bw,
+                            h: bh,
+                            dpi_bits: dpi.to_bits(),
+                            lang: snap.lang,
+                            mode: snap.mode,
+                            collapsed: snap.collapsed,
+                            hovered: st.hovered_btn == Some(CtFloatingButton::ClickThrough),
+                            pressed: st.press.ct_btn_pressed && st.pressed_inside,
+                        };
+                        let plan = st.tracker.plan(placement, paint);
+
+                        if plan.hide_window {
+                            st.hovered_btn = None;
+                            st.pressed_inside = false;
+                            st.tracking_leave = false;
+                            st.press.on_ct_btn_cancel();
+                            unsafe {
+                                let _ = ShowWindow(st.hwnd, SW_HIDE);
+                            }
+                            return;
                         }
-                        let z = if pinned { HWND_TOPMOST } else { HWND_NOTOPMOST };
-                        unsafe {
-                            let _ = SetWindowPos(
-                                st.hwnd,
-                                z,
-                                bx,
-                                by,
-                                bw,
-                                bh,
-                                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                            );
+
+                        if let Some((rw, rh, r_dpi_bits)) = plan.resize_surface {
+                            let r_dpi = f32::from_bits(r_dpi_bits);
+                            if st.renderer.resize(rw, rh, r_dpi).is_err() {
+                                st.healthy = false;
+                                ct_failed = true;
+                                return;
+                            }
+                            st.dpi = r_dpi;
                         }
-                        st.render();
+
+                        if let Some(swp) = plan.set_window_pos {
+                            let z = if swp.topmost {
+                                HWND_TOPMOST
+                            } else {
+                                HWND_NOTOPMOST
+                            };
+                            unsafe {
+                                let _ = SetWindowPos(
+                                    st.hwnd,
+                                    z,
+                                    swp.x,
+                                    swp.y,
+                                    swp.w,
+                                    swp.h,
+                                    SET_WINDOW_POS_FLAGS(swp.flags),
+                                );
+                            }
+                        }
+
+                        if plan.render_d2d && !st.render() {
+                            ct_failed = true;
+                        }
                     }
                 }
             });
-        } else {
-            CT_BTN_STATE.with(|slot| {
-                if let Ok(mut guard) = slot.try_borrow_mut() {
-                    if let Some(st) = guard.as_mut() {
-                        st.hovered_btn = None;
-                        st.tracking_leave = false;
-                        st.press.on_ct_btn_cancel();
-                        unsafe {
-                            let _ = ShowWindow(st.hwnd, SW_HIDE);
+
+            // 5. Fallback safety: if Win3/DComp failed, immediately restore interactive Win2.
+            if ct_failed {
+                let _ = snap.glue.set_click_through(false);
+                CT_BTN_STATE.with(|slot| {
+                    if let Ok(mut guard) = slot.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            st.tracker.reset();
+                            st.hovered_btn = None;
+                            st.pressed_inside = false;
+                            st.tracking_leave = false;
+                            st.press.on_ct_btn_cancel();
+                            unsafe {
+                                let _ = ShowWindow(st.hwnd, SW_HIDE);
+                            }
                         }
                     }
-                }
-            });
-        }
+                });
+                let _ = this.update(cx, |this, cx| {
+                    if this.shell.click_through {
+                        this.shell.click_through = false;
+                        this.sync_prefs_from_shell();
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     fn sync_midway_capture_ctx(&self) {
@@ -828,7 +1090,6 @@ impl DbtView {
             self.combat_collapse.on_manual_expand();
             self.sync_prefs_from_shell();
             self.apply_window_size_anchored(true, cx);
-            self.sync_click_through_windows();
         }
         self.settings_open = false;
         self.about_open = false;
@@ -840,17 +1101,11 @@ impl DbtView {
             .update(cx, |s, cx| s.set_value("", window, cx));
         self.recompute_draft();
         self.glue.set_allow_activate_style(true);
-        let glue = self.glue;
-        let pinned = self.shell.pinned_topmost;
-        cx.foreground_executor()
-            .spawn(async move {
-                glue.set_visible(true, pinned);
-                glue.focus_foreground();
-            })
-            .detach();
         let focus_handle = self.draft_search_input.focus_handle(cx);
         window.focus(&focus_handle, cx);
         self.shell.visible = true;
+        self.pending_focus_ime = true;
+        self.schedule_win32_shell_sync(cx);
         cx.notify();
     }
 
@@ -860,7 +1115,6 @@ impl DbtView {
             self.combat_collapse.on_manual_expand();
             self.sync_prefs_from_shell();
             self.apply_window_size_anchored(true, cx);
-            self.sync_click_through_windows();
         }
         self.settings_open = false;
         self.about_open = false;
@@ -870,17 +1124,11 @@ impl DbtView {
         self.hero_search_input
             .update(cx, |s, cx| s.set_value("", window, cx));
         self.glue.set_allow_activate_style(true);
-        let glue = self.glue;
-        let pinned = self.shell.pinned_topmost;
-        cx.foreground_executor()
-            .spawn(async move {
-                glue.set_visible(true, pinned);
-                glue.focus_foreground();
-            })
-            .detach();
         let focus_handle = self.hero_search_input.focus_handle(cx);
         window.focus(&focus_handle, cx);
         self.shell.visible = true;
+        self.pending_focus_ime = true;
+        self.schedule_win32_shell_sync(cx);
         cx.notify();
     }
 
@@ -955,7 +1203,8 @@ impl DbtView {
             .store(mode == AppMode::Midway, Ordering::Relaxed);
         if self.shell.collapsed {
             self.apply_window_size_anchored(true, cx);
-            self.sync_click_through_windows();
+        } else if self.shell.effective_click_through() {
+            self.schedule_win32_shell_sync(cx);
         }
         self.sync_midway_overlay();
         cx.notify();
@@ -969,7 +1218,7 @@ impl DbtView {
             self.apply_window_size_anchored(true, cx);
         }
         self.sync_prefs_from_shell();
-        self.sync_click_through_windows();
+        self.schedule_win32_shell_sync(cx);
         save_prefs(&self.prefs);
         cx.notify();
     }
@@ -987,7 +1236,6 @@ impl DbtView {
         self.about_open = false;
         self.sync_prefs_from_shell();
         self.apply_window_size_anchored(prev_collapsed != self.shell.collapsed, cx);
-        self.sync_click_through_windows();
         save_prefs(&self.prefs);
         cx.notify();
     }
@@ -1008,7 +1256,6 @@ impl DbtView {
                 self.midway_drawer_tab = MidwayDrawerTab::None;
             }
             self.apply_window_size_anchored(prev_collapsed != self.shell.collapsed, cx);
-            self.sync_click_through_windows();
             cx.notify();
         }
     }
@@ -1031,7 +1278,7 @@ impl DbtView {
         save_prefs(&self.prefs);
         self.recompute_draft();
         self.sync_midway_overlay();
-        self.sync_click_through_windows();
+        self.schedule_win32_shell_sync(cx);
         cx.notify();
     }
 
@@ -1159,9 +1406,8 @@ impl DbtView {
             ChromeAction::ToggleClickThrough => self.toggle_click_through(window, cx),
             ChromeAction::TogglePinTop => {
                 self.shell.pinned_topmost = !self.shell.pinned_topmost;
-                self.glue.set_topmost(self.shell.pinned_topmost);
                 self.sync_prefs_from_shell();
-                self.sync_click_through_windows();
+                self.schedule_win32_shell_sync(cx);
                 save_prefs(&self.prefs);
                 cx.notify();
             }
@@ -1204,7 +1450,6 @@ impl DbtView {
                     self.settings_open = false;
                     self.about_open = false;
                     self.apply_window_size_anchored(prev_collapsed != self.shell.collapsed, cx);
-                    self.sync_click_through_windows();
                 }
                 cx.notify();
             }
@@ -1503,7 +1748,7 @@ impl DbtView {
             BridgeEvent::MetaRefreshed => self.handle_meta_refreshed(cx),
             BridgeEvent::ActivateInstance => self.handle_activate_instance(window, cx),
             BridgeEvent::HotkeyPressed => self.handle_hotkey(window, cx),
-            BridgeEvent::MainWindowMovedOrResized => self.handle_window_moved(),
+            BridgeEvent::MainWindowMovedOrResized => self.handle_window_moved(cx),
             BridgeEvent::FloatingClickThroughClicked => self.toggle_click_through(window, cx),
         }
     }
@@ -1559,8 +1804,7 @@ impl DbtView {
                 );
             self.shell.on_gsi_hero_selection(newly_entered);
             if newly_entered {
-                self.glue.set_visible(true, self.shell.pinned_topmost);
-                self.sync_click_through_windows();
+                self.schedule_win32_shell_sync(cx);
             }
             if self.app_mode == AppMode::DraftBp {
                 self.apply_combat_state(snap.is_game_in_progress(), window, cx);
@@ -1650,7 +1894,6 @@ impl DbtView {
                 self.sync_midway_capture_ctx();
                 if self.shell.collapsed && self.app_mode == AppMode::Midway {
                     self.apply_window_size_anchored(true, cx);
-                    self.sync_click_through_windows();
                 }
             }
             self.sync_midway_overlay();
@@ -1762,29 +2005,16 @@ impl DbtView {
             self.close_search_popovers(window, cx);
             self.settings_open = false;
             self.about_open = false;
-            let glue = self.glue;
-            let pinned = self.shell.pinned_topmost;
-            cx.foreground_executor()
-                .spawn(async move {
-                    glue.set_visible(false, pinned);
-                })
-                .detach();
-            self.sync_click_through_windows();
+            self.schedule_win32_shell_sync(cx);
         } else {
             if prev_collapsed != self.shell.collapsed {
                 self.combat_collapse.on_manual_expand();
                 self.sync_prefs_from_shell();
                 self.apply_window_size_anchored(true, cx);
                 save_prefs(&self.prefs);
+            } else {
+                self.schedule_win32_shell_sync(cx);
             }
-            let glue = self.glue;
-            let pinned = self.shell.pinned_topmost;
-            cx.foreground_executor()
-                .spawn(async move {
-                    glue.set_visible(true, pinned);
-                })
-                .detach();
-            self.sync_click_through_windows();
         }
         cx.notify();
     }
@@ -1796,13 +2026,12 @@ impl DbtView {
         self.close_search_popovers(window, cx);
         self.sync_prefs_from_shell();
         let (w_dip, h_dip) = self.current_dip_size();
-        let glue = self.glue;
         let (x, y, pw, ph) =
-            glue.plan_resize_dip_anchored(w_dip, h_dip, prev_collapsed != self.shell.collapsed);
-        let pinned = self.shell.pinned_topmost;
+            self.glue
+                .plan_resize_dip_anchored(w_dip, h_dip, prev_collapsed != self.shell.collapsed);
 
         // Clamp restored window strictly inside active monitor work area and bring to front
-        // asynchronously outside `AppCell` borrow so GPUI processes WM_MOVE/WM_SIZE cleanly.
+        // asynchronously via single-flight Win32 shell sync outside `AppCell` borrow.
         let mut nx = x;
         let mut ny = y;
         unsafe {
@@ -1826,29 +2055,13 @@ impl DbtView {
         self.prefs.window_x = Some(nx);
         self.prefs.window_y = Some(ny);
         self.last_saved_pos = Some((nx, ny));
-        cx.foreground_executor()
-            .spawn(async move {
-                let z = if pinned { HWND_TOPMOST } else { HWND_TOP };
-                unsafe {
-                    let _ = SetWindowPos(
-                        glue.hwnd(),
-                        z,
-                        nx,
-                        ny,
-                        pw,
-                        ph,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                    );
-                }
-                glue.set_visible(true, pinned);
-            })
-            .detach();
-        self.sync_click_through_windows();
+        self.pending_pos_size = Some((nx, ny, pw, ph, true));
+        self.schedule_win32_shell_sync(cx);
         save_prefs(&self.prefs);
         cx.notify();
     }
 
-    fn handle_window_moved(&mut self) {
+    fn handle_window_moved(&mut self, cx: &mut Context<Self>) {
         if self.glue.is_visible() {
             let (wr, _) = self.glue.rect_and_dpi();
             if wr.left > -10000 && wr.top > -10000 {
@@ -1862,7 +2075,7 @@ impl DbtView {
             }
         }
         if self.shell.visible && self.shell.effective_click_through() {
-            self.sync_click_through_windows();
+            self.schedule_win32_shell_sync(cx);
         }
     }
 
@@ -1955,6 +2168,8 @@ impl Render for DbtView {
             };
             let strip = render_collapsed_strip(
                 lang,
+                self.app_mode,
+                self.shell.opacity_preset,
                 ct_effective,
                 mw_title,
                 mw_guide,
@@ -1969,6 +2184,7 @@ impl Render for DbtView {
             &TopBarProps {
                 lang,
                 mode: self.app_mode,
+                opacity: self.shell.opacity_preset,
                 click_through: ct_effective,
                 pinned_topmost: self.shell.pinned_topmost,
                 settings_open: self.settings_open,
@@ -2110,7 +2326,59 @@ fn log_startup_error(msg: &str) {
     eprintln!("DBT startup error: {msg}");
 }
 
+fn install_crash_panic_hook() {
+    static PANIC_HOOK_ONCE: Once = Once::new();
+    PANIC_HOOK_ONCE.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            use std::io::Write;
+            let path = data_dir().join("crash.log");
+            let truncate = std::fs::metadata(&path)
+                .map(|m| m.len() > 256 * 1024)
+                .unwrap_or(false);
+            let mut opts = std::fs::OpenOptions::new();
+            opts.create(true).write(true);
+            if truncate {
+                opts.truncate(true);
+            } else {
+                opts.append(true);
+            }
+            if let Ok(mut f) = opts.open(&path) {
+                let secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let thread_name = std::thread::current()
+                    .name()
+                    .unwrap_or("<unnamed>")
+                    .to_string();
+                let loc = info
+                    .location()
+                    .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                    .unwrap_or_else(|| "<unknown>".to_string());
+                let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
+                    (*s).to_string()
+                } else if let Some(s) = info.payload().downcast_ref::<String>() {
+                    s.clone()
+                } else {
+                    "<non-string panic payload>".to_string()
+                };
+                let bt = std::backtrace::Backtrace::force_capture();
+                let _ = writeln!(
+                    f,
+                    "[{secs}] pid={} v={} thread={thread_name} loc={loc} msg={msg}\n{bt}\n---",
+                    std::process::id(),
+                    env!("CARGO_PKG_VERSION"),
+                );
+                let _ = f.flush();
+            }
+            prev(info);
+        }));
+    });
+}
+
 pub fn run_app() -> Result<(), String> {
+    install_crash_panic_hook();
     let res = run_app_inner();
     if let Err(ref e) = res {
         log_startup_error(e);

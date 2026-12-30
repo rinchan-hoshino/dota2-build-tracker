@@ -35,7 +35,7 @@ A free, open-source, native Windows overlay for Dota 2 supporting **Ranked Draft
 
 ## Quick Start
 
-1. Download `DBT-v0.5.0-win64-portable.zip` from [GitHub Releases](https://github.com/rinchan-hoshino/dota2-build-tracker/releases).
+1. Download `DBT-v0.5.1-win64-portable.zip` from [GitHub Releases](https://github.com/rinchan-hoshino/dota2-build-tracker/releases).
 2. Extract the folder anywhere and run `dbt.exe`.
 3. Add `-gamestateintegration` to your Dota 2 Steam launch options (Steam → Library → right-click Dota 2 → Properties → Launch Options) so Valve's local GSI can send live match state to DBT.
 4. Press `Alt+B` at any time to hide or show the overlay.

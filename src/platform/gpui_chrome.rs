@@ -14,12 +14,12 @@ use gpui::{
 use crate::core::i18n::{tr, Language, LanguagePref, UiKey};
 use crate::core::midway::models_sync::ModelSyncStatus;
 use crate::core::model::{AppMode, OpacityPreset};
-use crate::core::ui_nav::{HoverTone, NavRect};
+use crate::core::ui_nav::{CtButtonVisualSpec, CtVisualState, HoverTone, NavRect};
 use crate::core::updater::UpdateState;
 use crate::platform::gpui_assets::GpuiAssetCache;
 use crate::platform::gpui_theme::{
-    bronze_medallion, forged_interactive, icons, section_eyebrow, svg_icon, ForgedPalette,
-    FONT_SANS, FONT_SERIF,
+    bronze_medallion, forged_interactive, icons, rgba8_to_hsla, section_eyebrow, svg_icon,
+    ForgedPalette, FONT_SANS, FONT_SERIF,
 };
 
 pub const EXPANDED_W: f32 = 460.0;
@@ -83,6 +83,7 @@ pub fn ct_floating_rect_dip(collapsed: bool, midway_guide_active: bool) -> NavRe
 pub struct TopBarProps<'a> {
     pub lang: Language,
     pub mode: AppMode,
+    pub opacity: OpacityPreset,
     pub click_through: bool,
     pub pinned_topmost: bool,
     pub settings_open: bool,
@@ -251,7 +252,6 @@ where
         icons::SETTINGS,
         props.settings_open,
         false,
-        false,
         p,
         move |_, w, cx| d_cfg(ChromeAction::ToggleSettings, w, cx),
     );
@@ -268,26 +268,48 @@ where
         );
     }
 
+    let ct_spec = CtButtonVisualSpec::resolve(
+        props.mode,
+        false,
+        if props.click_through {
+            CtVisualState::On
+        } else {
+            CtVisualState::Off
+        },
+        props.opacity,
+    );
+    let ct_btn = forged_interactive(
+        "top-btn-ct",
+        if props.click_through {
+            HoverTone::Active
+        } else {
+            HoverTone::Standard
+        },
+        p,
+        move |_, w, cx| d_ct(ChromeAction::ToggleClickThrough, w, cx),
+    )
+    .w(px(24.0))
+    .h(px(24.0))
+    .rounded(px(12.0))
+    .bg(rgba8_to_hsla(ct_spec.bg))
+    .border_1()
+    .border_color(rgba8_to_hsla(ct_spec.border))
+    .flex()
+    .items_center()
+    .justify_center()
+    .child(svg_icon(icons::CLICK_THROUGH, 12.0, rgba8_to_hsla(ct_spec.fg)));
+
     bar = bar.child(
         div()
             .flex()
             .items_center()
             .gap(px(4.0))
             .flex_shrink_0()
-            .child(bronze_medallion(
-                "top-btn-ct",
-                icons::CLICK_THROUGH,
-                props.click_through,
-                false,
-                true,
-                p,
-                move |_, w, cx| d_ct(ChromeAction::ToggleClickThrough, w, cx),
-            ))
+            .child(ct_btn)
             .child(bronze_medallion(
                 "top-btn-pin",
                 icons::PIN,
                 props.pinned_topmost,
-                false,
                 false,
                 p,
                 move |_, w, cx| d_pin(ChromeAction::TogglePinTop, w, cx),
@@ -298,7 +320,6 @@ where
                 icons::COLLAPSE,
                 false,
                 false,
-                false,
                 p,
                 move |_, w, cx| d_col(ChromeAction::ToggleCollapse, w, cx),
             ))
@@ -307,7 +328,6 @@ where
                 icons::CLOSE,
                 false,
                 true,
-                false,
                 p,
                 move |_, w, cx| d_close(ChromeAction::CloseApp, w, cx),
             )),
@@ -320,6 +340,8 @@ where
 /// Strictly hosts ONLY `[ClickThrough]` and `[Expand]` (zero Close button).
 pub fn render_collapsed_strip<F>(
     lang: Language,
+    mode: AppMode,
+    opacity: OpacityPreset,
     click_through: bool,
     midway_title: Option<String>,
     midway_guide: Option<String>,
@@ -334,21 +356,19 @@ where
     let d_ct = dispatch.clone();
     let d_exp = dispatch.clone();
 
-    let ct_bg = if click_through {
-        rgba(0x321B4DF5).into()
-    } else {
-        p.bg_recessed
-    };
-    let ct_border = if click_through {
-        p.purple_arcane
-    } else {
-        p.bronze_hairline
-    };
-    let ct_fg = if click_through {
-        p.purple_arcane
-    } else {
-        p.text_warm
-    };
+    let ct_spec = CtButtonVisualSpec::resolve(
+        mode,
+        true,
+        if click_through {
+            CtVisualState::On
+        } else {
+            CtVisualState::Off
+        },
+        opacity,
+    );
+    let ct_bg = rgba8_to_hsla(ct_spec.bg);
+    let ct_border = rgba8_to_hsla(ct_spec.border);
+    let ct_fg = rgba8_to_hsla(ct_spec.fg);
 
     let top_row = div()
         .w_full()
@@ -920,7 +940,6 @@ where
                             icons::CLOSE,
                             false,
                             true,
-                            false,
                             p,
                             move |_, w, cx| d_x(ChromeAction::CloseAbout, w, cx),
                         )),
@@ -1148,7 +1167,7 @@ pub fn render_footer_status(
             div()
                 .text_size(px(9.5))
                 .text_color(if click_through {
-                    p.purple_arcane
+                    p.gold_bright
                 } else {
                     p.text_dim
                 })

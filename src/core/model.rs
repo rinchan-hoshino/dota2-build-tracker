@@ -714,7 +714,9 @@ pub struct UserPrefs {
     pub pinned_topmost: bool,
     pub collapsed: bool,
     pub hotkey: String,
-    #[serde(default)]
+    /// Transient in-match click-through state (never persisted across restarts; legacy `"click_through": true`
+    /// is accepted on read and normalized to `false` so cold launch can never start locked).
+    #[serde(default, skip_serializing)]
     pub click_through: bool,
     #[serde(default)]
     pub opacity_preset: OpacityPreset,
@@ -763,6 +765,7 @@ impl UserPrefs {
     /// Parse `prefs.json` bytes and run lossless legacy migrations.
     pub fn from_json_bytes(bytes: &[u8]) -> Result<Self, serde_json::Error> {
         let mut prefs: Self = serde_json::from_slice(bytes)?;
+        prefs.click_through = false;
         prefs.migrate_legacy_midway_stars();
         Ok(prefs)
     }
@@ -917,7 +920,7 @@ mod tests {
     }
 
     #[test]
-    fn user_prefs_roundtrip_preserves_click_through_and_opacity() {
+    fn user_prefs_roundtrip_strips_transient_click_through_and_preserves_opacity() {
         let mut prefs = UserPrefs {
             click_through: true,
             opacity_preset: OpacityPreset::LightGlass,
@@ -926,8 +929,22 @@ mod tests {
         prefs.comfort_heroes.insert(123);
 
         let json = serde_json::to_string_pretty(&prefs).expect("serialize prefs");
+        assert!(
+            !json.contains("click_through"),
+            "transient click_through must never be serialized to prefs.json: {json}"
+        );
         let parsed: UserPrefs = serde_json::from_str(&json).expect("deserialize prefs");
-        assert_eq!(parsed, prefs);
+        assert!(!parsed.click_through);
+        assert_eq!(parsed.opacity_preset, OpacityPreset::LightGlass);
+        assert!(parsed.comfort_heroes.contains(&123));
+
+        // Legacy prefs.json carrying `"click_through": true` must load cleanly and normalize to false.
+        let legacy = br#"{"comfort_heroes":[7],"window_x":100,"window_y":200,"pinned_topmost":true,"collapsed":false,"hotkey":"Alt+B","click_through":true,"opacity_preset":"Translucent"}"#;
+        let normalized = UserPrefs::from_json_bytes(legacy).expect("legacy click_through=true must parse");
+        assert!(!normalized.click_through, "cold-start click_through must always normalize to false");
+        assert_eq!(normalized.opacity_preset, OpacityPreset::Translucent);
+        let re_saved = serde_json::to_string(&normalized).expect("re-serialize normalized prefs");
+        assert!(!re_saved.contains("click_through"));
     }
 
     #[test]

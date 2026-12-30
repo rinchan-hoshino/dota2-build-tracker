@@ -6,20 +6,20 @@ use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{GENERIC_WRITE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-    D2D1_FIGURE_END_CLOSED, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
-    D2D_SIZE_U,
+    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
+    D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory, ID2D1Factory1,
     ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
     D2D1_BITMAP_OPTIONS_CPU_READ, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET,
-    D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_FLAT, D2D1_DASH_STYLE_CUSTOM,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_CUSTOM,
+    D2D1_DASH_STYLE_SOLID, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
     D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_LINE_JOIN_MITER, D2D1_MAP_OPTIONS_READ, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1_LINE_JOIN_MITER, D2D1_LINE_JOIN_ROUND, D2D1_MAP_OPTIONS_READ, D2D1_ROUNDED_RECT,
+    D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0,
@@ -86,6 +86,7 @@ pub struct GraphicsEngine {
     item_cache: RefCell<HashMap<u16, ID2D1Bitmap1>>,
     brand_icon_bitmap: RefCell<Option<ID2D1Bitmap1>>,
     dash_stroke_style: Option<ID2D1StrokeStyle>,
+    round_stroke_style: Option<ID2D1StrokeStyle>,
 }
 
 impl GraphicsEngine {
@@ -173,6 +174,17 @@ impl GraphicsEngine {
             let dash_stroke_style =
                 ID2D1Factory::CreateStrokeStyle(&d2d_factory, &dash_props, Some(&[4.5f32, 3.5f32]))
                     .ok();
+            let round_props = D2D1_STROKE_STYLE_PROPERTIES {
+                startCap: D2D1_CAP_STYLE_ROUND,
+                endCap: D2D1_CAP_STYLE_ROUND,
+                dashCap: D2D1_CAP_STYLE_ROUND,
+                lineJoin: D2D1_LINE_JOIN_ROUND,
+                miterLimit: 10.0,
+                dashStyle: D2D1_DASH_STYLE_SOLID,
+                dashOffset: 0.0,
+            };
+            let round_stroke_style =
+                ID2D1Factory::CreateStrokeStyle(&d2d_factory, &round_props, None).ok();
 
             Ok(Self {
                 _d3d_device: d3d_device,
@@ -189,6 +201,7 @@ impl GraphicsEngine {
                 item_cache: RefCell::new(HashMap::new()),
                 brand_icon_bitmap: RefCell::new(None),
                 dash_stroke_style,
+                round_stroke_style,
             })
         }
     }
@@ -241,6 +254,10 @@ impl GraphicsEngine {
 
     pub fn dash_style(&self) -> Option<&ID2D1StrokeStyle> {
         self.dash_stroke_style.as_ref()
+    }
+
+    pub fn round_style(&self) -> Option<&ID2D1StrokeStyle> {
+        self.round_stroke_style.as_ref()
     }
 
     /// Lazily decode the embedded official `assets/icon.png` brand emblem via WIC into a cached `ID2D1Bitmap1`.
@@ -531,7 +548,29 @@ impl GraphicsEngine {
         valign: DWRITE_PARAGRAPH_ALIGNMENT,
         wrap: bool,
     ) -> Result<IDWriteTextFormat, String> {
-        let family = to_wide_null("Microsoft YaHei UI");
+        self.create_text_format_with_family(
+            "Microsoft YaHei UI",
+            size,
+            weight,
+            align,
+            valign,
+            wrap,
+            !wrap,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_text_format_with_family(
+        &self,
+        family_name: &str,
+        size: f32,
+        weight: DWRITE_FONT_WEIGHT,
+        align: DWRITE_TEXT_ALIGNMENT,
+        valign: DWRITE_PARAGRAPH_ALIGNMENT,
+        wrap: bool,
+        ellipsis_trim: bool,
+    ) -> Result<IDWriteTextFormat, String> {
+        let family = to_wide_null(family_name);
         let locale = to_wide_null("zh-CN");
         unsafe {
             let fmt = self
@@ -553,7 +592,7 @@ impl GraphicsEngine {
             } else {
                 DWRITE_WORD_WRAPPING_NO_WRAP
             });
-            if !wrap {
+            if !wrap && ellipsis_trim {
                 if let Ok(ellipsis) = self.dwrite.CreateEllipsisTrimmingSign(&fmt) {
                     let trim = DWRITE_TRIMMING {
                         granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
@@ -816,19 +855,23 @@ impl DCompTarget {
         }
     }
 
-    pub fn end_frame(&self, gfx: &GraphicsEngine) {
+    pub fn end_frame(&self, gfx: &GraphicsEngine) -> bool {
         unsafe {
-            let _ = self.dc.EndDraw(None, None);
-            let _ = self.swap_chain.Present(0, DXGI_PRESENT(0));
-            if let Some(ref dcomp) = gfx.dcomp {
-                let _ = dcomp.Commit();
-            }
+            let end_ok = self.dc.EndDraw(None, None).is_ok();
+            let pres_ok = self.swap_chain.Present(0, DXGI_PRESENT(0)).is_ok();
+            let dcomp_ok = gfx
+                .dcomp
+                .as_ref()
+                .map_or(true, |dcomp| dcomp.Commit().is_ok());
+            end_ok && pres_ok && dcomp_ok
         }
     }
 }
 
-/// Lightweight DirectComposition renderer for the dedicated floating `穿透` button HWND.
-/// Shares `GraphicsEngine`'s D3D11/D2D/DComp device and renders the active amber-lit `穿透` button.
+/// Lightweight DirectComposition renderer for the dedicated floating `[ClickThrough]` HWND (Window 3).
+/// Driven 1:1 by `core::ui_nav::CtButtonVisualSpec` for pixel parity with Window 2 GPUI chrome:
+/// - Expanded (`24x24`): circular Forged Gold medallion (`Ø24`, `1px` gold border) + `12x12` cursor vector.
+/// - Collapsed (`38x20`): `r=2` rounded Forged Gold pill (`1px` gold border) + `Segoe UI 9.0px SemiBold`.
 pub struct ClickThroughBtnRenderer {
     target: DCompTarget,
 }
@@ -849,81 +892,125 @@ impl ClickThroughBtnRenderer {
         self.target.resize(phys_w, phys_h, dpi)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &self,
         gfx: &GraphicsEngine,
         scale: f32,
         lang: crate::core::i18n::Language,
+        mode: crate::core::model::AppMode,
         collapsed: bool,
-        hovered_btn: Option<crate::core::ui_nav::CtFloatingButton>,
-    ) {
+        hovered: bool,
+        pressed: bool,
+    ) -> bool {
         use crate::core::i18n::{tr, UiKey};
-        use crate::core::ui_nav::CtFloatingButton;
+        use crate::core::model::OpacityPreset;
+        use crate::core::ui_nav::{
+            CtButtonVisualSpec, CtVisualState, Rgba8, CT_CURSOR_POLY, CT_CURSOR_STROKE_W,
+            CT_CURSOR_TAIL, CT_CURSOR_VIEWBOX,
+        };
         use windows::Win32::Graphics::DirectWrite::{
             DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             DWRITE_TEXT_ALIGNMENT_CENTER,
         };
 
+        let to_d2d = |c: Rgba8| rgba(c.r, c.g, c.b, c.a);
+        let state = if pressed {
+            CtVisualState::OnPressed
+        } else if hovered {
+            CtVisualState::OnHover
+        } else {
+            CtVisualState::On
+        };
+        let spec = CtButtonVisualSpec::resolve(mode, collapsed, state, OpacityPreset::Standard);
+        let bg = to_d2d(spec.bg);
+        let border = to_d2d(spec.border);
+        let fg = to_d2d(spec.fg);
+
         let s = scale.max(0.5);
         let dip_w = (self.target.width_px as f32) / s;
         let dip_h = (self.target.height_px as f32) / s;
-        let label = tr(lang, UiKey::ClickThrough);
-        let font_sz = if lang.is_zh() { 9.2 } else { 8.2 };
 
         self.target.begin_frame();
-        // Both expanded and collapsed click-through modes host strictly the single `[ClickThrough]` button.
-        let _ = collapsed;
-        let is_hov = hovered_btn == Some(CtFloatingButton::ClickThrough);
-        let r = D2D_RECT_F {
-            left: 0.5,
-            top: 0.5,
-            right: (dip_w - 0.5).max(1.0),
-            bottom: (dip_h - 0.5).max(1.0),
-        };
-        // Forged Bronze active click-through medallion styling (zero dependency on legacy ui_chrome).
-        let (bg, border, fg, stroke_w) = if is_hov {
-            (
-                rgba(0x46, 0x26, 0x6B, 0.98),
-                rgba(0xF3, 0xC3, 0x5A, 1.0),
-                rgba(0xF5, 0xE7, 0xC6, 1.0),
-                1.5,
-            )
+        if !collapsed {
+            // Expanded 24x24 Forged Gold circular medallion: outer edge matches Ø24 exactly.
+            let cx = dip_w * 0.5;
+            let cy = dip_h * 0.5;
+            let radius = (dip_w.min(dip_h) * 0.5 - 0.5).max(1.0);
+            fill_circle(&self.target.dc, cx, cy, radius, bg);
+            stroke_circle(&self.target.dc, cx, cy, radius, border, 1.0);
+
+            // Exact 12x12 vector cursor icon matching `gpui_theme::icons::CLICK_THROUGH` (`16 -> 12`).
+            let icon_sz = 12.0f32;
+            let ox = (dip_w - icon_sz) * 0.5;
+            let oy = (dip_h - icon_sz) * 0.5 + spec.press_offset_y_dip;
+            let k = icon_sz / CT_CURSOR_VIEWBOX;
+            let stroke_w = CT_CURSOR_STROKE_W * k;
+            let poly: Vec<D2D_POINT_2F> = CT_CURSOR_POLY
+                .iter()
+                .map(|&(px, py)| D2D_POINT_2F {
+                    x: ox + px * k,
+                    y: oy + py * k,
+                })
+                .collect();
+            unsafe {
+                if let (Ok(geom), Ok(b)) =
+                    (gfx.d2d_factory.CreatePathGeometry(), brush(&self.target.dc, fg))
+                {
+                    if let Ok(sink) = geom.Open() {
+                        sink.BeginFigure(poly[0], D2D1_FIGURE_BEGIN_HOLLOW);
+                        sink.AddLines(&poly[1..]);
+                        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                        if sink.Close().is_ok() {
+                            self.target
+                                .dc
+                                .DrawGeometry(&geom, &b, stroke_w, gfx.round_style());
+                        }
+                    }
+                    let t0 = D2D_POINT_2F {
+                        x: ox + CT_CURSOR_TAIL[0].0 * k,
+                        y: oy + CT_CURSOR_TAIL[0].1 * k,
+                    };
+                    let t1 = D2D_POINT_2F {
+                        x: ox + CT_CURSOR_TAIL[1].0 * k,
+                        y: oy + CT_CURSOR_TAIL[1].1 * k,
+                    };
+                    self.target
+                        .dc
+                        .DrawLine(t0, t1, &b, stroke_w, gfx.round_style());
+                }
+            }
         } else {
-            (
-                rgba(0x32, 0x1B, 0x4D, 0.96),
-                rgba(0xD9, 0x77, 0xF8, 0.96),
-                rgba(0xF5, 0xE7, 0xC6, 1.0),
-                1.2,
-            )
-        };
-        let chamfer = if dip_w <= 28.0 && dip_h <= 28.0 {
-            (dip_w.min(dip_h) * 0.45).min(11.0)
-        } else {
-            2.5
-        };
-        fill_chamfer_rect(&self.target.dc, gfx, r, chamfer, bg);
-        stroke_chamfer_rect(&self.target.dc, gfx, r, chamfer, border, stroke_w);
-        let avail_w = (r.right - r.left - 4.0).max(8.0);
-        let mut fit_sz = font_sz;
-        while fit_sz > 6.5 {
-            if let Ok(fmt) = gfx.create_text_format(
-                fit_sz,
+            // Collapsed 38x20 Forged Gold rounded pill: outer r=2.0 with 1.0px stroke (inner r=1.5).
+            let r = D2D_RECT_F {
+                left: 0.5,
+                top: 0.5,
+                right: (dip_w - 0.5).max(1.0),
+                bottom: (dip_h - 0.5).max(1.0),
+            };
+            fill_round_rect(&self.target.dc, r, 1.5, bg);
+            stroke_round_rect(&self.target.dc, r, 1.5, border, 1.0);
+
+            let label = tr(lang, UiKey::ClickThrough);
+            let text_r = D2D_RECT_F {
+                left: r.left,
+                top: r.top + spec.press_offset_y_dip,
+                right: r.right,
+                bottom: r.bottom + spec.press_offset_y_dip,
+            };
+            if let Ok(fmt) = gfx.create_text_format_with_family(
+                "Segoe UI",
+                9.0,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                 false,
+                false,
             ) {
-                let (tw, _) = gfx.measure_text(label, &fmt, 200.0);
-                if tw <= avail_w || fit_sz <= 6.8 {
-                    draw_text_simple(&self.target.dc, gfx, label, &fmt, r, fg);
-                    break;
-                }
-            } else {
-                break;
+                draw_text_simple(&self.target.dc, gfx, label, &fmt, text_r, fg);
             }
-            fit_sz -= 0.5;
         }
-        self.target.end_frame(gfx);
+        self.target.end_frame(gfx)
     }
 }
 
@@ -970,25 +1057,6 @@ pub fn fill_chamfer_rect(
     if let (Ok(geom), Ok(b)) = (gfx.create_chamfer_geometry(rect, chamfer), brush(dc, color)) {
         unsafe {
             dc.FillGeometry(&geom, &b, None);
-        }
-    }
-}
-
-pub fn stroke_chamfer_rect(
-    dc: &ID2D1DeviceContext,
-    gfx: &GraphicsEngine,
-    rect: D2D_RECT_F,
-    chamfer: f32,
-    color: D2D1_COLOR_F,
-    stroke_width: f32,
-) {
-    if chamfer <= 0.1 {
-        stroke_rect(dc, rect, color, stroke_width);
-        return;
-    }
-    if let (Ok(geom), Ok(b)) = (gfx.create_chamfer_geometry(rect, chamfer), brush(dc, color)) {
-        unsafe {
-            dc.DrawGeometry(&geom, &b, stroke_width, None);
         }
     }
 }
@@ -1122,6 +1190,25 @@ pub fn fill_round_rect(
         };
         unsafe {
             dc.FillRoundedRectangle(&rr, &b);
+        }
+    }
+}
+
+pub fn stroke_round_rect(
+    dc: &ID2D1DeviceContext,
+    rect: D2D_RECT_F,
+    radius: f32,
+    color: D2D1_COLOR_F,
+    stroke_width: f32,
+) {
+    if let Ok(b) = brush(dc, color) {
+        let rr = D2D1_ROUNDED_RECT {
+            rect,
+            radiusX: radius,
+            radiusY: radius,
+        };
+        unsafe {
+            dc.DrawRoundedRectangle(&rr, &b, stroke_width, None);
         }
     }
 }

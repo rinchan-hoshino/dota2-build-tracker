@@ -14,7 +14,7 @@ use gpui::{
 };
 
 use crate::core::model::{AppMode, OpacityPreset};
-use crate::core::ui_nav::HoverTone;
+use crate::core::ui_nav::{HoverTone, Rgba8};
 
 /// Dual-font stack constants — single exact DirectWrite family names (DirectWrite resolves
 /// CJK/Korean/Japanese/Cyrillic glyph fallbacks automatically via `GetSystemFontFallback`;
@@ -71,6 +71,13 @@ fn hex_alpha(hex: u32, alpha: f32) -> Hsla {
     let mut c: Hsla = rgb(hex).into();
     c.a = alpha.clamp(0.0, 1.0);
     c
+}
+
+/// Convert single-source `Rgba8` color into GPUI `Hsla` with identical RGB + alpha channels.
+#[inline]
+pub fn rgba8_to_hsla(c: Rgba8) -> Hsla {
+    let hex = ((c.r as u32) << 16) | ((c.g as u32) << 8) | (c.b as u32);
+    hex_alpha(hex, c.a)
 }
 
 impl ForgedPalette {
@@ -291,7 +298,6 @@ pub fn bronze_medallion(
     icon_bytes: &'static [u8],
     active: bool,
     danger: bool,
-    purple_glow: bool,
     p: &ForgedPalette,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
@@ -302,9 +308,7 @@ pub fn bronze_medallion(
     } else {
         HoverTone::Standard
     };
-    let (bg, border, icon_col) = if purple_glow && active {
-        (hex_alpha(0x321B4D, 0.96), p.purple_arcane, p.purple_arcane)
-    } else if active {
+    let (bg, border, icon_col) = if active {
         (p.gold_plate_bg, p.gold_bright, p.gold_bright)
     } else {
         (p.bg_recessed, p.bronze_hairline, p.text_warm)

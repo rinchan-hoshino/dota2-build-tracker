@@ -1399,6 +1399,388 @@ impl ButtonPressMachine {
     }
 }
 
+// ==================== Win32 Click-Through Style & Feedback-Break Invariants ====================
+
+pub const WIN32_WS_EX_TOPMOST: u32 = 0x0000_0008;
+pub const WIN32_WS_EX_TRANSPARENT: u32 = 0x0000_0020;
+pub const WIN32_WS_EX_LAYERED: u32 = 0x0008_0000;
+pub const WIN32_WS_EX_NOREDIRECTIONBITMAP: u32 = 0x0020_0000;
+
+pub const WIN32_SWP_NOSIZE: u32 = 0x0001;
+pub const WIN32_SWP_NOMOVE: u32 = 0x0002;
+pub const WIN32_SWP_NOZORDER: u32 = 0x0004;
+pub const WIN32_SWP_NOACTIVATE: u32 = 0x0010;
+pub const WIN32_SWP_SHOWWINDOW: u32 = 0x0040;
+pub const WIN32_SWP_NOOWNERZORDER: u32 = 0x0200;
+
+/// Compute the target `GWL_EXSTYLE` for Window 2 click-through while preserving
+/// `WS_EX_NOREDIRECTIONBITMAP` and all unrelated style bits:
+/// - `enabled == true`: sets `WS_EX_LAYERED | WS_EX_TRANSPARENT` in pair (required by `win32k`
+///   for cross-process pass-through to Dota 2; compatible with DComp without `SetLayeredWindowAttributes`).
+/// - `enabled == false`: clears `WS_EX_LAYERED | WS_EX_TRANSPARENT` back to GPUI's native style.
+/// - Returns `None` when `next == cur_ex` (0 syscalls, 0 `SWP_FRAMECHANGED`).
+#[inline]
+pub const fn compute_click_through_exstyle(cur_ex: u32, enabled: bool) -> Option<u32> {
+    let ct_mask = WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT;
+    let next = if enabled {
+        cur_ex | ct_mask
+    } else {
+        cur_ex & !ct_mask
+    };
+    if next == cur_ex {
+        None
+    } else {
+        Some(next)
+    }
+}
+
+/// Returns `true` iff Window 2's `WS_EX_TOPMOST` bit differs from `topmost`.
+#[inline]
+pub const fn compute_topmost_changed(cur_ex: u32, topmost: bool) -> bool {
+    ((cur_ex & WIN32_WS_EX_TOPMOST) != 0) != topmost
+}
+
+/// Returns `true` iff a `WM_WINDOWPOSCHANGED` `WINDOWPOS.flags` actually changes window geometry
+/// (move or resize). Style-only / Z-order-only / `SWP_FRAMECHANGED`-only notifications carry
+/// `SWP_NOMOVE | SWP_NOSIZE` and MUST NOT emit `BridgeEvent::MainWindowMovedOrResized`.
+#[inline]
+pub const fn windowposchanged_affects_geometry(swp_flags: u32) -> bool {
+    (swp_flags & (WIN32_SWP_NOMOVE | WIN32_SWP_NOSIZE)) != (WIN32_SWP_NOMOVE | WIN32_SWP_NOSIZE)
+}
+
+/// Placement cache key for Window 3 (`ct_btn_hwnd`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CtPlacementKey {
+    pub visible: bool,
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+    pub topmost: bool,
+    pub dpi_bits: u32,
+}
+
+/// Paint cache key for Window 3 (`ct_btn_hwnd`). Pure window translations change only
+/// `CtPlacementKey.(x, y)` and leave `CtPaintKey` unchanged so D2D renders 0 frames during drag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CtPaintKey {
+    pub w: u32,
+    pub h: u32,
+    pub dpi_bits: u32,
+    pub lang: Language,
+    pub mode: AppMode,
+    pub collapsed: bool,
+    pub hovered: bool,
+    pub pressed: bool,
+}
+
+/// Exact minimal `SetWindowPos` call computed for Window 3 (`ct_btn_hwnd`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CtSwpCall {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub topmost: bool,
+    pub flags: u32,
+}
+
+/// Minimal idempotent side-effect plan for syncing Window 3 (`ct_btn_hwnd`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CtSyncPlan {
+    pub hide_window: bool,
+    pub resize_surface: Option<(u32, u32, u32)>,
+    pub set_window_pos: Option<CtSwpCall>,
+    pub render_d2d: bool,
+}
+
+impl CtSyncPlan {
+    #[inline]
+    pub const fn is_noop(&self) -> bool {
+        !self.hide_window
+            && self.resize_surface.is_none()
+            && self.set_window_pos.is_none()
+            && !self.render_d2d
+    }
+}
+
+/// Dual-key idempotent sync tracker for Window 3 (`ct_btn_hwnd`):
+/// - Separates placement (`SetWindowPos`) from paint (D2D/DComp) so pure moves perform 0 renders.
+/// - Always sets `SWP_NOACTIVATE | SWP_NOOWNERZORDER` so Window 3 never disturbs owner Window 2's
+///   Z-order or triggers self-feedback `WM_WINDOWPOSCHANGED` storms.
+/// - Converges to a strict NOOP in 1 step on any repeated identical state.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CtWindowSyncTracker {
+    last_placement: Option<CtPlacementKey>,
+    last_surface: Option<(u32, u32, u32)>,
+    last_paint: Option<CtPaintKey>,
+}
+
+impl CtWindowSyncTracker {
+    /// Record the initial swap-chain surface size at window creation time.
+    pub fn seed_surface(&mut self, w: u32, h: u32, dpi_bits: u32) {
+        self.last_surface = Some((w.max(1), h.max(1), dpi_bits));
+    }
+
+    /// Compute the exact minimal Win32 + D2D actions required to reach `(placement, paint)`.
+    pub fn plan(&mut self, placement: CtPlacementKey, paint: CtPaintKey) -> CtSyncPlan {
+        if !placement.visible {
+            let was_visible = self.last_placement.is_some_and(|p| p.visible);
+            self.last_placement = Some(placement);
+            self.last_paint = None;
+            return CtSyncPlan {
+                hide_window: was_visible,
+                resize_surface: None,
+                set_window_pos: None,
+                render_d2d: false,
+            };
+        }
+
+        let prev_p = self.last_placement;
+        let was_visible = prev_p.is_some_and(|p| p.visible);
+        let sw = placement.w.max(1);
+        let sh = placement.h.max(1);
+        let surface = (sw, sh, placement.dpi_bits);
+
+        let resize_surface = if self.last_surface != Some(surface) {
+            self.last_surface = Some(surface);
+            Some(surface)
+        } else {
+            None
+        };
+
+        let set_window_pos = if prev_p != Some(placement) {
+            let mut flags = WIN32_SWP_NOACTIVATE | WIN32_SWP_NOOWNERZORDER;
+            if !was_visible {
+                flags |= WIN32_SWP_SHOWWINDOW;
+            } else if let Some(prev) = prev_p {
+                if prev.topmost == placement.topmost {
+                    flags |= WIN32_SWP_NOZORDER;
+                }
+                if prev.x == placement.x && prev.y == placement.y {
+                    flags |= WIN32_SWP_NOMOVE;
+                }
+                if prev.w == placement.w && prev.h == placement.h {
+                    flags |= WIN32_SWP_NOSIZE;
+                }
+            }
+            self.last_placement = Some(placement);
+            Some(CtSwpCall {
+                x: placement.x,
+                y: placement.y,
+                w: sw as i32,
+                h: sh as i32,
+                topmost: placement.topmost,
+                flags,
+            })
+        } else {
+            None
+        };
+
+        let render_d2d =
+            if !was_visible || self.last_paint != Some(paint) || resize_surface.is_some() {
+                self.last_paint = Some(paint);
+                true
+            } else {
+                false
+            };
+
+        CtSyncPlan {
+            hide_window: false,
+            resize_surface,
+            set_window_pos,
+            render_d2d,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.last_placement = None;
+        self.last_surface = None;
+        self.last_paint = None;
+    }
+}
+
+// ==================== Single-Source Click-Through Button Visual Spec ====================
+
+/// Canonical viewBox (`0 0 16 16`) geometry of the click-through cursor icon shared by
+/// GPUI inline SVG (`icons::CLICK_THROUGH`) and D2D `ID2D1PathGeometry`.
+pub const CT_CURSOR_VIEWBOX: f32 = 16.0;
+pub const CT_CURSOR_POLY: [(f32, f32); 4] = [(3.0, 2.5), (12.5, 8.0), (8.2, 9.1), (6.6, 13.5)];
+pub const CT_CURSOR_TAIL: [(f32, f32); 2] = [(10.5, 10.5), (13.5, 13.5)];
+pub const CT_CURSOR_STROKE_W: f32 = 1.4;
+
+/// Exact sRGB 8-bit + alpha color shared identically between GPUI (`Hsla`) and D2D (`D2D1_COLOR_F`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rgba8 {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: f32,
+}
+
+impl Rgba8 {
+    #[inline]
+    pub const fn new(r: u8, g: u8, b: u8, a: f32) -> Self {
+        Self { r, g, b, a }
+    }
+
+    #[inline]
+    pub const fn from_hex(hex: u32, a: f32) -> Self {
+        Self {
+            r: ((hex >> 16) & 0xFF) as u8,
+            g: ((hex >> 8) & 0xFF) as u8,
+            b: (hex & 0xFF) as u8,
+            a,
+        }
+    }
+
+    /// WCAG 2.1 relative luminance (`0.0..=1.0`) of the RGB channels.
+    pub fn relative_luminance(self) -> f32 {
+        fn lin(c: u8) -> f32 {
+            let s = (c as f32) / 255.0;
+            if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        0.2126 * lin(self.r) + 0.7152 * lin(self.g) + 0.0722 * lin(self.b)
+    }
+
+    /// WCAG 2.1 contrast ratio (`1.0..=21.0`) against `other`.
+    pub fn contrast_ratio(self, other: Self) -> f32 {
+        let l1 = self.relative_luminance();
+        let l2 = other.relative_luminance();
+        let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CtVisualState {
+    Off,
+    OffHover,
+    On,
+    OnHover,
+    OnPressed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CtButtonShape {
+    Circle {
+        diameter_dip: u16,
+        stroke_dip_x10: u16,
+    },
+    RoundedRect {
+        width_dip: u16,
+        height_dip: u16,
+        radius_dip_x10: u16,
+        stroke_dip_x10: u16,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CtButtonContent {
+    CursorIcon {
+        size_dip: u16,
+    },
+    LabelText {
+        font_family: &'static str,
+        font_size_dip_x10: u16,
+    },
+}
+
+/// Single-source visual contract for the `[ClickThrough]` button rendered across
+/// Window 2 (GPUI Off + On backing) and Window 3 (D2D On / Hover / Pressed).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CtButtonVisualSpec {
+    pub shape: CtButtonShape,
+    pub content: CtButtonContent,
+    pub bg: Rgba8,
+    pub border: Rgba8,
+    pub fg: Rgba8,
+    pub press_offset_y_dip: f32,
+}
+
+impl CtButtonVisualSpec {
+    pub fn resolve(
+        mode: AppMode,
+        collapsed: bool,
+        state: CtVisualState,
+        opacity: OpacityPreset,
+    ) -> Self {
+        let shape = if collapsed {
+            CtButtonShape::RoundedRect {
+                width_dip: 38,
+                height_dip: 20,
+                radius_dip_x10: 20,
+                stroke_dip_x10: 10,
+            }
+        } else {
+            CtButtonShape::Circle {
+                diameter_dip: 24,
+                stroke_dip_x10: 10,
+            }
+        };
+        let content = if collapsed {
+            CtButtonContent::LabelText {
+                font_family: "Segoe UI",
+                font_size_dip_x10: 90,
+            }
+        } else {
+            CtButtonContent::CursorIcon { size_dip: 12 }
+        };
+
+        let well_a = opacity.surface_alphas(false).well_alpha;
+        let (off_bg, off_border, off_fg, on_bg) = match mode {
+            AppMode::Midway => (
+                Rgba8::from_hex(0x0E0A16, well_a),
+                Rgba8::from_hex(0x7D633E, 0.55),
+                Rgba8::from_hex(0xEAE3D5, 1.0),
+                Rgba8::from_hex(0x4A3822, 0.98),
+            ),
+            AppMode::DraftBp => (
+                Rgba8::from_hex(0x0B0E12, well_a),
+                Rgba8::from_hex(0x6E5838, 0.50),
+                Rgba8::from_hex(0xE8E2D6, 1.0),
+                Rgba8::from_hex(0x463520, 0.98),
+            ),
+        };
+        let gold_bright = Rgba8::from_hex(0xF3C35A, 1.0);
+        let (bg, border, fg, press_offset_y_dip) = match state {
+            CtVisualState::Off => (off_bg, off_border, off_fg, 0.0),
+            CtVisualState::OffHover => (
+                Rgba8::from_hex(0x362A44, 0.91),
+                Rgba8::from_hex(0xD8AF60, 0.95),
+                off_fg,
+                0.0,
+            ),
+            CtVisualState::On => (on_bg, gold_bright, gold_bright, 0.0),
+            CtVisualState::OnHover => (
+                Rgba8::from_hex(0x5B462A, 0.96),
+                gold_bright,
+                gold_bright,
+                0.0,
+            ),
+            CtVisualState::OnPressed => (
+                Rgba8::from_hex(0x3E2F1B, 0.96),
+                gold_bright,
+                gold_bright,
+                1.0,
+            ),
+        };
+
+        Self {
+            shape,
+            content,
+            bg,
+            border,
+            fg,
+            press_offset_y_dip,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2171,6 +2553,277 @@ mod tests {
             !overlay.contains("SetWindowDisplayAffinity")
                 && !gpui_app.contains("SetWindowDisplayAffinity"),
             "DBT must NEVER call SetWindowDisplayAffinity / WDA_EXCLUDEFROMCAPTURE"
+        );
+    }
+
+    #[test]
+    fn exstyle_delta_guard_and_dcomp_invariant() {
+        let base_gpui = 0x0000_0080 | WIN32_WS_EX_TOPMOST | WIN32_WS_EX_NOREDIRECTIONBITMAP;
+        // Enabling adds LAYERED | TRANSPARENT in pair while preserving NOREDIRECTIONBITMAP.
+        let enabled = compute_click_through_exstyle(base_gpui, true)
+            .expect("enabling from base must produce style delta");
+        assert_ne!(enabled & WIN32_WS_EX_LAYERED, 0);
+        assert_ne!(enabled & WIN32_WS_EX_TRANSPARENT, 0);
+        assert_ne!(enabled & WIN32_WS_EX_NOREDIRECTIONBITMAP, 0);
+        assert_eq!(enabled & WIN32_WS_EX_TOPMOST, base_gpui & WIN32_WS_EX_TOPMOST);
+
+        // Idempotent: re-applying enabled=true returns None (0 syscalls, 0 SWP_FRAMECHANGED).
+        assert_eq!(compute_click_through_exstyle(enabled, true), None);
+
+        // Disabling clears LAYERED | TRANSPARENT cleanly back to exact GPUI base style.
+        let disabled = compute_click_through_exstyle(enabled, false)
+            .expect("disabling from enabled must produce style delta");
+        assert_eq!(disabled, base_gpui);
+        assert_ne!(disabled & WIN32_WS_EX_NOREDIRECTIONBITMAP, 0);
+        assert_eq!(disabled & WIN32_WS_EX_LAYERED, 0);
+        assert_eq!(disabled & WIN32_WS_EX_TRANSPARENT, 0);
+
+        // Idempotent: re-applying enabled=false returns None.
+        assert_eq!(compute_click_through_exstyle(disabled, false), None);
+
+        // Topmost delta guard.
+        assert!(!compute_topmost_changed(base_gpui, true));
+        assert!(compute_topmost_changed(base_gpui, false));
+        assert!(compute_topmost_changed(base_gpui & !WIN32_WS_EX_TOPMOST, true));
+    }
+
+    #[test]
+    fn windowposchanged_ignores_non_geometry_flags() {
+        // Pure style / Z-order / activation / SWP_FRAMECHANGED carry NOMOVE | NOSIZE -> ignore.
+        assert!(!windowposchanged_affects_geometry(
+            WIN32_SWP_NOMOVE | WIN32_SWP_NOSIZE
+        ));
+        assert!(!windowposchanged_affects_geometry(
+            WIN32_SWP_NOMOVE | WIN32_SWP_NOSIZE | WIN32_SWP_NOZORDER | WIN32_SWP_NOACTIVATE | 0x0020
+        ));
+        // Actual move or resize MUST pass through.
+        assert!(windowposchanged_affects_geometry(WIN32_SWP_NOSIZE));
+        assert!(windowposchanged_affects_geometry(WIN32_SWP_NOMOVE));
+        assert!(windowposchanged_affects_geometry(0));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn ct_sync_tracker_idempotent_under_shuffled_storm(
+            ops in proptest::collection::vec(0u8..8, 1..120)
+        ) {
+            let mut tracker = CtWindowSyncTracker::default();
+            tracker.seed_surface(24, 24, 96.0f32.to_bits());
+
+            let mut visible = false;
+            let mut collapsed = false;
+            let mut topmost = true;
+            let mut hovered = false;
+            let mut pressed = false;
+            let mut x = 100i32;
+            let mut y = 50i32;
+            let mut lang = Language::ZhCn;
+            let mut mode = AppMode::Midway;
+
+            for op in ops {
+                let mut pure_translation = false;
+                match op {
+                    0 => {
+                        visible = !visible;
+                        if !visible {
+                            hovered = false;
+                            pressed = false;
+                        }
+                    }
+                    1 => {
+                        collapsed = !collapsed;
+                    }
+                    2 => {
+                        topmost = !topmost;
+                    }
+                    3 => {
+                        if visible {
+                            hovered = !hovered;
+                        }
+                    }
+                    4 => {
+                        if visible {
+                            pressed = !pressed;
+                        }
+                    }
+                    5 => {
+                        // Pure translation: only (x, y) shifts while everything else stays identical.
+                        x += 7;
+                        y += 3;
+                        pure_translation = visible;
+                    }
+                    6 => {
+                        lang = if lang == Language::ZhCn { Language::EnUs } else { Language::ZhCn };
+                    }
+                    _ => {
+                        mode = if mode == AppMode::Midway { AppMode::DraftBp } else { AppMode::Midway };
+                    }
+                }
+
+                let (w, h) = if collapsed { (38u32, 20u32) } else { (24u32, 24u32) };
+                let dpi_bits = 96.0f32.to_bits();
+                let placement = CtPlacementKey {
+                    visible,
+                    x,
+                    y,
+                    w,
+                    h,
+                    topmost,
+                    dpi_bits,
+                };
+                let paint = CtPaintKey {
+                    w,
+                    h,
+                    dpi_bits,
+                    lang,
+                    mode,
+                    collapsed,
+                    hovered,
+                    pressed,
+                };
+
+                let first = tracker.plan(placement, paint);
+                // Every SetWindowPos on Window 3 MUST include NOACTIVATE | NOOWNERZORDER.
+                if let Some(swp) = first.set_window_pos {
+                    proptest::prop_assert_ne!(swp.flags & WIN32_SWP_NOACTIVATE, 0);
+                    proptest::prop_assert_ne!(swp.flags & WIN32_SWP_NOOWNERZORDER, 0);
+                }
+                // Pure translation while already visible & painted MUST NOT trigger D2D render.
+                if pure_translation && first.resize_surface.is_none() && first.set_window_pos.is_some() {
+                    let was_show = first
+                        .set_window_pos
+                        .is_some_and(|s| (s.flags & WIN32_SWP_SHOWWINDOW) != 0);
+                    if !was_show {
+                        proptest::prop_assert!(
+                            !first.render_d2d,
+                            "pure window move must never trigger redundant D2D render"
+                        );
+                    }
+                }
+
+                // Exact 1-step convergence: repeating the same state MUST be a pure NOOP.
+                let second = tracker.plan(placement, paint);
+                proptest::prop_assert!(
+                    second.is_noop(),
+                    "repeated identical sync must converge to NOOP in 1 step: {second:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ct_visual_spec_parity_and_transient_prefs() {
+        for mode in [AppMode::Midway, AppMode::DraftBp] {
+            for collapsed in [false, true] {
+                let off = CtButtonVisualSpec::resolve(
+                    mode,
+                    collapsed,
+                    CtVisualState::Off,
+                    OpacityPreset::Standard,
+                );
+                let on = CtButtonVisualSpec::resolve(
+                    mode,
+                    collapsed,
+                    CtVisualState::On,
+                    OpacityPreset::Standard,
+                );
+                let on_hov = CtButtonVisualSpec::resolve(
+                    mode,
+                    collapsed,
+                    CtVisualState::OnHover,
+                    OpacityPreset::Standard,
+                );
+                let on_prs = CtButtonVisualSpec::resolve(
+                    mode,
+                    collapsed,
+                    CtVisualState::OnPressed,
+                    OpacityPreset::Standard,
+                );
+
+                // Off and On share identical geometry and content type (zero octagon/text switch).
+                assert_eq!(off.shape, on.shape);
+                assert_eq!(off.content, on.content);
+                assert_eq!(on.shape, on_hov.shape);
+                assert_eq!(on.shape, on_prs.shape);
+                assert_eq!(on.press_offset_y_dip, 0.0);
+                assert_eq!(on_prs.press_offset_y_dip, 1.0);
+
+                if collapsed {
+                    assert_eq!(
+                        on.shape,
+                        CtButtonShape::RoundedRect {
+                            width_dip: 38,
+                            height_dip: 20,
+                            radius_dip_x10: 20,
+                            stroke_dip_x10: 10,
+                        }
+                    );
+                    assert_eq!(
+                        on.content,
+                        CtButtonContent::LabelText {
+                            font_family: "Segoe UI",
+                            font_size_dip_x10: 90,
+                        }
+                    );
+                } else {
+                    assert_eq!(
+                        on.shape,
+                        CtButtonShape::Circle {
+                            diameter_dip: 24,
+                            stroke_dip_x10: 10,
+                        }
+                    );
+                    assert_eq!(on.content, CtButtonContent::CursorIcon { size_dip: 12 });
+                }
+
+                // Active Forged Gold contrast gates: inner >= 6.5 (WCAG AA+/near-AAA), outer dark > 10.0.
+                let inner_contrast = on.fg.contrast_ratio(on.bg);
+                assert!(
+                    inner_contrast >= 6.5,
+                    "active CT inner contrast too low for {mode:?}: {inner_contrast:.2}"
+                );
+                let outer_dark = Rgba8::from_hex(0x0B0E12, 1.0);
+                assert!(
+                    on.border.contrast_ratio(outer_dark) > 10.0,
+                    "active CT gold border must exceed 10:1 on dark gameplay surfaces"
+                );
+                // Active state must NEVER regress to neon purple.
+                assert_eq!(on.border, Rgba8::from_hex(0xF3C35A, 1.0));
+                assert_eq!(on.fg, Rgba8::from_hex(0xF3C35A, 1.0));
+            }
+        }
+
+        // Source-level audit guards enforcing DIVERGE_DESIGN.md invariants.
+        let d2d = include_str!("../platform/d2d.rs");
+        let theme = include_str!("../platform/gpui_theme.rs");
+        let chrome = include_str!("../platform/gpui_chrome.rs");
+        let app = include_str!("../platform/gpui_app.rs");
+        let glue = include_str!("../platform/win32_hwnd_glue.rs");
+
+        assert!(
+            !d2d.contains("stroke_chamfer_rect"),
+            "dead stroke_chamfer_rect must be deleted from d2d.rs"
+        );
+        assert!(
+            !theme.contains("purple_glow") && !chrome.contains("0x321B4D"),
+            "legacy neon-purple click-through chrome must be removed"
+        );
+        assert!(
+            glue.contains("compute_click_through_exstyle")
+                && glue.contains("windowposchanged_affects_geometry")
+                && glue.contains("MOVE_EVENT_QUEUED")
+                && glue.contains("strip_dwm_frame_and_rounding"),
+            "win32_hwnd_glue.rs must enforce 4-layer feedback break and DWM border strip"
+        );
+        assert!(
+            app.contains("schedule_win32_shell_sync")
+                && app.contains("YieldOnce")
+                && app.contains("install_crash_panic_hook")
+                && app.contains("crash.log")
+                && app.contains("strip_dwm_frame_and_rounding")
+                && !app.contains("rt.prefs.click_through && !rt.prefs.collapsed")
+                && !app.contains("self.sync_click_through_windows("),
+            "gpui_app.rs must use single-flight async sync, YieldOnce micro-batch, panic hook, and cold-start click_through=false"
         );
     }
 }
