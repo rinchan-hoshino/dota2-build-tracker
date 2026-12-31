@@ -186,24 +186,24 @@ fn special_affix_i18n(id: &str) -> Option<[&'static str; 8]> {
     }
     Some(match id {
         "item_dark_carnival_affix_item_stat_bonus" => [
-            "Item Base Stats", "Базовые бонусы предмета", "アイテム基本ステータス", "아이템 기본 능력치",
-            "Grundwerte des Gegenstands", "Stats de base de l'objet", "Atributos Básicos del Objeto", "Atributos base do item",
+            "Stat and Passive Bonuses", "Усиление атрибутов и пассивных заклинаний", "ステータス・パッシブ強化", "능력치 및 지속 효과 보너스",
+            "Attribute und passive Boni", "Bonus d'attributs et de passifs", "Bonificaciones de atributos y pasivas", "Adicionais de atributos e passivas",
         ],
         "item_dark_carnival_affix_item_active_bonus" => [
-            "Item Active Ability", "Активное заклинание", "アイテム発動効果", "아이템 사용 효과",
-            "Aktive Gegenstandsfähigkeit", "Effet actif de l'objet", "Habilidad Activa del Objeto", "Habilidade ativa de item",
+            "Active Ability Bonuses", "Усиление активных заклинаний", "アクティブ効果強化", "사용 효과 보너스",
+            "Aktive Fähigkeitsboni", "Bonus de capacité active", "Bonificaciones de habilidad activa", "Adicionais de habilidades ativas",
         ],
         "item_dark_carnival_affix_item_extra_charge" => [
-            "Item Extra Charge", "Доп. заряд предмета", "アイテム追加チャージ", "아이템 추가 충전",
-            "Zusätzliche Aufladung", "Charge d'objet supplémentaire", "Carga Extra del Objeto", "Carga adicional de item",
+            "Extra Charges", "Дополнительные заряды", "追加チャージ数", "추가 충전 횟수",
+            "Zusätzliche Aufladungen", "Charges supplémentaires", "Cargas adicionales", "Cargas adicionais",
         ],
         "item_dark_carnival_affix_support_adjacent" => [
-            "Adjacent Amplifier", "Усилитель соседей", "隣接強化増幅", "인접 강화 증폭",
-            "Angrenzender Verstärker", "Amplificateur adjacent", "Amplificador Adyacente", "Amplificador adjacente",
+            "Adjacent Augment Power", "Усиление соседних примочек", "隣接強化の威力", "인접 강화 위력",
+            "Stärke angrenzender Verbesserungen", "Puissance des améliorations adjacentes", "Poder de los aumentos adyacentes", "Aumento de poder adjacente",
         ],
         "item_dark_carnival_affix_support_all" => [
-            "Augment Amplifier", "Усилитель усилений", "強化威力増幅", "강화 위력 증폭",
-            "Verbesserungsverstärker", "Amplificateur d'augment", "Amplificador de Aumentos", "Amplificador de aprimoramento",
+            "Augment Power", "Усиление примочек", "強化の威力", "강화 위력",
+            "Verbesserungsstärke", "Puissance des améliorations", "Poder de los aumentos", "Aumento de poder",
         ],
         "item_dark_carnival_affix_event_npc_glass_cannon" => [
             "Glass Cannon", "Стеклянная пушка", "グラスキャノン", "유리 대포",

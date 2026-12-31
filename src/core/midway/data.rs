@@ -385,6 +385,9 @@ pub struct MidwayItem {
     pub sockets: i32,
     pub active: bool,
     pub cooldown: f32,
+    /// True for toggle-only items (e.g. Armlet, Radiance, Berserker's Sabatons) that have no timed active.
+    #[serde(default)]
+    pub is_toggle: bool,
     /// Combined archetype affinities (`core_archetypes ∪ utility_archetypes`).
     pub archetypes: Vec<Archetype>,
     /// Archetypes where this item is a primary Core item ("出得越多越好 / 核心数值或核心职责").
@@ -409,6 +412,25 @@ impl MidwayItem {
                 || self.id == "item_blink"
                 || self.id == "item_ghost")
     }
+
+    /// Single-source-of-truth legality predicate for socketing `affix_short` into this item.
+    /// Prevents pure passive or toggle items (e.g. Ballista, Armlet, Radiance, Power Treads)
+    /// from ever receiving `item_active_bonus`.
+    pub fn is_legal_for_affix(&self, affix_short: &str) -> bool {
+        if self.sockets <= 0 {
+            return false;
+        }
+        match affix_short {
+            "item_active_bonus" => self.active && self.cooldown > 0.0 && !self.is_toggle,
+            "item_extra_charge" => {
+                (self.active && self.cooldown > 0.0 && !self.is_toggle)
+                    || crate::core::midway::augment::is_passive_charge_synergy_item(&self.id)
+            }
+            "item_stat_bonus" => self.sockets > 0,
+            "support_all" | "support_adjacent" => self.sockets >= 2,
+            _ => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -423,6 +445,27 @@ pub struct MidwayAffix {
     /// Tier 1..=4 representative stat numbers for OCR disambiguation.
     pub tier_vals: Vec<[f32; 5]>,
     pub global_delta: f32,
+}
+
+impl MidwayAffix {
+    /// Lowest rarity tier index (`0=Common`, `1=Uncommon`, `2=Rare`, `3=Legendary`)
+    /// with a non-zero value across `tier_vals`.
+    pub fn starting_tier_idx(&self) -> Option<u8> {
+        let mut best: Option<u8> = None;
+        for row in &self.tier_vals {
+            for (idx, &val) in row.iter().take(4).enumerate() {
+                if val.is_finite() && val != 0.0 {
+                    let i = idx as u8;
+                    best = Some(match best {
+                        Some(prev) => prev.min(i),
+                        None => i,
+                    });
+                    break;
+                }
+            }
+        }
+        best
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -471,6 +514,9 @@ pub struct MidwayData {
     /// Empirical `(augment_short -> compatible items)` synergy table for `Item`-pool augments.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub augment_item_synergy: BTreeMap<String, Vec<AugmentItemSynergy>>,
+    /// Canonical icon key (`ability_id`, `item_affix_id`, `souvenir_id`) -> `u16` ID inside `assets/midway_aug_icons.bin`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub aug_icon_index: BTreeMap<String, u16>,
 }
 
 /// Fast indexed runtime database for Mode 2 (Midway of Madness).
@@ -575,6 +621,44 @@ impl MidwayDb {
             .get(id_or_short)
             .or_else(|| self.souv_by_short.get(id_or_short))
             .and_then(|&i| self.raw.souvenirs.get(i))
+    }
+
+    /// Resolve official circular ability / item-affix / souvenir icon ID from `aug_icon_index`.
+    pub fn aug_icon_id(&self, affix_id: &str, target: &str) -> Option<u16> {
+        let idx = &self.raw.aug_icon_index;
+        if let Some(&id) = idx.get(affix_id) {
+            return Some(id);
+        }
+        if !target.is_empty() {
+            if let Some(&id) = idx.get(target) {
+                return Some(id);
+            }
+            if let Some(stripped) = target.strip_suffix("_dc") {
+                if let Some(&id) = idx.get(stripped) {
+                    return Some(id);
+                }
+            } else {
+                let with_dc = format!("{target}_dc");
+                if let Some(&id) = idx.get(&with_dc) {
+                    return Some(id);
+                }
+            }
+            let relic_key = format!("item_dark_carnival_relic_{target}");
+            if let Some(&id) = idx.get(&relic_key) {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    /// Resolve official souvenir icon ID from `aug_icon_index`.
+    pub fn souvenir_icon_id(&self, id_or_short: &str) -> Option<u16> {
+        let idx = &self.raw.aug_icon_index;
+        if let Some(&id) = idx.get(id_or_short) {
+            return Some(id);
+        }
+        let relic_key = format!("item_dark_carnival_relic_{id_or_short}");
+        idx.get(&relic_key).copied()
     }
 
     /// True if `part` appears anywhere inside `parent`'s crafting recipes.
@@ -1280,7 +1364,12 @@ impl MidwayDb {
             return profile;
         };
 
-        // Per target skill: (sum_s, max_s)
+        // Neutral souvenir archetypes: promote the bound souvenir's own derived affixes into CoreSkill!
+        let bound_relic_target = arch_id
+            .strip_prefix("neutral:")
+            .map(|s| format!("item_dark_carnival_relic_{s}"));
+
+        // Per target skill (or bound souvenir): (sum_s, max_s)
         let mut by_target: HashMap<String, (f32, f32)> = HashMap::new();
         for (short, &s_aug) in stats {
             if !s_aug.is_finite() || s_aug <= 0.0 {
@@ -1290,15 +1379,14 @@ impl MidwayDb {
                 continue;
             };
             let tgt = af.target.trim();
-            if tgt.is_empty()
-                || matches!(
-                    af.pool.as_str(),
-                    "Item" | "Eldritch" | "EventNPC" | "Souvenir"
-                )
-            {
+            if tgt.is_empty() || matches!(af.pool.as_str(), "Item" | "Eldritch" | "EventNPC") {
                 continue;
             }
-            if !af.hero.is_empty() && af.hero != hero_npc {
+            if af.pool == "Souvenir" {
+                if bound_relic_target.as_deref() != Some(tgt) {
+                    continue;
+                }
+            } else if !af.hero.is_empty() && af.hero != hero_npc {
                 continue;
             }
             let entry = by_target.entry(tgt.to_string()).or_insert((0.0, 0.0));
@@ -1348,8 +1436,15 @@ impl MidwayDb {
         let Some(af) = self.affix(affix_id) else {
             return (SkillAffinity::SupportSkill, 0.0);
         };
-        if af.pool == "Eldritch" {
+        if af.pool == "Eldritch" || af.pool == "EventNPC" {
             return (SkillAffinity::OffBuildSkill, 0.0);
+        }
+        // Neutral souvenir archetypes bind their premise souvenir's derived affixes as CoreSkill.
+        if let Some(souv_short) = arch_id.strip_prefix("neutral:") {
+            let bound_target = format!("item_dark_carnival_relic_{souv_short}");
+            if af.pool == "Souvenir" && af.target.trim() == bound_target {
+                return (SkillAffinity::CoreSkill, 1.0);
+            }
         }
         if !af.hero.is_empty() && af.hero != hero_npc {
             return (SkillAffinity::OffBuildSkill, 0.0);

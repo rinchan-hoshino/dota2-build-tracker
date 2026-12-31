@@ -5,24 +5,26 @@
 //! - Always `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOPMOST`
 //! - NEVER excludes itself from display-affinity screen capture (`WDA_EXCLUDEFROMCAPTURE` forbidden)
 //! - Zero mouse interference (`WM_NCHITTEST` -> `HTTRANSPARENT`, `WM_MOUSEACTIVATE` -> `MA_NOACTIVATE`)
-//! - V2b 4-state closed frame visual hierarchy + bottom pure-black safe-zone 4-color legend strip
+//! - V2b 4-state closed frame visual hierarchy with zero bottom legend bar & zero floating pills
 //! - 100% i18n typed formatters (zero bare CJK literals)
 
 use crate::core::i18n::{
-    format_dual_aug_verdict, format_overlay_tag, format_reroll_tag, format_reward_banner,
-    format_reward_pick_prefix, format_reward_reason, format_skill_up_label, format_socket_hint,
-    format_visitor_custody, shop_legend_labels, tr, visitor_option_name, Language, UiKey,
+    format_overlay_tag, format_reroll_tag, format_reward_banner, format_reward_pick_prefix,
+    format_reward_reason, format_save_gold_note, format_skill_up_label, format_socket_hint, tr,
+    visitor_option_name, Language, UiKey,
 };
 use crate::core::midway::mom_engine::{RewardOverlayState, SkillUpHint};
 use crate::core::midway::mom_place::{PixelRect, Place};
 use crate::core::midway::pregame::{
-    resolve_hud_skill_rects, HeroPickGridOverlay, PerkTreeOverlay, SocketPickerKind,
+    resolve_hud_skill_rects, shop_card_straddle_badge_rect, shop_empty_star_banner_rect,
+    shop_pin_badge_rect, socket_picker_cell_badge_rect, socket_picker_hold_badge_rect,
+    HeroPickGridOverlay, OverlayDipRect, PerkTreeOverlay, SocketHintTag, SocketPickerKind,
     SocketPickerOverlay,
 };
-use crate::core::midway::shop::{HighlightKind, NormRect, OverlayScene, OverlayTag};
+use crate::core::midway::shop::{HighlightKind, NormRect, OverlayScene};
 use crate::platform::d2d::{
-    draw_text_simple, fill_chamfer_rect, fill_linear_gradient_v, fill_rect, rgba, stroke_circle,
-    stroke_dashed_rect, stroke_rect, DCompTarget, GraphicsEngine,
+    draw_text_simple, fill_chamfer_rect, fill_rect, fill_round_rect, rgba,
+    stroke_circle, stroke_rect, stroke_round_rect, DCompTarget, GraphicsEngine,
 };
 use crate::platform::to_wide_null;
 
@@ -32,7 +34,7 @@ use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    DWRITE_TEXT_ALIGNMENT_CENTER,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -46,65 +48,29 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const OVERLAY_CLASS_NAME: &str = "DbtMidwayOverlayClass";
 
-// ============================================================================
-// V2b §1.2 Exact 5-Dimensional Semantic Palette (4-State Closed Frames)
-// ============================================================================
+// Original-tool minimalist shop palette (Midway of Madness Plus visual restraint):
+// - Buy / Finish / Reroll: crisp bright green `#4ADE80` rounded 2.6px frame + solid pill (`#0B0F14` dark ink)
+// - Pin: compact lavender `#C4A1FF` solid pill (`+4 DIP` right of pin icon, ZERO column box!)
+// - Unpin: compact amber `#FBBF24` solid pill (`+4 DIP` right of pin icon, ZERO column box!)
+// - Save note: quiet dark `#141019` single-line pill with amber border left of gold readout
+const BUY_GREEN_FRAME: D2D1_COLOR_F = rgba(74, 222, 128, 0.98); // #4ADE80
+const BUY_GREEN_PILL_BG: D2D1_COLOR_F = rgba(74, 222, 128, 0.96); // #4ADE80
+const PIN_LAVENDER_PILL_BG: D2D1_COLOR_F = rgba(196, 161, 255, 0.96); // #C4A1FF
+const UNPIN_AMBER_PILL_BG: D2D1_COLOR_F = rgba(251, 191, 36, 0.96); // #FBBF24
+const DARK_INK: D2D1_COLOR_F = rgba(11, 15, 20, 1.0); // #0B0F14
+const SAVE_NOTE_BG: D2D1_COLOR_F = rgba(20, 16, 25, 0.92); // #141019
+const SAVE_NOTE_BORDER: D2D1_COLOR_F = rgba(251, 191, 36, 0.85); // #FBBF24
 
-// L1 Primary Buy: amber bright gold `#F3C35A`, 2.6px solid + 10px warm outer glow
+// Non-shop overlays (Reward / Hero Pick / Perk Tree / Socket Picker / Skill Up)
 const PRIMARY_GOLD_FRAME: D2D1_COLOR_F = rgba(243, 195, 90, 0.98); // #F3C35A
-const AMBER_STAR_FRAME: D2D1_COLOR_F = rgba(255, 184, 48, 0.98); // #FFB830 amber-gold skill star
+const AMBER_STAR_FRAME: D2D1_COLOR_F = rgba(255, 184, 48, 0.98); // #FFB830
 const PRIMARY_GOLD_FILL: D2D1_COLOR_F = rgba(243, 195, 90, 0.12);
-const PRIMARY_GOLD_BADGE_TOP: D2D1_COLOR_F = rgba(243, 195, 90, 0.98); // #F3C35A
-const PRIMARY_GOLD_BADGE_BOT: D2D1_COLOR_F = rgba(217, 164, 56, 0.98); // #D9A438
-const PRIMARY_GOLD_BADGE_TEXT: D2D1_COLOR_F = rgba(20, 14, 5, 1.0); // #140E05
-
-// L1 Core Augment: crystal violet `#D977F8`, 2.4px solid + 9px violet outer glow
-const CORE_AUG_FRAME: D2D1_COLOR_F = rgba(217, 119, 248, 0.98); // #D977F8
-const CORE_AUG_FILL: D2D1_COLOR_F = rgba(217, 119, 248, 0.11);
-const CORE_AUG_BADGE_BG: D2D1_COLOR_F = rgba(184, 76, 224, 0.96); // #B84CE0
-const CORE_AUG_BADGE_BORDER: D2D1_COLOR_F = rgba(233, 168, 255, 0.98); // #E9A8FF
-const PURE_WHITE: D2D1_COLOR_F = rgba(255, 255, 255, 1.0);
-
-// L1 Pin / Unpin Management: forged bronze dashed `#D49B4B` / coral bronze dashed `#E06C5A`
-const PIN_FRAME: D2D1_COLOR_F = rgba(212, 155, 75, 0.95); // #D49B4B
-const PIN_SETTLED_FRAME: D2D1_COLOR_F = rgba(176, 134, 74, 0.78);
-const PIN_FILL: D2D1_COLOR_F = rgba(212, 155, 75, 0.09);
-const PIN_SETTLED_FILL: D2D1_COLOR_F = rgba(212, 155, 75, 0.05);
-const PIN_BADGE_BG: D2D1_COLOR_F = rgba(58, 40, 20, 0.95); // #3A2814
-
-const UNPIN_FRAME: D2D1_COLOR_F = rgba(224, 108, 90, 0.96); // #E06C5A
-const UNPIN_FILL: D2D1_COLOR_F = rgba(224, 108, 90, 0.10);
-const UNPIN_BADGE_BG: D2D1_COLOR_F = rgba(62, 26, 22, 0.95); // #3E1A16
-const UNPIN_BADGE_TEXT: D2D1_COLOR_F = rgba(255, 155, 138, 1.0); // #FF9B8A
-
-// L2 Kit Option: mist-teal `#68CCD4` (alpha 0.90), 1.8px complete 4-sided solid, STRICTLY ZERO glow
-const KIT_OPT_FRAME: D2D1_COLOR_F = rgba(104, 204, 212, 0.90); // #68CCD4
-const KIT_OPT_FILL: D2D1_COLOR_F = rgba(104, 204, 212, 0.08);
-const KIT_OPT_BADGE_BG: D2D1_COLOR_F = rgba(12, 22, 28, 0.92);
-const KIT_OPT_BADGE_TEXT: D2D1_COLOR_F = rgba(184, 242, 246, 1.0); // #B8F2F6
-
-// Bottom pure-black safe-zone legend bar (`x: 2020..3050, y: 2052..2108` at 4K 3840x2160)
-const LEGEND_BAR_BG: D2D1_COLOR_F = rgba(17, 13, 26, 0.90);
-const LEGEND_BAR_BORDER: D2D1_COLOR_F = rgba(122, 97, 58, 0.95); // #7A613A
-const LEGEND_GOLD_FILL: D2D1_COLOR_F = rgba(243, 195, 90, 0.18);
-const LEGEND_VIOLET_FILL: D2D1_COLOR_F = rgba(217, 119, 248, 0.18);
-const LEGEND_TEAL_FILL: D2D1_COLOR_F = rgba(104, 204, 212, 0.12);
-const LEGEND_LABEL_TEXT: D2D1_COLOR_F = rgba(232, 226, 214, 0.96);
-
-const SHOP_LEGEND_SAFE_RECT: NormRect = NormRect {
-    x: 2020.0 / 3840.0,
-    y: 2052.0 / 2160.0,
-    w: (3050.0 - 2020.0) / 3840.0,
-    h: (2108.0 - 2052.0) / 2160.0,
-};
-
-// Shared non-shop / banner accents
-const REWARD_CARD_BG: D2D1_COLOR_F = rgba(18, 22, 30, 0.94); // #12161E 94%
-const REWARD_PILL_BG: D2D1_COLOR_F = rgba(18, 22, 30, 0.88); // #12161E 88%
-const BRONZE_MUTED_BORDER: D2D1_COLOR_F = rgba(91, 75, 48, 0.92); // #5B4B30
+const REWARD_CARD_BG: D2D1_COLOR_F = rgba(18, 22, 30, 0.94);
+const REWARD_PILL_BG: D2D1_COLOR_F = rgba(18, 22, 30, 0.88);
+const BRONZE_MUTED_BORDER: D2D1_COLOR_F = rgba(91, 75, 48, 0.92);
 const DARK_HALO: D2D1_COLOR_F = rgba(10, 12, 16, 0.80);
 const PILL_BG: D2D1_COLOR_F = rgba(17, 13, 26, 0.93);
-const TEXT_MUTED: D2D1_COLOR_F = rgba(203, 210, 220, 0.96); // #CBD2DC
+const TEXT_MUTED: D2D1_COLOR_F = rgba(203, 210, 220, 0.96);
 
 unsafe extern "system" fn overlay_wndproc(
     hwnd: HWND,
@@ -561,9 +527,25 @@ fn render_perk_tree_overlay(
     }
 }
 
-/// Direct 3x3 augment socket-picker modal overlay (V2b §1.2):
-/// - `BestItem` / `AnySocket`: single `#F3C35A` 2.6px closed bright-gold frame + localized short tag
-/// - `Unusable`: zero cell frame, compact pill beside close button
+#[inline]
+fn to_dip_rect(r: D2D_RECT_F) -> OverlayDipRect {
+    OverlayDipRect::new(r.left, r.top, r.right, r.bottom)
+}
+
+#[inline]
+fn from_dip_rect(r: OverlayDipRect) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    }
+}
+
+/// Direct 3x3 augment socket-picker modal overlay (`DIVERGE_DESIGN.md` §4.5):
+/// - `BestItem` / `AnySocket`: closed frame around target cell + bottom-right interior badge (zero cross-row overlap)
+/// - `Unusable` (`HoldFor` / `FullHold` / `Unusable`): `1.8px` forged bronze guide frame on `[×]` close button
+///   + right-aligned guidance pill flush left (`-6.0 DIP`) of `[×]` (`暂存→{item} · 先关窗`)
 fn render_socket_picker_overlay(
     dc: &ID2D1DeviceContext,
     gfx: &GraphicsEngine,
@@ -581,63 +563,44 @@ fn render_socket_picker_overlay(
     };
 
     let base_picker_label = format_socket_hint(lang, &picker.tag);
-    let dual_txt = picker
-        .dual_badge
-        .as_ref()
-        .and_then(|v| format_dual_aug_verdict(lang, v));
-    let disp_picker_label = if let Some(dual) = dual_txt {
-        format!("{base_picker_label} · {dual}")
-    } else if picker.is_starred {
+    let mut disp_picker_label = if picker.is_starred {
         format!("{} · {base_picker_label}", tr(lang, UiKey::OverlayStarredAug))
     } else {
         base_picker_label
     };
-    let pill_w = (estimate_label_width(&disp_picker_label, 10.5) + 18.0).clamp(72.0, 310.0);
-    let pill_h = 20.0f32;
 
     match picker.kind {
         SocketPickerKind::BestItem | SocketPickerKind::AnySocket => {
-            if picker.is_starred {
-                draw_outer_glow(dc, r, 217, 119, 248, 0.34, 9.0);
-                fill_rect(dc, r, CORE_AUG_FILL);
-                stroke_rect(dc, r, PRIMARY_GOLD_FRAME, 2.6);
-                stroke_rect(dc, inflate_rect(r, -2.0), CORE_AUG_FRAME, 1.2);
-            } else {
-                draw_outer_glow(dc, r, 243, 195, 90, 0.34, 9.0);
-                fill_rect(dc, r, PRIMARY_GOLD_FILL);
-                stroke_rect(dc, r, PRIMARY_GOLD_FRAME, 2.6);
-            }
-            let left = r.left.clamp(4.0, (w_dip - pill_w - 4.0).max(4.0));
-            let top = (r.top - pill_h - 3.0).max(4.0);
-            let pill = D2D_RECT_F {
-                left,
-                top,
-                right: left + pill_w,
-                bottom: top + pill_h,
-            };
-            if picker.is_starred {
-                fill_chamfer_rect(dc, gfx, pill, 2.5, CORE_AUG_BADGE_BG);
-                stroke_rect(dc, pill, PRIMARY_GOLD_FRAME, 1.2);
-                draw_text_simple(dc, gfx, &disp_picker_label, f_sub, pill, PRIMARY_GOLD_FRAME);
-            } else {
-                fill_linear_gradient_v(dc, pill, PRIMARY_GOLD_BADGE_TOP, PRIMARY_GOLD_BADGE_BOT);
-                stroke_rect(dc, pill, PRIMARY_GOLD_FRAME, 1.0);
-                draw_text_simple(dc, gfx, &disp_picker_label, f_sub, pill, PRIMARY_GOLD_BADGE_TEXT);
-            }
+            stroke_round_rect(dc, r, 5.0, DARK_HALO, 4.2);
+            stroke_round_rect(dc, r, 5.0, BUY_GREEN_FRAME, 2.6);
+            let desired_w = (estimate_label_width(&disp_picker_label, 10.0) + 14.0).clamp(52.0, 220.0);
+            let pill = from_dip_rect(socket_picker_cell_badge_rect(to_dip_rect(r), desired_w));
+            fill_round_rect(dc, pill, 4.0, BUY_GREEN_PILL_BG);
+            stroke_round_rect(dc, pill, 4.0, DARK_INK, 1.2);
+            draw_text_simple(dc, gfx, &disp_picker_label, f_sub, pill, DARK_INK);
         }
         SocketPickerKind::Unusable => {
-            let left = r.left.clamp(4.0, (w_dip - pill_w - 4.0).max(4.0));
-            let top = ((r.top + r.bottom - pill_h) * 0.5)
-                .clamp(4.0, (h_dip - pill_h - 4.0).max(4.0));
-            let pill = D2D_RECT_F {
-                left,
-                top,
-                right: left + pill_w,
-                bottom: top + pill_h,
-            };
+            if matches!(
+                picker.tag,
+                SocketHintTag::HoldFor { .. } | SocketHintTag::FullHold
+            ) {
+                disp_picker_label = format!(
+                    "{disp_picker_label} · {}",
+                    tr(lang, UiKey::OverlayCloseFirstSuffix)
+                );
+            }
+            // 1.8px forged bronze guide frame around the `[×]` close button
+            stroke_rect(dc, r, BRONZE_MUTED_BORDER, 1.8);
+            let desired_w = (estimate_label_width(&disp_picker_label, 10.0) + 18.0).clamp(84.0, 290.0);
+            let pill = from_dip_rect(socket_picker_hold_badge_rect(
+                to_dip_rect(r),
+                desired_w,
+                w_dip,
+                h_dip,
+            ));
             fill_chamfer_rect(dc, gfx, pill, 2.5, PILL_BG);
-            stroke_rect(dc, pill, BRONZE_MUTED_BORDER, 1.0);
-            draw_text_simple(dc, gfx, &disp_picker_label, f_sub, pill, TEXT_MUTED);
+            stroke_rect(dc, pill, BRONZE_MUTED_BORDER, 1.1);
+            draw_text_simple(dc, gfx, &disp_picker_label, f_sub, pill, PRIMARY_GOLD_FRAME);
         }
     }
 }
@@ -698,81 +661,6 @@ fn render_skill_up_direct(
     fill_chamfer_rect(dc, gfx, pill, 2.5, REWARD_CARD_BG);
     stroke_rect(dc, pill, frame_col, 1.2);
     draw_text_simple(dc, gfx, &skill_lbl, f_sub, pill, frame_col);
-}
-
-/// V2b §1.3 Shop bottom pure-black safe-zone 4-color mini closed-frame legend strip.
-/// Positioned strictly in the 4K `x: 2020..3050, y: 2052..2108` empty band (0% overlap with shop UI).
-fn render_shop_legend_strip(
-    dc: &ID2D1DeviceContext,
-    gfx: &GraphicsEngine,
-    lang: Language,
-    place: &Place,
-    w_dip: f32,
-    h_dip: f32,
-) {
-    let Ok(f_legend) = gfx.create_text_format(
-        10.5,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-    ) else {
-        return;
-    };
-
-    let bar = shop_norm_to_dip_rect(place, SHOP_LEGEND_SAFE_RECT, w_dip, h_dip);
-    let bar_w = bar.right - bar.left;
-    let bar_h = bar.bottom - bar.top;
-    if bar_w < 160.0 || bar_h < 14.0 {
-        return;
-    }
-
-    fill_chamfer_rect(dc, gfx, bar, 3.0, LEGEND_BAR_BG);
-    stroke_rect(dc, bar, LEGEND_BAR_BORDER, 1.0);
-
-    let labels = shop_legend_labels(lang);
-    let slot_w = (bar_w - 16.0) / 4.0;
-    let swatch_w = 14.0f32;
-    let swatch_h = 10.0f32;
-    let mid_y = (bar.top + bar.bottom) * 0.5;
-
-    let swatches: [(D2D1_COLOR_F, Option<D2D1_COLOR_F>, f32, bool); 4] = [
-        (PRIMARY_GOLD_FRAME, Some(LEGEND_GOLD_FILL), 2.0, false),
-        (CORE_AUG_FRAME, Some(LEGEND_VIOLET_FILL), 2.0, false),
-        (PIN_FRAME, None, 1.8, true),
-        (KIT_OPT_FRAME, Some(LEGEND_TEAL_FILL), 1.8, false),
-    ];
-
-    for (i, label) in labels.iter().enumerate() {
-        let slot_left = bar.left + 8.0 + i as f32 * slot_w;
-        let est_text_w = estimate_label_width(label, 10.5);
-        let group_w = (swatch_w + 6.0 + est_text_w).min(slot_w - 4.0);
-        let gx = slot_left + ((slot_w - group_w) * 0.5).max(0.0);
-
-        let sw_rect = D2D_RECT_F {
-            left: gx,
-            top: mid_y - swatch_h * 0.5,
-            right: gx + swatch_w,
-            bottom: mid_y + swatch_h * 0.5,
-        };
-        let (frame_col, fill_opt, stroke_w, dashed) = swatches[i];
-        if let Some(fill_col) = fill_opt {
-            fill_rect(dc, sw_rect, fill_col);
-        }
-        if dashed {
-            stroke_dashed_rect(dc, gfx, sw_rect, frame_col, stroke_w);
-        } else {
-            stroke_rect(dc, sw_rect, frame_col, stroke_w);
-        }
-
-        let txt_rect = D2D_RECT_F {
-            left: sw_rect.right + 6.0,
-            top: bar.top,
-            right: (slot_left + slot_w - 2.0).max(sw_rect.right + 20.0),
-            bottom: bar.bottom,
-        };
-        draw_text_simple(dc, gfx, label, &f_legend, txt_rect, LEGEND_LABEL_TEXT);
-    }
 }
 
 /// Pure Direct2D rendering routine for `OverlayScene` (also usable offscreen for verification captures).
@@ -843,133 +731,65 @@ pub fn render_midway_overlay(
         return;
     }
 
-    // 2. V2b 4-state closed highlight frames (with v0.5 `◆底材`, `★收藏` gold-violet, and `★收藏首选` gold souvenir)
+    // 2. Minimalist original-tool shop marks (ONLY buyable clicks draw a bright-green rounded frame;
+    // Pin/Unpin draw ONLY a compact pill +4 DIP right of the pin icon with ZERO column box; zero legend bar!)
     for b in &scene.boxes {
         let r = shop_norm_to_dip_rect(&place, b.rect, w_dip, h_dip);
-        let base_label = format_overlay_tag(lang, &b.tag);
-        let dual_label = b
-            .aug_verdict
-            .as_ref()
-            .and_then(|v| format_dual_aug_verdict(lang, v));
-        let disp_label = if let Some(dual) = dual_label {
-            if b.is_starred {
-                dual
-            } else {
-                format!("{base_label} · {dual}")
-            }
-        } else if b.is_starred {
-            format!("{} {base_label}", tr(lang, UiKey::OverlayStarredAug))
+        let disp_label = format_overlay_tag(lang, &b.tag);
+        let desired_w = (estimate_label_width(&disp_label, 10.5) + 14.0).clamp(44.0, 160.0);
+        let is_pin_kind = matches!(
+            b.kind,
+            HighlightKind::SuggestPin | HighlightKind::SuggestUnpin
+        );
+        let pin_btn = if is_pin_kind && b.rect.y < 0.20 {
+            let cx = (r.left + r.right) * 0.5;
+            let pin_half = 9.0_f32;
+            Some(OverlayDipRect::new(
+                cx - pin_half,
+                r.top - pin_half,
+                cx + pin_half,
+                r.top + pin_half,
+            ))
         } else {
-            base_label
+            None
         };
-        let pill_w = (estimate_label_width(&disp_label, 11.5) + 16.0).clamp(48.0, 340.0);
-        let pill_h = 20.0f32;
-        let pill = D2D_RECT_F {
-            left: r.left.clamp(4.0, (w_dip - pill_w - 4.0).max(4.0)),
-            top: (r.top - pill_h - 2.0).max(4.0),
-            right: r.left.clamp(4.0, (w_dip - pill_w - 4.0).max(4.0)) + pill_w,
-            bottom: (r.top - 2.0).max(4.0 + pill_h),
-        };
+        let pill = from_dip_rect(if is_pin_kind {
+            shop_pin_badge_rect(to_dip_rect(r), pin_btn, desired_w, w_dip)
+        } else {
+            shop_card_straddle_badge_rect(to_dip_rect(r), desired_w, w_dip)
+        });
 
         match b.kind {
             HighlightKind::PrimaryBuy => {
-                if b.is_starred {
-                    // Starred attached augment on a target part: gold-violet hybrid frame `★收藏`
-                    draw_outer_glow(dc, r, 243, 195, 90, 0.38, 10.0);
-                    fill_rect(dc, r, CORE_AUG_FILL);
-                    stroke_rect(dc, r, PRIMARY_GOLD_FRAME, 2.6);
-                    stroke_rect(dc, inflate_rect(r, -2.0), CORE_AUG_FRAME, 1.2);
-
-                    fill_chamfer_rect(dc, gfx, pill, 2.5, CORE_AUG_BADGE_BG);
-                    stroke_rect(dc, pill, PRIMARY_GOLD_FRAME, 1.2);
-                    draw_text_simple(dc, gfx, &disp_label, &f_bold, pill, PRIMARY_GOLD_FRAME);
-                } else {
-                    draw_outer_glow(dc, r, 243, 195, 90, 0.38, 10.0);
-                    fill_rect(dc, r, PRIMARY_GOLD_FILL);
-                    stroke_rect(dc, r, PRIMARY_GOLD_FRAME, 2.6);
-
-                    fill_linear_gradient_v(dc, pill, PRIMARY_GOLD_BADGE_TOP, PRIMARY_GOLD_BADGE_BOT);
-                    stroke_rect(dc, pill, PRIMARY_GOLD_FRAME, 1.0);
-                    draw_text_simple(dc, gfx, &disp_label, &f_bold, pill, PRIMARY_GOLD_BADGE_TEXT);
-                }
-            }
-            HighlightKind::CoreAugment => {
-                if b.is_starred && matches!(b.tag, OverlayTag::Souvenir) {
-                    // Starred shop souvenir: bright gold `★收藏首选` frame
-                    draw_outer_glow(dc, r, 243, 195, 90, 0.36, 9.0);
-                    fill_rect(dc, r, PRIMARY_GOLD_FILL);
-                    stroke_rect(dc, r, PRIMARY_GOLD_FRAME, 2.5);
-
-                    fill_linear_gradient_v(dc, pill, PRIMARY_GOLD_BADGE_TOP, PRIMARY_GOLD_BADGE_BOT);
-                    stroke_rect(dc, pill, PRIMARY_GOLD_FRAME, 1.0);
-                    draw_text_simple(dc, gfx, &disp_label, &f_bold, pill, PRIMARY_GOLD_BADGE_TEXT);
-                } else if b.is_starred {
-                    // Starred shop augment: gold-violet hybrid frame `★收藏`
-                    draw_outer_glow(dc, r, 243, 195, 90, 0.34, 9.0);
-                    fill_rect(dc, r, CORE_AUG_FILL);
-                    stroke_rect(dc, r, PRIMARY_GOLD_FRAME, 2.5);
-                    stroke_rect(dc, inflate_rect(r, -2.0), CORE_AUG_FRAME, 1.2);
-
-                    fill_chamfer_rect(dc, gfx, pill, 2.5, CORE_AUG_BADGE_BG);
-                    stroke_rect(dc, pill, PRIMARY_GOLD_FRAME, 1.2);
-                    draw_text_simple(dc, gfx, &disp_label, &f_bold, pill, PRIMARY_GOLD_FRAME);
-                } else {
-                    draw_outer_glow(dc, r, 217, 119, 248, 0.34, 9.0);
-                    fill_rect(dc, r, CORE_AUG_FILL);
-                    stroke_rect(dc, r, CORE_AUG_FRAME, 2.4);
-
-                    fill_chamfer_rect(dc, gfx, pill, 2.5, CORE_AUG_BADGE_BG);
-                    stroke_rect(dc, pill, CORE_AUG_BADGE_BORDER, 1.0);
-                    draw_text_simple(dc, gfx, &disp_label, &f_bold, pill, PURE_WHITE);
-                }
+                // Crisp 2.6px bright-green rounded frame (`#4ADE80`, r=5px, zero fill wash) + solid pill
+                stroke_round_rect(dc, r, 5.0, DARK_HALO, 4.4);
+                stroke_round_rect(dc, r, 5.0, BUY_GREEN_FRAME, 2.6);
+                fill_round_rect(dc, pill, 4.0, BUY_GREEN_PILL_BG);
+                stroke_round_rect(dc, pill, 4.0, DARK_INK, 1.2);
+                draw_text_simple(dc, gfx, &disp_label, &f_bold, pill, DARK_INK);
             }
             HighlightKind::SuggestPin => {
-                if b.pinned_settled {
-                    fill_rect(dc, r, PIN_SETTLED_FILL);
-                    stroke_dashed_rect(dc, gfx, r, PIN_SETTLED_FRAME, 1.4);
-
-                    fill_chamfer_rect(dc, gfx, pill, 2.5, PIN_BADGE_BG);
-                    stroke_rect(dc, pill, PIN_SETTLED_FRAME, 0.9);
-                    draw_text_simple(dc, gfx, &disp_label, &f_sub, pill, PRIMARY_GOLD_FRAME);
-                } else {
-                    draw_outer_glow(dc, r, 212, 155, 75, 0.18, 5.0);
-                    fill_rect(dc, r, PIN_FILL);
-                    stroke_dashed_rect(dc, gfx, r, PIN_FRAME, 2.2);
-
-                    fill_chamfer_rect(dc, gfx, pill, 2.5, PIN_BADGE_BG);
-                    stroke_rect(dc, pill, PRIMARY_GOLD_FRAME, 1.0);
-                    draw_text_simple(dc, gfx, &disp_label, &f_bold, pill, PRIMARY_GOLD_FRAME);
-                }
+                // STRICTLY NO COLUMN BOX — compact lavender pill `锁定` at +4 DIP right of pin button
+                fill_round_rect(dc, pill, 4.0, PIN_LAVENDER_PILL_BG);
+                stroke_round_rect(dc, pill, 4.0, DARK_INK, 1.2);
+                draw_text_simple(dc, gfx, &disp_label, &f_bold, pill, DARK_INK);
             }
             HighlightKind::SuggestUnpin => {
-                draw_outer_glow(dc, r, 224, 108, 90, 0.18, 5.0);
-                fill_rect(dc, r, UNPIN_FILL);
-                stroke_dashed_rect(dc, gfx, r, UNPIN_FRAME, 2.0);
-
-                fill_chamfer_rect(dc, gfx, pill, 2.5, UNPIN_BADGE_BG);
-                stroke_rect(dc, pill, UNPIN_FRAME, 1.0);
-                draw_text_simple(dc, gfx, &disp_label, &f_bold, pill, UNPIN_BADGE_TEXT);
-            }
-            HighlightKind::KitOption => {
-                // Strictly ZERO outer glow; complete 4-sided 1.8px solid mist-teal frame
-                fill_rect(dc, r, KIT_OPT_FILL);
-                stroke_rect(dc, r, KIT_OPT_FRAME, 1.8);
-
-                fill_chamfer_rect(dc, gfx, pill, 2.5, KIT_OPT_BADGE_BG);
-                stroke_rect(dc, pill, KIT_OPT_FRAME, 1.0);
-                draw_text_simple(dc, gfx, &disp_label, &f_sub, pill, KIT_OPT_BADGE_TEXT);
+                // STRICTLY NO COLUMN BOX — compact amber pill `解锁` at +4 DIP right of pin button
+                fill_round_rect(dc, pill, 4.0, UNPIN_AMBER_PILL_BG);
+                stroke_round_rect(dc, pill, 4.0, DARK_INK, 1.2);
+                draw_text_simple(dc, gfx, &disp_label, &f_bold, pill, DARK_INK);
             }
         }
     }
 
-    // 3. Reroll bright-gold L1 frame (gated by unread == 0, 0 mandatory buys, rollable target)
+    // 3. Reroll bright-green pill (strictly hidden whenever any unbought Buy/Finish remains on shelf!)
     if scene.show_reroll_hint {
         if let Some(rr) = scene.reroll_rect {
             let r = shop_norm_to_dip_rect(&place, rr, w_dip, h_dip);
-            let outer = inflate_rect(r, 2.5);
-            draw_outer_glow(dc, outer, 243, 195, 90, 0.34, 9.0);
-            fill_rect(dc, outer, PRIMARY_GOLD_FILL);
-            stroke_rect(dc, outer, PRIMARY_GOLD_FRAME, 2.6);
+            let outer = inflate_rect(r, 2.0);
+            stroke_round_rect(dc, outer, 5.0, DARK_HALO, 4.2);
+            stroke_round_rect(dc, outer, 5.0, BUY_GREEN_FRAME, 2.6);
 
             let formatted = format_reroll_tag(lang, scene.reroll_tag);
             let lbl = if formatted.is_empty() {
@@ -977,161 +797,67 @@ pub fn render_midway_overlay(
             } else {
                 formatted.as_str()
             };
-            let badge_w = (estimate_label_width(lbl, 11.0) + 18.0).clamp(72.0, 160.0);
+            let badge_w = (estimate_label_width(lbl, 11.0) + 18.0).clamp(64.0, 150.0);
             let badge = D2D_RECT_F {
-                left: outer.right + 8.0,
-                top: outer.top + 3.0,
-                right: outer.right + 8.0 + badge_w,
-                bottom: outer.bottom - 3.0,
+                left: outer.right + 6.0,
+                top: outer.top + 2.0,
+                right: outer.right + 6.0 + badge_w,
+                bottom: outer.bottom - 2.0,
             };
-            fill_linear_gradient_v(dc, badge, PRIMARY_GOLD_BADGE_TOP, PRIMARY_GOLD_BADGE_BOT);
-            stroke_rect(dc, badge, PRIMARY_GOLD_FRAME, 1.0);
-            draw_text_simple(dc, gfx, lbl, &f_bold, badge, PRIMARY_GOLD_BADGE_TEXT);
+            fill_round_rect(dc, badge, 4.0, BUY_GREEN_PILL_BG);
+            stroke_round_rect(dc, badge, 4.0, DARK_INK, 1.2);
+            draw_text_simple(dc, gfx, lbl, &f_bold, badge, DARK_INK);
         }
     }
 
-    // 4. Non-blocking partial unread pill in top-right ONLY when unread > 0 for >= 1500ms
-    if scene.occluded_hint {
+    // 4. Optional quiet single-line save-gold note left of gold readout when 0 buys & 0 pins apply
+    if let Some(ref save_item_id) = scene.save_for_item_id {
+        let note = format_save_gold_note(lang, save_item_id);
+        let note_w = (estimate_label_width(&note, 10.5) + 20.0).clamp(96.0, 240.0);
         let anchor = shop_norm_to_dip_rect(
             &place,
-            NormRect {
-                x: 0.78,
-                y: 0.085,
-                w: 0.01,
-                h: 0.01,
-            },
+            NormRect { x: 0.405, y: 0.812, w: 0.01, h: 0.032 },
             w_dip,
             h_dip,
         );
-        let occ_lbl = tr(lang, UiKey::OverlayOccludedHint);
-        let tip_w = (estimate_label_width(occ_lbl, 10.0) + 20.0).clamp(150.0, 260.0);
-        let tip = D2D_RECT_F {
-            left: (anchor.left - tip_w).max(8.0),
-            top: anchor.top.max(8.0),
-            right: anchor.left.max(8.0 + tip_w),
-            bottom: anchor.top.max(8.0) + 22.0,
+        let pill = D2D_RECT_F {
+            left: (anchor.left - note_w - 6.0).max(8.0),
+            top: anchor.top,
+            right: (anchor.left - 6.0).max(8.0 + note_w),
+            bottom: anchor.bottom.max(anchor.top + 24.0),
         };
-        fill_chamfer_rect(dc, gfx, tip, 3.0, PILL_BG);
-        stroke_rect(dc, tip, PIN_FRAME, 0.9);
-        draw_text_simple(dc, gfx, occ_lbl, &f_sub, tip, TEXT_MUTED);
+        fill_round_rect(dc, pill, 4.0, SAVE_NOTE_BG);
+        stroke_round_rect(dc, pill, 4.0, SAVE_NOTE_BORDER, 1.2);
+        draw_text_simple(dc, gfx, &note, &f_sub, pill, TEXT_MUTED);
     }
 
-    // 4b. Final-shop minimal pill at top-center of shop
-    if scene.is_final_shop {
-        let anchor = shop_norm_to_dip_rect(
-            &place,
-            NormRect {
-                x: 0.455,
-                y: 0.088,
-                w: 0.09,
-                h: 0.024,
-            },
-            w_dip,
-            h_dip,
-        );
-        let final_lbl = tr(lang, UiKey::OverlayFinalShop);
-        let pill_w = (estimate_label_width(final_lbl, 11.0) + 18.0).clamp(80.0, 156.0);
-        let cx = (anchor.left + anchor.right) * 0.5;
-        let tip = D2D_RECT_F {
-            left: (cx - pill_w * 0.5).max(8.0),
-            top: anchor.top.max(8.0),
-            right: (cx + pill_w * 0.5).max(8.0 + pill_w),
-            bottom: anchor.top.max(8.0) + 22.0,
-        };
-        fill_chamfer_rect(dc, gfx, tip, 3.0, PILL_BG);
-        stroke_rect(dc, tip, PRIMARY_GOLD_FRAME, 1.1);
-        draw_text_simple(dc, gfx, final_lbl, &f_bold, tip, PRIMARY_GOLD_FRAME);
-    }
-
-    // 4c. 0-Star empty-state bright-gold chamfered banner centered cleanly above main shop columns
+    // 4. Only global shop hint allowed (`DIVERGE_DESIGN.md` §4.5):
+    // 0-Star empty-state bright-gold banner strictly centered 6.0 DIP above the main shop wood frame.
     if scene.no_starred_targets {
-        let anchor = shop_norm_to_dip_rect(
+        let frame_top_anchor = shop_norm_to_dip_rect(
             &place,
             NormRect {
-                x: 0.25,
-                y: 0.118,
-                w: 0.50,
-                h: 0.028,
+                x: 0.20,
+                y: 0.125,
+                w: 0.60,
+                h: 0.01,
             },
             w_dip,
             h_dip,
         );
         let empty_lbl = tr(lang, UiKey::OverlayEmptyStar);
         let pill_w = (estimate_label_width(empty_lbl, 11.5) + 32.0).clamp(240.0, 440.0);
-        let pill_h = 30.0f32;
-        let cx = (anchor.left + anchor.right) * 0.5;
-        let left = (cx - pill_w * 0.5).clamp(8.0, (w_dip - pill_w - 8.0).max(8.0));
-        let top = anchor.top.max(8.0);
-        let tip = D2D_RECT_F {
-            left,
-            top,
-            right: left + pill_w,
-            bottom: top + pill_h,
-        };
+        let pill_h = 28.0f32;
+        let shop_cx = (frame_top_anchor.left + frame_top_anchor.right) * 0.5;
+        let tip = from_dip_rect(shop_empty_star_banner_rect(
+            frame_top_anchor.top,
+            shop_cx,
+            pill_w,
+            pill_h,
+            w_dip,
+        ));
         fill_chamfer_rect(dc, gfx, tip, 4.0, REWARD_CARD_BG);
         stroke_rect(dc, tip, PRIMARY_GOLD_FRAME, 1.6);
         draw_text_simple(dc, gfx, empty_lbl, &f_bold, tip, PRIMARY_GOLD_FRAME);
     }
-
-    // 4d. Visitor item-custody pill (`format_visitor_custody` across all 10 languages)
-    if let Some(ref item_id) = scene.held_visitor_item_id {
-        let localized_notice = format_visitor_custody(lang, item_id);
-        let anchor = shop_norm_to_dip_rect(
-            &place,
-            NormRect {
-                x: 0.72,
-                y: 0.082,
-                w: 0.16,
-                h: 0.024,
-            },
-            w_dip,
-            h_dip,
-        );
-        let pill_w = (estimate_label_width(&localized_notice, 11.0) + 20.0).clamp(112.0, 260.0);
-        let pill_h = 22.0f32;
-        let left = anchor.left.clamp(8.0, (w_dip - pill_w - 8.0).max(8.0));
-        let top = anchor.top.max(8.0);
-        let tip = D2D_RECT_F {
-            left,
-            top,
-            right: left + pill_w,
-            bottom: top + pill_h,
-        };
-        fill_chamfer_rect(dc, gfx, tip, 3.0, PILL_BG);
-        stroke_rect(dc, tip, PRIMARY_GOLD_FRAME, 1.1);
-        draw_text_simple(dc, gfx, &localized_notice, &f_bold, tip, PRIMARY_GOLD_FRAME);
-    }
-
-    // 4e. Save-gold micro-pill above bottom gold/reroll bar when 0 hits & reroll blocked/unneeded
-    if scene.save_gold_hint {
-        let anchor = shop_norm_to_dip_rect(
-            &place,
-            NormRect {
-                x: 0.40,
-                y: 0.774,
-                w: 0.20,
-                h: 0.024,
-            },
-            w_dip,
-            h_dip,
-        );
-        let save_lbl = tr(lang, UiKey::OverlaySaveGold);
-        let pill_w = (estimate_label_width(save_lbl, 10.0) + 24.0).clamp(150.0, 280.0);
-        let pill_h = 22.0f32;
-        let cx = (anchor.left + anchor.right) * 0.5;
-        let left = (cx - pill_w * 0.5).clamp(8.0, (w_dip - pill_w - 8.0).max(8.0));
-        let top = anchor.top.max(8.0);
-        let tip = D2D_RECT_F {
-            left,
-            top,
-            right: left + pill_w,
-            bottom: top + pill_h,
-        };
-        fill_chamfer_rect(dc, gfx, tip, 3.0, PILL_BG);
-        stroke_rect(dc, tip, PIN_FRAME, 1.0);
-        draw_text_simple(dc, gfx, save_lbl, &f_sub, tip, TEXT_MUTED);
-    }
-
-    // 5. V2b §1.3 Bottom pure-black safe-zone 4-color mini closed-frame legend strip
-    render_shop_legend_strip(dc, gfx, lang, &place, w_dip, h_dip);
 }

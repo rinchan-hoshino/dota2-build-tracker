@@ -660,6 +660,10 @@ pub struct MidwayArchPrefs {
     /// ② Starred augment affix IDs or `"skill:<skill_target_id>"`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub augments: Vec<String>,
+    /// True once the user has explicitly customized augment stars for this `(hero|arch)` bucket.
+    /// When `false`, runtime auto-populates Top-K (cap 8) data-backed positive augments by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub augments_customized: bool,
     /// ③ Custom skill-up priority order (e.g. `["R", "W", "Q", "E"]`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skill_prio: Vec<String>,
@@ -667,7 +671,10 @@ pub struct MidwayArchPrefs {
 
 impl MidwayArchPrefs {
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty() && self.augments.is_empty() && self.skill_prio.is_empty()
+        self.items.is_empty()
+            && self.augments.is_empty()
+            && !self.augments_customized
+            && self.skill_prio.is_empty()
     }
 }
 
@@ -1050,6 +1057,7 @@ mod tests {
             MidwayArchPrefs {
                 items: vec!["item_dc_ballista".to_string()],
                 augments: vec!["skill:mirana_leap".to_string()],
+                augments_customized: true,
                 skill_prio: vec!["R".into(), "Q".into(), "E".into(), "W".into()],
             },
         );

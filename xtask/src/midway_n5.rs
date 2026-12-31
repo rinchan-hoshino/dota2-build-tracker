@@ -2090,31 +2090,11 @@ fn apply_eco_pipeline_3step(
                     );
                 }
             }
-            let core_names: Vec<String> = agha
-                .kits
-                .first()
-                .map(|k| {
-                    k.items
-                        .iter()
-                        .filter(|id| !item_map.get(id.as_str()).is_some_and(|m| m.is_boots))
-                        .take(3)
-                        .map(|id| {
-                            item_map
-                                .get(id.as_str())
-                                .map(|m| m.zh.clone())
-                                .unwrap_or_else(|| id.clone())
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            agha.guide_zh = if core_names.len() >= 3 {
-                format!(
-                    "阿哈利姆隐藏路线，首关遇拉比克买书留包不吃，成型核心优先做{}、{}与{}，终局交书直面巅峰法师。",
-                    core_names[0], core_names[1], core_names[2]
-                )
-            } else {
-                "阿哈利姆隐藏路线，首关遇拉比克买书留包不吃，优先拉满持续输出与生存装，终局交书直面巅峰法师。".to_string()
-            };
+            if agha.guide_zh.trim().is_empty() {
+                agha.guide_zh =
+                    "阿哈利姆隐藏路线，首关遇拉比克买书留包不吃，前中期稳血发育围绕核心技能循环清波，终局交书直面巅峰法师。"
+                        .to_string();
+            }
         }
     }
 
@@ -2943,7 +2923,12 @@ fn run_live_eco_stream(
             .filter(|it| is_valid_shop_equipment(it))
             .map(|it| it.id.clone())
             .collect(),
-        valid_affixes: md.affixes.iter().map(|a| a.short.clone()).collect(),
+        valid_affixes: md
+            .affixes
+            .iter()
+            .filter(|a| !matches!(a.pool.as_str(), "Eldritch" | "EventNPC"))
+            .map(|a| a.short.clone())
+            .collect(),
         valid_souvs: md.souvenirs.iter().map(|s| s.short.clone()).collect(),
         item_pool_affixes: md
             .affixes
@@ -3152,7 +3137,12 @@ fn run_local_lean_eco_stream(
         .filter(|it| it.is_recommendable())
         .map(|it| it.id.clone())
         .collect();
-    let valid_affixes: HashSet<String> = md.affixes.iter().map(|a| a.short.clone()).collect();
+    let valid_affixes: HashSet<String> = md
+        .affixes
+        .iter()
+        .filter(|a| !matches!(a.pool.as_str(), "Eldritch" | "EventNPC"))
+        .map(|a| a.short.clone())
+        .collect();
     let valid_souvs: HashSet<String> = md.souvenirs.iter().map(|s| s.short.clone()).collect();
 
     let file = File::open(lean_path)
@@ -4274,6 +4264,7 @@ mod tests {
             heroes: Vec::new(),
             sockets: 2,
             active: false,
+            is_toggle: false,
             cooldown: 0.0,
             archetypes: vec![Archetype::Physical],
             core_archetypes: vec![Archetype::Physical],
@@ -4368,6 +4359,7 @@ mod tests {
             overlaps: Vec::new(),
             neutral_archetypes: Vec::new(),
             augment_item_synergy: BTreeMap::new(),
+            aug_icon_index: BTreeMap::new(),
         }
     }
 

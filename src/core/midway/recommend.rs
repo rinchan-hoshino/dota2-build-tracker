@@ -1,10 +1,14 @@
-use crate::core::i18n::{tr, Language, UiKey};
+use crate::core::i18n::{
+    affix_name_by_id, item_name, skill_target_display_name, souvenir_name, tr, Language, UiKey,
+};
+use crate::core::midway::augment::{effective_skill_profile, is_augment_starred};
 use crate::core::midway::data::{
-    ArchKit, ArchSkillProfile, Archetype, ItemCategory, KitTier, MidwayDb, MidwayItem,
-    CORE_STEPPING_STONES,
+    ArchKit, ArchSkillProfile, Archetype, ItemCategory, KitTier, MidwayAffix, MidwayDb, MidwayItem,
+    SkillAffinity, CORE_STEPPING_STONES,
 };
 use crate::core::midway::recipe::{has_any_owned_component, resolve_craft_tree, CraftTree};
-use std::collections::HashSet;
+use crate::core::midway::{hero_qwer_slots, MidwaySession};
+use std::collections::{BTreeMap, HashSet};
 
 /// Format cleared-run item share (`0.1..=100.0` -> `"XX.X%"`, `clear_count > 0 && pct < 0.1` -> `"<0.1%"`,
 /// `clear_count == 0` -> `"--"`). Strictly zero `+/-` signs and zero `"0.0%"`.
@@ -226,6 +230,42 @@ pub struct RecommendationBoard {
     pub other: Vec<RecommendedItem>,
     /// Clustered skill affinity profile (`CoreSkill` / `SupportSkill` / `OffBuildSkill`) for this archetype.
     pub core_skill_profile: ArchSkillProfile,
+}
+
+impl RecommendationBoard {
+    /// Full deduplicated pool of all legal Midway items across `core`, `utility`, and `other`,
+    /// ordered by real cleared-run share DESC (`--` zero-sample entries at tail).
+    pub fn all_optional_items(&self) -> Vec<&RecommendedItem> {
+        let mut seen = HashSet::new();
+        let mut all: Vec<&RecommendedItem> = Vec::with_capacity(
+            self.core.len() + self.utility.len() + self.other.len(),
+        );
+        for item in self
+            .core
+            .iter()
+            .chain(self.utility.iter())
+            .chain(self.other.iter())
+        {
+            if seen.insert(item.item_id.as_str()) {
+                all.push(item);
+            }
+        }
+        all.sort_by(|a, b| {
+            let a_has = a.clear_count > 0;
+            let b_has = b.clear_count > 0;
+            b_has
+                .cmp(&a_has)
+                .then_with(|| {
+                    b.clear_share
+                        .unwrap_or(-1.0)
+                        .total_cmp(&a.clear_share.unwrap_or(-1.0))
+                })
+                .then_with(|| b.clear_count.cmp(&a.clear_count))
+                .then_with(|| b.cost.cmp(&a.cost))
+                .then_with(|| a.item_id.cmp(&b.item_id))
+        });
+        all
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -718,6 +758,667 @@ where
     });
     out.truncate(5);
     out
+}
+
+// ============================================================================
+// Mode 2 Five-Section Collapsible Architecture & Decoupled View-Model Projections
+// (`DIVERGE_DESIGN.md` §3.1 & §3.3 — pure UI projection, zero underlying win-rate changes)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MidwaySectionId {
+    Kits,       // 1. Complete 6-Item Kits (default open)
+    Augments,   // 2. Augment Recommendations (default collapsed)
+    SkillRoute, // 3. Skill Route (default collapsed)
+    Souvenirs,  // 4. Souvenir Recommendations (default collapsed, read-only)
+    OtherPool,  // Sub-drawer nested inside Kits (default collapsed)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AugmentGroupTab {
+    #[default]
+    CoreArchetype, // Core build hero-skill affixes
+    NeutralPool,   // Item-socket / universal / souvenir neutral affixes
+    AllAndAvoid,   // Support skill affixes + off-build avoid affixes
+}
+
+/// Single consolidated ephemeral UI interaction state for Mode 2 (Midway of Madness).
+/// Atomically reset on hero switch (`reset_for_hero`) or archetype switch (`reset_for_archetype`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MidwayViewTransientState {
+    pub kits_open: bool,
+    pub show_all_kits: bool,
+    pub augments_open: bool,
+    pub show_all_augments: bool,
+    pub skill_route_open: bool,
+    pub souvenirs_open: bool,
+    pub show_all_souvenirs: bool,
+    pub other_pool_open: bool,
+    pub focused_slot_idx: usize,
+    pub preview_flex_item_id: Option<String>,
+    pub recipe_drill_item_id: Option<String>,
+    pub hero_picker_open: bool,
+    pub hero_query: String,
+}
+
+/// Compatibility alias for architectural tests and call sites.
+pub type MidwayFoldState = MidwayViewTransientState;
+
+impl Default for MidwayViewTransientState {
+    fn default() -> Self {
+        Self {
+            kits_open: true,
+            show_all_kits: false,
+            augments_open: true,
+            show_all_augments: false,
+            skill_route_open: false,
+            souvenirs_open: false,
+            show_all_souvenirs: false,
+            other_pool_open: false,
+            focused_slot_idx: 0,
+            preview_flex_item_id: None,
+            recipe_drill_item_id: None,
+            hero_picker_open: false,
+            hero_query: String::new(),
+        }
+    }
+}
+
+impl MidwayViewTransientState {
+    /// Atomic full reset when switching to another hero or resetting current-match overrides.
+    pub fn reset_for_hero(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Atomic clear of ephemeral drill/preview/expand/picker states when switching archetype.
+    pub fn reset_for_archetype(&mut self) {
+        self.show_all_kits = false;
+        self.show_all_augments = false;
+        self.show_all_souvenirs = false;
+        self.other_pool_open = false;
+        self.focused_slot_idx = 0;
+        self.preview_flex_item_id = None;
+        self.recipe_drill_item_id = None;
+        self.hero_picker_open = false;
+        self.hero_query.clear();
+    }
+
+    pub fn is_open(&self, id: MidwaySectionId) -> bool {
+        match id {
+            MidwaySectionId::Kits => self.kits_open,
+            MidwaySectionId::Augments => self.augments_open,
+            MidwaySectionId::SkillRoute => self.skill_route_open,
+            MidwaySectionId::Souvenirs => self.souvenirs_open,
+            MidwaySectionId::OtherPool => self.other_pool_open,
+        }
+    }
+
+    pub fn toggle(&mut self, id: MidwaySectionId) -> bool {
+        match id {
+            MidwaySectionId::Kits => {
+                self.kits_open = !self.kits_open;
+                self.kits_open
+            }
+            MidwaySectionId::Augments => {
+                self.augments_open = !self.augments_open;
+                self.augments_open
+            }
+            MidwaySectionId::SkillRoute => {
+                self.skill_route_open = !self.skill_route_open;
+                self.skill_route_open
+            }
+            MidwaySectionId::Souvenirs => {
+                self.souvenirs_open = !self.souvenirs_open;
+                self.souvenirs_open
+            }
+            MidwaySectionId::OtherPool => {
+                self.other_pool_open = !self.other_pool_open;
+                self.other_pool_open
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AugmentRarityTier {
+    Common,
+    Uncommon,
+    Rare,
+    Legendary,
+    /// When current baked DB has no rarity tier injected, hide the badge (zero fabricated data).
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecommendedAugmentRow {
+    pub affix_id: String,
+    pub group: AugmentGroupTab,
+    /// Official circular ability / item-affix / souvenir icon ID in `midway_aug_icons.bin`.
+    pub icon_id: Option<u16>,
+    /// Hero skill short name (e.g. "炽魂") or item-socket compatibility badge ("主动装孔" / "通用装孔" / "最佳: 雷神之锤").
+    pub carrier_badge: String,
+    pub display_name: String,
+    pub rarity: AugmentRarityTier,
+    pub affinity: SkillAffinity,
+    pub clear_share_pct: Option<f32>,
+    pub clear_count: Option<u32>,
+    /// True when backed by positive archetype/souvenir recommendation data; false for low-freq/zero-sample
+    /// legal optional pool entries appended below so the UI can let players star ANY legal augment.
+    pub is_recommended: bool,
+    pub starred: bool,
+    pub avoid_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecommendedSkillChip {
+    pub skill_key: String,
+    pub display_name: String,
+    pub affinity: SkillAffinity,
+    pub starred: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecommendedSkillStep {
+    pub rank: usize,
+    pub key_cap: String,
+    pub skill_id: String,
+    pub icon_id: Option<u16>,
+    pub display_name: String,
+    pub is_ultimate: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecommendedSouvenirRow {
+    pub souvenir_short: String,
+    pub icon_id: Option<u16>,
+    pub display_name: String,
+    pub clear_share_pct: f32,
+    pub clear_count: Option<u32>,
+    pub owned_in_match: bool,
+    pub triggers_neutral_arch: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MidwaySectionVms {
+    pub augments: Vec<RecommendedAugmentRow>,
+    pub skill_chips: Vec<RecommendedSkillChip>,
+    pub skill_steps: Vec<RecommendedSkillStep>,
+    pub opening_three_levels: [String; 3],
+    pub skill_custom: bool,
+    pub souvenirs: Vec<RecommendedSouvenirRow>,
+    pub owned_souvenir_count: usize,
+}
+
+fn active_aug_stats_map<'a>(
+    db: &'a MidwayDb,
+    session: &MidwaySession,
+) -> Option<&'a BTreeMap<String, f32>> {
+    if session.selected_archetype_id.starts_with("neutral:") {
+        db.neutral_archetype(&session.selected_archetype_id)
+            .map(|n| &n.aug_stats)
+    } else {
+        db.build_archetype(&session.hero_npc, &session.selected_archetype_id)
+            .map(|a| &a.aug_stats)
+    }
+}
+
+fn active_souv_stats_map<'a>(
+    db: &'a MidwayDb,
+    session: &MidwaySession,
+) -> Option<&'a BTreeMap<String, f32>> {
+    if session.selected_archetype_id.starts_with("neutral:") {
+        db.neutral_archetype(&session.selected_archetype_id)
+            .map(|n| &n.souv_stats)
+    } else {
+        db.build_archetype(&session.hero_npc, &session.selected_archetype_id)
+            .map(|a| &a.souv_stats)
+    }
+}
+
+fn infer_item_socket_badge(db: &MidwayDb, affix_short: &str, lang: Language) -> String {
+    if let Some(syns) = db.raw.augment_item_synergy.get(affix_short) {
+        if let Some(top) = syns.first() {
+            if top.pick_pct >= 35.0 {
+                if let Some(it) = db.item(&top.item_id) {
+                    return format!(
+                        "{} {}",
+                        tr(lang, UiKey::MidwayAugBestPrefix),
+                        item_name(lang, &it.id, &it.zh, &it.en)
+                    );
+                }
+            }
+            let top_slice = &syns[..syns.len().min(3)];
+            let all_active = !top_slice.is_empty()
+                && top_slice
+                    .iter()
+                    .all(|s| db.item(&s.item_id).is_some_and(|it| it.active));
+            if all_active {
+                return tr(lang, UiKey::MidwayAugActiveSlot).to_string();
+            }
+        }
+    }
+    if affix_short.contains("active") {
+        tr(lang, UiKey::MidwayAugActiveSlot).to_string()
+    } else {
+        tr(lang, UiKey::MidwayAugAnySlot).to_string()
+    }
+}
+
+fn strip_redundant_carrier_prefix(display_name: &str, carrier: &str) -> String {
+    if carrier.is_empty() {
+        return display_name.to_string();
+    }
+    let mut cur = display_name.trim();
+    loop {
+        let mut stripped = false;
+        for sep in ["·", " · ", ": ", "：", " - "] {
+            let prefix = format!("{carrier}{sep}");
+            if let Some(rest) = cur.strip_prefix(&prefix) {
+                let trimmed = rest.trim();
+                if !trimmed.is_empty() {
+                    cur = trimmed;
+                    stripped = true;
+                    break;
+                }
+            }
+        }
+        if !stripped {
+            break;
+        }
+    }
+    cur.to_string()
+}
+
+/// Build decoupled read-only view models for all collapsible Mode 2 sections (`Augments`,
+/// `SkillRoute`, `Souvenirs`) without altering underlying recommendation win-rate scoring.
+pub fn build_midway_section_vms(
+    db: &MidwayDb,
+    session: &MidwaySession,
+    _board: &RecommendationBoard,
+    lang: Language,
+) -> MidwaySectionVms {
+    let eff_starred_augs = session.effective_starred_augments(db);
+    let starred_augs = eff_starred_augs.as_slice();
+    let eff_profile = effective_skill_profile(
+        db,
+        &session.hero_npc,
+        &session.selected_archetype_id,
+        starred_augs,
+    );
+
+    // 1. Skill snowball target chips (CoreSkill -> SupportSkill -> OffBuildSkill)
+    let mut skill_chips: Vec<RecommendedSkillChip> = Vec::new();
+    let mut seen_skills: HashSet<String> = HashSet::new();
+    for (sk, _) in &eff_profile.core_skills {
+        if seen_skills.insert(sk.clone()) {
+            let key_id = format!("skill:{sk}");
+            skill_chips.push(RecommendedSkillChip {
+                skill_key: sk.clone(),
+                display_name: skill_target_display_name(lang, db, sk),
+                affinity: SkillAffinity::CoreSkill,
+                starred: starred_augs.iter().any(|x| x == &key_id),
+            });
+        }
+    }
+    for sk in &eff_profile.support_skills {
+        if seen_skills.insert(sk.clone()) {
+            let key_id = format!("skill:{sk}");
+            skill_chips.push(RecommendedSkillChip {
+                skill_key: sk.clone(),
+                display_name: skill_target_display_name(lang, db, sk),
+                affinity: SkillAffinity::SupportSkill,
+                starred: starred_augs.iter().any(|x| x == &key_id),
+            });
+        }
+    }
+    for sk in &eff_profile.off_build_skills {
+        if seen_skills.insert(sk.clone()) {
+            let key_id = format!("skill:{sk}");
+            skill_chips.push(RecommendedSkillChip {
+                skill_key: sk.clone(),
+                display_name: skill_target_display_name(lang, db, sk),
+                affinity: SkillAffinity::OffBuildSkill,
+                starred: starred_augs.iter().any(|x| x == &key_id),
+            });
+        }
+    }
+
+    // 2. Augment rows: unified single-pool list sorted strictly by real data strength (zero CoreSkill > SupportSkill
+    // caste suppression!), PLUS full legal optional pool (all hero skill affixes + all legal generic Item affixes +
+    // bound neutral/held souvenir affixes) so the player can scroll/expand and star ANY legal augment freely.
+    let hero_rec = db.hero(&session.hero_npc);
+    let starred_items = session.current_stars();
+    let bound_neutral_relic = session
+        .selected_archetype_id
+        .strip_prefix("neutral:")
+        .map(|s| format!("item_dark_carnival_relic_{s}"));
+    let owned_relic_targets: HashSet<String> = session
+        .souvenirs
+        .iter()
+        .map(|s| {
+            if s.starts_with("item_dark_carnival_relic_") {
+                s.clone()
+            } else {
+                format!("item_dark_carnival_relic_{s}")
+            }
+        })
+        .collect();
+    let kit_has_legal_carrier = |short: &str| -> bool {
+        if starred_items.is_empty() {
+            return true;
+        }
+        starred_items
+            .iter()
+            .filter_map(|id| db.item(id))
+            .any(|it| it.is_legal_for_affix(short))
+    };
+
+    let mut augments: Vec<RecommendedAugmentRow> = Vec::new();
+    let mut seen_affix_shorts: HashSet<String> = HashSet::new();
+
+    let push_affix_row = |augments: &mut Vec<RecommendedAugmentRow>,
+                          seen: &mut HashSet<String>,
+                          af: &MidwayAffix,
+                          share_opt: Option<f32>,
+                          is_recommended: bool| {
+        if matches!(af.pool.as_str(), "Eldritch" | "EventNPC") {
+            return;
+        }
+        if !seen.insert(af.short.clone()) {
+            return;
+        }
+        let (affinity, _) = db.classify_affix_affinity(
+            &session.hero_npc,
+            &session.selected_archetype_id,
+            &eff_profile,
+            &af.short,
+        );
+        let group = if af.pool == "Item" || af.pool == "Souvenir" {
+            if bound_neutral_relic.as_deref() == Some(af.target.trim()) {
+                AugmentGroupTab::CoreArchetype
+            } else {
+                AugmentGroupTab::NeutralPool
+            }
+        } else if affinity == SkillAffinity::CoreSkill {
+            AugmentGroupTab::CoreArchetype
+        } else {
+            AugmentGroupTab::AllAndAvoid
+        };
+
+        let rarity = af
+            .starting_tier_idx()
+            .map(|t| match t {
+                0 => AugmentRarityTier::Common,
+                1 => AugmentRarityTier::Uncommon,
+                2 => AugmentRarityTier::Rare,
+                3 => AugmentRarityTier::Legendary,
+                _ => AugmentRarityTier::Unknown,
+            })
+            .unwrap_or(AugmentRarityTier::Unknown);
+
+        let icon_id = db
+            .aug_icon_id(&af.id, &af.target)
+            .or_else(|| db.aug_icon_id(&af.short, ""));
+
+        let carrier_badge = if af.pool == "Item" {
+            infer_item_socket_badge(db, &af.short, lang)
+        } else if af.pool == "Souvenir" {
+            if let Some(sv) = db.souvenir(&af.target) {
+                souvenir_name(lang, &sv.short, &sv.zh, &sv.en)
+            } else {
+                tr(lang, UiKey::MidwayAugAnySlot).to_string()
+            }
+        } else {
+            skill_target_display_name(lang, db, &af.target)
+        };
+
+        let raw_name = affix_name_by_id(lang, &af.id);
+        let display_name = if !carrier_badge.is_empty() {
+            strip_redundant_carrier_prefix(&raw_name, &carrier_badge)
+        } else {
+            raw_name
+        };
+        let clear_share_pct = share_opt.filter(|s| s.is_finite() && *s > 0.0);
+        let clear_count = hero_rec
+            .and_then(|h| {
+                h.aug_stats
+                    .get(&af.short)
+                    .or_else(|| h.aug_stats.get(&af.id))
+            })
+            .map(|&(_, c)| c.round().max(0.0) as u32)
+            .filter(|&c| c > 0);
+        let starred = is_augment_starred(db, &af.short, starred_augs);
+        let avoid_reason = if !is_recommended && affinity == SkillAffinity::OffBuildSkill {
+            Some(tr(lang, UiKey::MidwayAugAvoidTag).to_string())
+        } else {
+            None
+        };
+
+        augments.push(RecommendedAugmentRow {
+            affix_id: af.short.clone(),
+            group,
+            icon_id,
+            carrier_badge,
+            display_name,
+            rarity,
+            affinity,
+            clear_share_pct,
+            clear_count,
+            is_recommended,
+            starred,
+            avoid_reason,
+        });
+    };
+
+    // Pass A: Archetype-backed positive affixes (ranked first, `is_recommended = true` when legal & positive)
+    let active_aug_map = active_aug_stats_map(db, session);
+    if let Some(aug_map) = active_aug_map {
+        for (aug_id, &share) in aug_map {
+            let Some(af) = db.affix(aug_id) else { continue };
+            if matches!(af.pool.as_str(), "Eldritch" | "EventNPC") {
+                continue;
+            }
+            if !af.hero.is_empty() && af.hero != session.hero_npc {
+                continue;
+            }
+            if af.pool == "Souvenir" {
+                let is_bound = bound_neutral_relic.as_deref() == Some(af.target.trim());
+                let is_owned = owned_relic_targets.contains(af.target.trim());
+                if !is_bound && !is_owned {
+                    continue;
+                }
+            }
+            let item_legal = af.pool != "Item" || kit_has_legal_carrier(&af.short);
+            let is_rec = share.is_finite() && share >= 5.0 && item_legal;
+            push_affix_row(
+                &mut augments,
+                &mut seen_affix_shorts,
+                af,
+                Some(share),
+                is_rec,
+            );
+        }
+    }
+
+    // Pass B: Guarantee ALL remaining legal hero skill affixes, bound/owned souvenir affixes, and ALL generic
+    // Item-pool affixes are present in the full optional pool (never truncated to 6!).
+    for af in &db.raw.affixes {
+        if matches!(af.pool.as_str(), "Eldritch" | "EventNPC") {
+            continue;
+        }
+        if seen_affix_shorts.contains(&af.short) {
+            continue;
+        }
+        let include = match af.pool.as_str() {
+            "Item" => true,
+            "Souvenir" => {
+                bound_neutral_relic.as_deref() == Some(af.target.trim())
+                    || owned_relic_targets.contains(af.target.trim())
+            }
+            _ => !af.hero.is_empty() && af.hero == session.hero_npc,
+        };
+        if !include {
+            continue;
+        }
+        let share_opt = active_aug_map.and_then(|m| m.get(&af.short).copied());
+        let is_bound_souv =
+            af.pool == "Souvenir" && bound_neutral_relic.as_deref() == Some(af.target.trim());
+        let is_rec = is_bound_souv
+            || (share_opt.is_some_and(|s| s >= 5.0)
+                && (af.pool != "Item" || kit_has_legal_carrier(&af.short)));
+        push_affix_row(&mut augments, &mut seen_affix_shorts, af, share_opt, is_rec);
+    }
+
+    // Single real-data ordering: recommended positive entries DESC by clear_share_pct -> clear_count,
+    // followed by remaining full-pool optional affixes (zero CoreSkill > SupportSkill caste suppression!).
+    augments.sort_by(|a, b| {
+        b.is_recommended
+            .cmp(&a.is_recommended)
+            .then_with(|| {
+                b.clear_share_pct
+                    .unwrap_or(-1.0)
+                    .total_cmp(&a.clear_share_pct.unwrap_or(-1.0))
+            })
+            .then_with(|| b.clear_count.unwrap_or(0).cmp(&a.clear_count.unwrap_or(0)))
+            .then_with(|| b.starred.cmp(&a.starred))
+            .then_with(|| a.affix_id.cmp(&b.affix_id))
+    });
+
+    // 3. Skill Route steps + Lv 1..3 opening sequence
+    let effective_order = session.effective_skill_prio(db);
+    let skill_custom = !session.current_skill_prio().is_empty();
+    let qwer_slots = hero_qwer_slots(&session.hero_npc);
+    let mut skill_steps: Vec<RecommendedSkillStep> = Vec::with_capacity(effective_order.len());
+    for (idx, key_cap) in effective_order.iter().enumerate() {
+        let slot_i = match key_cap.as_str() {
+            "Q" => Some(0usize),
+            "W" => Some(1usize),
+            "E" => Some(2usize),
+            "R" => Some(3usize),
+            _ => None,
+        };
+        let skill_id = slot_i
+            .and_then(|si| qwer_slots.map(|arr| arr[si]))
+            .unwrap_or("")
+            .to_string();
+        let display_name = if !skill_id.is_empty() {
+            skill_target_display_name(lang, db, &skill_id)
+        } else {
+            key_cap.clone()
+        };
+        let icon_id = if !skill_id.is_empty() {
+            db.aug_icon_id(&skill_id, &skill_id)
+        } else {
+            None
+        };
+        skill_steps.push(RecommendedSkillStep {
+            rank: idx + 1,
+            key_cap: key_cap.clone(),
+            skill_id,
+            icon_id,
+            display_name,
+            is_ultimate: key_cap == "R",
+        });
+    }
+
+    let opening_three_levels = {
+        let mut from_db: Vec<String> = Vec::with_capacity(3);
+        if let (Some(slots), Some(order_slice)) = (
+            qwer_slots,
+            db.arch_skill_order(&session.hero_npc, &session.selected_archetype_id),
+        ) {
+            const LABELS: [&str; 4] = ["Q", "W", "E", "R"];
+            for raw in order_slice {
+                let bare = raw.strip_suffix("_dc").unwrap_or(raw);
+                for (si, &canon) in slots.iter().enumerate() {
+                    if !canon.is_empty() && (bare == canon || raw == canon) {
+                        from_db.push(LABELS[si].to_string());
+                        break;
+                    }
+                }
+                if from_db.len() >= 3 {
+                    break;
+                }
+            }
+        }
+        if from_db.len() == 3 {
+            [from_db[0].clone(), from_db[1].clone(), from_db[2].clone()]
+        } else {
+            let basics: Vec<&str> = effective_order
+                .iter()
+                .map(|s| s.as_str())
+                .filter(|&k| k != "R")
+                .collect();
+            let first = basics
+                .first()
+                .copied()
+                .or_else(|| effective_order.first().map(|s| s.as_str()))
+                .unwrap_or("Q")
+                .to_string();
+            let second = basics
+                .get(1)
+                .copied()
+                .or_else(|| effective_order.get(1).map(|s| s.as_str()))
+                .unwrap_or("W")
+                .to_string();
+            [first.clone(), second, first]
+        }
+    };
+
+    // 4. Read-only Souvenir Recommendations (full positive ranking; auto-excludes neutral archetype's own premise souvenir)
+    let neutral_self_souv = session.selected_archetype_id.strip_prefix("neutral:");
+    let mut raw_souvs: Vec<(String, f32)> = active_souv_stats_map(db, session)
+        .map(|m| {
+            m.iter()
+                .filter(|(k, &v)| v.is_finite() && v > 0.0 && neutral_self_souv != Some(k.as_str()))
+                .map(|(k, &v)| (k.clone(), v))
+                .collect()
+        })
+        .unwrap_or_default();
+    raw_souvs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let mut souvenirs: Vec<RecommendedSouvenirRow> = Vec::with_capacity(raw_souvs.len());
+    let mut owned_souvenir_count = 0usize;
+    for (short, share) in raw_souvs {
+        let sv = db.souvenir(&short);
+        let fallback_zh = sv.map(|s| s.zh.as_str()).unwrap_or(short.as_str());
+        let fallback_en = sv.map(|s| s.en.as_str()).unwrap_or(short.as_str());
+        let display_name = souvenir_name(lang, &short, fallback_zh, fallback_en);
+        let clear_count = hero_rec
+            .and_then(|h| h.souv_stats.get(&short))
+            .map(|&(_, c)| c.round().max(0.0) as u32)
+            .filter(|&c| c > 0);
+        let owned_in_match = session
+            .souvenirs
+            .iter()
+            .any(|s| s == &short || s.ends_with(&short));
+        if owned_in_match {
+            owned_souvenir_count += 1;
+        }
+        let triggers_neutral_arch = db.match_neutral_souvenir_archetype(&short).is_some();
+        let icon_id = sv
+            .and_then(|s| db.souvenir_icon_id(&s.id))
+            .or_else(|| db.souvenir_icon_id(&short));
+        souvenirs.push(RecommendedSouvenirRow {
+            souvenir_short: short,
+            icon_id,
+            display_name,
+            clear_share_pct: share,
+            clear_count,
+            owned_in_match,
+            triggers_neutral_arch,
+        });
+    }
+
+    MidwaySectionVms {
+        augments,
+        skill_chips,
+        skill_steps,
+        opening_three_levels,
+        skill_custom,
+        souvenirs,
+        owned_souvenir_count,
+    }
 }
 
 #[cfg(test)]
@@ -1373,6 +2074,154 @@ mod tests {
                 it.core_archetypes.contains(&Archetype::Magic),
                 "Lina Magic Core top-3 must stay pure magic, got {}",
                 rec.item_id
+            );
+        }
+    }
+
+    #[test]
+    fn v06_build_midway_section_vms_and_move_skill_prio_across_all_31_heroes() {
+        use std::collections::BTreeMap;
+
+        let db = real_db();
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
+
+        for hero in &db.raw.heroes {
+            sess.select_hero(&db, &hero.npc);
+            let vms = build_midway_section_vms(&db, &sess, &sess.board, Language::ZhCn);
+            assert!(
+                !vms.skill_steps.is_empty(),
+                "hero {} must have skill_steps",
+                hero.npc
+            );
+            for step in &vms.skill_steps {
+                assert!(
+                    !step.display_name.is_empty(),
+                    "hero {} skill {} must resolve a localized display name",
+                    hero.npc,
+                    step.key_cap
+                );
+                if !step.skill_id.is_empty() {
+                    let has_cjk = step
+                        .display_name
+                        .chars()
+                        .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
+                    assert!(
+                        has_cjk,
+                        "hero {} skill {} ({}) leaked non-CJK fallback '{}'",
+                        hero.npc,
+                        step.key_cap,
+                        step.skill_id,
+                        step.display_name
+                    );
+                }
+            }
+            for w in vms.souvenirs.windows(2) {
+                assert!(
+                    w[0].clear_share_pct >= w[1].clear_share_pct - 1e-4,
+                    "souvenirs must be sorted descending by clear_share_pct"
+                );
+            }
+            for row in &vms.augments {
+                assert!(!row.display_name.is_empty());
+                assert!(!row.display_name.contains("affix_"));
+                if !row.carrier_badge.is_empty() {
+                    let dup_prefix = format!("{}·", row.carrier_badge);
+                    assert!(
+                        !row.display_name.starts_with(&dup_prefix),
+                        "hero {} augment '{}' repeats carrier prefix '{}'",
+                        hero.npc,
+                        row.display_name,
+                        dup_prefix
+                    );
+                }
+            }
+        }
+
+        // Verify adjacent ±1 skill priority reorder (`MoveSkillPrio`)
+        sess.select_hero(&db, "npc_dota_hero_lina");
+        let orig = sess.effective_skill_prio(&db);
+        assert!(orig.len() >= 3);
+        let second = orig[1].clone();
+        sess.move_skill_prio(&db, &second, -1);
+        let after_up = sess.effective_skill_prio(&db);
+        assert_eq!(after_up[0], second);
+        assert_eq!(after_up[1], orig[0]);
+        sess.move_skill_prio(&db, &second, 1);
+        let after_dn = sess.effective_skill_prio(&db);
+        assert_eq!(after_dn, orig);
+    }
+
+    #[test]
+    fn slice2b_transient_state_and_full_optional_pools_invariants() {
+        let db = real_db();
+
+        // 1. MidwayViewTransientState defaults & atomic resets
+        let mut st = MidwayViewTransientState::default();
+        assert!(st.kits_open && st.augments_open);
+        assert!(!st.show_all_kits && !st.show_all_augments && !st.show_all_souvenirs && !st.other_pool_open);
+        st.show_all_kits = true;
+        st.show_all_augments = true;
+        st.show_all_souvenirs = true;
+        st.other_pool_open = true;
+        st.focused_slot_idx = 3;
+        st.preview_flex_item_id = Some("item_satanic".into());
+        st.recipe_drill_item_id = Some("item_reaver".into());
+        st.hero_picker_open = true;
+        st.hero_query = "lina".into();
+
+        st.reset_for_archetype();
+        assert!(!st.show_all_kits && !st.show_all_augments && !st.show_all_souvenirs && !st.other_pool_open);
+        assert_eq!(st.focused_slot_idx, 0);
+        assert!(st.preview_flex_item_id.is_none());
+        assert!(st.recipe_drill_item_id.is_none());
+        assert!(!st.hero_picker_open && st.hero_query.is_empty());
+
+        st.skill_route_open = true;
+        st.reset_for_hero();
+        assert_eq!(st, MidwayViewTransientState::default());
+
+        // 2. Full optional item pool, untruncated legal augment pool, official skill icons & neutral souvenir self-filter
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), true);
+        sess.select_hero(&db, "npc_dota_hero_lina");
+        let all_items = sess.board.all_optional_items();
+        assert!(
+            all_items.len() > 60,
+            "all_optional_items must expose full legal item catalog (>60), got {}",
+            all_items.len()
+        );
+        let vms = build_midway_section_vms(&db, &sess, &sess.board, Language::ZhCn);
+        assert!(
+            vms.augments.len() > 15,
+            "vms.augments must include full legal hero+generic pool (>15), got {}",
+            vms.augments.len()
+        );
+        assert!(
+            vms.augments.iter().any(|r| r.display_name.contains("属性和被动加成") || r.display_name.contains("强化威力")),
+            "vms.augments must contain official VPK item-affix names"
+        );
+        assert!(
+            vms.skill_steps.len() == 4 && vms.skill_steps.iter().all(|s| s.icon_id.is_some()),
+            "all 4 Lina skill steps must resolve official ability icon_ids: {:?}",
+            vms.skill_steps
+        );
+        assert!(
+            vms.souvenirs.len() >= 4,
+            "Lina must have full ranked souvenir list, got {}",
+            vms.souvenirs.len()
+        );
+
+        // Neutral souvenir archetype must auto-filter its own premise souvenir
+        if let Some(neutral) = db.raw.neutral_archetypes.first() {
+            let self_short = neutral.id.trim_start_matches("neutral:");
+            sess.souvenirs.push(self_short.to_string());
+            sess.selected_archetype_id = neutral.id.clone();
+            sess.recompute(&db, 0);
+            let nvms = build_midway_section_vms(&db, &sess, &sess.board, Language::ZhCn);
+            assert!(
+                nvms.souvenirs.iter().all(|s| s.souvenir_short != self_short),
+                "neutral archetype {} must filter out premise souvenir {}",
+                neutral.id,
+                self_short
             );
         }
     }

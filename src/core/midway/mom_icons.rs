@@ -595,6 +595,49 @@ pub fn scan_lives(s: &Shot) -> Option<i32> {
     }
 }
 
+/// Dual-source fallback: detect the 3 large heart icons inside the bottom-right shop `LIVES` / `生命`
+/// card (`y ≈ 0.720`, centered around `right_cx = 0.737` in 3-col or `0.8155` in 4-col shop).
+/// Used when top-left HUD `scan_lives` is occluded or unavailable on non-16:9 screens.
+pub fn scan_shop_life_hearts(s: &Shot, four_cols: bool) -> Option<i32> {
+    if s.w <= 0 || s.h <= 0 {
+        return None;
+    }
+    let right_cx = if four_cols { 0.8155 } else { 0.7374 };
+    // Three large overlapping hearts sit at `right_cx - 0.036, -0.020, -0.004`, `y ≈ 0.720`
+    let offsets = [-0.036, -0.020, -0.004];
+    let cy = (0.720 * s.h as f64) as i32;
+    let rad = ((s.h as f64 / 2160.0) * 8.0).round().max(3.0) as i32;
+    let mut filled = 0;
+    let mut seen = 0;
+    for dx_norm in offsets {
+        let cx = ((right_cx + dx_norm) * s.w as f64) as i32;
+        let (mut r, mut o, mut c) = (0.0, 0.0, 0.0);
+        for dy in -rad..=rad {
+            for dx in -rad..=rad {
+                let (a, g, b) = s.px(cx + dx, cy + dy);
+                r += a;
+                o += (g + b) / 2.0;
+                c += 1.0;
+            }
+        }
+        if c <= 0.0 {
+            continue;
+        }
+        let (r, o) = (r / c, o / c);
+        if r > 105.0 && r > o * 1.75 {
+            filled += 1;
+            seen += 1;
+        } else if r < 85.0 && o < 70.0 {
+            seen += 1;
+        }
+    }
+    if seen == 3 {
+        Some(filled)
+    } else {
+        None
+    }
+}
+
 /// Detect pinned shop columns and pinned right-side augment slot by their bright violet pin fill
 /// (1:1 ported from `midway-of-madness-cn/src/app/src/pins.rs`, extended for both EN & ZH OCR lines).
 pub fn scan_shop_pins(s: &Shot, ls: &[Line]) -> Vec<Pin> {

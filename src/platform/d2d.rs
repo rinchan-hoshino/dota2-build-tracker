@@ -1,24 +1,20 @@
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::path::Path;
+//! Lean Direct2D / DirectComposition rendering primitives exclusively for Window 1
+//! (the full-screen click-through Midway shop overlay). Window 2 is rendered by GPUI.
 
 use windows::core::{Interface, PCWSTR};
-use windows::Win32::Foundation::{GENERIC_WRITE, HWND};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-    D2D1_FIGURE_END_CLOSED, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
-    D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U,
+    D2D1_FIGURE_END_CLOSED, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory, ID2D1Factory1,
     ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-    D2D1_BITMAP_OPTIONS_CPU_READ, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET,
-    D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_CUSTOM,
-    D2D1_DASH_STYLE_SOLID, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_LINE_JOIN_MITER, D2D1_LINE_JOIN_ROUND, D2D1_MAP_OPTIONS_READ, D2D1_ROUNDED_RECT,
+    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
+    D2D1_CAP_STYLE_FLAT, D2D1_DASH_STYLE_CUSTOM, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ELLIPSE,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_MITER, D2D1_ROUNDED_RECT,
     D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::Direct3D::{
@@ -46,20 +42,9 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
     DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
-use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA,
-    GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory, WICBitmapDitherTypeNone,
-    WICBitmapEncoderNoCache, WICBitmapPaletteTypeMedianCut, WICDecodeMetadataCacheOnLoad,
-};
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
-};
-use windows::Win32::UI::Shell::SHCreateMemStream;
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 
-use crate::core::atlas::PortraitAtlas;
-use crate::platform::{
-    to_wide_null, EMBEDDED_BRAND_ICON, EMBEDDED_MIDWAY_ITEMS, EMBEDDED_PORTRAIT_ATLAS,
-};
+use crate::platform::to_wide_null;
 
 #[inline]
 pub const fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
@@ -78,32 +63,14 @@ pub struct GraphicsEngine {
     pub d2d_factory: ID2D1Factory1,
     pub d2d_device: ID2D1Device,
     pub dwrite: IDWriteFactory,
-    pub wic: IWICImagingFactory,
     pub dcomp: Option<IDCompositionDevice>,
-    portrait_atlas: Option<PortraitAtlas<'static>>,
-    portrait_cache: RefCell<HashMap<(u16, bool), ID2D1Bitmap1>>,
-    item_atlas: Option<PortraitAtlas<'static>>,
-    item_cache: RefCell<HashMap<u16, ID2D1Bitmap1>>,
-    brand_icon_bitmap: RefCell<Option<ID2D1Bitmap1>>,
     dash_stroke_style: Option<ID2D1StrokeStyle>,
-    round_stroke_style: Option<ID2D1StrokeStyle>,
 }
 
 impl GraphicsEngine {
     pub fn new() -> Result<Self, String> {
-        Self::new_internal(true)
-    }
-
-    pub fn new_offscreen() -> Result<Self, String> {
-        Self::new_internal(false)
-    }
-
-    fn new_internal(with_dcomp: bool) -> Result<Self, String> {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            let wic: IWICImagingFactory =
-                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
-                    .map_err(|e| format!("CoCreateInstance WICImagingFactory failed: {e}"))?;
 
             let feature_levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
             let mut d3d_device: Option<ID3D11Device> = None;
@@ -151,17 +118,11 @@ impl GraphicsEngine {
                 .map_err(|e| format!("CreateDevice D2D failed: {e}"))?;
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
                 .map_err(|e| format!("DWriteCreateFactory failed: {e}"))?;
-            let dcomp = if with_dcomp {
-                Some(
-                    DCompositionCreateDevice(&dxgi_device)
-                        .map_err(|e| format!("DCompositionCreateDevice failed: {e}"))?,
-                )
-            } else {
-                None
-            };
+            let dcomp = Some(
+                DCompositionCreateDevice(&dxgi_device)
+                    .map_err(|e| format!("DCompositionCreateDevice failed: {e}"))?,
+            );
 
-            let portrait_atlas = PortraitAtlas::parse(EMBEDDED_PORTRAIT_ATLAS).ok();
-            let item_atlas = PortraitAtlas::parse(EMBEDDED_MIDWAY_ITEMS).ok();
             let dash_props = D2D1_STROKE_STYLE_PROPERTIES {
                 startCap: D2D1_CAP_STYLE_FLAT,
                 endCap: D2D1_CAP_STYLE_FLAT,
@@ -174,17 +135,6 @@ impl GraphicsEngine {
             let dash_stroke_style =
                 ID2D1Factory::CreateStrokeStyle(&d2d_factory, &dash_props, Some(&[4.5f32, 3.5f32]))
                     .ok();
-            let round_props = D2D1_STROKE_STYLE_PROPERTIES {
-                startCap: D2D1_CAP_STYLE_ROUND,
-                endCap: D2D1_CAP_STYLE_ROUND,
-                dashCap: D2D1_CAP_STYLE_ROUND,
-                lineJoin: D2D1_LINE_JOIN_ROUND,
-                miterLimit: 10.0,
-                dashStyle: D2D1_DASH_STYLE_SOLID,
-                dashOffset: 0.0,
-            };
-            let round_stroke_style =
-                ID2D1Factory::CreateStrokeStyle(&d2d_factory, &round_props, None).ok();
 
             Ok(Self {
                 _d3d_device: d3d_device,
@@ -193,351 +143,14 @@ impl GraphicsEngine {
                 d2d_factory,
                 d2d_device,
                 dwrite,
-                wic,
                 dcomp,
-                portrait_atlas,
-                portrait_cache: RefCell::new(HashMap::new()),
-                item_atlas,
-                item_cache: RefCell::new(HashMap::new()),
-                brand_icon_bitmap: RefCell::new(None),
                 dash_stroke_style,
-                round_stroke_style,
             })
         }
     }
 
-    pub fn atlas_hero_count(&self) -> usize {
-        self.portrait_atlas.as_ref().map_or(0, |a| a.len())
-    }
-
-    pub fn atlas_item_count(&self) -> usize {
-        self.item_atlas.as_ref().map_or(0, |a| a.len())
-    }
-
-    /// Lazily decode an embedded Mode 2 item icon via WIC into a hardware `ID2D1Bitmap1`.
-    pub fn get_or_load_item_icon(
-        &self,
-        dc: &ID2D1DeviceContext,
-        icon_id: u16,
-    ) -> Option<ID2D1Bitmap1> {
-        if icon_id == 0 {
-            return None;
-        }
-        if let Some(bmp) = self.item_cache.borrow().get(&icon_id) {
-            return Some(bmp.clone());
-        }
-        let atlas = self.item_atlas.as_ref()?;
-        let encoded = atlas.get(icon_id)?;
-        let (w, h, pbgra) = self.decode_wic_pbgra(encoded).ok()?;
-
-        let props = D2D1_BITMAP_PROPERTIES1 {
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
-            ..Default::default()
-        };
-        let size = D2D_SIZE_U {
-            width: w,
-            height: h,
-        };
-        let bmp = unsafe {
-            dc.CreateBitmap(size, Some(pbgra.as_ptr() as *const _), w * 4, &props)
-                .ok()?
-        };
-        self.item_cache.borrow_mut().insert(icon_id, bmp.clone());
-        Some(bmp)
-    }
-
     pub fn dash_style(&self) -> Option<&ID2D1StrokeStyle> {
         self.dash_stroke_style.as_ref()
-    }
-
-    pub fn round_style(&self) -> Option<&ID2D1StrokeStyle> {
-        self.round_stroke_style.as_ref()
-    }
-
-    /// Lazily decode the embedded official `assets/icon.png` brand emblem via WIC into a cached `ID2D1Bitmap1`.
-    pub fn get_or_load_brand_icon(&self, dc: &ID2D1DeviceContext) -> Option<ID2D1Bitmap1> {
-        if let Some(ref bmp) = *self.brand_icon_bitmap.borrow() {
-            return Some(bmp.clone());
-        }
-        let (w, h, pbgra) = self.decode_wic_pbgra(EMBEDDED_BRAND_ICON).ok()?;
-        let props = D2D1_BITMAP_PROPERTIES1 {
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
-            ..Default::default()
-        };
-        let size = D2D_SIZE_U {
-            width: w,
-            height: h,
-        };
-        let bmp = unsafe {
-            dc.CreateBitmap(size, Some(pbgra.as_ptr() as *const _), w * 4, &props)
-                .ok()?
-        };
-        *self.brand_icon_bitmap.borrow_mut() = Some(bmp.clone());
-        Some(bmp)
-    }
-
-    /// Render the official `assets/icon.png` brand icon at DIP coordinates `(x, y, w, h)`.
-    pub fn draw_brand_icon(&self, dc: &ID2D1DeviceContext, x: f32, y: f32, w: f32, h: f32) -> bool {
-        let Some(bmp) = self.get_or_load_brand_icon(dc) else {
-            return false;
-        };
-        let dest = D2D_RECT_F {
-            left: x,
-            top: y,
-            right: x + w,
-            bottom: y + h,
-        };
-        unsafe {
-            ID2D1RenderTarget::DrawBitmap(
-                dc,
-                &bmp,
-                Some(&dest),
-                1.0,
-                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                None,
-            );
-        }
-        true
-    }
-
-    /// Lazily decode an embedded hero portrait via WIC into a hardware `ID2D1Bitmap1`.
-    /// When `banned == true`, desaturates & darkens with subtle vignette in-place before upload.
-    pub fn get_or_load_portrait(
-        &self,
-        dc: &ID2D1DeviceContext,
-        hero_id: u16,
-        banned: bool,
-    ) -> Option<ID2D1Bitmap1> {
-        let key = (hero_id, banned);
-        if let Some(bmp) = self.portrait_cache.borrow().get(&key) {
-            return Some(bmp.clone());
-        }
-        let atlas = self.portrait_atlas.as_ref()?;
-        let encoded = atlas.get(hero_id)?;
-        let (w, h, mut pbgra) = self.decode_wic_pbgra(encoded).ok()?;
-
-        if banned {
-            apply_ban_desaturate_vignette(&mut pbgra, w, h);
-        }
-
-        let props = D2D1_BITMAP_PROPERTIES1 {
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
-            ..Default::default()
-        };
-        let size = D2D_SIZE_U {
-            width: w,
-            height: h,
-        };
-        let bmp = unsafe {
-            dc.CreateBitmap(size, Some(pbgra.as_ptr() as *const _), w * 4, &props)
-                .ok()?
-        };
-        self.portrait_cache.borrow_mut().insert(key, bmp.clone());
-        Some(bmp)
-    }
-
-    fn decode_wic_pbgra(&self, bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
-        unsafe {
-            let stream = SHCreateMemStream(Some(bytes))
-                .ok_or_else(|| "SHCreateMemStream failed".to_string())?;
-            let decoder = self
-                .wic
-                .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
-                .map_err(|e| format!("WIC CreateDecoderFromStream failed: {e}"))?;
-            let frame = decoder
-                .GetFrame(0)
-                .map_err(|e| format!("WIC GetFrame(0) failed: {e}"))?;
-            let converter = self
-                .wic
-                .CreateFormatConverter()
-                .map_err(|e| format!("WIC CreateFormatConverter failed: {e}"))?;
-            converter
-                .Initialize(
-                    &frame,
-                    &GUID_WICPixelFormat32bppPBGRA,
-                    WICBitmapDitherTypeNone,
-                    None,
-                    0.0,
-                    WICBitmapPaletteTypeMedianCut,
-                )
-                .map_err(|e| format!("WIC converter Initialize failed: {e}"))?;
-
-            let mut w = 0u32;
-            let mut h = 0u32;
-            converter
-                .GetSize(&mut w, &mut h)
-                .map_err(|e| format!("WIC GetSize failed: {e}"))?;
-            let stride = w * 4;
-            let mut buf = vec![0u8; (stride as usize) * (h as usize)];
-            converter
-                .CopyPixels(std::ptr::null(), stride, &mut buf)
-                .map_err(|e| format!("WIC CopyPixels failed: {e}"))?;
-            Ok((w, h, buf))
-        }
-    }
-
-    /// Render directly via hardware/WARP Direct2D + DirectWrite into an offscreen BGRA surface
-    /// and save straight to a crisp PNG via WIC (zero window, zero desktop interruption).
-    pub fn render_offscreen_png<F>(
-        &self,
-        path: &Path,
-        w_dip: f32,
-        h_dip: f32,
-        dpi: f32,
-        draw: F,
-    ) -> Result<(u32, u32), String>
-    where
-        F: FnOnce(&ID2D1DeviceContext),
-    {
-        let (w, h, bgra) = self.render_offscreen_bgra(w_dip, h_dip, dpi, draw)?;
-        self.save_bgra_png(path, w, h, &bgra)?;
-        Ok((w, h))
-    }
-
-    pub fn render_offscreen_bgra<F>(
-        &self,
-        w_dip: f32,
-        h_dip: f32,
-        dpi: f32,
-        draw: F,
-    ) -> Result<(u32, u32, Vec<u8>), String>
-    where
-        F: FnOnce(&ID2D1DeviceContext),
-    {
-        let scale = dpi / 96.0;
-        let w_px = (w_dip * scale).round().max(1.0) as u32;
-        let h_px = (h_dip * scale).round().max(1.0) as u32;
-        unsafe {
-            let dc = self
-                .d2d_device
-                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
-                .map_err(|e| format!("CreateDeviceContext failed: {e}"))?;
-            dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            dc.SetDpi(dpi, dpi);
-
-            let size = D2D_SIZE_U {
-                width: w_px,
-                height: h_px,
-            };
-            let target_props = D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                },
-                dpiX: dpi,
-                dpiY: dpi,
-                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-                ..Default::default()
-            };
-            let target_bmp = dc
-                .CreateBitmap(size, None, 0, &target_props)
-                .map_err(|e| format!("CreateBitmap target failed: {e}"))?;
-            dc.SetTarget(&target_bmp);
-
-            dc.BeginDraw();
-            dc.Clear(Some(&rgba(9, 11, 14, 1.0)));
-            draw(&dc);
-            dc.EndDraw(None, None)
-                .map_err(|e| format!("EndDraw failed: {e}"))?;
-            dc.SetTarget(None);
-
-            let read_props = D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                },
-                dpiX: dpi,
-                dpiY: dpi,
-                bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-                ..Default::default()
-            };
-            let cpu_bmp = dc
-                .CreateBitmap(size, None, 0, &read_props)
-                .map_err(|e| format!("CreateBitmap cpu_read failed: {e}"))?;
-            cpu_bmp
-                .CopyFromBitmap(None, &target_bmp, None)
-                .map_err(|e| format!("CopyFromBitmap failed: {e}"))?;
-
-            let mapped = cpu_bmp
-                .Map(D2D1_MAP_OPTIONS_READ)
-                .map_err(|e| format!("Map failed: {e}"))?;
-            let pitch = mapped.pitch as usize;
-            let row_bytes = (w_px as usize) * 4;
-            let mut bgra = Vec::with_capacity(row_bytes * (h_px as usize));
-            for y in 0..h_px as usize {
-                let row_ptr = mapped.bits.add(y * pitch);
-                let row = std::slice::from_raw_parts(row_ptr, row_bytes);
-                bgra.extend_from_slice(row);
-            }
-            let _ = cpu_bmp.Unmap();
-            Ok((w_px, h_px, bgra))
-        }
-    }
-
-    pub fn save_bgra_png(&self, path: &Path, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
-        let path_str = path.to_string_lossy();
-        let path_w = to_wide_null(&path_str);
-        unsafe {
-            let stream = self
-                .wic
-                .CreateStream()
-                .map_err(|e| format!("WIC CreateStream failed: {e}"))?;
-            stream
-                .InitializeFromFilename(PCWSTR(path_w.as_ptr()), GENERIC_WRITE.0)
-                .map_err(|e| format!("WIC InitializeFromFilename failed: {e}"))?;
-            let encoder = self
-                .wic
-                .CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())
-                .map_err(|e| format!("WIC CreateEncoder PNG failed: {e}"))?;
-            encoder
-                .Initialize(&stream, WICBitmapEncoderNoCache)
-                .map_err(|e| format!("WIC encoder Initialize failed: {e}"))?;
-
-            let mut frame = None;
-            let mut props = None;
-            encoder
-                .CreateNewFrame(&mut frame, &mut props)
-                .map_err(|e| format!("WIC CreateNewFrame failed: {e}"))?;
-            let frame = frame.ok_or("WIC frame missing")?;
-            frame
-                .Initialize(props.as_ref())
-                .map_err(|e| format!("WIC frame Initialize failed: {e}"))?;
-            frame
-                .SetSize(w, h)
-                .map_err(|e| format!("WIC frame SetSize failed: {e}"))?;
-            let mut fmt = GUID_WICPixelFormat32bppBGRA;
-            frame
-                .SetPixelFormat(&mut fmt)
-                .map_err(|e| format!("WIC frame SetPixelFormat failed: {e}"))?;
-            frame
-                .WritePixels(h, w * 4, bgra)
-                .map_err(|e| format!("WIC frame WritePixels failed: {e}"))?;
-            frame
-                .Commit()
-                .map_err(|e| format!("WIC frame Commit failed: {e}"))?;
-            encoder
-                .Commit()
-                .map_err(|e| format!("WIC encoder Commit failed: {e}"))?;
-            Ok(())
-        }
     }
 
     pub fn create_text_format(
@@ -641,38 +254,14 @@ impl GraphicsEngine {
             .min((r.bottom - r.top) * 0.45)
             .max(0.0);
         let pts = [
-            D2D_POINT_2F {
-                x: r.left + c,
-                y: r.top,
-            },
-            D2D_POINT_2F {
-                x: r.right - c,
-                y: r.top,
-            },
-            D2D_POINT_2F {
-                x: r.right,
-                y: r.top + c,
-            },
-            D2D_POINT_2F {
-                x: r.right,
-                y: r.bottom - c,
-            },
-            D2D_POINT_2F {
-                x: r.right - c,
-                y: r.bottom,
-            },
-            D2D_POINT_2F {
-                x: r.left + c,
-                y: r.bottom,
-            },
-            D2D_POINT_2F {
-                x: r.left,
-                y: r.bottom - c,
-            },
-            D2D_POINT_2F {
-                x: r.left,
-                y: r.top + c,
-            },
+            D2D_POINT_2F { x: r.left + c, y: r.top },
+            D2D_POINT_2F { x: r.right - c, y: r.top },
+            D2D_POINT_2F { x: r.right, y: r.top + c },
+            D2D_POINT_2F { x: r.right, y: r.bottom - c },
+            D2D_POINT_2F { x: r.right - c, y: r.bottom },
+            D2D_POINT_2F { x: r.left + c, y: r.bottom },
+            D2D_POINT_2F { x: r.left, y: r.bottom - c },
+            D2D_POINT_2F { x: r.left, y: r.top + c },
         ];
         unsafe {
             let geom = self
@@ -688,30 +277,6 @@ impl GraphicsEngine {
             sink.Close()
                 .map_err(|e| format!("PathGeometry Close failed: {e}"))?;
             Ok(geom.into())
-        }
-    }
-}
-
-/// Desaturate and darken a PBGRA portrait in-place with a subtle dark vignette for banned slots.
-fn apply_ban_desaturate_vignette(pbgra: &mut [u8], w: u32, h: u32) {
-    let wf = (w.max(1)) as f32;
-    let hf = (h.max(1)) as f32;
-    for y in 0..h {
-        let ny = ((y as f32 + 0.5) / hf - 0.5) * 2.0;
-        for x in 0..w {
-            let nx = ((x as f32 + 0.5) / wf - 0.5) * 2.0;
-            let dist2 = (nx * nx + ny * ny).min(1.8);
-            let vig = (1.0 - dist2 * 0.24).clamp(0.55, 1.0);
-            let idx = ((y * w + x) * 4) as usize;
-            let b = pbgra[idx] as f32;
-            let g = pbgra[idx + 1] as f32;
-            let r = pbgra[idx + 2] as f32;
-            let luma = 0.299 * r + 0.587 * g + 0.114 * b;
-            let gain = 0.46 * vig;
-            pbgra[idx] = ((luma * 0.85 + b * 0.15) * gain).clamp(0.0, 255.0) as u8;
-            pbgra[idx + 1] = ((luma * 0.85 + g * 0.15) * gain).clamp(0.0, 255.0) as u8;
-            pbgra[idx + 2] = ((luma * 0.85 + r * 0.15) * gain).clamp(0.0, 255.0) as u8;
-            pbgra[idx + 3] = 255;
         }
     }
 }
@@ -922,24 +487,12 @@ pub fn fill_linear_gradient_v(
     bottom_color: D2D1_COLOR_F,
 ) {
     let stops_data = [
-        D2D1_GRADIENT_STOP {
-            position: 0.0,
-            color: top_color,
-        },
-        D2D1_GRADIENT_STOP {
-            position: 1.0,
-            color: bottom_color,
-        },
+        D2D1_GRADIENT_STOP { position: 0.0, color: top_color },
+        D2D1_GRADIENT_STOP { position: 1.0, color: bottom_color },
     ];
     let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-        startPoint: D2D_POINT_2F {
-            x: rect.left,
-            y: rect.top,
-        },
-        endPoint: D2D_POINT_2F {
-            x: rect.left,
-            y: rect.bottom,
-        },
+        startPoint: D2D_POINT_2F { x: rect.left, y: rect.top },
+        endPoint: D2D_POINT_2F { x: rect.left, y: rect.bottom },
     };
     unsafe {
         if let Ok(stops) = ID2D1RenderTarget::CreateGradientStopCollection(
@@ -953,81 +506,6 @@ pub fn fill_linear_gradient_v(
             }
         }
     }
-}
-
-pub fn fill_diamond(
-    dc: &ID2D1DeviceContext,
-    gfx: &GraphicsEngine,
-    cx: f32,
-    cy: f32,
-    r: f32,
-    color: D2D1_COLOR_F,
-) {
-    let pts = [
-        D2D_POINT_2F { x: cx, y: cy - r },
-        D2D_POINT_2F { x: cx + r, y: cy },
-        D2D_POINT_2F { x: cx, y: cy + r },
-        D2D_POINT_2F { x: cx - r, y: cy },
-    ];
-    unsafe {
-        if let (Ok(geom), Ok(b)) = (gfx.d2d_factory.CreatePathGeometry(), brush(dc, color)) {
-            if let Ok(sink) = geom.Open() {
-                sink.BeginFigure(pts[0], D2D1_FIGURE_BEGIN_FILLED);
-                sink.AddLines(&pts[1..]);
-                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                if sink.Close().is_ok() {
-                    dc.FillGeometry(&geom, &b, None);
-                }
-            }
-        }
-    }
-}
-
-/// Draw a cached 16:9 hero portrait bitmap into `dest`.
-/// When `banned == true`, uses the desaturated/darkened texture and overlays a crisp
-/// Dota 2 crimson diagonal slash with dark contrast under-stroke.
-pub fn draw_hero_portrait(
-    dc: &ID2D1DeviceContext,
-    gfx: &GraphicsEngine,
-    hero_id: u16,
-    dest: D2D_RECT_F,
-    banned: bool,
-) -> bool {
-    let Some(bmp) = gfx.get_or_load_portrait(dc, hero_id, banned) else {
-        return false;
-    };
-    unsafe {
-        ID2D1RenderTarget::DrawBitmap(
-            dc,
-            &bmp,
-            Some(&dest),
-            1.0,
-            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-            None,
-        );
-    }
-    if banned {
-        let inset = 2.0f32;
-        draw_line(
-            dc,
-            dest.left + inset,
-            dest.bottom - inset,
-            dest.right - inset,
-            dest.top + inset,
-            rgba(16, 6, 6, 0.92),
-            3.2,
-        );
-        draw_line(
-            dc,
-            dest.left + inset,
-            dest.bottom - inset,
-            dest.right - inset,
-            dest.top + inset,
-            rgba(184, 50, 42, 0.96),
-            1.7,
-        );
-    }
-    true
 }
 
 pub fn fill_round_rect(
@@ -1067,28 +545,6 @@ pub fn stroke_round_rect(
     }
 }
 
-pub fn draw_line(
-    dc: &ID2D1DeviceContext,
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-    color: D2D1_COLOR_F,
-    width: f32,
-) {
-    if let Ok(b) = brush(dc, color) {
-        unsafe {
-            dc.DrawLine(
-                D2D_POINT_2F { x: x0, y: y0 },
-                D2D_POINT_2F { x: x1, y: y1 },
-                &b,
-                width,
-                None,
-            );
-        }
-    }
-}
-
 pub fn draw_text_simple(
     dc: &ID2D1DeviceContext,
     gfx: &GraphicsEngine,
@@ -1102,39 +558,13 @@ pub fn draw_text_simple(
     if let (Ok(layout), Ok(b)) = (gfx.create_text_layout(text, fmt, w, h), brush(dc, color)) {
         unsafe {
             dc.DrawTextLayout(
-                D2D_POINT_2F {
-                    x: rect.left,
-                    y: rect.top,
-                },
+                D2D_POINT_2F { x: rect.left, y: rect.top },
                 &layout,
                 &b,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
             );
         }
     }
-}
-
-/// Draw a cached Mode 2 item icon bitmap into `dest`.
-pub fn draw_item_icon(
-    dc: &ID2D1DeviceContext,
-    gfx: &GraphicsEngine,
-    icon_id: u16,
-    dest: D2D_RECT_F,
-) -> bool {
-    let Some(bmp) = gfx.get_or_load_item_icon(dc, icon_id) else {
-        return false;
-    };
-    unsafe {
-        ID2D1RenderTarget::DrawBitmap(
-            dc,
-            &bmp,
-            Some(&dest),
-            1.0,
-            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-            None,
-        );
-    }
-    true
 }
 
 pub fn stroke_dashed_rect(

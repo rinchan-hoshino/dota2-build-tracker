@@ -590,11 +590,9 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
         let bw = (b.rect.w * p3w as f32).round().max(16.0) as i32;
         let bh = (b.rect.h * p3h as f32).round().max(14.0) as i32;
         let col = match b.kind {
-            HighlightKind::PrimaryBuy => Rgba([243, 195, 90, 255]),
-            HighlightKind::CoreAugment => Rgba([217, 119, 248, 255]),
-            HighlightKind::SuggestPin => Rgba([212, 155, 75, 255]),
-            HighlightKind::SuggestUnpin => Rgba([224, 108, 90, 255]),
-            HighlightKind::KitOption => Rgba([104, 204, 212, 230]),
+            HighlightKind::PrimaryBuy => Rgba([62, 224, 134, 255]),
+            HighlightKind::SuggestPin => Rgba([186, 152, 255, 255]),
+            HighlightKind::SuggestUnpin => Rgba([244, 174, 72, 255]),
         };
         canvas.stroke_rect(bx, by, bw, bh, 2, col);
         let lbl = dbt::core::i18n::format_overlay_tag(Language::ZhCn, &b.tag);
@@ -1629,36 +1627,20 @@ fn render_midway_overlay_exact(
 
         let (frame_col, fill_col, dashed, stroke_w) = match b.kind {
             HighlightKind::PrimaryBuy => (
-                Rgba([243, 195, 90, 250]),
-                Rgba([243, 195, 90, 31]),
+                Rgba([62, 224, 134, 250]),
+                Rgba([62, 224, 134, 24]),
                 false,
                 3,
             ),
-            HighlightKind::CoreAugment => (
-                Rgba([217, 119, 248, 250]),
-                Rgba([217, 119, 248, 28]),
+            HighlightKind::SuggestPin => (
+                Rgba([186, 152, 255, 242]),
+                Rgba([186, 152, 255, 20]),
                 false,
                 2,
             ),
-            HighlightKind::SuggestPin => (
-                if b.pinned_settled {
-                    Rgba([176, 134, 74, 200])
-                } else {
-                    Rgba([212, 155, 75, 242])
-                },
-                Rgba([212, 155, 75, 23]),
-                true,
-                if b.pinned_settled { 1 } else { 2 },
-            ),
             HighlightKind::SuggestUnpin => (
-                Rgba([224, 108, 90, 245]),
-                Rgba([224, 108, 90, 26]),
-                true,
-                2,
-            ),
-            HighlightKind::KitOption => (
-                Rgba([104, 204, 212, 230]),
-                Rgba([104, 204, 212, 20]),
+                Rgba([244, 174, 72, 245]),
+                Rgba([244, 174, 72, 22]),
                 false,
                 2,
             ),
@@ -1680,11 +1662,9 @@ fn render_midway_overlay_exact(
         let pw = pill_w.round() as i32;
         let ph = pill_h.round() as i32;
         let (bg, txt_col) = match b.kind {
-            HighlightKind::PrimaryBuy => (Rgba([243, 195, 90, 250]), Rgba([20, 14, 5, 255])),
-            HighlightKind::CoreAugment => (Rgba([184, 76, 224, 245]), Rgba([255, 255, 255, 255])),
-            HighlightKind::SuggestPin => (Rgba([58, 40, 20, 242]), Rgba([243, 195, 90, 255])),
-            HighlightKind::SuggestUnpin => (Rgba([62, 26, 22, 242]), Rgba([255, 155, 138, 255])),
-            HighlightKind::KitOption => (Rgba([12, 22, 28, 235]), Rgba([184, 242, 246, 255])),
+            HighlightKind::PrimaryBuy => (Rgba([62, 224, 134, 250]), Rgba([10, 24, 16, 255])),
+            HighlightKind::SuggestPin => (Rgba([186, 152, 255, 242]), Rgba([20, 14, 34, 255])),
+            HighlightKind::SuggestUnpin => (Rgba([244, 174, 72, 242]), Rgba([28, 16, 4, 255])),
         };
         c.fill_rect(px, py, pw, ph, bg);
         c.stroke_rect(px, py, pw, ph, 1, frame_col);
@@ -1722,31 +1702,7 @@ fn render_midway_overlay_exact(
         }
     }
 
-    // 4. Non-blocking partial unread pill
-    if scene.occluded_hint {
-        let (ax, ay) = place.shop_norm_to_screen(0.78, 0.085);
-        let tip_w = 186;
-        let lx = ((ax * w_dip) - tip_w as f32).max(8.0).round() as i32;
-        let ty = (ay * h_dip).max(8.0).round() as i32;
-        c.fill_rect(lx, ty, tip_w, 22, pill_bg);
-        c.stroke_rect(lx, ty, tip_w, 22, 1, pin_dash_frame);
-        c.draw_text_centered("部分栏目未识别，移开遮挡", lx, ty, tip_w, 22, 10.0, text_muted);
-    }
-
-    // 4b. Final-shop minimal pill (`末关清仓`) at top-center of shop
-    if scene.is_final_shop {
-        let (x0, y0) = place.shop_norm_to_screen(0.455, 0.088);
-        let (x1, _) = place.shop_norm_to_screen(0.545, 0.088);
-        let pill_w = 80;
-        let cx = ((x0 + x1) * 0.5 * w_dip).round() as i32;
-        let lx = (cx - pill_w / 2).max(8);
-        let ty = (y0 * h_dip).max(8.0).round() as i32;
-        c.fill_rect(lx, ty, pill_w, 22, pill_bg);
-        c.stroke_rect(lx, ty, pill_w, 22, 1, gold_frame);
-        c.draw_text_centered("末关清仓", lx, ty, pill_w, 22, 11.0, gold_frame);
-    }
-
-    // 4c. 0-Star empty-state bright-gold banner centered above main shop columns (mirrors `midway_overlay.rs`)
+    // 4. 0-Star empty-state bright-gold banner centered above main shop columns (mirrors `midway_overlay.rs`)
     if scene.no_starred_targets {
         let (x0, y0) = place.shop_norm_to_screen(0.25, 0.118);
         let (x1, _) = place.shop_norm_to_screen(0.75, 0.118);
@@ -1768,25 +1724,11 @@ fn render_midway_overlay_exact(
         );
     }
 
-    // 4d. Visitor item-custody pill (`访客寄存 · {item}`)
-    if let Some(ref item_id) = scene.held_visitor_item_id {
-        let notice = dbt::core::i18n::format_visitor_custody(Language::ZhCn, item_id);
-        let (x0, y0) = place.shop_norm_to_screen(0.72, 0.082);
-        let pill_w = (notice.chars().count() as i32 * 11 + 20).clamp(118, 230);
-        let pill_h = 22;
-        let lx = (x0 * w_dip).round() as i32;
-        let lx = lx.clamp(8, (w_dip as i32 - pill_w - 8).max(8));
-        let ty = (y0 * h_dip).max(8.0).round() as i32;
-        c.fill_rect(lx, ty, pill_w, pill_h, pill_bg);
-        c.stroke_rect(lx, ty, pill_w, pill_h, 1, gold_frame);
-        c.draw_text_centered(&notice, lx, ty, pill_w, pill_h, 10.5, gold_frame);
-    }
-
-    // 4e. Clean empty-shop save-gold pill (`本轮无目标 · 建议攒钱`) centered above bottom gold/reroll bar
-    if scene.save_gold_hint {
+    // 4b. Clean empty-shop save-gold pill (`攒钱合 <目标名>`)
+    if let Some(ref item_id) = scene.save_for_item_id {
         let (x0, y0) = place.shop_norm_to_screen(0.40, 0.774);
         let (x1, _) = place.shop_norm_to_screen(0.60, 0.774);
-        let lbl = "本轮无目标 · 建议攒钱";
+        let lbl = dbt::core::i18n::format_save_gold_note(Language::ZhCn, item_id);
         let pill_w = 186;
         let pill_h = 22;
         let cx = ((x0 + x1) * 0.5 * w_dip).round() as i32;
@@ -1794,7 +1736,7 @@ fn render_midway_overlay_exact(
         let ty = (y0 * h_dip).max(8.0).round() as i32;
         c.fill_rect(lx, ty, pill_w, pill_h, pill_bg);
         c.stroke_rect(lx, ty, pill_w, pill_h, 1, pin_dash_frame);
-        c.draw_text_centered(lbl, lx, ty, pill_w, pill_h, 10.2, text_muted);
+        c.draw_text_centered(&lbl, lx, ty, pill_w, pill_h, 10.2, text_muted);
     }
 }
 
@@ -5544,7 +5486,7 @@ pub fn cmd_render_v031_verify(root: &Path, args: &[String]) -> Result<(), String
     let hv_augs: Vec<_> = scene_e
         .boxes
         .iter()
-        .filter(|b| b.kind == HighlightKind::CoreAugment)
+        .filter(|b| b.kind == HighlightKind::PrimaryBuy && b.rect.x > 0.62)
         .collect();
     if !hv_augs.is_empty() {
         return Err(format!(
@@ -5779,7 +5721,7 @@ pub fn cmd_render_v031_verify(root: &Path, args: &[String]) -> Result<(), String
         let has_false_blades_of_attack = scene_hw
             .boxes
             .iter()
-            .any(|b| b.kind == HighlightKind::CoreAugment && b.cursed);
+            .any(|b| b.kind == HighlightKind::PrimaryBuy && b.cursed);
         if has_false_blades_of_attack {
             return Err(format!(
                 "Hoodwink 4K craft test FAILED: false highlight on Blades of Attack / cursed augment! boxes={:?}",
@@ -5958,8 +5900,8 @@ pub fn cmd_render_v032_verify(root: &Path, args: &[String]) -> Result<(), String
     );
     println!("=== [2/3] Dawnbreaker 4K (1-2 678g) ===");
     println!(
-        "  unread={} aug_pin={:?} cols={} offers={:?} save_gold_hint={}",
-        res_d.shop.unread, res_d.shop.aug_pin, res_d.shop.cols.len(), res_d.shop.offers, scene_d.save_gold_hint
+        "  unread={} aug_pin={:?} cols={} offers={:?} save_for_item_id={:?}",
+        res_d.shop.unread, res_d.shop.aug_pin, res_d.shop.cols.len(), res_d.shop.offers, scene_d.save_for_item_id
     );
     for (ci, c) in res_d.shop.cols.iter().enumerate() {
         println!(
@@ -5971,10 +5913,10 @@ pub fn cmd_render_v032_verify(root: &Path, args: &[String]) -> Result<(), String
     if res_d.shop.offers.is_empty() {
         return Err("Dawnbreaker 1-2 678g FAILED: unpurchased right-side offers were falsely filtered as dimmed!".to_string());
     }
-    if !scene_d.save_gold_hint || !scene_d.boxes.is_empty() {
+    if scene_d.save_for_item_id.is_none() || !scene_d.boxes.is_empty() {
         return Err(format!(
-            "Dawnbreaker 1-2 678g FAILED: expected clean empty shop with save_gold_hint=true and 0 boxes (T2 Uncommon 1000g must NOT SuggestPin), got save_gold_hint={} boxes={:?}",
-            scene_d.save_gold_hint, scene_d.boxes
+            "Dawnbreaker 1-2 678g FAILED: expected clean empty shop with save_for_item_id and 0 boxes (T2 Uncommon 1000g must NOT SuggestPin), got save_for_item_id={:?} boxes={:?}",
+            scene_d.save_for_item_id, scene_d.boxes
         ));
     }
     let panel2_full = render_overlay_1080(&img_d, &scene_d)?;
@@ -6050,7 +5992,7 @@ pub fn cmd_render_v032_verify(root: &Path, args: &[String]) -> Result<(), String
             b.rect.x < 0.62
                 && matches!(
                     b.kind,
-                    HighlightKind::PrimaryBuy | HighlightKind::KitOption
+                    HighlightKind::PrimaryBuy
                 )
         })
         .collect();

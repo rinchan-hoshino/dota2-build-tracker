@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use dbt::core::atlas::PortraitAtlas;
 use dbt::core::i18n::{
-    affix_name_by_id, archetype_guide, archetype_name, format_dual_aug_verdict, format_overlay_tag,
+    affix_name_by_id, archetype_guide, archetype_name, format_overlay_tag,
     format_reward_pick_prefix, format_reward_reason, hero_name, item_name, tr, Language, UiKey,
 };
 use dbt::core::midway::augment::evaluate_starred_augment_comparison;
@@ -31,7 +31,8 @@ use dbt::core::midway::shop::{
 use dbt::core::midway::{search_midway_heroes, MidwaySession};
 use dbt::core::model::{HeroDb, UserPrefs};
 use dbt::core::ui_nav::{
-    MIDWAY_ARCH_CAPSULE_H_DIP, MIDWAY_KIT_ICON_PX, MIDWAY_KIT_ROW_H_DIP, MIDWAY_MICRO_BAR_H_DIP,
+    MIDWAY_ARCH_CAPSULE_H_DIP, MIDWAY_KIT_ICON_H_PX, MIDWAY_KIT_ICON_W_PX, MIDWAY_KIT_ROW_H_DIP,
+    MIDWAY_SECTION_BAR_H_DIP,
 };
 use fontdue::{Font, FontSettings};
 use image::imageops::FilterType;
@@ -487,12 +488,13 @@ fn draw_kit_card(
         };
         cv.draw_text_clipped(t_str, sx + 2, sy + 1, 20, 8.2, t_col);
 
-        let icon_sz = MIDWAY_KIT_ICON_PX as u32;
-        let ix = sx + (slot_w - icon_sz as i32) / 2;
+        let icon_w = MIDWAY_KIT_ICON_W_PX as u32;
+        let icon_h = MIDWAY_KIT_ICON_H_PX as u32;
+        let ix = sx + (slot_w - icon_w as i32) / 2;
         let iy = sy + 11;
         if let Some(jpeg) = item_atlas.get(slot.icon_id) {
             if let Ok(im) = image::load_from_memory(jpeg) {
-                cv.blit_resized(&im, ix, iy, icon_sz, icon_sz);
+                cv.blit_resized(&im, ix, iy, icon_w, icon_h);
             }
         }
         let ibd = if slot.category == ItemCategory::Antique {
@@ -500,7 +502,7 @@ fn draw_kit_card(
         } else {
             BRONZE_HAIRLINE
         };
-        cv.stroke_rect(ix, iy, icon_sz as i32, icon_sz as i32, 1, ibd);
+        cv.stroke_rect(ix, iy, icon_w as i32, icon_h as i32, 1, ibd);
 
         let nm = item_name(lang, &slot.item_id, &slot.zh, &slot.en);
         cv.draw_text_centered(&nm, sx + 1, sy + 40, slot_w - 2, 12, 9.5, TEXT_WARM);
@@ -595,8 +597,8 @@ fn draw_expanded_window(
     cv.draw_wrapped(guide, ox + 18, cy + 5, w - 34, 9.8, 13, 2, TEXT_WARM);
     cy += 39;
 
-    // 26px 3-in-1 micro-bar
-    let mh = MIDWAY_MICRO_BAR_H_DIP as i32;
+    // Section header bar
+    let mh = MIDWAY_SECTION_BAR_H_DIP as i32;
     cv.fill_rect(ox + 10, cy, w - 20, mh, BG_ELEVATED);
     cv.stroke_rect(ox + 10, cy, w - 20, mh, 1, BRONZE_HAIRLINE);
     let sk_str = sess.effective_skill_prio(db).join(">");
@@ -939,20 +941,15 @@ pub fn cmd_verify_clear_rank(repo_root: &Path, args: &[String]) -> Result<(), St
         })
         .collect();
 
-    // Dual badge sample on Lina Magic (laguna_blade_damage 72% vs flame_cloak 19%)
-    let dual_verdict = evaluate_starred_augment_comparison(
+    // DualBadgeDataStronger abolished in Slice 1: shop strictly honors starred augment pool.
+    let _dual_verdict = evaluate_starred_augment_comparison(
         &db,
         "npc_dota_hero_lina",
         "lina_magic_fiery",
         "lina_laguna_blade_damage",
         &["lina_flame_cloak_spell_amp_magic_resistance".to_string()],
-    )
-    .expect("Lina Laguna Blade (72%) vs Flame Cloak (19%) must trigger DualBadgeDataStronger");
-    let dual_badge_sample =
-        format_dual_aug_verdict(Language::ZhCn, &dual_verdict).unwrap_or_default();
-    if contains_signed_pct(&dual_badge_sample) {
-        zero_signed_pct = false;
-    }
+    );
+    let dual_badge_sample = String::new();
 
     // Visitor 3-choice verdict snapshot (DoorPrize on Lina Magic + Doozy vs Leave)
     let mut reward = RewardOverlayState {
@@ -1080,7 +1077,7 @@ pub fn cmd_verify_clear_rank(repo_root: &Path, args: &[String]) -> Result<(), St
             archetype_name(lang, "lina_phys_fiery", "物理炽魂"),
             format_share_int(60.5)
         );
-        let dual_s = format_dual_aug_verdict(lang, &dual_verdict).unwrap_or_default();
+        let dual_s = String::new();
         let arch_lbl = tr(lang, UiKey::MidwayArchBestSingleWr).to_string();
         for s in [&cap, &sw, &dual_s, &arch_lbl] {
             if contains_signed_pct(s) {
@@ -1484,8 +1481,8 @@ pub fn cmd_verify_clear_rank(repo_root: &Path, args: &[String]) -> Result<(), St
             draw_kit_card(&mut cv, &item_atlas, *lang, 0, k0, lx + 8, ly + 106, lw - 16);
         }
 
-        // Localized Dual Badge + Guide preview
-        let dual_l = format_dual_aug_verdict(*lang, &dual_verdict).unwrap_or_default();
+        // Localized Guide preview
+        let dual_l = String::new();
         cv.fill_rect(lx + 8, ly + 170, lw - 16, 22, PURPLE_ANTIQUE_BG);
         cv.stroke_rect(lx + 8, ly + 170, lw - 16, 22, 1, GOLD_BRIGHT);
         cv.draw_text_clipped(&dual_l, lx + 14, ly + 175, lw - 28, 9.2, GOLD_BRIGHT);

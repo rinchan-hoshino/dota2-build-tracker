@@ -1418,10 +1418,131 @@ pub fn socket_picker_cell_rect(place: &Place, slot_index: usize) -> NormRect {
     mid_norm_rect(place, x, y, 0.1564, 0.0538)
 }
 
-/// Screen-normalized anchor on the right side of the socket-picker modal title bar
-/// (used ONLY for `SocketPickerKind::Unusable` soft guidance pill, cleanly left of the `×` button).
-pub fn socket_picker_title_hint_rect(place: &Place) -> NormRect {
-    mid_norm_rect(place, 0.785, 0.620, 0.145, 0.030)
+/// Exact screen-normalized bounding box of the 3×3 augment socket-picker modal `[×]` close button.
+/// Calibrated on 16:9 layout (`DIVERGE_DESIGN.md` §4.5: `x: 0.922, y: 0.616, w: 0.022, h: 0.036`).
+pub fn socket_picker_close_btn_rect(place: &Place) -> NormRect {
+    mid_norm_rect(place, 0.922, 0.616, 0.022, 0.036)
+}
+
+/// Cross-platform DIP rectangle for Window 1 badge anchoring & geometric regression tests.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OverlayDipRect {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl OverlayDipRect {
+    #[inline]
+    pub const fn new(left: f32, top: f32, right: f32, bottom: f32) -> Self {
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    #[inline]
+    pub fn width(self) -> f32 {
+        (self.right - self.left).max(0.0)
+    }
+
+    #[inline]
+    pub fn height(self) -> f32 {
+        (self.bottom - self.top).max(0.0)
+    }
+
+    #[inline]
+    pub fn intersection_area(self, other: Self) -> f32 {
+        let ix = (self.right.min(other.right) - self.left.max(other.left)).max(0.0);
+        let iy = (self.bottom.min(other.bottom) - self.top.max(other.top)).max(0.0);
+        ix * iy
+    }
+}
+
+/// Shop card action badge geometry (`DIVERGE_DESIGN.md` §4.5):
+/// - Height `18.0 DIP`, right-aligned (`right = card.right - 2.0`), straddling the top edge
+///   (`top = card.top - 9.0, bottom = card.top + 9.0`).
+/// - Max width strictly `<= card.width() * 0.70`, guaranteeing `0.0 px²` overlap with the
+///   left `30%` item icon zone (`x < card.left + card.width() * 0.30`).
+pub fn shop_card_straddle_badge_rect(
+    card: OverlayDipRect,
+    desired_w: f32,
+    screen_w: f32,
+) -> OverlayDipRect {
+    let badge_h = 18.0_f32;
+    let card_w = card.width();
+    let max_w = (card_w * 0.70).max(24.0);
+    let right = (card.right - 2.0).clamp(4.0 + 24.0, (screen_w - 4.0).max(28.0));
+    let min_left = card.left + card_w * 0.30;
+    let w = desired_w.min(max_w).min((right - min_left).max(0.0));
+    let left = (right - w).max(min_left);
+    let top = (card.top - badge_h * 0.5).max(4.0);
+    OverlayDipRect::new(left, top, right, top + badge_h)
+}
+
+/// Shop pin/unpin short badge anchored flush right (`+4.0 DIP`) of the column `📌` pin button,
+/// vertically centered on the pin button (falling back to top-right straddle when no pin rect exists).
+pub fn shop_pin_badge_rect(
+    target: OverlayDipRect,
+    pin_btn: Option<OverlayDipRect>,
+    desired_w: f32,
+    screen_w: f32,
+) -> OverlayDipRect {
+    if let Some(pin) = pin_btn {
+        let badge_h = 18.0_f32;
+        let w = desired_w.clamp(36.0, 140.0);
+        let left = (pin.right + 4.0).clamp(4.0, (screen_w - w - 4.0).max(4.0));
+        let cy = (pin.top + pin.bottom) * 0.5;
+        let top = (cy - badge_h * 0.5).max(4.0);
+        OverlayDipRect::new(left, top, left + w, top + badge_h)
+    } else {
+        shop_card_straddle_badge_rect(target, desired_w, screen_w)
+    }
+}
+
+/// 0-star empty guidance banner strictly centered above the shop wood frame (`bottom = frame_top - 6.0`).
+pub fn shop_empty_star_banner_rect(
+    shop_frame_top_y: f32,
+    shop_cx: f32,
+    pill_w: f32,
+    pill_h: f32,
+    screen_w: f32,
+) -> OverlayDipRect {
+    let left = (shop_cx - pill_w * 0.5).clamp(8.0, (screen_w - pill_w - 8.0).max(8.0));
+    let bottom = (shop_frame_top_y - 6.0).max(8.0 + pill_h);
+    OverlayDipRect::new(left, bottom - pill_h, left + pill_w, bottom)
+}
+
+/// 3×3 socket-picker cell action badge (`DIVERGE_DESIGN.md` §4.5):
+/// strictly inside the target cell's bottom-right dark blank region
+/// (`right = cell.right - 4.0, bottom = cell.bottom - 3.0, h = 18.0`),
+/// guaranteeing `0.0 px²` cross-row overlap with all other 8 cells and left-side icons/sockets.
+pub fn socket_picker_cell_badge_rect(cell: OverlayDipRect, desired_w: f32) -> OverlayDipRect {
+    let badge_h = 18.0_f32.min((cell.height() - 4.0).max(12.0));
+    let right = (cell.right - 4.0).max(cell.left + 4.0);
+    let min_left = (cell.left + cell.width() * 0.42).min(right);
+    let max_w = (right - min_left).max(0.0);
+    let w = desired_w.min(max_w);
+    let bottom = (cell.bottom - 3.0).max(cell.top + badge_h);
+    OverlayDipRect::new(right - w, bottom - badge_h, right, bottom)
+}
+
+/// 3×3 socket-picker Hold/Unusable pill right-aligned flush left (`-6.0 DIP`) of the `[×]` close button.
+pub fn socket_picker_hold_badge_rect(
+    close_btn: OverlayDipRect,
+    desired_w: f32,
+    screen_w: f32,
+    screen_h: f32,
+) -> OverlayDipRect {
+    let badge_h = 20.0_f32;
+    let right = (close_btn.left - 6.0).clamp(4.0 + 48.0, (screen_w - 4.0).max(52.0));
+    let w = desired_w.min((right - 4.0).max(48.0));
+    let cy = (close_btn.top + close_btn.bottom) * 0.5;
+    let top = (cy - badge_h * 0.5).clamp(4.0, (screen_h - badge_h - 4.0).max(4.0));
+    OverlayDipRect::new(right - w, top, right, top + badge_h)
 }
 
 /// Resolve the single recommended highlight for Dota 2's 3×3 socket-picker modal.
@@ -1594,7 +1715,7 @@ pub fn resolve_socket_picker_overlay_with_stars(
                     kind: SocketPickerKind::Unusable,
                     target_slot: None,
                     target_item_id: None,
-                    rect: socket_picker_title_hint_rect(place),
+                    rect: socket_picker_close_btn_rect(place),
                     tag: SocketHintTag::FullHold,
                     is_starred,
                     dual_badge,
@@ -1654,7 +1775,7 @@ pub fn resolve_socket_picker_overlay_with_stars(
                     kind: SocketPickerKind::Unusable,
                     target_slot: None,
                     target_item_id: None,
-                    rect: socket_picker_title_hint_rect(place),
+                    rect: socket_picker_close_btn_rect(place),
                     tag: SocketHintTag::HoldFor {
                         item_id: final_item_id,
                     },
@@ -1714,7 +1835,7 @@ pub fn resolve_socket_picker_overlay_with_stars(
                     kind: SocketPickerKind::Unusable,
                     target_slot: None,
                     target_item_id: None,
-                    rect: socket_picker_title_hint_rect(place),
+                    rect: socket_picker_close_btn_rect(place),
                     tag: if !starred_ids.is_empty() {
                         SocketHintTag::FullHold
                     } else {
@@ -1732,7 +1853,7 @@ pub fn resolve_socket_picker_overlay_with_stars(
             kind: SocketPickerKind::Unusable,
             target_slot: None,
             target_item_id: None,
-            rect: socket_picker_title_hint_rect(place),
+            rect: socket_picker_close_btn_rect(place),
             tag: SocketHintTag::HoldFor { item_id },
             is_starred,
             dual_badge,
@@ -1742,7 +1863,7 @@ pub fn resolve_socket_picker_overlay_with_stars(
             kind: SocketPickerKind::Unusable,
             target_slot: None,
             target_item_id: None,
-            rect: socket_picker_title_hint_rect(place),
+            rect: socket_picker_close_btn_rect(place),
             tag: SocketHintTag::Unusable(reason),
             is_starred,
             dual_badge,
@@ -2050,7 +2171,10 @@ mod tests {
             }
         );
 
-        // 4. `item_stat_bonus` -> BestItem on highest-stat non-active item (Ballista `slot5` vs Yasha `slot3`)
+        // 4. `item_stat_bonus`:
+        //    - When multiple starred high-stat items are within `< 1.25x` (`NAMED_ITEM_LEAD`), stays `AnySocket`
+        //      (Slice 1.5: do not force a single slot on tied generic stat augments).
+        //    - When only Ballista is starred (clear >= 1.25x lead), highlights `BestItem` on Ballista (`slot5`).
         let stat_slots: [Option<String>; 9] = [
             None,
             None,
@@ -2062,10 +2186,38 @@ mod tests {
             None,
             None,
         ];
-        let ov_stat = resolve_socket_picker_overlay(
+        let ov_stat_tied = resolve_socket_picker_overlay(
             &place,
             &db,
             &board,
+            "npc_dota_hero_windrunner",
+            10,
+            &stat_slots,
+            &[],
+            false,
+            false,
+            &[],
+            &[],
+            None,
+            "item_dark_carnival_affix_item_stat_bonus",
+            "物品属性加成",
+        );
+        assert_eq!(ov_stat_tied.kind, SocketPickerKind::AnySocket);
+
+        let single_stat_stars: HashSet<String> = ["item_dc_ballista".to_string()].into_iter().collect();
+        let single_stat_board = build_recommendation_board(
+            &db,
+            "npc_dota_hero_windrunner",
+            Archetype::Physical,
+            &[],
+            &single_stat_stars,
+            &HashSet::new(),
+            &HashMap::new(),
+        );
+        let ov_stat = resolve_socket_picker_overlay(
+            &place,
+            &db,
+            &single_stat_board,
             "npc_dota_hero_windrunner",
             10,
             &stat_slots,

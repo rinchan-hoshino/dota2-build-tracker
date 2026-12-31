@@ -3,6 +3,7 @@ pub mod capture;
 pub mod d2d;
 pub mod gpui_app;
 pub mod gpui_assets;
+pub mod gpui_bevel;
 pub mod gpui_chrome;
 pub mod gpui_draft;
 pub mod gpui_midway;
@@ -30,6 +31,9 @@ pub const EMBEDDED_MIDWAY_DATA: &[u8] = include_bytes!("../../assets/midway_data
 
 /// Embedded Mode 2 (Midway of Madness) 199-item icon atlas (`FPA1` binary format).
 pub const EMBEDDED_MIDWAY_ITEMS: &[u8] = include_bytes!("../../assets/midway_items.bin");
+
+/// Embedded Mode 2 (Midway of Madness) official ability, souvenir & item-affix icon atlas (`FPA1`).
+pub const EMBEDDED_MIDWAY_AUG_ICONS: &[u8] = include_bytes!("../../assets/midway_aug_icons.bin");
 
 /// Embedded official Dota 2 Build Tracker (DBT) brand icon PNG.
 pub const EMBEDDED_BRAND_ICON: &[u8] = include_bytes!("../../assets/icon.png");

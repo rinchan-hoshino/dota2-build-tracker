@@ -11,17 +11,74 @@ pub const COLLAPSED_WINDOW_H: f32 = 32.0;
 pub const MIDWAY_COLLAPSED_W: f32 = 280.0;
 pub const TOP_BAR_H: f32 = 36.0;
 
-/// v0.5 Hard pixel locks for Mode 2 GPUI sidebar (`DIVERGE_DESIGN.md` §3):
-/// - Archetype capsule strip: `28 DIP` (`+0px` overhead)
-/// - 3-in-1 micro-bar: `<= 26 DIP` single line (reusing core augment strip slot)
-/// - On-demand mutex drawer: `<= 76 DIP` (auto-collapsed on combat)
-/// - 6-slot kit row: strictly `== 56 DIP` (`28×28` icon + `11px` localized item name + `T0..T3` & `缺-XX%`)
-pub const MIDWAY_ARCH_CAPSULE_H_DIP: f32 = 28.0;
-pub const MIDWAY_MICRO_BAR_H_DIP: f32 = 26.0;
-pub const MIDWAY_DRAWER_MAX_H_DIP: f32 = 76.0;
+/// Panorama Dark-Timber & Tarnished-Brass outer shell molding (1px obsidian seal + 1px brass).
+pub const OUTER_MOLDING_DIP: f32 = 2.0;
+pub const PANORAMA_TOP_BAR_H_DIP: f32 = 38.0;
+pub const PANORAMA_COLLAPSED_TOP_ROW_H_DIP: f32 = 32.0;
+
+/// Elastic 6-slot kit row geometry for real Windows client widths (`444..=460 DIP`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KitRowMetrics {
+    pub inner_w: f32,
+    pub slot_w: f32,
+    pub slot_pitch: f32,
+}
+
+/// Compute elastic 6-column kit row metrics for `client_w_dip` (`DIVERGE_DESIGN.md` §2.3).
+pub fn compute_kit_row_metrics(client_w_dip: f32) -> KitRowMetrics {
+    // 2*OUTER_MOLDING_DIP (4.0) + 2*CONTENT_PAD_X (8.0) + 2*row_inset (2.0) = 14.0
+    let inner_w = (client_w_dip - (OUTER_MOLDING_DIP * 2.0 + 10.0)).max(320.0);
+    // Fixed cols inside row: 3.0 left bar/pad + 32.0 rank/share col + 2.0 gap + 13.0 right chevron = 50.0
+    // Slot gaps: 5 * 2.0 = 10.0
+    let slot_w = (inner_w - 50.0 - 10.0) / 6.0;
+    KitRowMetrics {
+        inner_w,
+        slot_w,
+        slot_pitch: slot_w + 2.0,
+    }
+}
+
+/// Compute exact X center of focused kit slot `slot_idx` (`0..6`) inside an expanded kit bay of width `inner_w`.
+pub fn focus_slot_center_x(inner_w: f32, slot_idx: usize) -> f32 {
+    let idx = slot_idx.min(5);
+    let slot_w = ((inner_w - 50.0 - 10.0) / 6.0).max(40.0);
+    1.0 + 3.0 + 34.0 + (idx as f32) * (slot_w + 2.0) + slot_w * 0.5
+}
+
+/// First-frame fallback DIP rectangle of the `[ClickThrough]` button inside Window 2's REAL
+/// client area (`actual_client_w_dip = client_px_w / scale`, zero hardcoded window widths).
+/// Aligned 1:1 with `OUTER_MOLDING_DIP = 2.0` (`DIVERGE_DESIGN.md` §2.3).
+pub fn ct_floating_rect_dip_for_molding(actual_client_w_dip: f32, collapsed: bool) -> NavRect {
+    if collapsed {
+        // Right side has strictly 2 buttons (zero Close button):
+        // [CT 38x22] gap 4.0 [Expand 22x22] + right pad 5.0 + 2.0 OUTER_MOLDING_DIP
+        let btn_w = 38.0;
+        let btn_h = 22.0;
+        let right_offset = OUTER_MOLDING_DIP + 5.0 + 22.0 + 4.0; // 33.0
+        let x = (actual_client_w_dip - right_offset - btn_w).max(OUTER_MOLDING_DIP);
+        let y = OUTER_MOLDING_DIP + (PANORAMA_COLLAPSED_TOP_ROW_H_DIP - btn_h) * 0.5; // 7.0
+        NavRect::new(x, y, btn_w, btn_h)
+    } else {
+        // Expanded 38 DIP top bar: 2.0 molding + 6.0 right pad + 4 bevel keys (24 + 3 gap) = 116.0
+        let right_inset = OUTER_MOLDING_DIP + 6.0 + 4.0 * (24.0 + 3.0);
+        let btn_w = 24.0;
+        let btn_h = 24.0;
+        let x = (actual_client_w_dip - right_inset - btn_w).max(OUTER_MOLDING_DIP);
+        let y = OUTER_MOLDING_DIP + ((PANORAMA_TOP_BAR_H_DIP - 1.0) - btn_h) * 0.5; // 8.5
+        NavRect::new(x, y, btn_w, btn_h)
+    }
+}
+
+/// v0.6 Panorama architecture locks for Mode 2 GPUI sidebar (`DIVERGE_DESIGN.md` §2.3 & §5.1):
+/// - Archetype riveted plaque bar: `30.0 DIP`
+/// - Five homologous section folding bars: `28.0 DIP`
+/// - 6-slot kit row: strictly `== 56.0 DIP` (`44×32 DIP` = `88×64 @2x` lossless `11:8` icon + `9.5 DIP` full name)
+pub const MIDWAY_ARCH_CAPSULE_H_DIP: f32 = 30.0;
+pub const MIDWAY_SECTION_BAR_H_DIP: f32 = 28.0;
 pub const MIDWAY_KIT_ROW_H_DIP: f32 = 56.0;
-pub const MIDWAY_KIT_ICON_PX: f32 = 28.0;
-pub const MIDWAY_KIT_NAME_FONT_PX: f32 = 11.0;
+pub const MIDWAY_KIT_ICON_W_PX: f32 = 44.0;
+pub const MIDWAY_KIT_ICON_H_PX: f32 = 32.0;
+pub const MIDWAY_KIT_NAME_FONT_PX: f32 = 9.5;
 
 /// Official Valve Dota 2 launch option required for local Game State Integration.
 pub const GSI_LAUNCH_OPTION: &str = "-gamestateintegration";
@@ -166,24 +223,30 @@ pub enum HitTarget {
     MidwayBackToPicks,
     MidwayArchetypeSegment,
     MidwayAghanimCapsule,
+    MidwayArchResetButton,
     MidwaySwitchHintAccept,
     MidwaySwitchHintDismiss,
     MidwayHeroPickCard,
+    MidwaySectionFoldBar,
     MidwayKitCardExpand,
     MidwayKitWholeStar,
     MidwayKitItemSlot,
     MidwayKitFlexSlot,
     MidwayRecipeVariantButton,
+    MidwayAugmentGroupTab,
+    MidwayAugmentSkillChip,
+    MidwayAugmentRow,
+    MidwaySkillStepMove,
+    MidwayDimResetButton,
     MidwayItemCard,
     MidwayItemStar,
-    MidwayOtherFoldBar,
     MidwayOtherCategorySegment,
     MidwayHeroPickerCell,
     MidwayScrollbar,
 }
 
 impl HitTarget {
-    pub const ALL: [Self; 51] = [
+    pub const ALL: [Self; 57] = [
         Self::TopBarModeSegment,
         Self::TopBarUpdatePill,
         Self::TopBarClickThrough,
@@ -221,17 +284,23 @@ impl HitTarget {
         Self::MidwayBackToPicks,
         Self::MidwayArchetypeSegment,
         Self::MidwayAghanimCapsule,
+        Self::MidwayArchResetButton,
         Self::MidwaySwitchHintAccept,
         Self::MidwaySwitchHintDismiss,
         Self::MidwayHeroPickCard,
+        Self::MidwaySectionFoldBar,
         Self::MidwayKitCardExpand,
         Self::MidwayKitWholeStar,
         Self::MidwayKitItemSlot,
         Self::MidwayKitFlexSlot,
         Self::MidwayRecipeVariantButton,
+        Self::MidwayAugmentGroupTab,
+        Self::MidwayAugmentSkillChip,
+        Self::MidwayAugmentRow,
+        Self::MidwaySkillStepMove,
+        Self::MidwayDimResetButton,
         Self::MidwayItemCard,
         Self::MidwayItemStar,
-        Self::MidwayOtherFoldBar,
         Self::MidwayOtherCategorySegment,
         Self::MidwayHeroPickerCell,
         Self::MidwayScrollbar,
@@ -240,9 +309,10 @@ impl HitTarget {
     /// Exhaustive wildcard-free mapping from every `HitTarget` + active state to its unified `HoverTone`.
     pub const fn hover_tone(self, active: bool) -> HoverTone {
         match self {
-            Self::TopBarClose | Self::AboutClose | Self::MidwaySwitchHintDismiss => {
-                HoverTone::Danger
-            }
+            Self::TopBarClose
+            | Self::AboutClose
+            | Self::MidwaySwitchHintDismiss
+            | Self::MidwayDimResetButton => HoverTone::Danger,
             Self::TopBarUpdatePill | Self::FloatingClickThrough => HoverTone::Active,
             Self::MidwayAghanimCapsule => HoverTone::Accent,
             Self::MidwayScrollbar => HoverTone::Scrollbar,
@@ -267,10 +337,14 @@ impl HitTarget {
             | Self::DraftRefreshButton
             | Self::MidwayBackToPicks
             | Self::MidwayArchetypeSegment
+            | Self::MidwayArchResetButton
             | Self::MidwayKitWholeStar
             | Self::MidwayKitItemSlot
             | Self::MidwayKitFlexSlot
             | Self::MidwayRecipeVariantButton
+            | Self::MidwayAugmentGroupTab
+            | Self::MidwayAugmentSkillChip
+            | Self::MidwaySkillStepMove
             | Self::MidwayItemStar
             | Self::MidwayOtherCategorySegment => {
                 if active {
@@ -292,9 +366,10 @@ impl HitTarget {
             | Self::MidwayHeroSelector
             | Self::MidwaySwitchHintAccept
             | Self::MidwayHeroPickCard
+            | Self::MidwaySectionFoldBar
             | Self::MidwayKitCardExpand
+            | Self::MidwayAugmentRow
             | Self::MidwayItemCard
-            | Self::MidwayOtherFoldBar
             | Self::MidwayHeroPickerCell => {
                 if active {
                     HoverTone::Active
@@ -345,17 +420,23 @@ impl HitTarget {
             | Self::MidwayBackToPicks
             | Self::MidwayArchetypeSegment
             | Self::MidwayAghanimCapsule
+            | Self::MidwayArchResetButton
             | Self::MidwaySwitchHintAccept
             | Self::MidwaySwitchHintDismiss
             | Self::MidwayHeroPickCard
+            | Self::MidwaySectionFoldBar
             | Self::MidwayKitCardExpand
             | Self::MidwayKitWholeStar
             | Self::MidwayKitItemSlot
             | Self::MidwayKitFlexSlot
             | Self::MidwayRecipeVariantButton
+            | Self::MidwayAugmentGroupTab
+            | Self::MidwayAugmentSkillChip
+            | Self::MidwayAugmentRow
+            | Self::MidwaySkillStepMove
+            | Self::MidwayDimResetButton
             | Self::MidwayItemCard
             | Self::MidwayItemStar
-            | Self::MidwayOtherFoldBar
             | Self::MidwayOtherCategorySegment
             | Self::MidwayHeroPickerCell
             | Self::MidwayScrollbar => CursorKind::Hand,
@@ -404,17 +485,23 @@ impl HitTarget {
             | Self::MidwayBackToPicks
             | Self::MidwayArchetypeSegment
             | Self::MidwayAghanimCapsule
+            | Self::MidwayArchResetButton
             | Self::MidwaySwitchHintAccept
             | Self::MidwaySwitchHintDismiss
             | Self::MidwayHeroPickCard
+            | Self::MidwaySectionFoldBar
             | Self::MidwayKitCardExpand
             | Self::MidwayKitWholeStar
             | Self::MidwayKitItemSlot
             | Self::MidwayKitFlexSlot
             | Self::MidwayRecipeVariantButton
+            | Self::MidwayAugmentGroupTab
+            | Self::MidwayAugmentSkillChip
+            | Self::MidwayAugmentRow
+            | Self::MidwaySkillStepMove
+            | Self::MidwayDimResetButton
             | Self::MidwayItemCard
             | Self::MidwayItemStar
-            | Self::MidwayOtherFoldBar
             | Self::MidwayOtherCategorySegment
             | Self::MidwayHeroPickerCell
             | Self::MidwayScrollbar => false,
@@ -505,7 +592,7 @@ impl TopBarLayout {
         let btn_pin = NavRect::new(pin_left, btn_y, pin_w, btn_h);
 
         let ct_w = (estimate_ui_text_width(tr(lang, UiKey::ClickThrough), font_sz) + 10.0)
-            .clamp(32.0, 52.0)
+            .clamp(32.0, 58.0)
             .ceil();
         let ct_left = btn_pin.left - gap - ct_w;
         let btn_click_through = NavRect::new(ct_left, btn_y, ct_w, btn_h);
@@ -2367,6 +2454,9 @@ mod tests {
             let trimmed = line.trim();
             if trimmed.starts_with("pub const FONT_SERIF:")
                 || trimmed.starts_with("pub const FONT_SANS:")
+                || trimmed.starts_with("pub const FONT_DISPLAY:")
+                || trimmed.starts_with("pub const FONT_UI:")
+                || trimmed.starts_with("pub const FONT_NUM:")
             {
                 assert!(
                     !trimmed.contains(','),
@@ -2387,66 +2477,250 @@ mod tests {
     }
 
     #[test]
-    fn v05_hard_pixel_locks_transitions_removed_and_no_wda_exclude() {
-        assert_eq!(MIDWAY_ARCH_CAPSULE_H_DIP, 28.0);
-        assert!(std::hint::black_box(MIDWAY_MICRO_BAR_H_DIP) <= 26.0);
-        assert!(std::hint::black_box(MIDWAY_DRAWER_MAX_H_DIP) <= 76.0);
+    fn v06_panorama_architecture_and_hard_locks() {
+        assert_eq!(MIDWAY_ARCH_CAPSULE_H_DIP, 30.0);
+        assert_eq!(MIDWAY_SECTION_BAR_H_DIP, 28.0);
         assert_eq!(MIDWAY_KIT_ROW_H_DIP, 56.0);
-        assert_eq!(MIDWAY_KIT_ICON_PX, 28.0);
-        assert_eq!(MIDWAY_KIT_NAME_FONT_PX, 11.0);
+        assert_eq!(MIDWAY_KIT_ICON_W_PX, 44.0);
+        assert_eq!(MIDWAY_KIT_ICON_H_PX, 32.0);
+        assert_eq!(MIDWAY_KIT_NAME_FONT_PX, 9.5);
 
         let gpui_midway = include_str!("../platform/gpui_midway.rs");
         let gpui_app = include_str!("../platform/gpui_app.rs");
         let overlay = include_str!("../platform/midway_overlay.rs");
+        let pregame = include_str!("../core/midway/pregame.rs");
+        let recommend = include_str!("../core/midway/recommend.rs");
 
-        // 1. Hard pixel lock constants & exact 56px outer height (54px inner + 2px border_1()) wired into gpui_midway.rs
+        // 1. Panorama architecture & 4-section collapsible invariants (all optional items nested inside Kits)
         for sym in [
             "MIDWAY_ARCH_CAPSULE_H_DIP",
-            "MIDWAY_MICRO_BAR_H_DIP",
-            "MIDWAY_DRAWER_MAX_H_DIP",
-            "MIDWAY_KIT_ROW_H_DIP - 2.0",
-            "MIDWAY_KIT_ICON_PX",
+            "MIDWAY_SECTION_BAR_H_DIP",
+            "MIDWAY_KIT_ROW_H_DIP",
+            "MIDWAY_KIT_ICON_W_PX",
+            "MIDWAY_KIT_ICON_H_PX",
             "MIDWAY_KIT_NAME_FONT_PX",
-            "off_build_skills",
-            "effective_skill_prio(db)",
+            "MidwayViewTransientState",
+            "build_midway_section_vms",
+            "MidwayMoreBuilds",
+            "MidwayExpandAllAugments",
+            "MidwayExpandAllSouvenirs",
+            "render_inline_other_pool_body",
+            "panorama_inline_expand_slot",
+            "MoveSkillPrio",
+            "PanoramaTheme",
+            "for_popover",
             "resolve_hero_id(props.hero_db, &rec.hero_npc)",
         ] {
             assert!(
                 gpui_midway.contains(sym),
-                "gpui_midway.rs must enforce v0.5 invariant {sym}"
+                "gpui_midway.rs must enforce v0.6 Panorama invariant {sym}"
             );
         }
         assert!(
-            !gpui_midway.contains("\"R>Q>W>E\""),
-            "gpui_midway.rs must derive default skill order from arch_skill_order, never hardcode R>Q>W>E"
+            recommend.contains("effective_skill_prio(db)") && !gpui_midway.contains("\"R>Q>W>E\""),
+            "Skill route must derive dynamically from effective_skill_prio(db), never hardcode R>Q>W>E"
         );
 
-        // 2. Standalone transition row UI & dead symbols are completely removed (`#395`)
+        // 2. Old v0.5 3-in-1 micro-bar, 28x28 square squeeze, ForgedPalette, and standalone transitions fully removed
+        for forbidden in [
+            "render_three_in_one_micro_bar",
+            "MidwayDrawerTab",
+            "render_item_thumb_square",
+            "forged_interactive",
+            "ForgedPalette",
+            "PromoteSkillPrio",
+            "render_transition_row",
+            "RecommendedTransitionItem",
+            "TransitionsTitle",
+            "MidwaySkillPromoteHint",
+            "mw-sec-other-pool",
+        ] {
+            assert!(
+                !gpui_midway.contains(forbidden),
+                "gpui_midway.rs must not contain removed legacy symbol {forbidden}"
+            );
+        }
         assert!(
-            !gpui_midway.contains("render_transition_row")
-                && !gpui_midway.contains("RecommendedTransitionItem")
-                && !gpui_midway.contains("TransitionsTitle"),
-            "gpui_midway.rs must not contain removed standalone transition row UI"
+            gpui_app.contains("midway_transient: MidwayViewTransientState")
+                && !gpui_app.contains("MidwayDrawerTab"),
+            "gpui_app.rs must wire single MidwayViewTransientState and remove MidwayDrawerTab"
         );
 
-        // 3. Non-starred strong-card dual badge preserves base_label action command
+        // 2b. Slice 3 Mode 1 BP Panorama invariants & zero legacy coexistence across theme/draft/app
+        let gpui_draft = include_str!("../platform/gpui_draft.rs");
+        let gpui_theme = include_str!("../platform/gpui_theme.rs");
+        for sym in [
+            "PanoramaTheme",
+            "panorama_bevel_control",
+            "CM_SEQUENCE_24",
+            "ban_diagonal_slash_overlay",
+            "for_popover",
+            "GSI_LAUNCH_OPTION",
+        ] {
+            assert!(
+                gpui_draft.contains(sym),
+                "gpui_draft.rs must enforce v0.6 Panorama BP invariant {sym}"
+            );
+        }
+        for (fname, src) in [
+            ("gpui_theme.rs", gpui_theme),
+            ("gpui_draft.rs", gpui_draft),
+            ("gpui_app.rs", gpui_app),
+        ] {
+            for forbidden in [
+                "ForgedPalette",
+                "forged_interactive",
+                "svg_icon",
+                "section_eyebrow",
+                "FONT_SERIF",
+                "FONT_SANS",
+            ] {
+                assert!(
+                    !src.contains(forbidden),
+                    "{fname} must not contain deleted transitional legacy symbol {forbidden}"
+                );
+            }
+        }
+
+        // 3. Slice 1 minimalist overlay: abolished `DualBadgeDataStronger`, `CoreAugment`, `KitOption`
         assert!(
-            overlay.contains("format!(\"{base_label} · {dual}\")"),
-            "midway_overlay.rs must preserve base_label when rendering dual augment verdict"
+            !overlay.contains("format_dual_aug_verdict")
+                && !overlay.contains("HighlightKind::CoreAugment")
+                && !overlay.contains("HighlightKind::KitOption"),
+            "midway_overlay.rs must not reference abolished DualBadgeDataStronger / CoreAugment / KitOption"
         );
 
-        // 4. Mutex drawer collapses automatically when entering combat
+        // 4. Window 1 denoising: ZERO bottom 4-color legend strip & ZERO unanchored floating pills
+        for forbidden_overlay in [
+            "render_shop_legend_strip",
+            "SHOP_LEGEND_SAFE_RECT",
+            "shop_legend_labels",
+            "scene.save_gold_hint",
+            "scene.is_final_shop",
+            "scene.occluded_hint",
+            "scene.held_visitor_item_id",
+        ] {
+            assert!(
+                !overlay.contains(forbidden_overlay),
+                "midway_overlay.rs must remove denoised legacy element {forbidden_overlay}"
+            );
+        }
         assert!(
-            gpui_app.contains("self.midway_drawer_tab = MidwayDrawerTab::None"),
-            "gpui_app.rs must collapse mutex drawer on combat auto-collapse"
+            !pregame.contains("socket_picker_title_hint_rect")
+                && pregame.contains("socket_picker_close_btn_rect"),
+            "pregame.rs must replace socket_picker_title_hint_rect with socket_picker_close_btn_rect"
         );
 
-        // 5. Zero WDA_EXCLUDEFROMCAPTURE calls anywhere in overlay or window glue
+        // 5. Zero SetWindowDisplayAffinity / WDA_EXCLUDEFROMCAPTURE calls anywhere in overlay or window glue
+        let has_code_wda = |src: &str| {
+            src.lines()
+                .map(str::trim)
+                .filter(|l| !l.starts_with("//"))
+                .any(|l| {
+                    l.contains("SetWindowDisplayAffinity") || l.contains("WDA_EXCLUDEFROMCAPTURE")
+                })
+        };
         assert!(
             !overlay.contains("SetWindowDisplayAffinity")
-                && !gpui_app.contains("SetWindowDisplayAffinity"),
+                && !gpui_app.contains("SetWindowDisplayAffinity")
+                && !has_code_wda(overlay)
+                && !has_code_wda(gpui_app),
             "DBT must NEVER call SetWindowDisplayAffinity / WDA_EXCLUDEFROMCAPTURE"
         );
+    }
+
+    #[test]
+    fn v06_window1_overlay_zero_icon_overlap_and_socket_picker_geometry_gate() {
+        use crate::core::midway::mom_place::{PixelRect, Place};
+        use crate::core::midway::pregame::{
+            shop_card_straddle_badge_rect, shop_empty_star_banner_rect, shop_pin_badge_rect,
+            socket_picker_cell_badge_rect, socket_picker_cell_rect, socket_picker_close_btn_rect,
+            socket_picker_hold_badge_rect, OverlayDipRect,
+        };
+
+        // 1. Shop card straddle badge NEVER overlaps the left 30% item icon zone across 1080p/2K/4K
+        for (w, h) in [(1920.0_f32, 1080.0_f32), (2560.0, 1440.0), (3840.0, 2160.0)] {
+            let card = OverlayDipRect::new(w * 0.25, h * 0.30, w * 0.25 + w * 0.136, h * 0.30 + h * 0.056);
+            let left_icon_zone = OverlayDipRect::new(
+                card.left,
+                card.top - 20.0,
+                card.left + card.width() * 0.30,
+                card.bottom + 20.0,
+            );
+            for desired_w in [60.0_f32, 120.0, 260.0] {
+                let badge = shop_card_straddle_badge_rect(card, desired_w, w);
+                assert_eq!(
+                    badge.intersection_area(left_icon_zone),
+                    0.0,
+                    "Shop card badge must have 0.0 px² intersection with left 30% icon zone at {w}x{h}"
+                );
+                assert!((badge.height() - 18.0).abs() < 0.01);
+                assert!(badge.width() <= card.width() * 0.70 + 0.01);
+                assert!(badge.right <= card.right - 1.9);
+            }
+
+            // Pin badge anchored flush right (+4.0 DIP) of column `📌` pin button
+            let pin_btn = OverlayDipRect::new(w * 0.31, h * 0.14, w * 0.31 + 18.0, h * 0.14 + 18.0);
+            let pin_badge = shop_pin_badge_rect(card, Some(pin_btn), 64.0, w);
+            assert!((pin_badge.left - (pin_btn.right + 4.0)).abs() < 0.01);
+            assert_eq!(pin_badge.intersection_area(pin_btn), 0.0);
+
+            // Empty-star banner strictly above main shop wood frame (`bottom = frame_top - 6.0`)
+            let frame_top = h * 0.125;
+            let banner = shop_empty_star_banner_rect(frame_top, w * 0.5, 300.0, 28.0, w);
+            assert!(banner.bottom <= frame_top - 5.9);
+
+            // 2. 3x3 socket-picker cell badges strictly inside target cell bottom-right with 0 overlap against all other 8 cells
+            let place = Place::of(PixelRect::new(0, 0, w as i32, h as i32));
+            let cells: Vec<OverlayDipRect> = (0..9)
+                .map(|i| {
+                    let nr = socket_picker_cell_rect(&place, i);
+                    OverlayDipRect::new(nr.x * w, nr.y * h, (nr.x + nr.w) * w, (nr.y + nr.h) * h)
+                })
+                .collect();
+            for (idx, &cell) in cells.iter().enumerate() {
+                let badge = socket_picker_cell_badge_rect(cell, 140.0);
+                assert!(
+                    badge.left >= cell.left && badge.right <= cell.right
+                        && badge.top >= cell.top && badge.bottom <= cell.bottom,
+                    "Socket-picker badge for cell {idx} must stay strictly inside its own cell"
+                );
+                let left_icon_sockets = OverlayDipRect::new(
+                    cell.left,
+                    cell.top,
+                    cell.left + cell.width() * 0.42,
+                    cell.bottom,
+                );
+                assert_eq!(
+                    badge.intersection_area(left_icon_sockets),
+                    0.0,
+                    "Socket-picker badge must not overlap left 42% icon/socket zone"
+                );
+                for (other_idx, &other) in cells.iter().enumerate() {
+                    if other_idx != idx {
+                        assert_eq!(
+                            badge.intersection_area(other),
+                            0.0,
+                            "Socket-picker badge for cell {idx} overlapped cell {other_idx}"
+                        );
+                    }
+                }
+            }
+
+            // 3. HoldFor / Unusable pill strictly flush left (-6.0 DIP) of `[×]` close button
+            let close_nr = socket_picker_close_btn_rect(&place);
+            let close_r = OverlayDipRect::new(
+                close_nr.x * w,
+                close_nr.y * h,
+                (close_nr.x + close_nr.w) * w,
+                (close_nr.y + close_nr.h) * h,
+            );
+            let hold_pill = socket_picker_hold_badge_rect(close_r, 180.0, w, h);
+            assert!((hold_pill.right - (close_r.left - 6.0)).abs() < 0.01);
+            assert_eq!(hold_pill.intersection_area(close_r), 0.0);
+            // Must never intrude into the bottom HUD equipment/backpack bar (`y >= 0.84 * h`)
+            assert!(hold_pill.bottom < h * 0.84);
+        }
     }
 
     #[test]
@@ -2646,6 +2920,123 @@ mod tests {
                 && !app.contains("rt.prefs.click_through && !rt.prefs.collapsed")
                 && !app.contains("self.sync_click_through_windows("),
             "gpui_app.rs must use pure LWA_ALPHA=1 Layered Win3 shell, real client rect, YieldOnce micro-batch, panic hook, and cold-start click_through=false"
+        );
+    }
+
+    #[test]
+    fn v06_slice1_panorama_shell_and_geometry_gate() {
+        // 1. Exact OUTER_MOLDING_DIP = 2.0 Window 3 fallback rect geometry (§2.3)
+        assert_eq!(OUTER_MOLDING_DIP, 2.0);
+        let exp_444 = ct_floating_rect_dip_for_molding(444.0, false);
+        assert_eq!(exp_444.left, 304.0);
+        assert_eq!(exp_444.right, 328.0);
+        assert_eq!(exp_444.top, 8.5);
+        assert_eq!(exp_444.bottom, 32.5);
+
+        let exp_460 = ct_floating_rect_dip_for_molding(460.0, false);
+        assert_eq!(exp_460.left, 320.0);
+        assert_eq!(exp_460.right, 344.0);
+
+        let col_168 = ct_floating_rect_dip_for_molding(168.0, true);
+        let expand_left_168 = 168.0 - OUTER_MOLDING_DIP - 5.0 - 22.0;
+        assert_eq!(col_168.left, 97.0);
+        assert_eq!(col_168.right, 135.0);
+        assert_eq!(col_168.top, 7.0);
+        assert_eq!(col_168.bottom, 29.0);
+        assert!(
+            col_168.right + 4.0 <= expand_left_168,
+            "Window 3 CT button must never overlap collapsed Expand button"
+        );
+
+        let col_264 = ct_floating_rect_dip_for_molding(264.0, true);
+        let expand_left_264 = 264.0 - OUTER_MOLDING_DIP - 5.0 - 22.0;
+        assert_eq!(col_264.left, 193.0);
+        assert_eq!(col_264.right, 231.0);
+        assert!(col_264.right + 4.0 <= expand_left_264);
+
+        // 2. Elastic 6-column kit metrics across 444..460 DIP client widths
+        let m444 = compute_kit_row_metrics(444.0);
+        assert!((m444.inner_w - 430.0).abs() < 1e-3);
+        assert!(m444.slot_w > 61.5);
+        assert!(m444.slot_pitch - 55.5 >= 8.0, "6-char Chinese neighbor clearance must be >= 8.0 DIP");
+        let m460 = compute_kit_row_metrics(460.0);
+        assert!((m460.inner_w - 446.0).abs() < 1e-3);
+        assert!(focus_slot_center_x(m444.inner_w, 0) > 38.0);
+        assert!(focus_slot_center_x(m444.inner_w, 5) < m444.inner_w - 13.0);
+
+        // 3. Risk 2 & redline source gates: bevel & chrome must NEVER hardcode opaque black backplates
+        //    or call SetWindowDisplayAffinity / WDA_EXCLUDEFROMCAPTURE.
+        let bevel = include_str!("../platform/gpui_bevel.rs");
+        let chrome = include_str!("../platform/gpui_chrome.rs");
+        assert!(
+            !bevel.contains("stage_base_solid") && !bevel.contains("0x0E0A14"),
+            "gpui_bevel.rs must never hardcode an opaque solid black backdrop"
+        );
+        assert!(
+            !bevel.contains("SetWindowDisplayAffinity")
+                && !bevel.contains("WDA_EXCLUDEFROMCAPTURE")
+                && !chrome.contains("SetWindowDisplayAffinity")
+                && !chrome.contains("WDA_EXCLUDEFROMCAPTURE"),
+            "DBT must never enable WDA_EXCLUDEFROMCAPTURE"
+        );
+        assert!(
+            chrome.contains("panorama_bevel_control")
+                && chrome.contains("OUTER_MOLDING_DIP")
+                && !chrome.contains("forged_interactive("),
+            "gpui_chrome.rs must use Panorama bevel controls and OUTER_MOLDING_DIP"
+        );
+    }
+
+    #[test]
+    fn v06_public_repo_pure_english_and_no_github_workflows_gate() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+
+        // 1. Public README.md must contain ZERO CJK characters or bilingual switchers
+        let readme = std::fs::read_to_string(root.join("README.md"))
+            .expect("README.md must exist at repository root");
+        for (line_no, line) in readme.lines().enumerate() {
+            for ch in line.chars() {
+                let is_cjk = matches!(
+                    ch,
+                    '\u{3000}'..='\u{303F}'
+                        | '\u{3040}'..='\u{30FF}'
+                        | '\u{3400}'..='\u{4DBF}'
+                        | '\u{4E00}'..='\u{9FFF}'
+                        | '\u{AC00}'..='\u{D7AF}'
+                        | '\u{F900}'..='\u{FAFF}'
+                        | '\u{FF00}'..='\u{FFEF}'
+                );
+                assert!(
+                    !is_cjk,
+                    "README.md line {} contains non-English CJK character {:?}: {}",
+                    line_no + 1,
+                    ch,
+                    line
+                );
+            }
+        }
+        assert!(
+            !readme.contains("README_zh.md") && !readme.contains("README.zh-CN.md"),
+            "README.md must not link to a Chinese README"
+        );
+
+        // 2. Repository root must NOT contain README_zh.md, README.zh-CN.md, or any README*zh* file
+        assert!(!root.join("README_zh.md").exists(), "README_zh.md must not exist");
+        assert!(!root.join("README.zh-CN.md").exists(), "README.zh-CN.md must not exist");
+        for entry in std::fs::read_dir(root).expect("read repo root") {
+            let name = entry.expect("dir entry").file_name();
+            let lower = name.to_string_lossy().to_ascii_lowercase();
+            assert!(
+                !(lower.starts_with("readme") && lower.contains("zh")),
+                "Chinese README file must not exist in public repo: {}",
+                name.to_string_lossy()
+            );
+        }
+
+        // 3. No GitHub Actions workflows directory in repository
+        assert!(
+            !root.join(".github").join("workflows").exists(),
+            ".github/workflows must not exist in repository"
         );
     }
 }

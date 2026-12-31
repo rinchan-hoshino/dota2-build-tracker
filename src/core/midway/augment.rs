@@ -231,21 +231,15 @@ impl AugmentPlacement {
 }
 
 /// Anti-blind-pick verdict comparing an offered augment against the user's starred augments.
+/// `DualBadgeDataStronger` has been abolished: the shop strictly honors the user's starred augment pool.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StarredAugmentVerdict {
     /// Offered augment itself matches a starred `affix_id` or `"skill:<id>"`.
     StarredMatch { affix_id: String, share_pct: f32 },
-    /// Offered augment is within `< 10.0%` cleared share of the best starred augment -> preserve starred preference.
+    /// Offered augment is compared against the best starred augment -> preserve starred preference.
     KeepStarred {
         starred_affix_id: String,
         starred_share_pct: f32,
-        offered_share_pct: f32,
-    },
-    /// Offered augment beats the starred augment by `>= 25.0%` cleared share -> dual-badge `数据推(71%) > ★收藏(18%)`.
-    DualBadgeDataStronger {
-        starred_affix_id: String,
-        starred_share_pct: f32,
-        offered_affix_id: String,
         offered_share_pct: f32,
     },
 }
@@ -364,13 +358,6 @@ pub fn evaluate_starred_augment_comparison(
             starred_share_pct,
             offered_share_pct: offered_share,
         })
-    } else if diff >= 25.0 {
-        Some(StarredAugmentVerdict::DualBadgeDataStronger {
-            starred_affix_id,
-            starred_share_pct,
-            offered_affix_id: offered_short.to_string(),
-            offered_share_pct: offered_share,
-        })
     } else {
         None
     }
@@ -424,7 +411,9 @@ fn empirical_item_synergy_score(
     item_id: &str,
 ) -> Option<(f32, f32)> {
     let it = db.item(item_id)?;
-    if it.sockets <= 0 {
+    // Hard legality predicate FIRST: never recommend `item_active_bonus` on pure passive/toggle items
+    // (e.g. Ballista, Armlet, Radiance, Power Treads) regardless of noisy public socket stats.
+    if !it.is_legal_for_affix(affix_short) {
         return None;
     }
     let table = db.augment_item_synergies(affix_short);
@@ -459,18 +448,17 @@ fn empirical_item_synergy_score(
     if it.cost < 2200 {
         return None;
     }
-    let (active, cooldown) = if it.active || it.cooldown > 0.0 {
-        (it.active, it.cooldown)
-    } else if let Some(mi) = crate::core::midway::mom_engine::embedded_mom_data_zh().item(item_id) {
-        (mi.active, mi.cooldown as f32)
-    } else {
-        (false, 0.0)
-    };
     match affix_short {
-        "item_active_bonus" => (active && cooldown > 0.0).then_some((it.cost as f32, 0.0)),
-        "item_stat_bonus" => Some((it.cost as f32 * if active { 0.7 } else { 1.0 }, 0.0)),
+        "item_active_bonus" => (it.active && it.cooldown > 0.0 && !it.is_toggle)
+            .then_some((it.cost as f32, 0.0)),
+        "item_stat_bonus" => Some((it.cost as f32 * if it.active { 0.7 } else { 1.0 }, 0.0)),
         "item_extra_charge" => {
-            (active && cooldown > 0.0).then_some((it.cost as f32 * cooldown.min(60.0) / 30.0, 0.0))
+            if is_passive_charge_synergy_item(&it.id) {
+                Some((100_000.0 + it.cost as f32, 0.0))
+            } else {
+                (it.active && it.cooldown > 0.0 && !it.is_toggle)
+                    .then_some((it.cost as f32 * it.cooldown.min(60.0) / 30.0, 0.0))
+            }
         }
         _ => None,
     }
@@ -785,6 +773,11 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
             return None;
         }
         v.sort_by(|x, y| y.1.total_cmp(&x.1).then_with(|| x.0.cmp(y.0)));
+        // Original tool `NAMED_ITEM_LEAD = 1.25`: only single out one carrier when it clearly leads
+        // the runner-up by >= 1.25x; otherwise return None so generic/tied carriers stay AnySocket.
+        if v.len() >= 2 && v[0].1 < v[1].1 * 1.25 {
+            return None;
+        }
         Some(v[0].0.to_string())
     };
 
@@ -793,6 +786,23 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
     // 2. Map `T*` to current bag: Tier 1 (`T*` in bag) -> Tier 2 (`T*` component in bag) -> Tier 3 (`ReserveForStarred`).
     // Never fall back to a suboptimal/transition bag item when `starred_targets` is non-empty.
     if !ctx.starred_targets.is_empty() {
+        let best_id_or_any = |pool: &[&str], short: &str, reason: PlacementReason| -> AugmentPlacement {
+            let mut v: Vec<(&str, f32)> = pool
+                .iter()
+                .filter_map(|&id| {
+                    let (score, _) = empirical_item_synergy_score(db, short, id)?;
+                    Some((id, score))
+                })
+                .collect();
+            if v.is_empty() {
+                return AugmentPlacement::Unusable(UnusableReason::NoCompatibleTarget);
+            }
+            v.sort_by(|x, y| y.1.total_cmp(&x.1).then_with(|| x.0.cmp(y.0)));
+            if v.len() >= 2 && v[0].1 < v[1].1 * 1.25 {
+                return AugmentPlacement::AnySocket;
+            }
+            resolve_target_placement(db, &socket_items, v[0].0, reason)
+        };
         return match a.short.as_str() {
             "item_extra_charge" => {
                 // 1) Passive-CD charge synergy items in starred_eligible -> highest priority
@@ -815,39 +825,13 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
                         PlacementReason::PassiveCharge,
                     );
                 }
-                if let Some(best_id) = pick_best_id(&starred_eligible, "item_extra_charge") {
-                    return resolve_target_placement(
-                        db,
-                        &socket_items,
-                        &best_id,
-                        PlacementReason::ExtraCharge,
-                    );
-                }
-                AugmentPlacement::Unusable(UnusableReason::NoCompatibleTarget)
+                best_id_or_any(&starred_eligible, "item_extra_charge", PlacementReason::ExtraCharge)
             }
             "item_active_bonus" => {
-                if let Some(best_id) = pick_best_id(&starred_eligible, "item_active_bonus") {
-                    resolve_target_placement(
-                        db,
-                        &socket_items,
-                        &best_id,
-                        PlacementReason::ActiveBonus,
-                    )
-                } else {
-                    AugmentPlacement::Unusable(UnusableReason::NoCompatibleTarget)
-                }
+                best_id_or_any(&starred_eligible, "item_active_bonus", PlacementReason::ActiveBonus)
             }
             "item_stat_bonus" => {
-                if let Some(best_id) = pick_best_id(&starred_eligible, "item_stat_bonus") {
-                    resolve_target_placement(
-                        db,
-                        &socket_items,
-                        &best_id,
-                        PlacementReason::StatBonus,
-                    )
-                } else {
-                    AugmentPlacement::Unusable(UnusableReason::NoCompatibleTarget)
-                }
+                best_id_or_any(&starred_eligible, "item_stat_bonus", PlacementReason::StatBonus)
             }
             "support_adjacent" | "support_all" => {
                 if let Some(best_owned) = pick_best_support_owned(db, ctx) {
@@ -1210,23 +1194,11 @@ mod tests {
             eval_ballista.placement
         );
 
-        // 3. mom::augs::place parity check: Echo Sabre alone in bag must NOT return Nothing("no active")
-        let mom_data = crate::core::midway::mom_engine::embedded_mom_data_zh();
-        let mom_ctx = crate::core::midway::mom::build::Ctx {
-            hero: "npc_dota_hero_legion_commander".to_string(),
-            bag: vec!["item_echo_sabre".to_string()],
-            round: 8,
-            ..Default::default()
-        };
-        let p = crate::core::midway::mom::augs::place(
-            mom_data,
-            &mom_ctx,
-            "item_dark_carnival_affix_item_extra_charge",
-        );
-        assert!(
-            matches!(p, crate::core::midway::mom::augs::Place::Item(ref id, _) if id == "item_echo_sabre"),
-            "mom::augs::place must target item_echo_sabre, got {p:?}"
-        );
+        // 3. Legality check: Echo Sabre & Ballista are legal for item_extra_charge, NEVER item_active_bonus
+        assert!(db.item("item_echo_sabre").unwrap().is_legal_for_affix("item_extra_charge"));
+        assert!(!db.item("item_echo_sabre").unwrap().is_legal_for_affix("item_active_bonus"));
+        assert!(db.item("item_dc_ballista").unwrap().is_legal_for_affix("item_extra_charge"));
+        assert!(!db.item("item_dc_ballista").unwrap().is_legal_for_affix("item_active_bonus"));
     }
 
     #[test]
@@ -1422,7 +1394,7 @@ mod tests {
             .collect();
         hero_augs.sort_by(|a, b| b.1.total_cmp(&a.1));
         let (strong_aug, strong_s) = hero_augs[0];
-        let (weak_aug, weak_s) = hero_augs
+        let (weak_aug, _weak_s) = hero_augs
             .iter()
             .copied()
             .find(|&(_, s)| strong_s - s >= 25.0)
@@ -1465,7 +1437,7 @@ mod tests {
             "starred skill:<id> must promote to core_skills"
         );
 
-        // 3. >= 25.0% stronger offered augment emits DualBadgeDataStronger
+        // 3. DualBadgeDataStronger abolished: unstarred stronger augment returns None
         let verdict_25 = evaluate_starred_augment_comparison(
             &db,
             hero,
@@ -1474,19 +1446,8 @@ mod tests {
             &[weak_aug.to_string()],
         );
         assert!(
-            matches!(
-                verdict_25,
-                Some(StarredAugmentVerdict::DualBadgeDataStronger {
-                    ref starred_affix_id,
-                    starred_share_pct,
-                    ref offered_affix_id,
-                    offered_share_pct,
-                }) if starred_affix_id == weak_aug
-                    && offered_affix_id == strong_aug
-                    && (offered_share_pct - starred_share_pct) >= 25.0
-                    && (starred_share_pct - weak_s).abs() < 1e-4
-            ),
-            "expected DualBadgeDataStronger when offered beats starred by >=25%, got {verdict_25:?}"
+            verdict_25.is_none(),
+            "DualBadgeDataStronger abolished: unstarred stronger augment must return None, got {verdict_25:?}"
         );
 
         // 4. < 10.0% difference preserves starred preference (`KeepStarred`)

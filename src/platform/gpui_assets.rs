@@ -10,13 +10,16 @@ use std::sync::Arc;
 use gpui::{Image, ImageFormat};
 
 use crate::core::atlas::PortraitAtlas;
-use crate::platform::{EMBEDDED_BRAND_ICON, EMBEDDED_MIDWAY_ITEMS, EMBEDDED_PORTRAIT_ATLAS};
+use crate::platform::{
+    EMBEDDED_BRAND_ICON, EMBEDDED_MIDWAY_AUG_ICONS, EMBEDDED_MIDWAY_ITEMS, EMBEDDED_PORTRAIT_ATLAS,
+};
 
 /// Immutable shared cache of GPUI-ready embedded images.
 pub struct GpuiAssetCache {
     pub brand_icon: Arc<Image>,
     portraits: HashMap<u16, Arc<Image>>,
     items: HashMap<u16, Arc<Image>>,
+    aug_icons: HashMap<u16, Arc<Image>>,
 }
 
 fn detect_format(bytes: &[u8]) -> ImageFormat {
@@ -51,10 +54,12 @@ impl GpuiAssetCache {
         ));
         let portraits = load_fpa1_atlas(EMBEDDED_PORTRAIT_ATLAS);
         let items = load_fpa1_atlas(EMBEDDED_MIDWAY_ITEMS);
+        let aug_icons = load_fpa1_atlas(EMBEDDED_MIDWAY_AUG_ICONS);
         Self {
             brand_icon,
             portraits,
             items,
+            aug_icons,
         }
     }
 
@@ -64,5 +69,9 @@ impl GpuiAssetCache {
 
     pub fn item_icon(&self, icon_id: u16) -> Option<Arc<Image>> {
         self.items.get(&icon_id).cloned()
+    }
+
+    pub fn aug_icon(&self, icon_id: u16) -> Option<Arc<Image>> {
+        self.aug_icons.get(&icon_id).cloned()
     }
 }

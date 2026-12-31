@@ -11,7 +11,6 @@ pub mod pregame;
 pub mod recipe;
 pub mod recommend;
 pub mod shop;
-pub mod vision;
 
 use crate::core::gsi::{GamePhase, GsiSnapshot};
 use crate::core::midway::archetype::{
@@ -28,9 +27,7 @@ use crate::core::midway::recommend::{
     build_recommendation_board_for_archetype, recommend_hero_picks_with_ids, HeldVisitorItem,
     HeroPickRec, OtherCategory, RecommendationBoard,
 };
-use crate::core::midway::shop::{
-    NormRect, OverlayScene, RawShopFrame, ShopStabilizer, StabilityState,
-};
+use crate::core::midway::shop::{NormRect, OverlayScene, StabilityState};
 use crate::core::model::{MidwayPrefs, MidwayStarDim};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -199,7 +196,8 @@ pub struct MidwaySession {
     pub unread_since_ms: Option<u64>,
     /// Latest MomVisionEngine frame analysis (enables instant overlay rebuild on star/archetype toggle).
     pub last_mom_analysis: Option<MomFrameAnalysis>,
-    pub stabilizer: ShopStabilizer,
+    /// Current shop frame stability state (unified from `MomFrameAnalysis`).
+    pub shop_stability: StabilityState,
     /// Cached recommendation board & overlay scene.
     pub board: RecommendationBoard,
     pub overlay: OverlayScene,
@@ -295,7 +293,7 @@ impl MidwaySession {
             reward: None,
             unread_since_ms: None,
             last_mom_analysis: None,
-            stabilizer: ShopStabilizer::default(),
+            shop_stability: StabilityState::Idle,
             board: RecommendationBoard {
                 hero_npc: default_hero,
                 archetype: arch,
@@ -373,17 +371,26 @@ impl MidwaySession {
     }
 
     /// ② Toggle a starred augment (`affix_id` or `"skill:<skill_target_id>"`) in the active bucket.
+    /// First manual toggle materializes the default Top-K positive pool and marks `augments_customized = true`.
     pub fn toggle_augment_star(&mut self, db: &MidwayDb, aug_key: &str) {
         let trimmed = aug_key.trim();
         if trimmed.is_empty() {
             return;
         }
+        let defaults = self.default_starred_augments(db);
         let key = self.current_star_bucket_key();
         let bucket = self.midway_prefs.buckets.entry(key).or_default();
-        if let Some(pos) = bucket.augments.iter().position(|x| x == trimmed) {
+        if !bucket.augments_customized {
+            bucket.augments = defaults;
+            bucket.augments_customized = true;
+        }
+        let norm_short = trimmed.trim_start_matches("item_dark_carnival_affix_");
+        if let Some(pos) = bucket.augments.iter().position(|x| {
+            x == trimmed || x.trim_start_matches("item_dark_carnival_affix_") == norm_short
+        }) {
             bucket.augments.remove(pos);
         } else {
-            bucket.augments.push(trimmed.to_string());
+            bucket.augments.push(norm_short.to_string());
         }
         self.midway_prefs.prune_empty_buckets();
         self.recompute(db, 0);
@@ -396,6 +403,40 @@ impl MidwaySession {
             .get(&key)
             .map(|b| b.augments.as_slice())
             .unwrap_or(&[])
+    }
+
+    /// True if the user explicitly customized augment stars for the active `(hero|arch)` bucket.
+    pub fn is_augments_customized(&self) -> bool {
+        let key = self.current_star_bucket_key();
+        self.midway_prefs
+            .buckets
+            .get(&key)
+            .is_some_and(|b| b.augments_customized)
+    }
+
+    /// Compute the data-driven default Top-K (cap 8) positive starred augments for `(hero, arch)`
+    /// covering core skills, bound neutral souvenir affixes, owned souvenir affixes, and legal
+    /// strong neutral `Item` affixes filtered against the active starred 6-kit.
+    pub fn default_starred_augments(&self, db: &MidwayDb) -> Vec<String> {
+        compute_default_starred_augments(
+            db,
+            &self.hero_npc,
+            &self.selected_archetype_id,
+            &self.current_stars(),
+            &self.souvenirs,
+        )
+    }
+
+    /// Effective starred augments used by BOTH Window 2 UI and Window 1 shop highlights:
+    /// user's explicit list when `augments_customized == true`, else data-driven Top-K (cap 8).
+    pub fn effective_starred_augments(&self, db: &MidwayDb) -> Vec<String> {
+        let key = self.current_star_bucket_key();
+        if let Some(b) = self.midway_prefs.buckets.get(&key) {
+            if b.augments_customized {
+                return b.augments.clone();
+            }
+        }
+        self.default_starred_augments(db)
     }
 
     /// ③ Set custom skill-up priority order (e.g. `["R", "W", "Q", "E"]`) for the active bucket.
@@ -431,7 +472,34 @@ impl MidwaySession {
         }
     }
 
-    /// ③ Click-to-promote helper for the 1-line `[1.R]>[2.W]>[3.Q]>[4.E]` skill priority bar:
+    /// ③ Adjacent ±1 skill-priority reorder (`MoveSkillPrio { skill_key, delta }`) for the Skill Route section:
+    /// initializes from the archetype's real `arch_skill_order` if unset and swaps with the adjacent slot.
+    pub fn move_skill_prio(&mut self, db: &MidwayDb, slot_key: &str, delta: i8) {
+        let up = slot_key.trim().to_ascii_uppercase();
+        if !matches!(up.as_str(), "Q" | "W" | "E" | "R") || delta == 0 {
+            return;
+        }
+        let default_order = self.default_skill_prio(db);
+        let key = self.current_star_bucket_key();
+        let bucket = self.midway_prefs.buckets.entry(key).or_default();
+        if bucket.skill_prio.is_empty() {
+            bucket.skill_prio = default_order;
+        }
+        if let Some(pos) = bucket.skill_prio.iter().position(|x| x == &up) {
+            let len = bucket.skill_prio.len();
+            if len >= 2 {
+                let target = (pos as isize + if delta < 0 { -1 } else { 1 })
+                    .clamp(0, (len - 1) as isize) as usize;
+                if target != pos {
+                    bucket.skill_prio.swap(pos, target);
+                }
+            }
+        }
+        self.refresh_skill_hint_from_last_game(db);
+        self.recompute(db, 0);
+    }
+
+    /// ③ Click-to-promote helper for legacy tests:
     /// moves `slot_key` one slot earlier, initializing from the archetype's real `arch_skill_order` if unset.
     pub fn promote_skill_prio(&mut self, db: &MidwayDb, slot_key: &str) {
         let up = slot_key.trim().to_ascii_uppercase();
@@ -470,7 +538,10 @@ impl MidwaySession {
         if let Some(bucket) = self.midway_prefs.buckets.get_mut(&key) {
             match dim {
                 MidwayStarDim::Items => bucket.items.clear(),
-                MidwayStarDim::Augments => bucket.augments.clear(),
+                MidwayStarDim::Augments => {
+                    bucket.augments.clear();
+                    bucket.augments_customized = false;
+                }
                 MidwayStarDim::SkillPrio => bucket.skill_prio.clear(),
             }
         }
@@ -656,10 +727,9 @@ impl MidwaySession {
         self.overlay.shop_open = false;
         self.overlay.boxes.clear();
         self.overlay.show_reroll_hint = false;
-        self.overlay.occluded_hint = false;
         self.overlay.is_final_shop = false;
         self.overlay.no_starred_targets = false;
-        self.stabilizer.reset();
+        self.shop_stability = StabilityState::Idle;
         if let Some(ref mut a) = self.last_mom_analysis {
             a.shop.open = false;
         }
@@ -838,7 +908,7 @@ impl MidwaySession {
         self.reward = None;
         self.unread_since_ms = None;
         self.last_mom_analysis = None;
-        self.stabilizer.reset();
+        self.shop_stability = StabilityState::Idle;
         self.recompute(db, now_ms);
     }
 
@@ -1397,7 +1467,7 @@ impl MidwaySession {
             self.unread_since_ms = None;
         }
 
-        self.stabilizer.state = if !analysis.shop.open {
+        self.shop_stability = if !analysis.shop.open {
             StabilityState::Idle
         } else if analysis.shop.unread == 0 {
             StabilityState::Locked
@@ -1407,13 +1477,6 @@ impl MidwaySession {
 
         self.last_mom_analysis = Some(analysis);
         self.recompute(db, now_ms);
-    }
-
-    /// Ingest a shop vision frame into the strict 2-frame anti-jitter state machine.
-    pub fn apply_shop_frame(&mut self, db: &MidwayDb, frame: RawShopFrame) {
-        let ts = frame.timestamp_ms;
-        self.stabilizer.ingest(frame);
-        self.recompute(db, ts);
     }
 
     /// Rebuild visible top-bar capsules & evaluate souvenir-driven archetype transitions:
@@ -1690,7 +1753,7 @@ impl MidwaySession {
 
         let perm_shard = self.has_permanent_shard();
         let perm_scepter = self.has_permanent_scepter();
-        let held_item_id = self.held_visitor_items.first().map(|h| h.item_id.clone());
+        let _held_item_id = self.held_visitor_items.first().map(|h| h.item_id.clone());
 
         if let Some(ref mut analysis) = self.last_mom_analysis {
             if let Some(ref mut rew) = analysis.reward {
@@ -1735,36 +1798,13 @@ impl MidwaySession {
                 self.lives,
                 Some(&self.midway_prefs),
             );
-            self.overlay.held_visitor_item_id = held_item_id;
-        } else if self.stabilizer.state != StabilityState::Idle {
-            let starred_vec: Vec<String> = stars.iter().cloned().collect();
-            let starred_augs: Vec<String> = self.current_starred_augments().to_vec();
-            let mut scene = self.stabilizer.plan_overlay(
-                db,
-                &self.board,
-                &effective_bag,
-                &starred_vec,
-                &starred_augs,
-                self.gold,
-                self.round,
-                self.lives,
-                perm_shard,
-                perm_scepter,
-                &self.souvenirs,
-                &self.estimated_used_sockets,
-                now_ms,
-            );
-            scene.held_visitor_item_id = held_item_id;
-            scene.reward = self.reward.clone();
-            self.overlay = scene;
         } else {
             let show_skill = self.live_match_active
                 && self.reward.is_none()
                 && !self.last_hud_plus_buttons.is_empty();
             self.overlay = OverlayScene {
                 shop_open: false,
-                stability: Some(self.stabilizer.state),
-                held_visitor_item_id: held_item_id,
+                stability: Some(self.shop_stability),
                 reward: self.reward.clone(),
                 skill_hint: if show_skill {
                     self.skill_hint.clone()
@@ -1780,6 +1820,80 @@ impl MidwaySession {
             };
         }
     }
+}
+
+/// Compute data-driven default Top-K (cap 8) positive starred augments for `(hero_npc, arch_id)`.
+/// Includes bound neutral souvenir affixes, owned souvenir affixes, positive hero skill affixes,
+/// and legal strong neutral `Item` affixes verified by `MidwayItem::is_legal_for_affix`.
+pub fn compute_default_starred_augments(
+    db: &MidwayDb,
+    hero_npc: &str,
+    arch_id: &str,
+    starred_items: &HashSet<String>,
+    owned_souvenirs: &[String],
+) -> Vec<String> {
+    let aug_stats: Option<&BTreeMap<String, f32>> = if arch_id.starts_with("neutral:") {
+        db.neutral_archetype(arch_id).map(|n| &n.aug_stats)
+    } else {
+        db.build_archetype(hero_npc, arch_id).map(|a| &a.aug_stats)
+    };
+    let Some(stats) = aug_stats else {
+        return Vec::new();
+    };
+    let bound_neutral_relic = arch_id
+        .strip_prefix("neutral:")
+        .map(|s| format!("item_dark_carnival_relic_{s}"));
+    let owned_relics: HashSet<String> = owned_souvenirs
+        .iter()
+        .map(|s| {
+            if s.starts_with("item_dark_carnival_relic_") {
+                s.clone()
+            } else {
+                format!("item_dark_carnival_relic_{s}")
+            }
+        })
+        .collect();
+    let kit_legal = |short: &str| -> bool {
+        if starred_items.is_empty() {
+            return true;
+        }
+        starred_items
+            .iter()
+            .filter_map(|id| db.item(id))
+            .any(|it| it.is_legal_for_affix(short))
+    };
+
+    let mut ranked: Vec<(String, f32)> = Vec::new();
+    for (short, &share) in stats {
+        if !share.is_finite() || share < 12.0 {
+            continue;
+        }
+        let Some(af) = db.affix(short) else { continue };
+        if matches!(af.pool.as_str(), "Eldritch" | "EventNPC") {
+            continue;
+        }
+        if !af.hero.is_empty() && af.hero != hero_npc {
+            continue;
+        }
+        match af.pool.as_str() {
+            "Item" => {
+                if !kit_legal(&af.short) {
+                    continue;
+                }
+            }
+            "Souvenir" => {
+                let is_bound = bound_neutral_relic.as_deref() == Some(af.target.trim());
+                let is_owned = owned_relics.contains(af.target.trim());
+                if !is_bound && !is_owned {
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        ranked.push((af.short.clone(), share));
+    }
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    ranked.into_iter().take(8).map(|(s, _)| s).collect()
 }
 
 /// Resolve initial `(archetype_id, manually_locked)` when entering a hero or starting a match:
@@ -1798,7 +1912,7 @@ fn resolve_initial_archetype_for_hero(
 }
 
 /// Canonical `[Q, W, E, R]` bare skill slugs (without `_dc` suffix) for all 31 Midway heroes.
-fn hero_qwer_slots(hero_npc: &str) -> Option<[&'static str; 4]> {
+pub(crate) fn hero_qwer_slots(hero_npc: &str) -> Option<[&'static str; 4]> {
     match hero_npc {
         "npc_dota_hero_arc_warden" => Some(["arc_warden_flux", "arc_warden_magnetic_field", "arc_warden_spark_wraith", "arc_warden_tempest_double"]),
         "npc_dota_hero_axe" => Some(["axe_berserkers_call", "axe_battle_hunger", "axe_counter_helix", "axe_culling_blade"]),
@@ -2003,6 +2117,7 @@ mod tests {
                     sockets: 2,
                     active: false,
                     cooldown: 0.0,
+                    is_toggle: false,
                     archetypes: vec![Archetype::Physical],
                     core_archetypes: vec![Archetype::Physical],
                     utility_archetypes: vec![],
@@ -2022,6 +2137,7 @@ mod tests {
                     sockets: 1,
                     active: false,
                     cooldown: 0.0,
+                    is_toggle: false,
                     archetypes: vec![Archetype::Physical],
                     core_archetypes: vec![Archetype::Physical],
                     utility_archetypes: vec![],
@@ -2041,6 +2157,7 @@ mod tests {
                     sockets: 0,
                     active: false,
                     cooldown: 0.0,
+                    is_toggle: false,
                     archetypes: vec![Archetype::Physical],
                     core_archetypes: vec![Archetype::Physical],
                     utility_archetypes: vec![],
@@ -2060,6 +2177,7 @@ mod tests {
                     sockets: 0,
                     active: false,
                     cooldown: 0.0,
+                    is_toggle: false,
                     archetypes: vec![Archetype::Physical],
                     core_archetypes: vec![Archetype::Physical],
                     utility_archetypes: vec![],
@@ -2079,6 +2197,7 @@ mod tests {
                     sockets: 0,
                     active: false,
                     cooldown: 0.0,
+                    is_toggle: false,
                     archetypes: vec![Archetype::Physical],
                     core_archetypes: vec![Archetype::Physical],
                     utility_archetypes: vec![],
@@ -2098,6 +2217,7 @@ mod tests {
                     sockets: 2,
                     active: false,
                     cooldown: 0.0,
+                    is_toggle: false,
                     archetypes: vec![Archetype::Physical],
                     core_archetypes: vec![Archetype::Physical],
                     utility_archetypes: vec![],
@@ -2117,6 +2237,7 @@ mod tests {
                     sockets: 2,
                     active: true,
                     cooldown: 16.0,
+                    is_toggle: false,
                     archetypes: vec![Archetype::Magic],
                     core_archetypes: vec![],
                     utility_archetypes: vec![Archetype::Magic],
@@ -2136,6 +2257,7 @@ mod tests {
                     sockets: 0,
                     active: false,
                     cooldown: 0.0,
+                    is_toggle: false,
                     archetypes: vec![Archetype::Magic],
                     core_archetypes: vec![Archetype::Magic],
                     utility_archetypes: vec![],
@@ -2155,6 +2277,7 @@ mod tests {
                     sockets: 2,
                     active: false,
                     cooldown: 0.0,
+                    is_toggle: false,
                     archetypes: vec![Archetype::Magic],
                     core_archetypes: vec![Archetype::Magic],
                     utility_archetypes: vec![],
@@ -2174,6 +2297,7 @@ mod tests {
                     sockets: 1,
                     active: false,
                     cooldown: 0.0,
+                    is_toggle: false,
                     archetypes: vec![Archetype::Support],
                     core_archetypes: vec![],
                     utility_archetypes: vec![Archetype::Support],
@@ -2193,6 +2317,7 @@ mod tests {
                     sockets: 0,
                     active: false,
                     cooldown: 0.0,
+                    is_toggle: false,
                     archetypes: vec![Archetype::Physical],
                     core_archetypes: vec![Archetype::Physical],
                     utility_archetypes: vec![],
@@ -2212,6 +2337,7 @@ mod tests {
                     sockets: 2,
                     active: false,
                     cooldown: 0.0,
+                    is_toggle: false,
                     archetypes: vec![Archetype::Frontline],
                     core_archetypes: vec![Archetype::Frontline],
                     utility_archetypes: vec![],
@@ -2274,6 +2400,7 @@ mod tests {
             overlaps: vec![],
             neutral_archetypes: vec![],
             augment_item_synergy: BTreeMap::new(),
+            aug_icon_index: BTreeMap::new(),
         };
         MidwayDb::from_data(data)
     }
@@ -2320,201 +2447,8 @@ mod tests {
         assert!(!sess.current_stars().contains("item_octarine_core"));
     }
 
-    #[test]
-    fn stabilizer_never_emits_reroll_while_any_column_unstable_or_unconfirmed() {
-        let db = sample_db();
-        let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
-        sess.gold = 3000;
-        // Star a target NOT on the 3-column shelf so `no_starred_targets == false` and `!any_hit`
-        sess.toggle_star(&db, "item_dc_ballista");
 
-        let mk_col = |idx: usize, id: Option<&str>| ObservedColumn {
-            slot_index: idx,
-            item_id: id.map(String::from),
-            total_price: 2000,
-            pinned: false,
-            header_rect: NormRect { x: 0.2 + idx as f32 * 0.15, y: 0.14, w: 0.06, h: 0.08 },
-            parts: vec![],
-        };
 
-        // Frame 1: Column 0 unread (None) -> Unstable -> MUST NOT emit reroll!
-        sess.apply_shop_frame(
-            &db,
-            RawShopFrame {
-                shop_open: true,
-                expected_columns: 3,
-                columns: vec![
-                    mk_col(0, None),
-                    mk_col(1, Some("item_vladmir")),
-                    mk_col(2, Some("item_wind_waker")),
-                ],
-                reroll_cost: Some(100),
-                reroll_rect: Some(NormRect { x: 0.45, y: 0.85, w: 0.1, h: 0.05 }),
-                timestamp_ms: 1000,
-                ..Default::default()
-            },
-        );
-        assert_eq!(sess.stabilizer.state, StabilityState::Unstable);
-        assert!(!sess.overlay.show_reroll_hint);
-        assert!(sess.overlay.show_scanning_dot);
-
-        // Frame 2: All 3 readable (first time seeing this combo) -> Scanning -> STILL MUST NOT emit reroll!
-        let miss_frame = RawShopFrame {
-            shop_open: true,
-            expected_columns: 3,
-            columns: vec![
-                mk_col(0, Some("item_octarine_core")),
-                mk_col(1, Some("item_vladmir")),
-                mk_col(2, Some("item_wind_waker")),
-            ],
-            reroll_cost: Some(100),
-            reroll_rect: Some(NormRect { x: 0.45, y: 0.85, w: 0.1, h: 0.05 }),
-            timestamp_ms: 1080,
-            ..Default::default()
-        };
-        sess.apply_shop_frame(&db, miss_frame.clone());
-        assert_eq!(sess.stabilizer.state, StabilityState::Scanning);
-        assert!(!sess.overlay.show_reroll_hint);
-
-        // Frame 3: Identical second consecutive frame -> Locked -> NOW reroll hint is allowed!
-        let mut frame3 = miss_frame;
-        frame3.timestamp_ms = 1160;
-        sess.apply_shop_frame(&db, frame3);
-        assert_eq!(sess.stabilizer.state, StabilityState::Locked);
-        assert!(sess.overlay.show_reroll_hint);
-    }
-
-    #[test]
-    fn high_value_augment_on_non_target_part_is_highlighted_and_blocks_reroll() {
-        let db = sample_db();
-        let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
-        sess.gold = 3500;
-        sess.round = 3;
-
-        let aug_part = ObservedPart {
-            item_id: "item_mystic_staff".into(), // Not a Physical target part
-            price: 1200,
-            owned: false,
-            rect: NormRect { x: 0.2, y: 0.35, w: 0.06, h: 0.06 },
-            augment_strip_detected: true,
-            augment: Some(ObservedAugment {
-                affix_id: "affix_headshot_crit".into(),
-                tier: 4, // Legendary
-                has_penalty: false,
-                price: 1200,
-                rect: NormRect { x: 0.2, y: 0.41, w: 0.08, h: 0.05 },
-            }),
-        };
-
-        let frame = RawShopFrame {
-            shop_open: true,
-            expected_columns: 3,
-            columns: vec![
-                ObservedColumn {
-                    slot_index: 0,
-                    item_id: Some("item_octarine_core".into()),
-                    total_price: 5100,
-                    pinned: false,
-                    header_rect: NormRect { x: 0.2, y: 0.14, w: 0.06, h: 0.08 },
-                    parts: vec![aug_part],
-                },
-                ObservedColumn {
-                    slot_index: 1,
-                    item_id: Some("item_vladmir".into()),
-                    total_price: 2200,
-                    pinned: false,
-                    header_rect: NormRect { x: 0.35, y: 0.14, w: 0.06, h: 0.08 },
-                    parts: vec![],
-                },
-                ObservedColumn {
-                    slot_index: 2,
-                    item_id: Some("item_wind_waker".into()),
-                    total_price: 6800,
-                    pinned: false,
-                    header_rect: NormRect { x: 0.5, y: 0.14, w: 0.06, h: 0.08 },
-                    parts: vec![],
-                },
-            ],
-            reroll_cost: Some(100),
-            timestamp_ms: 2000,
-            ..Default::default()
-        };
-
-        sess.apply_shop_frame(&db, frame.clone());
-        sess.apply_shop_frame(&db, frame);
-        assert_eq!(sess.stabilizer.state, StabilityState::Locked);
-        // V2b §3.2 Rule 1: non-starred random part carrying a regular augment MUST NOT be boosted!
-        assert!(
-            !sess
-                .overlay
-                .boxes
-                .iter()
-                .any(|b| b.kind == HighlightKind::CoreAugment),
-            "V2b Rule 1: non-starred random part must not trigger CoreAugment unless passive-charge synergy"
-        );
-    }
-
-    #[test]
-    fn antique_components_ready_sets_wait_shop_roll_and_early_filler_only_on_zero_hit() {
-        let db = sample_db();
-        let mut sess = MidwaySession::new(&db, BTreeMap::new(), true);
-        sess.gold = 2000;
-        sess.round = 4;
-        sess.bag = vec!["item_demon_edge".into(), "item_broadsword".into()];
-        sess.recompute(&db, 0);
-
-        let ballista = sess
-            .board
-            .core
-            .iter()
-            .find(|r| r.item_id == "item_dc_ballista")
-            .unwrap();
-        assert!(ballista.craft.antique_wait_shop_roll);
-        assert_eq!(ballista.craft.remaining_gold_needed, 1000);
-
-        // R4 shop with 0 core hits but Falcon Blade filler -> shows EarlyFiller box!
-        let f = RawShopFrame {
-            shop_open: true,
-            expected_columns: 3,
-            columns: vec![
-                ObservedColumn {
-                    slot_index: 0,
-                    item_id: Some("item_falcon_blade".into()),
-                    total_price: 1125,
-                    pinned: false,
-                    header_rect: NormRect { x: 0.2, y: 0.14, w: 0.06, h: 0.08 },
-                    parts: vec![],
-                },
-                ObservedColumn {
-                    slot_index: 1,
-                    item_id: Some("item_vladmir".into()),
-                    total_price: 2200,
-                    pinned: false,
-                    header_rect: NormRect { x: 0.35, y: 0.14, w: 0.06, h: 0.08 },
-                    parts: vec![],
-                },
-                ObservedColumn {
-                    slot_index: 2,
-                    item_id: Some("item_wind_waker".into()),
-                    total_price: 6800,
-                    pinned: false,
-                    header_rect: NormRect { x: 0.5, y: 0.14, w: 0.06, h: 0.08 },
-                    parts: vec![],
-                },
-            ],
-            timestamp_ms: 3000,
-            ..Default::default()
-        };
-        sess.apply_shop_frame(&db, f.clone());
-        sess.apply_shop_frame(&db, f);
-        // v0.2.5 / V2b: EarlyFiller / [过渡] is permanently removed -> 0 boxes on non-starred columns.
-        assert!(sess.overlay.boxes.is_empty());
-
-        // Round 11 -> still zero boxes
-        sess.round = 11;
-        sess.recompute(&db, 3100);
-        assert!(sess.overlay.boxes.is_empty());
-    }
 
     #[test]
     fn off_pool_item_can_be_starred_and_teammate_aura_annotates_board() {
@@ -2550,7 +2484,6 @@ mod tests {
     fn baked_midway_assets_load_cleanly_with_199_real_icons_and_plain_blurbs() {
         use crate::core::atlas::PortraitAtlas;
         use crate::core::midway::recipe::resolve_craft_tree;
-        use crate::core::midway::vision::build_item_templates_from_atlas;
 
         const DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
         const ATLAS_BYTES: &[u8] = include_bytes!("../../../assets/midway_items.bin");
@@ -2592,12 +2525,6 @@ mod tests {
         // Verify FPA1 item atlas has all 199 real textured icons
         let atlas = PortraitAtlas::parse(ATLAS_BYTES).expect("baked midway_items.bin must parse");
         assert_eq!(atlas.len(), 199, "expected 199 icons in midway_items.bin");
-        let templates = build_item_templates_from_atlas(&atlas, &db);
-        assert!(
-            templates.len() >= 199,
-            "all 199 baked item icons must decode with real texture variance (got {})",
-            templates.len()
-        );
 
         // Verify flagship antiques are properly categorized with valid crafting trees
         for antique_id in [
@@ -2778,108 +2705,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn stabilizer_blocks_lock_on_pending_augment_ocr_and_shields_single_column_hover() {
-        let db = sample_db();
-        let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
-        sess.gold = 3000;
-        sess.toggle_star(&db, "item_dc_ballista");
-
-        // Frame with color-prefiltered augment strip whose OCR returned None -> MUST stay Unstable & never emit reroll!
-        let pending_frame = RawShopFrame {
-            shop_open: true,
-            expected_columns: 3,
-            columns: vec![
-                ObservedColumn {
-                    slot_index: 0,
-                    item_id: Some("item_octarine_core".into()),
-                    total_price: 5100,
-                    pinned: false,
-                    header_rect: NormRect { x: 0.2, y: 0.14, w: 0.06, h: 0.08 },
-                    parts: vec![ObservedPart {
-                        item_id: "item_mystic_staff".into(),
-                        price: 2800,
-                        owned: false,
-                        rect: NormRect { x: 0.2, y: 0.35, w: 0.06, h: 0.06 },
-                        augment_strip_detected: true,
-                        augment: None,
-                    }],
-                },
-                ObservedColumn {
-                    slot_index: 1,
-                    item_id: Some("item_vladmir".into()),
-                    total_price: 2200,
-                    pinned: false,
-                    header_rect: NormRect { x: 0.35, y: 0.14, w: 0.06, h: 0.08 },
-                    parts: vec![],
-                },
-                ObservedColumn {
-                    slot_index: 2,
-                    item_id: Some("item_wind_waker".into()),
-                    total_price: 6800,
-                    pinned: false,
-                    header_rect: NormRect { x: 0.5, y: 0.14, w: 0.06, h: 0.08 },
-                    parts: vec![],
-                },
-            ],
-            reroll_cost: Some(100),
-            reroll_rect: Some(NormRect { x: 0.45, y: 0.85, w: 0.1, h: 0.05 }),
-            timestamp_ms: 1000,
-            ..Default::default()
-        };
-        sess.apply_shop_frame(&db, pending_frame.clone());
-        sess.apply_shop_frame(&db, pending_frame);
-        assert_eq!(sess.stabilizer.state, StabilityState::Unstable);
-        assert!(!sess.overlay.show_reroll_hint);
-
-        // Now lock a clean frame containing a target finished item (Ballista), then occlude 1 column (hover):
-        // highlights must stay intact for 2 grace frames while reroll hint remains false!
-        let locked_frame = RawShopFrame {
-            shop_open: true,
-            expected_columns: 3,
-            columns: vec![
-                ObservedColumn {
-                    slot_index: 0,
-                    item_id: Some("item_dc_ballista".into()),
-                    total_price: 2000,
-                    pinned: false,
-                    header_rect: NormRect { x: 0.2, y: 0.14, w: 0.06, h: 0.08 },
-                    parts: vec![],
-                },
-                ObservedColumn {
-                    slot_index: 1,
-                    item_id: Some("item_vladmir".into()),
-                    total_price: 2200,
-                    pinned: false,
-                    header_rect: NormRect { x: 0.35, y: 0.14, w: 0.06, h: 0.08 },
-                    parts: vec![],
-                },
-                ObservedColumn {
-                    slot_index: 2,
-                    item_id: Some("item_wind_waker".into()),
-                    total_price: 6800,
-                    pinned: false,
-                    header_rect: NormRect { x: 0.5, y: 0.14, w: 0.06, h: 0.08 },
-                    parts: vec![],
-                },
-            ],
-            reroll_cost: Some(100),
-            timestamp_ms: 2000,
-            ..Default::default()
-        };
-        sess.apply_shop_frame(&db, locked_frame.clone());
-        sess.apply_shop_frame(&db, locked_frame.clone());
-        assert_eq!(sess.stabilizer.state, StabilityState::Locked);
-        assert!(!sess.overlay.boxes.is_empty());
-
-        let mut hovered = locked_frame;
-        hovered.columns[1].item_id = None;
-        hovered.timestamp_ms = 2060;
-        sess.apply_shop_frame(&db, hovered);
-        assert_eq!(sess.stabilizer.state, StabilityState::Unstable);
-        assert!(!sess.overlay.boxes.is_empty(), "1-frame hover grace must prevent box flicker");
-        assert!(!sess.overlay.show_reroll_hint);
-    }
 
     #[test]
     fn detected_round_updates_automatically_and_respects_manual_override_until_newer_round() {
@@ -3713,26 +3538,28 @@ mod tests {
 
     #[test]
     fn v0211_should_prompt_reroll_star_and_economy_gates() {
-        use crate::core::midway::shop::should_prompt_reroll;
+        use crate::core::midway::shop::{should_prompt_reroll, should_prompt_reroll_with_pins};
 
         // 1. no_starred_targets == true MUST NEVER prompt reroll (even with 5000g or free rerolls!)
         assert!(!should_prompt_reroll(true, false, true, false, 5, 5000, Some((100, 0))));
         assert!(!should_prompt_reroll(true, false, true, false, 5, 5000, Some((0, 2))));
         assert!(!should_prompt_reroll(true, false, true, true, 14, 5000, Some((100, 0))));
 
-        // 2. Normal non-boss round (R3): accounts for next-round auto free refresh!
-        //    Requires eff_gold >= 2000 && eff_gold - cost >= 1200 && cost <= 0.10 * eff_gold.
-        assert!(!should_prompt_reroll(true, false, false, false, 3, 1500, Some((125, 0))));
-        assert!(!should_prompt_reroll(true, false, false, false, 3, 2000, Some((250, 0))));
-        assert!(should_prompt_reroll(true, false, false, false, 3, 2000, Some((175, 0))));
+        // 2. Slice 1.4 Step 4 paid reroll formula (`r <= 12`):
+        //    Requires `keep == 0`, `free_cols >= 2`, `g_free - cost >= 600`,
+        //    and `c_eff = cost * K / free_cols <= g_free * 0.16`.
+        assert!(should_prompt_reroll(true, false, false, false, 3, 1500, Some((125, 0))));
+        assert!(!should_prompt_reroll(true, false, false, false, 3, 1500, Some((250, 0))));
+        assert!(!should_prompt_reroll(true, false, false, false, 3, 700, Some((125, 0))));
+        // `free_cols <= 1` (e.g. 2 of 3 cols pinned) hard-blocks paid reroll for `r <= 12`!
+        assert!(!should_prompt_reroll_with_pins(true, false, false, false, 3, 2500, 0, 3, 2, Some((125, 0))));
+        // `keep_gold > 0` suppresses paid reroll!
+        assert!(!should_prompt_reroll_with_pins(true, false, false, false, 3, 2500, 800, 3, 0, Some((125, 0))));
         // Any hit or unread > 0 still suppresses reroll
         assert!(!should_prompt_reroll(true, true, false, false, 3, 2500, Some((125, 0))));
         assert!(!should_prompt_reroll(false, false, false, false, 3, 2500, Some((125, 0))));
 
-        // 3. Boss key rounds (R5, R10, R13): relaxed to eff_gold >= 1200 && eff_gold - cost >= 600
-        //    && cost <= REROLL_SHARE * (round >= 13 ? 2.0 : 1.0) * eff_gold
-        assert!(!should_prompt_reroll(true, false, false, false, 5, 700, Some((125, 0))));
-        assert!(!should_prompt_reroll(true, false, false, false, 5, 1100, Some((125, 0))));
+        // 3. R13+ late-game share doubles to 0.32 (`c_eff <= 0.32 * g_free`)
         assert!(should_prompt_reroll(true, false, false, false, 5, 1200, Some((125, 0))));
         assert!(should_prompt_reroll(true, false, false, false, 10, 1200, Some((150, 0))));
         assert!(should_prompt_reroll(true, false, false, false, 13, 1200, Some((350, 0))));
@@ -3741,12 +3568,12 @@ mod tests {
         assert!(should_prompt_reroll(true, false, false, false, 3, 450, Some((0, 1))));
         assert!(!should_prompt_reroll(true, false, false, false, 3, 449, Some((0, 1))));
 
-        // 5. Final shop (R14/R15, no next-round free refresh) aligns strictly with mom::plan.rs
+        // 5. Final shop (R14/R15, `min_after = 300`, `share = 0.32`)
         assert!(should_prompt_reroll(true, false, false, true, 14, 250, Some((0, 1))));
         assert!(!should_prompt_reroll(true, false, false, true, 14, 249, Some((0, 1))));
         assert!(should_prompt_reroll(true, false, false, true, 14, 500, Some((125, 0))));
         assert!(!should_prompt_reroll(true, false, false, true, 14, 400, Some((125, 0))));
-        assert!(should_prompt_reroll(true, false, false, true, 15, 1000, Some((350, 0))));
+        assert!(should_prompt_reroll(true, false, false, true, 15, 1000, Some((300, 0))));
     }
 
     #[test]
@@ -4581,7 +4408,7 @@ mod tests {
     fn v032_augment_3tier_global_best_component_inheritance_and_suggest_pin() {
         use crate::core::midway::augment::{evaluate_augment, evaluate_placement, AugmentCtx, AugmentPlacement};
         use crate::core::midway::mom::read::{Offer, ShopRead};
-        use crate::core::midway::mom_engine::{build_mom_overlay_scene_full, CombatSignal};
+        use crate::core::midway::mom_engine::CombatSignal;
         use crate::core::midway::mom_place::{PixelRect, Place};
         use crate::core::midway::pregame::{resolve_socket_picker_overlay, SocketPickerKind};
         use crate::core::midway::shop::HighlightKind;
@@ -4765,7 +4592,16 @@ mod tests {
             screen_lines: Vec::new(),
             hud_plus_buttons: Vec::new(),
         };
-        let scene = build_mom_overlay_scene_full(
+        // Slice 1.3 starred-pool sole truth: starring `item_active_bonus` in user prefs enables SuggestPin;
+        // unstarred non-default augments stay silent!
+        if !vsess
+            .effective_starred_augments(&db)
+            .iter()
+            .any(|s| s == "item_active_bonus")
+        {
+            vsess.toggle_augment_star(&db, "item_dark_carnival_affix_item_active_bonus");
+        }
+        let scene = crate::core::midway::mom_engine::build_mom_overlay_scene_full_with_prefs(
             &analysis,
             &db,
             &vsess.board,
@@ -4778,6 +4614,7 @@ mod tests {
             6,
             &[],
             Some(3),
+            Some(&vsess.midway_prefs),
         );
         let pin_box = scene
             .boxes

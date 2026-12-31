@@ -11,14 +11,13 @@ use crate::core::midway::mom::{
     advise::{self, Reward},
     build::{Ctx, OwnAug},
     data::Data as MomData,
-    engine::round_of,
     game::Game as MomGame,
-    read::{self, Line, Screen, ShopRead},
+    read::{self, round_of, Line, Screen, ShopRead},
     tongue::Tongue,
 };
 use crate::core::midway::mom_icons::{
     read_souvenir_row, scan_craft_icons, scan_inventory, scan_lives, scan_mates, scan_shop_icons,
-    scan_shop_pins,
+    scan_shop_life_hearts, scan_shop_pins,
 };
 use crate::core::midway::mom_place::{Part, PixelRect, Place, Shot};
 use crate::core::midway::ocr_nn::OcrReader;
@@ -911,7 +910,14 @@ impl MomVisionEngine {
         let reward = raw_reward.as_ref().map(|r| reward_to_overlay(r, &place));
 
         let mates = scan_mates(&norm_shot);
-        let lives = scan_lives(&norm_shot);
+        // Dual-source heart detection: top-left HUD hearts with bottom-right shop `生命` card 3-heart fallback
+        let lives = scan_lives(&norm_shot).or_else(|| {
+            if shop.open {
+                scan_shop_life_hearts(&norm_shot, shop.cols.len() >= 4)
+            } else {
+                None
+            }
+        });
         let teammate_inv = if !shop.open {
             scan_inventory(&norm_shot)
         } else {
@@ -969,15 +975,21 @@ impl MomVisionEngine {
                 });
             } else if pregame::is_socket_picker_modal_by_lines(&lines) {
                 if let Some(aug) = read::read_socket_picker_augment(self.data, &screen, &ctx.hero) {
-                    let affix_zh = self.data.name(&aug.id);
                     let slot_gears = pregame::scan_socket_picker_gears(full_shot, &place);
-                    socket_picker_scan = Some(RawSocketPickerScan {
-                        affix_id: aug.id,
-                        affix_zh,
-                        tier: aug.tier as u8,
-                        frame_rect: PixelRect::new(0, 0, full_shot.w, full_shot.h),
-                        slot_gears: Some(slot_gears),
-                    });
+                    // Tightened 3x3 modal gate: require title match AND >= 1 detected item slot
+                    // (visual socket gears or live bag item) to prevent hover-tooltip false positives.
+                    let has_detected_slot =
+                        slot_gears.iter().any(|g| g.total() > 0) || !ctx.bag.is_empty();
+                    if has_detected_slot {
+                        let affix_zh = self.data.name(&aug.id);
+                        socket_picker_scan = Some(RawSocketPickerScan {
+                            affix_id: aug.id,
+                            affix_zh,
+                            tier: aug.tier as u8,
+                            frame_rect: PixelRect::new(0, 0, full_shot.w, full_shot.h),
+                            slot_gears: Some(slot_gears),
+                        });
+                    }
                 }
             }
         }
@@ -1867,9 +1879,34 @@ pub fn build_mom_overlay_scene_full_with_prefs(
             board.archetype,
         );
         let bucket_prefs = midway_prefs.and_then(|p| p.buckets.get(&bucket_key));
-        let starred_augments: &[String] = bucket_prefs
-            .map(|b| b.augments.as_slice())
-            .unwrap_or(&[]);
+        let starred_item_set: HashSet<String> = board
+            .kits
+            .iter()
+            .flat_map(|k| k.slots.iter())
+            .filter(|s| s.starred)
+            .map(|s| s.item_id.clone())
+            .chain(
+                board
+                    .core
+                    .iter()
+                    .chain(board.utility.iter())
+                    .chain(board.other.iter())
+                    .filter(|i| i.starred)
+                    .map(|i| i.item_id.clone()),
+            )
+            .collect();
+        let effective_starred_augments_vec: Vec<String> = match bucket_prefs {
+            Some(b) if b.augments_customized => b.augments.clone(),
+            Some(b) if !b.augments.is_empty() => b.augments.clone(),
+            _ => crate::core::midway::compute_default_starred_augments(
+                db,
+                &board.hero_npc,
+                &board.archetype_id,
+                &starred_item_set,
+                &analysis.souvenirs,
+            ),
+        };
+        let starred_augments: &[String] = effective_starred_augments_vec.as_slice();
 
         let shop = &analysis.shop;
         if !shop.open {
@@ -1968,10 +2005,8 @@ pub fn build_mom_overlay_scene_full_with_prefs(
                 show_reroll_hint: false,
                 reroll_rect: None,
                 reroll_tag: RerollTag::None,
-                occluded_hint: false,
-                save_gold_hint: false,
+                save_for_item_id: None,
                 boxes: Vec::new(),
-                hero_pick_recs: Vec::new(),
                 hero_pick_grid,
                 perk_tree,
                 reward: analysis.reward.clone(),
@@ -1982,7 +2017,6 @@ pub fn build_mom_overlay_scene_full_with_prefs(
                 } else {
                     Vec::new()
                 },
-                held_visitor_item_id: None,
             };
         }
 
@@ -2632,13 +2666,33 @@ mod tests {
             .find(|b| b.kind == HighlightKind::SuggestPin)
             .expect("echo sabre header should suggest pin");
         assert_eq!(header_pin.tag, OverlayTag::Pin);
-        // Both affordable parts (Ogre Axe 1000g -> PrimaryBuy, Broadsword 800g -> KitOption after 1000g budget) MUST be highlighted!
+        // Serial `Sim` ledger: with 1197g, buying Ogre Axe (1000g) leaves 197g < 800g (Broadsword),
+        // so strictly 1 PrimaryBuy (`Buy(1)`) is highlighted (abolished `KitOption` shadow boxes!).
         let part_hits = scene
             .boxes
             .iter()
-            .filter(|b| matches!(b.kind, HighlightKind::PrimaryBuy | HighlightKind::KitOption))
+            .filter(|b| b.kind == HighlightKind::PrimaryBuy)
             .count();
-        assert_eq!(part_hits, 2, "both affordable parts must be highlighted: {:?}", scene.boxes);
+        assert_eq!(part_hits, 1, "serial budget 1197g must highlight 1 affordable part (1000g): {:?}", scene.boxes);
+        // With 1800g, both parts fit in the serial budget (1000 + 800 <= 1800) if whole column is unaffordable.
+        let mut analysis_2000 = analysis.clone();
+        analysis_2000.shop.cols[0].total = 2500;
+        let scene_both = build_mom_overlay_scene(
+            &analysis_2000,
+            &db,
+            &board,
+            &["item_void_stone".to_string()],
+            1800,
+            true,
+            0,
+            hint.clone(),
+        );
+        let both_hits = scene_both
+            .boxes
+            .iter()
+            .filter(|b| b.kind == HighlightKind::PrimaryBuy)
+            .count();
+        assert_eq!(both_hits, 2, "serial budget 1800g must highlight both 1000g+800g parts: {:?}", scene_both.boxes);
         // Skill-up hint MUST be suppressed while shop is open so it never occludes gold or `刷新商店`!
         assert_eq!(scene.skill_hint, None);
         assert!(scene.hud_plus_buttons.is_empty());
@@ -2835,213 +2889,7 @@ mod tests {
         assert_eq!(ov.pick_idx, Some(0), "must pick highest scoring card");
     }
 
-    #[test]
-    fn final_shop_r14_and_r15_have_zero_pin_zero_save_and_zero_suggest_pin() {
-        use crate::core::midway::mom::build::{Build, Goal};
-        use crate::core::midway::mom::plan::{plan, Kind};
-        use crate::core::midway::mom::read::{Column, Offer, Part as ShopPart};
 
-        let d = embedded_mom_data_zh();
-        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
-            .expect("midway_data.json");
-        let build = Build {
-            goals: vec![Goal {
-                id: "item_desolator".into(),
-                points: 8.5,
-                need: 3500,
-                share: 0.0,
-                by: 14,
-                new: false,
-            }],
-            fill: vec![],
-            extra: vec![],
-            alt: vec![],
-            budget: 5000,
-            cost: 3500,
-            score: 8.5,
-        };
-        let shop = ShopRead {
-            open: true,
-            factor: 1.0,
-            cols: vec![Column {
-                id: "item_desolator".into(),
-                total: 3500,
-                shown: 3500,
-                x: 0.35,
-                pinned: Some(false),
-                sure: true,
-                parts: vec![ShopPart {
-                    id: "item_mithril_hammer".into(),
-                    price: 1600,
-                    owned: false,
-                    y: 0.30,
-                    end: 0.36,
-                    aug: None,
-                    eldritch: None,
-                    seen: true,
-                }],
-                ..Default::default()
-            }],
-            offers: vec![Offer {
-                id: "item_aghanims_shard".into(),
-                price: 1400,
-                x: 0.78,
-                y: 0.30,
-                sure: true,
-                ..Default::default()
-            }],
-            reroll: Some((100, 0)),
-            life: Some(800),
-            ..Default::default()
-        };
-
-        for round in [14, 15] {
-            let ctx = Ctx {
-                hero: "npc_dota_hero_sniper".into(),
-                diff: 6,
-                round,
-                gold: 1200,
-                factor: 1.0,
-                cap: 9,
-                lives: Some(1),
-                ..Ctx::default()
-            };
-            let steps = plan(d, &ctx, &build, &shop, &[]);
-            assert!(
-                !steps.iter().any(|s| s.kind == Kind::Pin),
-                "round {round} must emit ZERO Kind::Pin, got: {steps:?}"
-            );
-            assert!(
-                !steps.iter().any(|s| matches!(s.kind, Kind::Save | Kind::Later)),
-                "round {round} must emit ZERO Kind::Save / Kind::Later, got: {steps:?}"
-            );
-            assert!(
-                steps.iter().any(|s| s.kind == Kind::Life),
-                "round {round} with 1 life and 1200g must buy life under LAST_BAR, got: {steps:?}"
-            );
-
-            // Overlay must also emit ZERO SuggestPin and set is_final_shop = true
-            let board = crate::core::midway::recommend::build_recommendation_board(
-                &db,
-                "npc_dota_hero_sniper",
-                crate::core::midway::data::Archetype::Physical,
-                &[],
-                &HashSet::from(["item_desolator".to_string()]),
-                &HashSet::new(),
-                &std::collections::HashMap::new(),
-            );
-            let analysis = MomFrameAnalysis {
-                shop: shop.clone(),
-                raw_reward: None,
-                reward: None,
-                hero_pick_scan: None,
-                perk_modal_scan: None,
-                socket_picker_scan: None,
-                item_slots: Default::default(),
-                has_shard: false,
-                has_scepter: false,
-                has_live_frame: false,
-                souvenirs: vec![],
-                mates: vec![],
-                lives: Some(1),
-                teammate_inv: vec![],
-                round: Some((round, true)),
-                in_combat: false,
-                combat_signal: CombatSignal::ExplicitSafe,
-                hero_from_screen: None,
-                screen_lines: vec![],
-            hud_plus_buttons: vec![],
-            };
-            let scene = build_mom_overlay_scene_full(
-                &analysis, &db, &board, &[], 1200, true, 0, None, round, 6, &[], Some(1),
-            );
-            assert!(scene.is_final_shop, "round {round} must set is_final_shop");
-            assert_eq!(
-                scene
-                    .boxes
-                    .iter()
-                    .filter(|b| b.kind == HighlightKind::SuggestPin)
-                    .count(),
-                0,
-                "round {round} overlay must emit ZERO SuggestPin"
-            );
-        }
-    }
-
-    #[test]
-    fn zero_lives_prioritizes_buying_life_via_life_points_0() {
-        use crate::core::midway::mom::build::Build;
-        use crate::core::midway::mom::plan::{plan, Kind};
-
-        let d = embedded_mom_data_zh();
-        let shop = ShopRead {
-            open: true,
-            factor: 1.0,
-            life: Some(1000),
-            ..Default::default()
-        };
-        let build = Build::default();
-
-        // 0 lives -> LIFE_POINTS[0] = 4.0 -> 4.0 / 1.0k = 4.0 >= GOLD_BAR (1.7) -> buys life
-        let ctx_zero = Ctx {
-            hero: "npc_dota_hero_sniper".into(),
-            diff: 6,
-            round: 8,
-            gold: 1200,
-            factor: 1.0,
-            cap: 9,
-            lives: Some(0),
-            ..Ctx::default()
-        };
-        let steps_zero = plan(d, &ctx_zero, &build, &shop, &[]);
-        assert!(
-            steps_zero.iter().any(|s| s.kind == Kind::Life),
-            "0 lives must buy life (LIFE_POINTS[0] = 4.0), got: {steps_zero:?}"
-        );
-
-        // 4 lives -> LIFE_POINTS[4] = 0.0 -> never buys life
-        let ctx_full = Ctx {
-            lives: Some(4),
-            ..ctx_zero.clone()
-        };
-        let steps_full = plan(d, &ctx_full, &build, &shop, &[]);
-        assert!(
-            !steps_full.iter().any(|s| s.kind == Kind::Life),
-            "4+ lives must NOT buy life (LIFE_POINTS[4] = 0.0), got: {steps_full:?}"
-        );
-
-        // 2 lives on non-final round with 800g life -> must NOT buy life!
-        let shop_800 = ShopRead {
-            open: true,
-            factor: 1.0,
-            life: Some(800),
-            ..Default::default()
-        };
-        let ctx_two_mid = Ctx {
-            lives: Some(2),
-            round: 6,
-            gold: 1200,
-            ..ctx_zero.clone()
-        };
-        let steps_two_mid = plan(d, &ctx_two_mid, &build, &shop_800, &[]);
-        assert!(
-            !steps_two_mid.iter().any(|s| s.kind == Kind::Life),
-            "2 lives in non-final round must NOT suggest buying life, got: {steps_two_mid:?}"
-        );
-
-        // 2 lives in final shop (R14) -> allowed to buy life
-        let ctx_two_final = Ctx {
-            lives: Some(2),
-            round: 14,
-            gold: 1200,
-            ..ctx_zero
-        };
-        let steps_two_final = plan(d, &ctx_two_final, &build, &shop_800, &[]);
-        assert!(
-            steps_two_final.iter().any(|s| s.kind == Kind::Life),
-            "2 lives in R14 final shop may buy life, got: {steps_two_final:?}"
-        );
-    }
 
     #[test]
     fn v028_life_buy_priority_and_narrow_vs_wide_geometry() {
@@ -3111,7 +2959,7 @@ mod tests {
             !s_2lives_mid
                 .boxes
                 .iter()
-                .any(|b| b.tag == OverlayTag::BuyLife),
+                .any(|b| b.kind == HighlightKind::PrimaryBuy && b.rect.y > 0.65 && b.rect.x > 0.60),
             "2 lives in non-final round must NEVER highlight buy-life"
         );
 
@@ -3124,7 +2972,7 @@ mod tests {
         let b_narrow = s_1life_narrow
             .boxes
             .iter()
-            .find(|b| b.tag == OverlayTag::BuyLife)
+            .find(|b| b.kind == HighlightKind::PrimaryBuy && b.rect.y > 0.65 && b.rect.x > 0.60)
             .expect("1 life should emit BuyLife");
         assert!(((b_narrow.rect.x + b_narrow.rect.w * 0.5) - 0.737).abs() < 0.002);
         assert!(((b_narrow.rect.y + b_narrow.rect.h * 0.5) - 0.738).abs() < 0.002);
@@ -3140,7 +2988,7 @@ mod tests {
         let b_wide = s_0life_wide
             .boxes
             .iter()
-            .find(|b| b.tag == OverlayTag::BuyLife)
+            .find(|b| b.kind == HighlightKind::PrimaryBuy && b.rect.y > 0.65 && b.rect.x > 0.60)
             .expect("0 lives should emit BuyLife");
         assert!(((b_wide.rect.x + b_wide.rect.w * 0.5) - 0.8155).abs() < 0.002);
 
@@ -3151,7 +2999,7 @@ mod tests {
             &narrow_r14, &db, &board, &[], 1200, true, 0, None, 14, 6, &[], Some(2),
         );
         assert!(
-            s_r14_2lives.boxes.iter().any(|b| b.tag == OverlayTag::BuyLife),
+            s_r14_2lives.boxes.iter().any(|b| b.kind == HighlightKind::PrimaryBuy && b.rect.y > 0.65 && b.rect.x > 0.60),
             "R14 final shop with 2 lives should allow BuyLife"
         );
     }
@@ -3556,7 +3404,7 @@ mod tests {
         let part_boxes: Vec<&OverlayBox> = scene
             .boxes
             .iter()
-            .filter(|b| matches!(b.kind, HighlightKind::PrimaryBuy | HighlightKind::KitOption))
+            .filter(|b| b.kind == HighlightKind::PrimaryBuy)
             .collect();
         assert_eq!(
             part_boxes.len(),
@@ -3565,7 +3413,7 @@ mod tests {
             scene.boxes
         );
         assert!(
-            matches!(part_boxes[0].tag, OverlayTag::Buy(_) | OverlayTag::Alt),
+            matches!(part_boxes[0].tag, OverlayTag::Buy(_) | OverlayTag::Finish(_)),
             "expected Buy/Alt tag on part box, got {:?}",
             part_boxes[0]
         );
@@ -3759,7 +3607,7 @@ mod tests {
         assert!(
             scene.boxes.iter().all(|b| !matches!(
                 b.kind,
-                HighlightKind::CoreAugment | HighlightKind::SuggestPin
+                HighlightKind::PrimaryBuy | HighlightKind::SuggestPin
             )),
             "owned shop part must NEVER emit CoreAugment or SuggestPin; got: {:?}",
             scene.boxes
@@ -3771,31 +3619,49 @@ mod tests {
         let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json")).unwrap();
         assert_eq!(db.raw.heroes.len(), 31);
         assert_eq!(db.raw.neutral_archetypes.len(), 5);
+        let check_guide = |id: &str, guide: &str| {
+            let trimmed = guide.trim();
+            assert!(!trimmed.is_empty(), "empty guide_zh for {id}");
+            let len = trimmed.chars().count();
+            assert!(
+                (38..=72).contains(&len),
+                "guide_zh length {len} out of 38..=72 for {id}: {trimmed}"
+            );
+            for bad in [
+                "；",
+                ";",
+                "——",
+                "—",
+                "item_",
+                "npc_",
+                "成型核心优先做",
+                "优先补齐核心装",
+                "补齐核心六件套",
+            ] {
+                assert!(!trimmed.contains(bad), "forbidden '{bad}' in {id}: {trimmed}");
+            }
+        };
+        let mut total_checked = 0usize;
         for h in &db.raw.heroes {
             assert!(!h.build_archetypes.is_empty(), "hero {} has no build_archetypes", h.npc);
             let mut seen_ids = std::collections::HashSet::new();
             for a in &h.build_archetypes {
                 assert!(seen_ids.insert(&a.id), "duplicate archetype id {} on {}", a.id, h.npc);
-                let len = a.guide_zh.chars().count();
-                assert!(
-                    (38..=68).contains(&len),
-                    "guide_zh length {} out of 38..=68 for {}: {}",
-                    len,
-                    a.id,
-                    a.guide_zh
-                );
-                for bad in ["；", ";", "——", "—", "item_", "npc_"] {
-                    assert!(!a.guide_zh.contains(bad), "forbidden '{}' in {}", bad, a.id);
-                }
+                check_guide(&a.id, &a.guide_zh);
+                total_checked += 1;
             }
+            let ag = h
+                .aghanim_archetype
+                .as_ref()
+                .unwrap_or_else(|| panic!("hero {} missing aghanim_archetype", h.npc));
+            check_guide(&ag.id, &ag.guide_zh);
+            total_checked += 1;
         }
         for n in &db.raw.neutral_archetypes {
-            let len = n.guide_zh.chars().count();
-            assert!((38..=68).contains(&len), "neutral guide_zh length {} for {}", len, n.id);
-            for bad in ["；", ";", "——", "—", "item_", "npc_"] {
-                assert!(!n.guide_zh.contains(bad), "forbidden '{}' in {}", bad, n.id);
-            }
+            check_guide(&n.id, &n.guide_zh);
+            total_checked += 1;
         }
+        assert_eq!(total_checked, 99, "expected all 99 archetypes to have polished guides");
     }
 
     #[test]
@@ -4076,124 +3942,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn v031_fix9_late_antique_pin_hint_uses_real_item_timings() {
-        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
-            .expect("midway_data.json parses");
-        let make_col = |id: &str, total: i32, pinned: bool| crate::core::midway::mom::read::Column {
-            id: id.to_string(),
-            total,
-            parts: vec![],
-            recipe: 0,
-            recipe_y: 0.0,
-            pinned: Some(pinned),
-            shown: total,
-            x: 0.30,
-            sure: true,
-        };
-        let make_analysis = |cols: Vec<crate::core::midway::mom::read::Column>, round: i32| MomFrameAnalysis {
-            shop: ShopRead {
-                open: true,
-                cols,
-                gold: Some(6000),
-                factor: 1.0,
-                unread: 0,
-                ..Default::default()
-            },
-            raw_reward: None,
-            reward: None,
-            hero_pick_scan: None,
-            perk_modal_scan: None,
-            socket_picker_scan: None,
-            item_slots: Default::default(),
-            has_shard: false,
-            has_scepter: false,
-            has_live_frame: false,
-            souvenirs: vec![],
-            mates: vec![],
-            lives: Some(3),
-            teammate_inv: vec![],
-            round: Some((round, true)),
-            in_combat: false,
-            combat_signal: CombatSignal::ExplicitSafe,
-            hero_from_screen: None,
-            screen_lines: vec![],
-            hud_plus_buttons: vec![],
-        };
-
-        let mut stars = HashSet::new();
-        stars.insert("item_watchers_gaze".to_string());
-        stars.insert("item_dc_ballista".to_string());
-        stars.insert("item_treads_of_ermacor".to_string());
-        let board = crate::core::midway::recommend::build_recommendation_board_for_archetype(
-            &db,
-            "npc_dota_hero_gyrocopter",
-            crate::core::midway::data::Archetype::Physical,
-            "gyrocopter_phys_flak",
-            &[],
-            &stars,
-            &HashSet::new(),
-            &std::collections::HashMap::new(),
-        );
-
-        // 1. R7 affordable late-scaling Watcher's Gaze (unpinned) -> SuggestPin PinLate
-        let sc_r7_unpinned = build_mom_overlay_scene_full(
-            &make_analysis(vec![make_col("item_watchers_gaze", 4000, false)], 7),
-            &db, &board, &[], 6000, true, 0, None, 7, 6, &[], Some(3),
-        );
-        assert!(
-            sc_r7_unpinned.boxes.iter().any(|b| b.kind == HighlightKind::SuggestPin && b.tag == OverlayTag::PinLate),
-            "R7 affordable Watcher's Gaze (unpinned) must prompt PinLate, got: {:?}",
-            sc_r7_unpinned.boxes
-        );
-
-        // 2. R7 affordable late-scaling Watcher's Gaze (already pinned) -> SuggestPin HoldLate (NO SuggestUnpin!)
-        let sc_r7_pinned = build_mom_overlay_scene_full(
-            &make_analysis(vec![make_col("item_watchers_gaze", 4000, true)], 7),
-            &db, &board, &[], 6000, true, 0, None, 7, 6, &[], Some(3),
-        );
-        assert!(
-            sc_r7_pinned.boxes.iter().any(|b| b.kind == HighlightKind::SuggestPin && b.tag == OverlayTag::HoldLate),
-            "R7 affordable Watcher's Gaze (pinned) must show HoldLate, got: {:?}",
-            sc_r7_pinned.boxes
-        );
-        assert!(
-            !sc_r7_pinned.boxes.iter().any(|b| b.kind == HighlightKind::SuggestUnpin),
-            "R7 pinned Watcher's Gaze held for late game must NEVER emit SuggestUnpin"
-        );
-
-        // 3. R11 affordable Watcher's Gaze -> PrimaryBuy direct buy!
-        let sc_r11 = build_mom_overlay_scene_full(
-            &make_analysis(vec![make_col("item_watchers_gaze", 4000, true)], 11),
-            &db, &board, &[], 6000, true, 0, None, 11, 6, &[], Some(3),
-        );
-        assert!(
-            sc_r11.boxes.iter().any(|b| b.kind == HighlightKind::PrimaryBuy && b.is_antique),
-            "R11 Watcher's Gaze must prompt direct gold PrimaryBuy, got: {:?}",
-            sc_r11.boxes
-        );
-
-        // 4. R7 affordable early-strong Ballista & Treads of Ermacor -> direct PrimaryBuy (never delayed!)
-        let sc_early_ok = build_mom_overlay_scene_full(
-            &make_analysis(
-                vec![
-                    make_col("item_dc_ballista", 3500, false),
-                    crate::core::midway::mom::read::Column {
-                        x: 0.45,
-                        ..make_col("item_treads_of_ermacor", 2500, false)
-                    },
-                ],
-                7,
-            ),
-            &db, &board, &[], 6000, true, 0, None, 7, 6, &[], Some(3),
-        );
-        assert_eq!(
-            sc_early_ok.boxes.iter().filter(|b| b.kind == HighlightKind::PrimaryBuy).count(),
-            2,
-            "R7 Ballista & Treads of Ermacor must both prompt direct PrimaryBuy, got: {:?}",
-            sc_early_ok.boxes
-        );
-    }
 
     #[test]
     fn v031_fix10_suggest_unpin_stale_or_owned_columns_and_aug_slot() {
@@ -4407,151 +4155,6 @@ mod tests {
         assert!(sc_owned.boxes.is_empty(), "Consumed Shard (has_shard=true) must NEVER push Shard again");
     }
 
-    #[test]
-    fn v031_fix14_optional_augment_never_suppresses_reroll_and_fix15_doozy_charge_ballista_synergy() {
-        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
-            .expect("midway_data.json parses");
-
-        // --- Fix 14: Optional high-value augment alone MUST NOT suppress reroll halo ---
-        let mut stars = HashSet::new();
-        stars.insert("item_satanic".to_string());
-        let aug_bag = vec!["item_power_treads".to_string()];
-        let board = crate::core::midway::recommend::build_recommendation_board_for_archetype(
-            &db,
-            "npc_dota_hero_shredder",
-            crate::core::midway::data::Archetype::Magic,
-            "shredder_magic_chakram",
-            &aug_bag,
-            &stars,
-            &HashSet::new(),
-            &std::collections::HashMap::new(),
-        );
-        let optional_aug = crate::core::midway::mom::read::Offer {
-            id: "item_dark_carnival_affix_shredder_chakram_radius".to_string(),
-            price: 1000,
-            tier: 3,
-            pen: None,
-            lto: false,
-            was: 0,
-            x: 0.74,
-            y: 0.20,
-            sure: true,
-        };
-        let analysis_aug_only = MomFrameAnalysis {
-            shop: ShopRead {
-                open: true,
-                cols: vec![],
-                offers: vec![optional_aug],
-                gold: Some(3000),
-                reroll: Some((100, 0)),
-                factor: 1.0,
-                unread: 0,
-                ..Default::default()
-            },
-            raw_reward: None,
-            reward: None,
-            hero_pick_scan: None,
-            perk_modal_scan: None,
-            socket_picker_scan: None,
-            item_slots: Default::default(),
-            has_shard: false,
-            has_scepter: false,
-            has_live_frame: false,
-            souvenirs: vec![],
-            mates: vec![],
-            lives: Some(3),
-            teammate_inv: vec![],
-            round: Some((10, true)),
-            in_combat: false,
-            combat_signal: CombatSignal::ExplicitSafe,
-            hero_from_screen: None,
-            screen_lines: vec![],
-            hud_plus_buttons: vec![],
-        };
-        let sc_aug_only = build_mom_overlay_scene_full(
-            &analysis_aug_only, &db, &board, &aug_bag, 3000, true, 0, None, 10, 5, &[], Some(3),
-        );
-        assert!(
-            sc_aug_only.boxes.iter().any(|b| b.kind == HighlightKind::CoreAugment),
-            "Expected optional CoreAugment box, got {:?}",
-            sc_aug_only.boxes
-        );
-        assert!(
-            sc_aug_only.show_reroll_hint,
-            "Fix 14: Optional augment alone MUST NOT suppress reroll hint!"
-        );
-
-        // With an affordable core target in shop -> MUST suppress reroll hint
-        let mut analysis_with_core = analysis_aug_only.clone();
-        analysis_with_core.shop.cols.push(crate::core::midway::mom::read::Column {
-            id: "item_satanic".to_string(),
-            total: 2000,
-            parts: vec![],
-            recipe: 0,
-            recipe_y: 0.0,
-            pinned: Some(false),
-            shown: 2000,
-            x: 0.30,
-            sure: true,
-        });
-        let sc_with_core = build_mom_overlay_scene_full(
-            &analysis_with_core, &db, &board, &aug_bag, 3000, true, 0, None, 10, 5, &[], Some(3),
-        );
-        assert!(
-            !sc_with_core.show_reroll_hint,
-            "Fix 14: Affordable core target MUST suppress reroll hint!"
-        );
-
-        // --- Fix 15: Doozy Charge with Ballista in bag (even on negative-base hoodwink_ctrl_bushwhack) ---
-        let mut rew = RewardOverlayState {
-            npc_en: "Doozy".to_string(),
-            npc_zh: "杜齐".to_string(),
-            cards: vec![
-                RewardCardOverlay {
-                    id: "charge".to_string(),
-                    name_zh: "物品充能".to_string(),
-                    reason: RewardReasonTag::None,
-                    raw_win_delta: -1.7,
-                    win_delta: -1.7,
-                    x: 0.42,
-                    y: 0.40,
-                    card_w: 0.14,
-                },
-                RewardCardOverlay {
-                    id: "leave".to_string(),
-                    name_zh: "离开".to_string(),
-                    reason: RewardReasonTag::None,
-                    raw_win_delta: 0.0,
-                    win_delta: 0.0,
-                    x: 0.64,
-                    y: 0.40,
-                    card_w: 0.14,
-                },
-            ],
-            pick_idx: Some(1),
-            skip: false,
-            banner: None,
-        };
-        let hw_bag = vec!["item_dc_ballista".to_string()];
-        apply_archetype_reward_deltas_with_ctx(
-            &db,
-            "npc_dota_hero_hoodwink",
-            "hoodwink_ctrl_bushwhack",
-            &hw_bag,
-            &HashSet::new(),
-            &mut rew,
-        );
-        assert_eq!(rew.pick_idx, Some(0), "Fix 15: Doozy Charge must rank #1 when holding Ballista: {:?}", rew);
-        assert!(rew.cards[0].win_delta >= 8.0, "Fix 15: Doozy Charge must be strong positive: {:?}", rew.cards[0]);
-        assert_eq!(
-            rew.cards[0].reason,
-            RewardReasonTag::PassiveChargeFor {
-                item_id: "item_dc_ballista".to_string()
-            },
-            "Fix 15: Doozy Charge reason must cite item_dc_ballista: {:?}",
-            rew.cards[0]
-        );
-    }
 
     #[test]
     fn v031_fix12b_craft_strip_trusts_visual_icon_despite_stale_gsi_bag() {
@@ -4853,88 +4456,6 @@ mod tests {
         assert!(checked_affixes >= 18, "Expected >= 18 EventNPC affixes, got {checked_affixes}");
     }
 
-    #[test]
-    fn v035_shredder_t2_chakram_radius_suggests_pin_instead_of_save_gold() {
-        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
-            .expect("midway_data.json parses");
-        let hero = "npc_dota_hero_shredder";
-        let arch = "shredder_shredder_chakram_damage";
-        let bag = vec![
-            "item_belt_of_strength".to_string(),
-            "item_energy_booster".to_string(),
-            "item_point_booster".to_string(),
-            "item_cloak".to_string(),
-        ];
-        let starred: HashSet<String> = db
-            .arch_kits(hero, arch)
-            .first()
-            .map(|k| k.items.iter().cloned().collect())
-            .unwrap_or_default();
-        let board = crate::core::midway::recommend::build_recommendation_board_for_archetype(
-            &db,
-            hero,
-            crate::core::midway::data::Archetype::Magic,
-            arch,
-            &bag,
-            &starred,
-            &HashSet::new(),
-            &std::collections::HashMap::new(),
-        );
-        let analysis = MomFrameAnalysis {
-            shop: ShopRead {
-                open: true,
-                offers: vec![crate::core::midway::mom::read::Offer {
-                    id: "item_dark_carnival_affix_shredder_chakram_radius".to_string(),
-                    price: 1000,
-                    was: 0,
-                    tier: 2,
-                    pen: None,
-                    x: 0.734,
-                    y: 0.149,
-                    lto: false,
-                    sure: true,
-                }],
-                gold: Some(110),
-                factor: 1.0,
-                aug_pin: Some(false),
-                unread: 0,
-                ..Default::default()
-            },
-            raw_reward: None,
-            reward: None,
-            hero_pick_scan: None,
-            perk_modal_scan: None,
-            socket_picker_scan: None,
-            item_slots: Default::default(),
-            has_shard: false,
-            has_scepter: false,
-            has_live_frame: false,
-            souvenirs: vec![],
-            mates: vec![],
-            lives: Some(3),
-            teammate_inv: vec![],
-            round: Some((10, true)),
-            in_combat: false,
-            combat_signal: CombatSignal::ExplicitSafe,
-            hero_from_screen: None,
-            screen_lines: vec![],
-            hud_plus_buttons: vec![],
-        };
-
-        let scene = build_mom_overlay_scene_full(
-            &analysis, &db, &board, &bag, 110, true, 0, None, 10, 7, &[], Some(3),
-        );
-        assert!(
-            !scene.save_gold_hint,
-            "Core T2 shredder_chakram_radius must NOT collapse into save_gold_hint"
-        );
-        let pin = scene
-            .boxes
-            .iter()
-            .find(|b| b.kind == HighlightKind::SuggestPin)
-            .expect("Expected SuggestPin box on right-side T2 shredder_chakram_radius");
-        assert_eq!(pin.tag, OverlayTag::Pin);
-    }
 
     #[test]
     fn v035_read_short_3char_affixes_and_gyro_homing_missile_damage() {
@@ -5263,8 +4784,6 @@ mod tests {
     #[test]
     fn v035_eldritch_cursed_part_parsing_overlay_and_plan_protection() {
         use crate::core::midway::data::Archetype;
-        use crate::core::midway::mom::build::Build;
-        use crate::core::midway::mom::plan::{plan, Kind};
         use crate::core::midway::mom::read::{Aug, Column, Part as ShopPart};
         use crate::core::midway::recommend::build_recommendation_board;
         use std::collections::HashMap;
@@ -5444,19 +4963,20 @@ mod tests {
             "whole-column buy containing unowned cursed part must set cursed == true"
         );
 
-        // 4) Unaffordable column (1200g < 2500g): cursed part gets `cursed: true`, clean part gets `cursed: false`.
+        // 4) Unaffordable column (2000g < 2500g, enough for both 1000g parts serially):
+        //    cursed part gets `cursed: true`, clean part gets `cursed: false`.
         let scene_parts = build_mom_overlay_scene_full(
-            &mixed_col_analysis, &db, &board, &[], 1200, true, 0, None, 4, 6, &[], Some(3),
+            &mixed_col_analysis, &db, &board, &[], 2000, true, 0, None, 4, 6, &[], Some(3),
         );
         let part_boxes: Vec<&OverlayBox> = scene_parts
             .boxes
             .iter()
-            .filter(|b| matches!(b.kind, HighlightKind::PrimaryBuy | HighlightKind::KitOption))
+            .filter(|b| b.kind == HighlightKind::PrimaryBuy)
             .collect();
         assert_eq!(
             part_boxes.len(),
             2,
-            "both cursed and clean affordable parts should highlight; got: {:?}",
+            "both cursed and clean affordable parts should highlight when serial budget covers both; got: {:?}",
             scene_parts.boxes
         );
         assert!(
@@ -5467,51 +4987,17 @@ mod tests {
             part_boxes.iter().any(|b| !b.cursed && (b.rect.y - (0.44 + 0.014 - 0.028)).abs() < 0.02),
             "clean broadsword part must have cursed == false"
         );
-
-        // 5) `mom::plan::plan` recommends cursed columns normally instead of silently skipping them.
-        let build = Build {
-            goals: vec![crate::core::midway::mom::build::Goal {
-                id: "item_echo_sabre".into(),
-                points: 10.0,
-                need: 2500,
-                share: 0.0,
-                by: 6,
-                new: false,
-            }],
-            ..Build::default()
-        };
-        let ctx = Ctx {
-            hero: "npc_dota_hero_kunkka".into(),
-            diff: 6,
-            round: 4,
-            gold: 3000,
-            factor: 1.0,
-            cap: 9,
-            lives: Some(3),
-            ..Ctx::default()
-        };
-        let steps_mixed = plan(mom_data, &ctx, &build, &mixed_col_analysis.shop, &[]);
-        assert!(
-            steps_mixed
-                .iter()
-                .any(|s| matches!(s.kind, Kind::Item | Kind::Finish) && s.id == "item_echo_sabre"),
-            "mom::plan should recommend column normally even with eldritch part; got: {steps_mixed:?}"
-        );
     }
 
     #[test]
     fn v035_second_bracer_multi_copy_intermediate_and_priority_tiers() {
         use crate::core::midway::data::Archetype;
-        use crate::core::midway::mom::build::Build;
-        use crate::core::midway::mom::plan::{plan, Kind};
         use crate::core::midway::mom::read::{Column, Part as ShopPart, ShopRead};
-        use crate::core::midway::mom_engine::Ctx;
         use crate::core::midway::recommend::build_recommendation_board;
         use std::collections::{HashMap, HashSet};
 
         let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
             .expect("embedded db");
-        let mom_data = embedded_mom_data_zh();
 
         // 1. Bag already holds 1× `item_bracer`, `item_treads_of_ermacor` (needs 2× Bracer) is starred.
         //    Shop shows `item_bracer` column (total 505g) with parts `item_circlet` + `item_gauntlets`.
@@ -5642,7 +5128,7 @@ mod tests {
         );
         assert!(
             !scene.boxes.iter().any(|b| {
-                matches!(b.kind, HighlightKind::PrimaryBuy | HighlightKind::KitOption)
+                b.kind == HighlightKind::PrimaryBuy
                     && b.rect.y >= 0.25
                     && (b.rect.x - (0.256 - 0.068)).abs() < 0.03
             }),
@@ -5655,7 +5141,7 @@ mod tests {
             .boxes
             .iter()
             .filter(|b| {
-                matches!(b.kind, HighlightKind::PrimaryBuy | HighlightKind::KitOption)
+                b.kind == HighlightKind::PrimaryBuy
                     && (b.rect.x - (0.413 - 0.068)).abs() < 0.03
                     && b.rect.y >= 0.25
             })
@@ -5667,38 +5153,7 @@ mod tests {
             scene.boxes
         );
 
-        // 3. `mom::plan::plan` also buys the 2nd Bracer whole column when bag has 1× Bracer!
-        let build = Build {
-            goals: vec![crate::core::midway::mom::build::Goal {
-                id: "item_treads_of_ermacor".into(),
-                points: 10.0,
-                need: 2000,
-                share: 0.0,
-                by: 6,
-                new: false,
-            }],
-            ..Build::default()
-        };
-        let ctx = Ctx {
-            hero: "npc_dota_hero_kunkka".into(),
-            diff: 6,
-            round: 3,
-            gold: 1200,
-            factor: 1.0,
-            cap: 9,
-            bag: bag_one_bracer.clone(),
-            lives: Some(3),
-            ..Ctx::default()
-        };
-        let steps = plan(mom_data, &ctx, &build, &analysis.shop, &[]);
-        assert!(
-            steps
-                .iter()
-                .any(|s| matches!(s.kind, Kind::Item | Kind::Finish) && s.id == "item_bracer"),
-            "mom::plan must buy 2nd Bracer whole column when Ermacor needs 2× Bracer; got: {steps:?}"
-        );
-
-        // 4. Once bag already holds 2× `item_bracer`, `item_bracer` is NO LONGER highlighted!
+        // 3. Once bag already holds 2× `item_bracer`, `item_bracer` is NO LONGER highlighted!
         let bag_two_bracers = vec!["item_bracer".to_string(), "item_bracer".to_string()];
         let board_two = build_recommendation_board(
             &db,

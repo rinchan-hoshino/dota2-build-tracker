@@ -318,7 +318,6 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
             matches!(
                 b.kind,
                 dbt::core::midway::shop::HighlightKind::PrimaryBuy
-                    | dbt::core::midway::shop::HighlightKind::KitOption
                     | dbt::core::midway::shop::HighlightKind::SuggestPin
             )
         })
@@ -344,9 +343,6 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
     if overlay.no_starred_targets {
         return Err("FAIL: 4K shop OverlayScene with starred desolator falsely set no_starred_targets == true".into());
     }
-    if overlay.occluded_hint {
-        return Err("FAIL: 4K shop OverlayScene falsely set occluded_hint == true".into());
-    }
     if overlay.boxes.is_empty() {
         return Err("FAIL: 4K shop OverlayScene produced 0 highlight boxes".into());
     }
@@ -356,7 +352,7 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         }
     }
     println!(
-        "  OverlayScene PASS: {} highlight boxes, occluded_hint=false, show_reroll_hint={}",
+        "  OverlayScene PASS: {} highlight boxes, show_reroll_hint={}",
         overlay.boxes.len(),
         overlay.show_reroll_hint
     );
@@ -503,7 +499,6 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
             matches!(
                 b.kind,
                 dbt::core::midway::shop::HighlightKind::PrimaryBuy
-                    | dbt::core::midway::shop::HighlightKind::KitOption
                     | dbt::core::midway::shop::HighlightKind::SuggestPin
             )
         })
@@ -542,7 +537,6 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
             matches!(
                 b.kind,
                 dbt::core::midway::shop::HighlightKind::PrimaryBuy
-                    | dbt::core::midway::shop::HighlightKind::KitOption
             )
         })
         .count();
@@ -722,7 +716,7 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
                 let bad = timber1_overlay.boxes.iter().any(|b| {
                     matches!(
                         b.kind,
-                        dbt::core::midway::shop::HighlightKind::CoreAugment
+                        dbt::core::midway::shop::HighlightKind::PrimaryBuy
                             | dbt::core::midway::shop::HighlightKind::SuggestPin
                     ) && (b.rect.x + b.rect.w * 0.5 - col.x as f32).abs() < 0.08
                         && (b.rect.y - p.y as f32).abs() < 0.12

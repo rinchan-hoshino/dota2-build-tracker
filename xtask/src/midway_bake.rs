@@ -822,10 +822,22 @@ pub fn cmd_build_midway(repo_root: &Path, args: &[String]) -> Result<(), String>
             .filter_map(|h| h.as_str().map(String::from))
             .collect();
         let sockets = raw["sockets"].as_i64().unwrap_or(0) as i32;
-        let cooldown = raw["cooldown"].as_f64().unwrap_or(0.0) as f32;
-        let behavior = raw["behavior"].as_str().unwrap_or("");
-        let active = !behavior.is_empty() && !behavior.contains("PASSIVE") && cooldown > 0.0;
+        let cooldown = raw["cooldown"]
+            .as_f64()
+            .or_else(|| {
+                raw["cooldown"].as_str().and_then(|s| {
+                    s.split_whitespace()
+                        .filter_map(|t| t.parse::<f64>().ok())
+                        .filter(|v| *v > 0.0)
+                        .last()
+                })
+            })
+            .unwrap_or(0.0) as f32;
         let desc_en = raw["description_en"].as_str().unwrap_or("");
+        let has_active = desc_en.contains("Active:") || desc_en.contains("Use:");
+        let has_toggle = desc_en.contains("Toggle:");
+        let is_toggle = has_toggle && !has_active;
+        let active = has_active && !is_toggle;
         let (core_archetypes, utility_archetypes, archetypes) =
             classify_item_taxonomy(&id, raw.get("values"), desc_en);
         let is_boots = has_boots(&id, &boots_ids, 0);
@@ -857,6 +869,7 @@ pub fn cmd_build_midway(repo_root: &Path, args: &[String]) -> Result<(), String>
             sockets,
             active,
             cooldown,
+            is_toggle,
             archetypes,
             core_archetypes,
             utility_archetypes,
@@ -977,24 +990,36 @@ pub fn cmd_build_midway(repo_root: &Path, args: &[String]) -> Result<(), String>
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
 
-            let en = if let Some(n) = raw["name_en"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                n.to_string()
-            } else {
-                match (target_en, first_stat_en) {
-                    (Some(t), Some(st)) => format!("{t} - {st}"),
-                    (Some(t), None) => t.to_string(),
-                    (None, Some(st)) => st.to_string(),
-                    (None, None) => short.replace('_', " "),
+            let pool = raw["pool"].as_str().unwrap_or("").to_string();
+            let en = match id.as_str() {
+                "item_dark_carnival_affix_item_stat_bonus" => "Stat and Passive Bonuses".to_string(),
+                "item_dark_carnival_affix_item_active_bonus" => "Active Ability Bonuses".to_string(),
+                "item_dark_carnival_affix_item_extra_charge" => "Extra Charges".to_string(),
+                "item_dark_carnival_affix_support_adjacent" => "Adjacent Augment Power".to_string(),
+                "item_dark_carnival_affix_support_all" => "Augment Power".to_string(),
+                _ if raw["name_en"].as_str().map(str::trim).is_some_and(|s| !s.is_empty()) => {
+                    raw["name_en"].as_str().unwrap().trim().trim_end_matches(" (%)").to_string()
                 }
+                _ => match (target_en, first_stat_en) {
+                    (Some(t), Some(st)) => format!("{t} - {}", st.trim_end_matches(" (%)")),
+                    (Some(t), None) => t.to_string(),
+                    (None, Some(st)) => st.trim_end_matches(" (%)").to_string(),
+                    (None, None) => short.replace('_', " "),
+                },
             };
 
-            let zh = if let Some(n) = raw["name_zh"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                n.to_string()
+            // For Item-pool affixes, use official Valve in-game shop `stat_label_zh` (never wiki-synthesized `name_zh`).
+            let zh = if pool == "Item" {
+                first_stat_zh
+                    .map(|s| s.trim_end_matches(" (%)").to_string())
+                    .unwrap_or_else(|| en.clone())
+            } else if let Some(n) = raw["name_zh"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                n.trim_end_matches(" (%)").to_string()
             } else {
                 match (target_zh, first_stat_zh) {
-                    (Some(t), Some(st)) => format!("{t}·{st}"),
+                    (Some(t), Some(st)) => format!("{t}·{}", st.trim_end_matches(" (%)")),
                     (Some(t), None) => t.to_string(),
-                    (None, Some(st)) => st.to_string(),
+                    (None, Some(st)) => st.trim_end_matches(" (%)").to_string(),
                     (None, None) => en.clone(),
                 }
             };
@@ -1005,7 +1030,6 @@ pub fn cmd_build_midway(repo_root: &Path, args: &[String]) -> Result<(), String>
                 ));
             }
 
-            let pool = raw["pool"].as_str().unwrap_or("").to_string();
             let hero = raw["target_hero"].as_str().unwrap_or("").to_string();
             let target = raw["target_id"].as_str().unwrap_or("").to_string();
             let global_delta = g_aug
@@ -1145,14 +1169,7 @@ pub fn cmd_build_midway(repo_root: &Path, args: &[String]) -> Result<(), String>
         }
     }
 
-    let lean_path = Path::new(crate::midway_archetypes::DEFAULT_HIGH_DIFF_LEAN_PATH);
-    let neutral_archetypes = crate::midway_archetypes::mine_all_hero_archetypes(
-        lean_path,
-        &mut heroes,
-        &items,
-        &affixes,
-        &souvenirs,
-    )?;
+    let neutral_archetypes = Vec::new();
 
     let midway_data = MidwayData {
         schema_version: 2,
@@ -1167,6 +1184,7 @@ pub fn cmd_build_midway(repo_root: &Path, args: &[String]) -> Result<(), String>
         overlaps,
         neutral_archetypes,
         augment_item_synergy: BTreeMap::new(),
+        aug_icon_index: BTreeMap::new(),
     };
 
     let assets_dir = repo_root.join("assets");
@@ -1206,6 +1224,197 @@ pub fn cmd_build_midway(repo_root: &Path, args: &[String]) -> Result<(), String>
             missing_special_icons.len(),
             missing_special_icons
         );
+    }
+    Ok(())
+}
+
+fn fetch_or_cache_square_icon(
+    agent: &ureq::Agent,
+    cache_dir: &Path,
+    key: &str,
+    rel_path: &str,
+) -> Option<Vec<u8>> {
+    let safe_name = key.replace(['/', '\\', ':'], "_");
+    let cache_file = cache_dir.join(format!("{safe_name}.jpg"));
+    if let Ok(bytes) = fs::read(&cache_file) {
+        if bytes.len() > 150 {
+            return Some(bytes);
+        }
+    }
+
+    let url = format!("{WIKI_ICON_BASE}{rel_path}");
+    for attempt in 0..3 {
+        match agent.get(&url).set("User-Agent", "DBT-AssetPipeline/0.6").call() {
+            Ok(resp) => {
+                let mut raw = Vec::new();
+                if resp
+                    .into_reader()
+                    .take(5 * 1024 * 1024)
+                    .read_to_end(&mut raw)
+                    .is_ok()
+                    && raw.len() > 100
+                {
+                    if let Ok(img) = image::load_from_memory(&raw) {
+                        let rgba = img.resize_exact(64, 64, FilterType::Lanczos3).to_rgba8();
+                        let mut rgb = image::RgbImage::new(64, 64);
+                        for (x, y, px) in rgba.enumerate_pixels() {
+                            let a = px[3] as f32 / 255.0;
+                            let r = (px[0] as f32 * a + 13.0 * (1.0 - a)).round() as u8;
+                            let g = (px[1] as f32 * a + 10.0 * (1.0 - a)).round() as u8;
+                            let b = (px[2] as f32 * a + 16.0 * (1.0 - a)).round() as u8;
+                            rgb.put_pixel(x, y, image::Rgb([r, g, b]));
+                        }
+                        let mut out = Cursor::new(Vec::new());
+                        let mut enc = JpegEncoder::new_with_quality(&mut out, 90);
+                        if enc.encode_image(&DynamicImage::ImageRgb8(rgb)).is_ok() {
+                            let jpg = out.into_inner();
+                            let _ = fs::write(&cache_file, &jpg);
+                            return Some(jpg);
+                        }
+                    }
+                }
+            }
+            Err(_) if attempt < 2 => {
+                std::thread::sleep(Duration::from_millis(250 * (attempt as u64 + 1)));
+            }
+            Err(_) => {}
+        }
+    }
+    None
+}
+
+/// Bake real official ability, souvenir, and item-affix icons from `icons_manifest.json`
+/// into `assets/midway_aug_icons.bin` (`FPA1`) and patch `aug_icon_index` into `assets/midway_data.json`.
+pub fn cmd_bake_aug_icons(repo_root: &Path, args: &[String]) -> Result<(), String> {
+    let mut src_root = std::env::var("DBT_MOM_SRC")
+        .or_else(|_| std::env::var("FULCRUM_MOM_SRC"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| repo_root.join("../midway-of-madness-cn"));
+    let mut skip_download = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--src" => {
+                if let Some(p) = args.get(i + 1) {
+                    src_root = PathBuf::from(p);
+                    i += 2;
+                    continue;
+                }
+            }
+            "--offline" => {
+                skip_download = true;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let manifest_path = src_root.join("data/icons_manifest.json");
+    let manifest_text = fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("Failed to read {}: {e}", manifest_path.display()))?;
+    let icons_v: Value = serde_json::from_str(&manifest_text)
+        .map_err(|e| format!("Invalid JSON {}: {e}", manifest_path.display()))?;
+
+    // Collect deterministic sorted list of (key, rel_path) across abilities, souvenirs, and item_affixes.
+    let mut ordered: BTreeMap<String, String> = BTreeMap::new();
+    for section in ["abilities", "souvenirs", "item_affixes"] {
+        if let Some(obj) = icons_v.get(section).and_then(|v| v.as_object()) {
+            for (k, v) in obj {
+                if let Some(rel) = v.as_str().filter(|s| !s.is_empty() && !s.ends_with(".svg")) {
+                    ordered.insert(k.clone(), rel.to_string());
+                }
+            }
+        }
+    }
+
+    let jobs: Vec<(usize, String, String)> = ordered
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (k, rel))| (idx, k, rel))
+        .collect();
+
+    let cache_dir = repo_root.join("target").join("midway_aug_icon_cache");
+    let _ = fs::create_dir_all(&cache_dir);
+
+    let fetched: std::sync::Mutex<Vec<Option<Vec<u8>>>> =
+        std::sync::Mutex::new(vec![None; jobs.len()]);
+    let next_idx = std::sync::atomic::AtomicUsize::new(0);
+    let workers = if skip_download { 1 } else { 12 };
+
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                let agent = ureq::AgentBuilder::new()
+                    .timeout_connect(Duration::from_secs(8))
+                    .timeout_read(Duration::from_secs(15))
+                    .build();
+                loop {
+                    let i = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if i >= jobs.len() {
+                        break;
+                    }
+                    let (idx, ref key, ref rel) = jobs[i];
+                    let res = if skip_download {
+                        let safe_name = key.replace(['/', '\\', ':'], "_");
+                        let cf = cache_dir.join(format!("{safe_name}.jpg"));
+                        fs::read(&cf).ok().filter(|b| b.len() > 150)
+                    } else {
+                        fetch_or_cache_square_icon(&agent, &cache_dir, key, rel)
+                    };
+                    if let Some(bytes) = res {
+                        fetched.lock().unwrap()[idx] = Some(bytes);
+                    }
+                }
+            });
+        }
+    });
+
+    let mut fetched = fetched.into_inner().unwrap();
+    let mut aug_icon_index: BTreeMap<String, u16> = BTreeMap::new();
+    let mut atlas_entries: Vec<(u16, Vec<u8>)> = Vec::with_capacity(jobs.len());
+    let mut missing: Vec<String> = Vec::new();
+    let mut next_id = 1u16;
+
+    for (idx, key, _rel) in jobs {
+        if let Some(bytes) = fetched[idx].take() {
+            let icon_id = next_id;
+            next_id = next_id.checked_add(1).ok_or("too many aug icons for u16")?;
+            aug_icon_index.insert(key, icon_id);
+            atlas_entries.push((icon_id, bytes));
+        } else {
+            missing.push(key);
+        }
+    }
+
+    let assets_dir = repo_root.join("assets");
+    let atlas_bytes = encode_atlas(&atlas_entries)?;
+    let atlas_path = assets_dir.join("midway_aug_icons.bin");
+    fs::write(&atlas_path, &atlas_bytes)
+        .map_err(|e| format!("write {}: {e}", atlas_path.display()))?;
+
+    // Patch aug_icon_index into existing assets/midway_data.json without disturbing mined data.
+    let data_path = assets_dir.join("midway_data.json");
+    let raw_data = fs::read(&data_path)
+        .map_err(|e| format!("read {}: {e}", data_path.display()))?;
+    let mut midway_data: MidwayData = serde_json::from_slice(&raw_data)
+        .map_err(|e| format!("parse {}: {e}", data_path.display()))?;
+    midway_data.aug_icon_index = aug_icon_index;
+    let updated_json = serde_json::to_vec(&midway_data)
+        .map_err(|e| format!("serialize midway_data: {e}"))?;
+    fs::write(&data_path, &updated_json)
+        .map_err(|e| format!("write {}: {e}", data_path.display()))?;
+
+    println!(
+        "Baked {} official ability/souvenir/item-affix icons ({} missing)\n  -> {} ({:.1} KB)\n  -> patched aug_icon_index in {} ({:.1} KB)",
+        atlas_entries.len(),
+        missing.len(),
+        atlas_path.display(),
+        atlas_bytes.len() as f64 / 1024.0,
+        data_path.display(),
+        updated_json.len() as f64 / 1024.0,
+    );
+    if !missing.is_empty() {
+        eprintln!("Missing ({}): {:?}", missing.len(), &missing[..missing.len().min(10)]);
     }
     Ok(())
 }

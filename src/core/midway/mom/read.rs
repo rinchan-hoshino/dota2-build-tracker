@@ -373,3 +373,52 @@ pub fn read(d: &Data, sc: &Screen, hero: &str, have: &[String], last_factor: f64
         let wide = v.to_string().len() as f64 * 9.3 + if v > 999 { 4.5 } else { 0.0 }; (v, (l.x + (wide + 40.0 - 80.0) / 1920.0, l.y + 0.0075)) }).unzip(); }
     r
 }
+
+const STAGE: [[i32; 4]; 4] = [[0; 4], [1, 2, 3, 4], [6, 7, 8, 9], [11, 12, 13, 14]];
+
+/// "UP NEXT: STAGE 2-3" -> (round, still backstage)
+pub fn round_of(sc: &Screen) -> Option<(i32, bool)> {
+    let top_lines: Vec<&Line> = sc.lines.iter().filter(|l| l.y < 0.1 && l.x > 0.28 && l.x < 0.72).collect();
+    let top: Vec<String> = top_lines.iter().map(|l| l.s.to_uppercase().replace('|', "I")).collect();
+    let up = top.iter().any(|t| t.replace(' ', "").contains("UPNEXT"))
+        || top_lines.iter().any(|l| l.s.contains("接下来") || l.raw.contains("接下来"));
+    for (idx, t) in top.iter().enumerate() {
+        let raw_compact: String = top_lines[idx]
+            .raw
+            .chars()
+            .chain(top_lines[idx].s.chars())
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        if ["盛大终场", "压轴大戏", "最终舞台", "第14关", "阶段3终幕", "关卡3终章", "阶段3终章", "大结局"]
+            .iter()
+            .any(|p| raw_compact.contains(p))
+        {
+            return Some((14, up));
+        }
+        if ["安可", "加演", "返场", "第15关"]
+            .iter()
+            .any(|p| raw_compact.contains(p))
+        {
+            return Some((15, up));
+        }
+        let n: String = t.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+        if n.contains("COMPL") { continue; }
+        if let Some(i) = ["STAGE", "STACE", "5TAGE", "ST4GE", "STA6E", "TAGE", "TACE", "STAG", "STAC", "STA"].iter().find_map(|k| n.find(k).map(|i| i + k.len())) {
+            let r: Vec<char> = n[i..].chars().filter(|c| *c != '-').collect();
+            let dig = |c: Option<&char>| c.and_then(|c| match c { 'I' | 'L' => Some(1), 'Z' => Some(2), c => c.to_digit(10) }).filter(|v| (1..=3).contains(v)).map(|v| v as usize);
+            let Some(s) = dig(r.first()) else { continue };
+            let rest: String = r[1..].iter().collect();
+            if rest.starts_with('F') || rest.len() >= 2 && rest.ends_with('E') { return Some((STAGE[s][3], up)); }
+            if let Some(k) = dig(r.get(1)) { return Some((STAGE[s][k - 1], up)); }
+        }
+        if let Some(i) = n.find("SIDESH") { return Some((if n[i..].ends_with('2') { 10 } else { 5 }, up)); }
+        if ["GRANDF", "ANDFIN", "RANDF", "GRANF", "CRANF"].iter().any(|k| n.contains(k)) { return Some((14, up)); }
+        if let Some(i) = n.find("FINAL") {
+            if let Some(s) = n[..i].chars().last().and_then(|c| c.to_digit(10)).filter(|s| (1..=3).contains(s)) {
+                return Some((STAGE[s as usize][3], up));
+            }
+        }
+        if n.contains("ENCORE") || n.contains("ENC0RE") { return Some((15, up)); }
+    }
+    None
+}

@@ -2,6 +2,19 @@
 
 All notable changes to Dota 2 Build Tracker (DBT) are documented in this file.
 
+## [0.6.0] - 2027-01-01
+
+### Changed
+- **Authentic Dual-Skin Panorama HUD (`PanoramaSkin::MidwayTheater` & `DraftSlate`)**: Rebuilt the side panel with mode-native visual materials — warm backstage plum-walnut woodgrain, dark crimson velvet washes, and antique tarnished-brass plaques for Midway of Madness, and cold obsidian slate with brushed steel-slate trim for Ranked Draft.
+- **4-Section Midway Hierarchy & Dual-Slot Equipment Drawer**: Simplified Midway of Madness into four clean collapsible top-level plaques (`Build Recommendations`, `Augment Recommendations`, `Skill Order`, `Souvenir Recommendations`). Nested `All Items` directly inside `Build Recommendations` alongside `More Builds` in a single-row dual-slot bottom rail (`24 DIP`), with 5 category tabs, single-item starring, and inline orthogonal craft trees.
+- **Untruncated Legal Augment Pool & Official VPK Icons**: Removed the hard 6/18 augment display cap, exposed 100% of legal hero-skill, souvenir, and generic item-affix augments with official Valve localization and circular medallions, added `★ selected / total` ratio badges, upgraded `Skill Order` with official circular ability icons + `[▲][▼]` reorder + reset, and kept `Souvenir Recommendations` read-only with automatic premise-souvenir filtering on neutral archetypes.
+- **99 Polished 10-Language Playstyle Guides & Native UI Copy**: Rewrote all 99 Midway archetype guides and refreshed 10-language UI strings with concise, natural native phrasing.
+- **Silent Background Pre-Download & One-Click Restart Update**: Updates now download and verify their Ed25519 signature silently in the background (`UpdateState::ReadyToRestart`), letting you restart into the new version directly from the top-bar gold pill with zero blocking modal prompts.
+- **Mode-Isolated Settings & Four-Quadrant About Dialog**: Settings now display only controls relevant to the active mode (`Draft BP` vs `Midway`), and the About dialog features a clean four-quadrant layout with upstream community acknowledgments (`Midway of Madness Plus`, `DC Build Brain`, `Midway of Madness Wiki`, `OpenDota`).
+
+### Fixed
+- **In-Game Shop & Overlay Accuracy**: Fixed Keen Beacon augment vs souvenir evaluation, restored life-buy offer recommendations, unified neutral/cursed augment starring sorted by real cleared-run data, and consolidated Midway transient UI state (`MidwayViewTransientState`) with atomic resets on hero/archetype switch.
+
 ## [0.5.3] - 2026-12-31
 
 ### Changed

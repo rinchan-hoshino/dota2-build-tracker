@@ -25,9 +25,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     div, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, Entity,
-    Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Styled,
-    Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind,
-    WindowOptions,
+    Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle,
+    Styled, Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations,
+    WindowKind, WindowOptions,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::Root;
@@ -59,11 +59,14 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 use crate::core::engine::{recommend_i18n, DraftReport};
 use crate::core::gsi::{apply_gsi_snapshot, GamePhase, GsiSnapshot};
 use crate::core::hotkey::HotkeySpec;
-use crate::core::i18n::{archetype_guide, hero_name, tr, Language, LanguagePref, UiKey};
+use crate::core::i18n::{
+    archetype_guide, archetype_name, hero_name, tr, Language, LanguagePref, UiKey,
+};
 use crate::core::midway::data::MidwayDb;
 use crate::core::midway::models_sync::ModelSyncStatus;
 use crate::core::midway::mom_engine::MidwayCaptureCtx;
 use crate::core::midway::ocr_nn::resolve_models_dir;
+use crate::core::midway::recommend::{MidwaySectionId, MidwayViewTransientState};
 use crate::core::midway::{search_midway_heroes, MidwaySession};
 use crate::core::model::{
     AppMode, DraftAction, DraftMode, DraftState, HeroDb, MetaMatrix, Side,
@@ -81,16 +84,15 @@ use crate::platform::capture::{
 };
 use crate::platform::d2d::GraphicsEngine;
 use crate::platform::gpui_assets::GpuiAssetCache;
+use crate::platform::gpui_bevel::panorama_armor_shell;
 use crate::platform::gpui_chrome::{
     ct_floating_rect_dip, render_about_modal, render_collapsed_strip, render_footer_status,
     render_settings_popover, render_top_bar, ChromeAction, CtBoundsCallback, TopBarProps,
     COLLAPSED_H, COLLAPSED_W, EXPANDED_H, EXPANDED_W, MIDWAY_COLLAPSED_H, MIDWAY_COLLAPSED_W,
 };
 use crate::platform::gpui_draft::{render_draft_body, DraftUiAction, DraftViewProps};
-use crate::platform::gpui_midway::{
-    render_midway_body, MidwayAction, MidwayDrawerTab, MidwayViewProps,
-};
-use crate::platform::gpui_theme::{forged_armor_shell, ForgedPalette};
+use crate::platform::gpui_midway::{render_midway_body, MidwayAction, MidwayViewProps};
+use crate::platform::gpui_theme::PanoramaTheme;
 use crate::platform::gsi_server::spawn_gsi_server;
 use crate::platform::midway_overlay::MidwayOverlayWindow;
 use crate::platform::single_instance::{wait_for_old_process_if_requested, SingleInstanceGuard};
@@ -495,9 +497,8 @@ pub struct DbtView {
     midway_overlay: Option<MidwayOverlayWindow>,
     midway_shared_ctx: Arc<Mutex<MidwayCaptureCtx>>,
     midway_active_flag: Arc<AtomicBool>,
-    midway_hero_picker_open: bool,
-    midway_hero_query: String,
-    midway_drawer_tab: MidwayDrawerTab,
+    midway_transient: MidwayViewTransientState,
+    midway_scroll: ScrollHandle,
     hero_search_input: Entity<InputState>,
 
     // Shared Chrome / Modal / Sync state
@@ -512,6 +513,7 @@ pub struct DbtView {
     vision_active: bool,
     model_sync_status: ModelSyncStatus,
     update_state: UpdateState,
+    auto_restart_after_download: bool,
     status_toast: Option<String>,
     last_saved_pos: Option<(i32, i32)>,
     win32_sync_pending: bool,
@@ -688,9 +690,8 @@ impl DbtView {
             midway_overlay: rt.midway_overlay,
             midway_shared_ctx: rt.midway_shared_ctx,
             midway_active_flag: rt.midway_active_flag,
-            midway_hero_picker_open: false,
-            midway_hero_query: String::new(),
-            midway_drawer_tab: MidwayDrawerTab::None,
+            midway_transient: MidwayViewTransientState::default(),
+            midway_scroll: ScrollHandle::new(),
             hero_search_input,
             settings_open: false,
             about_open: false,
@@ -703,6 +704,7 @@ impl DbtView {
             vision_active: false,
             model_sync_status: rt.initial_model_status,
             update_state: UpdateState::Idle,
+            auto_restart_after_download: false,
             status_toast: None,
             last_saved_pos: saved_pos,
             win32_sync_pending: false,
@@ -749,7 +751,7 @@ impl DbtView {
         self.prefs.midway_early_fill = self.midway_session.early_fill_enabled;
     }
 
-    fn midway_collapsed_guide(&self) -> Option<(String, String)> {
+    fn midway_collapsed_guide(&self) -> Option<(String, Option<String>, String)> {
         if self.app_mode != AppMode::Midway {
             return None;
         }
@@ -766,13 +768,23 @@ impl DbtView {
                 .trim_start_matches("npc_dota_hero_")
                 .to_string()
         };
+        let arch_zh = self.midway_session.active_archetype_name_zh(&self.midway_db);
+        let arch_loc = if arch_zh.trim().is_empty() {
+            None
+        } else {
+            Some(archetype_name(
+                lang,
+                &self.midway_session.selected_archetype_id,
+                arch_zh,
+            ))
+        };
         let guide_loc = archetype_guide(
             lang,
             &self.midway_session.selected_archetype_id,
             guide_zh,
             "",
         );
-        Some((hero_str, guide_loc))
+        Some((hero_str, arch_loc, guide_loc))
     }
 
     fn current_dip_size(&self) -> (f32, f32) {
@@ -1016,14 +1028,14 @@ impl DbtView {
     }
 
     fn close_search_popovers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let was_active = self.shell.search_active || self.midway_hero_picker_open;
+        let was_active = self.shell.search_active || self.midway_transient.hero_picker_open;
         self.shell.search_active = false;
         self.active_slot = None;
         self.search_query.clear();
         self.search_hits.clear();
         self.selected_hit_idx = 0;
-        self.midway_hero_picker_open = false;
-        self.midway_hero_query.clear();
+        self.midway_transient.hero_picker_open = false;
+        self.midway_transient.hero_query.clear();
         if was_active {
             self.draft_search_input
                 .update(cx, |s, cx| s.set_value("", window, cx));
@@ -1072,8 +1084,8 @@ impl DbtView {
         }
         self.settings_open = false;
         self.about_open = false;
-        self.midway_hero_picker_open = true;
-        self.midway_hero_query.clear();
+        self.midway_transient.hero_picker_open = true;
+        self.midway_transient.hero_query.clear();
         self.shell.search_active = true;
         self.hero_search_input
             .update(cx, |s, cx| s.set_value("", window, cx));
@@ -1132,6 +1144,8 @@ impl DbtView {
 
     fn select_midway_hero(&mut self, npc: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.midway_session.select_hero(&self.midway_db, npc);
+        self.midway_transient.reset_for_hero();
+        self.midway_session.expanded_kit_idx = None;
         self.sync_midway_capture_ctx();
         self.close_search_popovers(window, cx);
         self.sync_midway_overlay();
@@ -1211,7 +1225,6 @@ impl DbtView {
                 self.close_search_popovers(window, cx);
                 self.settings_open = false;
                 self.about_open = false;
-                self.midway_drawer_tab = MidwayDrawerTab::None;
             }
             self.apply_window_size_anchored(prev_collapsed != self.shell.collapsed, cx);
             cx.notify();
@@ -1278,26 +1291,62 @@ impl DbtView {
         });
     }
 
-    fn trigger_update_action(&mut self, cx: &mut Context<Self>) {
-        if self.update_state.is_busy() {
-            return;
+    fn apply_ready_update_now(&mut self, staged_path: &std::path::Path, cx: &mut Context<Self>) {
+        let lang = self.lang();
+        self.update_state = UpdateState::Installing;
+        self.status_toast = Some(tr(lang, UiKey::UpdateInstallingRestart).to_string());
+        let res = apply_staged_update_and_relaunch(staged_path, || {
+            self.single_instance.take();
+        });
+        match res {
+            Ok(()) => {
+                destroy_click_through_btn_window();
+                cx.quit();
+            }
+            Err(err_key) => {
+                if self.single_instance.is_none() {
+                    self.single_instance = SingleInstanceGuard::acquire();
+                }
+                let msg = tr(lang, err_key).to_string();
+                self.status_toast = Some(msg.clone());
+                self.update_state = UpdateState::Failed(msg);
+                cx.notify();
+            }
         }
+    }
+
+    fn trigger_update_action(&mut self, cx: &mut Context<Self>) {
         let lang = self.lang();
         let bridge_raw = self.bridge_hwnd_raw;
         let tx = self.update_tx.clone();
-        if let UpdateState::Available(manifest) = self.update_state.clone() {
-            self.update_state = UpdateState::Downloading {
-                received: 0,
-                total: manifest.exe_size,
-            };
-            self.status_toast = Some(tr(lang, UiKey::DownloadingUpdate).to_string());
-            cx.notify();
-            spawn_update_download(bridge_raw, tx, manifest);
-        } else {
-            self.update_state = UpdateState::Checking;
-            self.status_toast = Some(tr(lang, UiKey::CheckingUpdates).to_string());
-            cx.notify();
-            spawn_update_check(bridge_raw, tx, 0, false);
+        match self.update_state.clone() {
+            UpdateState::ReadyToRestart { staged_path, .. } => {
+                self.apply_ready_update_now(&staged_path, cx);
+            }
+            UpdateState::Downloading { .. } => {
+                // Already pre-downloading in background: arm immediate restart once verified.
+                self.auto_restart_after_download = true;
+                self.status_toast = Some(tr(lang, UiKey::DownloadingUpdate).to_string());
+                cx.notify();
+            }
+            UpdateState::Available(manifest) => {
+                self.auto_restart_after_download = true;
+                self.update_state = UpdateState::Downloading {
+                    received: 0,
+                    total: manifest.exe_size,
+                };
+                self.status_toast = Some(tr(lang, UiKey::DownloadingUpdate).to_string());
+                cx.notify();
+                spawn_update_download(bridge_raw, tx, manifest, false);
+            }
+            UpdateState::Checking | UpdateState::Installing => {}
+            UpdateState::Idle | UpdateState::UpToDate | UpdateState::Failed(_) => {
+                self.auto_restart_after_download = false;
+                self.update_state = UpdateState::Checking;
+                self.status_toast = Some(tr(lang, UiKey::CheckingUpdates).to_string());
+                cx.notify();
+                spawn_update_check(bridge_raw, tx, 0, false);
+            }
         }
     }
 
@@ -1338,11 +1387,12 @@ impl DbtView {
     ) {
         match event {
             InputEvent::Change => {
-                self.midway_hero_query = state.read(cx).value().to_string();
+                self.midway_transient.hero_query = state.read(cx).value().to_string();
                 cx.notify();
             }
             InputEvent::PressEnter { .. } => {
-                let hits = search_midway_heroes(&self.midway_db, &self.midway_hero_query);
+                let hits =
+                    search_midway_heroes(&self.midway_db, &self.midway_transient.hero_query);
                 if let Some(first) = hits.first() {
                     let npc = first.npc.clone();
                     self.midway_session.manual_hero_preview = true;
@@ -1421,6 +1471,9 @@ impl DbtView {
                     // Reset only current-match manual overrides; never wipe persisted stars.
                     let now = self.now_ms();
                     self.midway_session.reset_match_overrides(&self.midway_db, now);
+                    self.midway_transient.reset_for_hero();
+                    self.midway_session.show_other = false;
+                    self.midway_session.expanded_kit_idx = None;
                     self.close_search_popovers(window, cx);
                     self.sync_midway_overlay();
                 }
@@ -1432,12 +1485,7 @@ impl DbtView {
             }
             ChromeAction::TriggerUpdate => {
                 self.settings_open = false;
-                if !self.about_open && matches!(self.update_state, UpdateState::Available(_)) {
-                    self.about_open = true;
-                    cx.notify();
-                } else {
-                    self.trigger_update_action(cx);
-                }
+                self.trigger_update_action(cx);
             }
             ChromeAction::OpenAbout => {
                 self.settings_open = false;
@@ -1455,6 +1503,9 @@ impl DbtView {
             ChromeAction::OpenGithub => {
                 open_url_in_browser(REPO_URL);
             }
+            ChromeAction::OpenUrl(url) => {
+                open_url_in_browser(url);
+            }
         }
     }
 
@@ -1467,7 +1518,7 @@ impl DbtView {
         let now = self.now_ms();
         match action {
             MidwayAction::OpenHeroPicker => {
-                if self.midway_hero_picker_open {
+                if self.midway_transient.hero_picker_open {
                     self.close_search_popovers(window, cx);
                     cx.notify();
                 } else {
@@ -1489,11 +1540,15 @@ impl DbtView {
             MidwayAction::SelectArchetype(arch_id) => {
                 self.midway_session
                     .select_archetype_id(&self.midway_db, &arch_id);
+                self.midway_transient.reset_for_archetype();
+                self.midway_session.expanded_kit_idx = None;
                 self.sync_midway_overlay();
                 cx.notify();
             }
             MidwayAction::AcceptSwitchHint => {
                 self.midway_session.accept_switch_hint(&self.midway_db);
+                self.midway_transient.reset_for_archetype();
+                self.midway_session.expanded_kit_idx = None;
                 self.sync_midway_overlay();
                 cx.notify();
             }
@@ -1501,12 +1556,33 @@ impl DbtView {
                 self.midway_session.dismiss_switch_hint();
                 cx.notify();
             }
-            MidwayAction::ToggleDrawerTab(tab) => {
-                self.midway_drawer_tab = if self.midway_drawer_tab == tab {
-                    MidwayDrawerTab::None
-                } else {
-                    tab
-                };
+            MidwayAction::ToggleSection(sec_id) => {
+                let now_open = self.midway_transient.toggle(sec_id);
+                if sec_id == MidwaySectionId::OtherPool {
+                    self.midway_session.show_other = now_open;
+                }
+                if now_open && sec_id != MidwaySectionId::Kits {
+                    // Gently ensure newly expanded lower sections reveal >= 120 DIP content
+                    let cur_off = self.midway_scroll.offset();
+                    let max_y = f32::from(self.midway_scroll.max_offset().y).abs();
+                    if max_y > 0.0 {
+                        let next_y = (f32::from(cur_off.y) - 120.0).max(-max_y);
+                        self.midway_scroll.set_offset(point(cur_off.x, px(next_y)));
+                    }
+                }
+                cx.notify();
+            }
+            MidwayAction::ToggleShowAllKits => {
+                self.midway_transient.show_all_kits = !self.midway_transient.show_all_kits;
+                cx.notify();
+            }
+            MidwayAction::ToggleShowAllAugments => {
+                self.midway_transient.show_all_augments = !self.midway_transient.show_all_augments;
+                cx.notify();
+            }
+            MidwayAction::ToggleShowAllSouvenirs => {
+                self.midway_transient.show_all_souvenirs =
+                    !self.midway_transient.show_all_souvenirs;
                 cx.notify();
             }
             MidwayAction::ToggleAugmentStar(aug_key) => {
@@ -1517,9 +1593,9 @@ impl DbtView {
                 self.sync_midway_overlay();
                 cx.notify();
             }
-            MidwayAction::PromoteSkillPrio(slot_key) => {
+            MidwayAction::MoveSkillPrio { skill_key, delta } => {
                 self.midway_session
-                    .promote_skill_prio(&self.midway_db, &slot_key);
+                    .move_skill_prio(&self.midway_db, &skill_key, delta);
                 self.sync_prefs_from_shell();
                 save_prefs(&self.prefs);
                 self.sync_midway_overlay();
@@ -1549,6 +1625,26 @@ impl DbtView {
             }
             MidwayAction::ToggleExpandKit(idx) => {
                 self.midway_session.toggle_expand_kit(idx);
+                self.midway_transient.focused_slot_idx = 0;
+                self.midway_transient.preview_flex_item_id = None;
+                self.midway_transient.recipe_drill_item_id = None;
+                cx.notify();
+            }
+            MidwayAction::FocusKitSlot { kit_idx, slot_idx } => {
+                self.midway_session.expanded_kit_idx = Some(kit_idx);
+                self.midway_transient.focused_slot_idx = slot_idx.min(5);
+                self.midway_transient.preview_flex_item_id = None;
+                self.midway_transient.recipe_drill_item_id = None;
+                cx.notify();
+            }
+            MidwayAction::PreviewFlexItem { kit_idx, item_id } => {
+                self.midway_session.expanded_kit_idx = Some(kit_idx);
+                self.midway_transient.preview_flex_item_id = Some(item_id);
+                self.midway_transient.recipe_drill_item_id = None;
+                cx.notify();
+            }
+            MidwayAction::DrillRecipeItem(item_opt) => {
+                self.midway_transient.recipe_drill_item_id = item_opt;
                 cx.notify();
             }
             MidwayAction::ToggleItemStar(item_id) => {
@@ -1567,10 +1663,6 @@ impl DbtView {
                 self.midway_session
                     .cycle_recipe_variant(&self.midway_db, &item_id);
                 self.sync_midway_overlay();
-                cx.notify();
-            }
-            MidwayAction::ToggleShowOther => {
-                self.midway_session.show_other = !self.midway_session.show_other;
                 cx.notify();
             }
             MidwayAction::SelectOtherCategory(cat) => {
@@ -1871,10 +1963,18 @@ impl DbtView {
             match ev {
                 UpdateEvent::CheckFinished { silent, outcome } => match outcome {
                     Ok(Some(manifest)) => {
-                        self.update_state = UpdateState::Available(manifest);
+                        let total = manifest.exe_size;
+                        self.auto_restart_after_download = false;
+                        self.update_state = UpdateState::Downloading { received: 0, total };
                         if !silent {
                             self.status_toast = Some(tr(lang, UiKey::StatusUpdateFound).to_string());
                         }
+                        spawn_update_download(
+                            self.bridge_hwnd_raw,
+                            self.update_tx.clone(),
+                            manifest,
+                            silent,
+                        );
                     }
                     Ok(None) => {
                         if silent {
@@ -1897,32 +1997,34 @@ impl DbtView {
                 UpdateEvent::DownloadProgress { received, total } => {
                     self.update_state = UpdateState::Downloading { received, total };
                 }
-                UpdateEvent::ReadyToInstall(staged_path) => {
-                    self.update_state = UpdateState::Installing;
-                    self.status_toast = Some(tr(lang, UiKey::UpdateInstallingRestart).to_string());
-                    let res = apply_staged_update_and_relaunch(&staged_path, || {
-                        self.single_instance.take();
-                    });
-                    match res {
-                        Ok(()) => {
-                            destroy_click_through_btn_window();
-                            cx.quit();
-                            return;
-                        }
-                        Err(err_key) => {
-                            if self.single_instance.is_none() {
-                                self.single_instance = SingleInstanceGuard::acquire();
-                            }
-                            let msg = tr(lang, err_key).to_string();
-                            self.status_toast = Some(msg.clone());
-                            self.update_state = UpdateState::Failed(msg);
-                        }
+                UpdateEvent::ReadyToInstall {
+                    manifest,
+                    staged_path,
+                } => {
+                    if self.auto_restart_after_download {
+                        self.auto_restart_after_download = false;
+                        self.apply_ready_update_now(&staged_path, cx);
+                        return;
                     }
+                    self.update_state = UpdateState::ReadyToRestart {
+                        manifest,
+                        staged_path,
+                    };
                 }
-                UpdateEvent::DownloadFailed(err_key) => {
-                    let msg = tr(lang, err_key).to_string();
-                    self.status_toast = Some(msg.clone());
-                    self.update_state = UpdateState::Failed(msg);
+                UpdateEvent::DownloadFailed {
+                    silent,
+                    manifest,
+                    err: err_key,
+                } => {
+                    self.auto_restart_after_download = false;
+                    if silent {
+                        // Silent background pre-download failed: keep Available(manifest) so user can retry on click.
+                        self.update_state = UpdateState::Available(manifest);
+                    } else {
+                        let msg = tr(lang, err_key).to_string();
+                        self.status_toast = Some(msg.clone());
+                        self.update_state = UpdateState::Failed(msg);
+                    }
                 }
             }
         }
@@ -2026,7 +2128,7 @@ impl DbtView {
                 } else if self.settings_open {
                     self.settings_open = false;
                     cx.notify();
-                } else if self.shell.search_active || self.midway_hero_picker_open {
+                } else if self.shell.search_active || self.midway_transient.hero_picker_open {
                     self.close_search_popovers(window, cx);
                     cx.notify();
                 }
@@ -2064,10 +2166,15 @@ impl DbtView {
                     tr(lang, UiKey::StatusModelMissing).to_string()
                 }
                 ModelSyncStatus::Ready => {
-                    if self.gsi_connected {
-                        tr(lang, UiKey::StatusGsiLive).to_string()
+                    if self.gsi_connected || self.midway_session.live_match_active {
+                        if let Some(h) = self.midway_db.hero(&self.midway_session.hero_npc) {
+                            let hname = crate::core::i18n::hero_name(lang, &h.npc, &h.zh, &h.en);
+                            format!("{} · {}", tr(lang, UiKey::StatusGsiLive), hname)
+                        } else {
+                            tr(lang, UiKey::StatusGsiLive).to_string()
+                        }
                     } else {
-                        tr(lang, UiKey::StatusModelReady).to_string()
+                        tr(lang, UiKey::StatusWaitingGsi).to_string()
                     }
                 }
             }
@@ -2086,8 +2193,11 @@ impl Render for DbtView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = self.lang();
         let ct_effective = self.shell.effective_click_through();
-        let palette =
-            ForgedPalette::for_mode(self.app_mode, self.shell.opacity_preset, ct_effective);
+        let theme = PanoramaTheme::resolve_for_mode(
+            self.app_mode,
+            self.shell.opacity_preset,
+            ct_effective,
+        );
 
         let view_chrome = cx.entity().clone();
         let dispatch_chrome = move |act: ChromeAction, w: &mut Window, cx: &mut App| {
@@ -2116,25 +2226,24 @@ impl Render for DbtView {
         });
 
         if self.shell.collapsed {
-            let (mw_title, mw_guide) = match self.midway_collapsed_guide() {
-                Some((t, g)) => (Some(t), Some(g)),
-                None => (None, None),
+            let (mw_title, mw_arch, mw_guide) = match self.midway_collapsed_guide() {
+                Some((t, a, g)) => (Some(t), a, Some(g)),
+                None => (None, None, None),
             };
             let strip = render_collapsed_strip(
                 lang,
-                self.app_mode,
-                self.shell.opacity_preset,
                 ct_effective,
                 self.ct_floating_hovered,
                 self.ct_floating_pressed,
                 Some(on_ct_bounds),
                 mw_title,
+                mw_arch,
                 mw_guide,
                 &self.assets,
-                &palette,
+                &theme,
                 dispatch_chrome,
             );
-            return forged_armor_shell(&palette, strip.into_any_element()).into_any_element();
+            return panorama_armor_shell(&theme, strip.into_any_element());
         }
 
         let top_bar = render_top_bar(
@@ -2152,7 +2261,7 @@ impl Render for DbtView {
                 update_state: &self.update_state,
                 assets: &self.assets,
             },
-            &palette,
+            &theme,
             dispatch_chrome.clone(),
         );
 
@@ -2168,12 +2277,11 @@ impl Render for DbtView {
                     midway_db: &self.midway_db,
                     session: &self.midway_session,
                     assets: &self.assets,
-                    active_drawer: self.midway_drawer_tab,
-                    hero_picker_open: self.midway_hero_picker_open,
-                    hero_query: &self.midway_hero_query,
+                    transient: &self.midway_transient,
+                    scroll_handle: &self.midway_scroll,
                     hero_search_input: &self.hero_search_input,
                 },
-                &palette,
+                &theme,
                 dispatch_mw,
             )
             .into_any_element()
@@ -2200,19 +2308,25 @@ impl Render for DbtView {
                     rec_tab: self.rec_tab,
                     draft_search_input: &self.draft_search_input,
                 },
-                &palette,
+                &theme,
                 dispatch_bp,
             )
             .into_any_element()
         };
 
         let status_left = self.footer_left_status();
+        let footer_connected = if self.app_mode == AppMode::Midway {
+            self.gsi_connected || self.midway_session.live_match_active
+        } else {
+            self.gsi_connected || self.draft.sync_source != SyncSource::Waiting
+        };
         let footer = render_footer_status(
             lang,
             ct_effective,
+            footer_connected,
             &status_left,
             self.status_toast.as_deref(),
-            &palette,
+            &theme,
         );
 
         let inner = div()
@@ -2227,11 +2341,13 @@ impl Render for DbtView {
             .when(self.settings_open, |d| {
                 d.child(render_settings_popover(
                     lang,
+                    self.app_mode,
                     self.prefs.language,
                     self.shell.opacity_preset,
+                    ct_effective,
+                    self.shell.pinned_topmost,
                     self.combat_collapse.auto_collapse_enabled,
-                    &self.update_state,
-                    &palette,
+                    &theme,
                     dispatch_chrome.clone(),
                 ))
             })
@@ -2240,12 +2356,12 @@ impl Render for DbtView {
                     lang,
                     &self.update_state,
                     &self.assets,
-                    &palette,
+                    &theme,
                     dispatch_chrome.clone(),
                 ))
             });
 
-        forged_armor_shell(&palette, inner.into_any_element()).into_any_element()
+        panorama_armor_shell(&theme, inner.into_any_element())
     }
 }
 
@@ -2457,6 +2573,19 @@ fn run_app_inner() -> Result<(), String> {
 
     gpui_platform::application().run(move |cx: &mut App| {
         gpui_component::init(cx);
+        {
+            // Override default gpui-component light Web input chrome so IME inputs sit
+            // flush inside Panorama obsidian wells with zero white-flash artifacts.
+            let c = &mut gpui_component::Theme::global_mut(cx).colors;
+            c.background = gpui::rgba(0x0D0A1300).into();
+            c.input = gpui::rgba(0x0D0A1300).into();
+            c.border = gpui::rgba(0x8E704800).into();
+            c.ring = gpui::rgb(0xE8BC66).into();
+            c.foreground = gpui::rgb(0xF4EDE1).into();
+            c.muted_foreground = gpui::rgb(0xA89987).into();
+            c.caret = gpui::rgb(0xE8BC66).into();
+            c.selection = gpui::rgba(0xE8BC6644).into();
+        }
         let Some(rt) = rt_slot.borrow_mut().take() else {
             return;
         };

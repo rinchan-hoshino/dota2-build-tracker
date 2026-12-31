@@ -34,8 +34,15 @@ pub enum UpdateEvent {
         received: u64,
         total: u64,
     },
-    ReadyToInstall(PathBuf),
-    DownloadFailed(UiKey),
+    ReadyToInstall {
+        manifest: ReleaseManifest,
+        staged_path: PathBuf,
+    },
+    DownloadFailed {
+        silent: bool,
+        manifest: ReleaseManifest,
+        err: UiKey,
+    },
 }
 
 fn sibling_with_suffix(exe_path: &Path, suffix: &str) -> PathBuf {
@@ -117,12 +124,17 @@ pub fn spawn_update_download(
     hwnd_raw: isize,
     tx: Sender<UpdateEvent>,
     manifest: ReleaseManifest,
+    silent: bool,
 ) {
     std::thread::spawn(move || {
         let cur = match std::env::current_exe() {
             Ok(p) => p,
             Err(_) => {
-                let _ = tx.send(UpdateEvent::DownloadFailed(UiKey::UpdateErrLocateDir));
+                let _ = tx.send(UpdateEvent::DownloadFailed {
+                    silent,
+                    manifest,
+                    err: UiKey::UpdateErrLocateDir,
+                });
                 notify_ui(hwnd_raw);
                 return;
             }
@@ -147,19 +159,30 @@ pub fn spawn_update_download(
         );
         if dl.is_err() {
             let _ = std::fs::remove_file(&staged);
-            let _ = tx.send(UpdateEvent::DownloadFailed(UiKey::UpdateDownloadFailed));
+            let _ = tx.send(UpdateEvent::DownloadFailed {
+                silent,
+                manifest,
+                err: UiKey::UpdateDownloadFailed,
+            });
             notify_ui(hwnd_raw);
             return;
         }
 
         if let Err(e) = verify_downloaded_file(&staged, manifest.exe_size, &manifest.exe_sha256) {
             let _ = std::fs::remove_file(&staged);
-            let _ = tx.send(UpdateEvent::DownloadFailed(e.ui_key()));
+            let _ = tx.send(UpdateEvent::DownloadFailed {
+                silent,
+                manifest,
+                err: e.ui_key(),
+            });
             notify_ui(hwnd_raw);
             return;
         }
 
-        let _ = tx.send(UpdateEvent::ReadyToInstall(staged));
+        let _ = tx.send(UpdateEvent::ReadyToInstall {
+            manifest,
+            staged_path: staged,
+        });
         notify_ui(hwnd_raw);
     });
 }

@@ -1,5 +1,5 @@
 //! The smaller decisions: which hero, which skill, which reward, how the team stands.
-use super::{augs, build::Ctx, data::*, game::*, read::*, text::*, tune};
+use super::{build::Ctx, data::*, game::*, read::*, text::*, tune};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -117,6 +117,16 @@ const CARDS: [(&str, &str, &str, &str, &str, &str); 11] = [
 
 fn measured(d: &Data, npc: &str, opt: &str, hero: &str) -> Option<(f64, f64)> { let e = &d.rewards[npc][opt]; let v = e["v"].as_f64()?; Some((e["h"][hero].as_f64().unwrap_or(v), e["n"].as_f64().unwrap_or(0.0))) }
 
+fn souvenir_score(d: &Data, c: &Ctx, id: &str) -> f64 {
+    let Some(v) = d.souvs.get(id) else { return -9.0 };
+    if c.souvs.iter().any(|s| s == id) { return -9.0; }
+    if !v.core.is_empty() && !v.core.contains(&c.hero) && !v.flex.contains(&c.hero) && v.flex.is_empty() { return -9.0; }
+    let e = &d.t["ECON_SOUV"][id];
+    let left = (14 - c.round.clamp(1, 14)) as f64 / 13.0;
+    let gold = e["v"].as_f64().map(|v| { let k = e["keep"].as_f64().unwrap_or(0.0); v * (k + (1.0 - k) * left) }).unwrap_or(0.0);
+    tune::SOUVENIR_POINTS + d.souv_points(&c.hero, id) + gold + if !c.coll.contains(id) { tune::STILL_NEEDED } else { 0.0 }
+}
+
 pub fn reward(d: &Data, sc: &Screen, c: &Ctx) -> Option<Reward> {
     let k = if sc.ar > 0.5 { sc.ar / (16.0 / 9.0) } else { 1.0 };
     let ls: Vec<(String, &Line)> = sc.lines.iter().map(|l| (norm(&l.s), l)).filter(|(n, l)| n.len() >= 4 && l.y > 0.15 && l.y < 0.85).collect();
@@ -132,7 +142,7 @@ pub fn reward(d: &Data, sc: &Screen, c: &Ctx) -> Option<Reward> {
             if n.contains("souvenir") && n.contains("augment") { let v = if c.souvs.is_empty() { -1.0 } else { measured(d, "SouvenirDealer", "souvenir_augment", &c.hero).map(|m| m.0).unwrap_or(1.0) }; if !o.iter().any(|x| x.id == "augment") { o.push(mk("augment", d.tr("Souvenir augment"), v, if c.souvs.is_empty() { d.tr("you have no souvenir for it") } else { d.tr("for a souvenir you have") }, l)); } continue; }
             let Some(id) = find(n, d.souvs.values().map(|v| (v.key.as_str(), v.id.as_str()))) else { continue }; if o.iter().any(|x| x.id == id) { continue; }
             let m = measured(d, "SouvenirDealer", &format!("relic:{}", id.trim_start_matches(REL)), &c.hero); let new = !c.coll.contains(id);
-            let s = if c.souvs.iter().any(|s| s == id) { -5.0 } else { m.map(|m| m.0 * m.1 / (m.1 + 600.0)).unwrap_or(0.0) * 0.5 + d.souv_points(&c.hero, id) * 0.5 + (augs::souvenir(d, c, id) - tune::SOUVENIR_POINTS - d.souv_points(&c.hero, id)).max(0.0) };
+            let s = if c.souvs.iter().any(|s| s == id) { -5.0 } else { m.map(|m| m.0 * m.1 / (m.1 + 600.0)).unwrap_or(0.0) * 0.5 + d.souv_points(&c.hero, id) * 0.5 + (souvenir_score(d, c, id) - tune::SOUVENIR_POINTS - d.souv_points(&c.hero, id)).max(0.0) };
             let e = &d.t["ECON_SOUV"][id]["why"]; let mut why = if let Some(w) = e.as_str() { d.tr(w) } else { m.map(|m| runs(m.1)).unwrap_or_default() }; if new { if !why.is_empty() { why += " · "; } why += &d.tr("new for your collection"); } o.push(mk(id, d.name(id), s, why, l)); }
         // the choices stand in one row; a list of souvenirs somewhere else on screen does not
         let row = o.len() >= 2 && o.len() <= 4 && o.iter().all(|x| (x.y - o[0].y).abs() < 0.015) && o.iter().any(|x| x.id != "augment");

@@ -5,7 +5,7 @@
 use std::fmt;
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -167,7 +167,16 @@ pub enum UpdateState {
     Checking,
     UpToDate,
     Available(ReleaseManifest),
-    Downloading { received: u64, total: u64 },
+    Downloading {
+        received: u64,
+        total: u64,
+    },
+    /// Silent background download & Ed25519 + PE `MZ` + SHA-256 verification finished.
+    /// Ready for zero-wait atomic swap + restart on single click.
+    ReadyToRestart {
+        manifest: ReleaseManifest,
+        staged_path: PathBuf,
+    },
     Installing,
     Failed(String),
 }
@@ -187,6 +196,17 @@ impl UpdateState {
         }
     }
 
+    pub fn is_ready_to_restart(&self) -> bool {
+        matches!(self, UpdateState::ReadyToRestart { .. })
+    }
+
+    pub fn manifest(&self) -> Option<&ReleaseManifest> {
+        match self {
+            UpdateState::Available(m) | UpdateState::ReadyToRestart { manifest: m, .. } => Some(m),
+            _ => None,
+        }
+    }
+
     /// Compact top-bar micro-badge text. Returns `None` when idle/up-to-date so top bar stays clean.
     pub fn short_badge_label(&self) -> Option<String> {
         self.short_badge_label_i18n(Language::ZhCn)
@@ -194,6 +214,7 @@ impl UpdateState {
 
     pub fn short_badge_label_i18n(&self, lang: Language) -> Option<String> {
         match self {
+            UpdateState::ReadyToRestart { .. } => Some(tr(lang, UiKey::UpdateNow).to_string()),
             UpdateState::Available(m) => Some(format!("↑ v{}", m.version)),
             UpdateState::Downloading { .. } => {
                 Some(format!("{}%", self.progress_percent().unwrap_or(0)))
@@ -225,6 +246,9 @@ impl UpdateState {
                     self.progress_percent().unwrap_or(0)
                 )
             }
+            UpdateState::ReadyToRestart { manifest, .. } => {
+                format!("v{} · {}", manifest.version, tr(lang, UiKey::UpdateNow))
+            }
             UpdateState::Installing => tr(lang, UiKey::UpdateInstallingRestart).to_string(),
             UpdateState::Failed(msg) => msg.clone(),
         }
@@ -237,7 +261,9 @@ impl UpdateState {
 
     pub fn drawer_button_label_i18n(&self, lang: Language) -> &'static str {
         match self {
-            UpdateState::Available(_) => tr(lang, UiKey::UpdateNow),
+            UpdateState::ReadyToRestart { .. } | UpdateState::Available(_) => {
+                tr(lang, UiKey::UpdateNow)
+            }
             UpdateState::Checking => tr(lang, UiKey::CheckingUpdates),
             UpdateState::Downloading { .. } => tr(lang, UiKey::DownloadingUpdate),
             UpdateState::Installing => tr(lang, UiKey::InstallingUpdate),
@@ -737,5 +763,22 @@ mod tests {
         // 3. Untrusted or traversal URLs stay strictly blocked
         assert!(!is_allowed_update_url("https://evil.example.com/dbt.exe"));
         assert!(!is_allowed_update_url(&format!("{UPDATE_BASE_URL}../evil.exe")));
+    }
+
+    #[test]
+    fn ready_to_restart_state_exposes_one_click_restart_badge_and_manifest() {
+        let sk = SigningKey::from_bytes(&[0x55u8; 32]);
+        let exe = dummy_pe_bytes(128 * 1024);
+        let m = make_signed_manifest(&sk, "0.6.1", &exe);
+        let st = UpdateState::ReadyToRestart {
+            manifest: m.clone(),
+            staged_path: PathBuf::from("dbt.exe.new"),
+        };
+        assert!(st.is_ready_to_restart());
+        assert!(!st.is_busy());
+        assert_eq!(st.manifest(), Some(&m));
+        assert_eq!(st.short_badge_label_i18n(Language::ZhCn).as_deref(), Some("重启更新"));
+        assert_eq!(st.drawer_button_label_i18n(Language::ZhCn), "重启更新");
+        assert!(st.drawer_status_text_i18n(Language::ZhCn).contains("v0.6.1"));
     }
 }
