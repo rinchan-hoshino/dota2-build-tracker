@@ -756,8 +756,6 @@ pub struct ShopPlanInput<'a> {
     pub starred_targets: &'a [String],
     /// User-starred augments (`affix_id` or `"skill:<id>"`) for the active bucket (`§2.2 ②`).
     pub starred_augments: &'a [String],
-    /// Combined archetype `*` and global `#` starred souvenir short IDs (`§2.2 ④`).
-    pub starred_souvenirs: &'a [String],
     pub gold: i32,
     pub round: i32,
     pub lives: usize,
@@ -910,7 +908,6 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
         bag,
         starred_targets,
         starred_augments,
-        starred_souvenirs,
         gold,
         round,
         lives,
@@ -1263,7 +1260,7 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
         .map(|id| {
             let dwr = db
                 .arch_item_stat(&board.hero_npc, &board.archetype_id, id)
-                .map(|s| s.eq_delta.max(1.0))
+                .map(|s| (s.pick_rate.clamp(0.0, 1.0) * 10.0).clamp(1.0, 8.0))
                 .unwrap_or(2.0);
             let rem = targets
                 .remaining_gold
@@ -1312,19 +1309,9 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
             let pts = db
                 .arch_lto_delta(&board.hero_npc, &board.archetype_id, &offer.item_id)
                 .unwrap_or_else(|| {
-                    db.arch_souv_win_points(&board.hero_npc, &board.archetype_id, &souv.short)
+                    db.arch_souv_utility(&board.hero_npc, &board.archetype_id, &souv.short)
                 });
-            let is_souv_starred = starred_souvenirs.iter().any(|s| {
-                let sh = s.trim_start_matches("item_dark_carnival_relic_");
-                sh == souv.short || s == &offer.item_id
-            });
-            let threshold = if is_souv_starred {
-                -1.5
-            } else if is_final_shop {
-                0.5
-            } else {
-                1.5
-            };
+            let threshold = if is_final_shop { 0.5 } else { 1.5 };
             let free_budget = (sim_gold - keep_gold).max(0);
             if pts >= threshold && (offer.price <= 0 || free_budget >= offer.price) {
                 sim_gold = (sim_gold - offer.price.max(0)).max(0);
@@ -1334,7 +1321,7 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                     is_antique: false,
                     pinned_settled: false,
                     cursed: false,
-                    is_starred: is_souv_starred,
+                    is_starred: false,
                     aug_verdict: None,
                     tag: OverlayTag::Souvenir,
                 });
@@ -1476,7 +1463,7 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                     });
                 } else if !is_final_shop && offer.price > gold {
                     let is_usable = !matches!(eval.placement, AugmentPlacement::Unusable(_));
-                    let arch_pts = db.arch_aug_win_points(
+                    let arch_pts = db.arch_aug_utility(
                         &board.hero_npc,
                         &board.archetype_id,
                         &offer.item_id,
@@ -2120,7 +2107,6 @@ impl ShopStabilizer {
         bag: &[String],
         starred_targets: &[String],
         starred_augments: &[String],
-        starred_souvenirs: &[String],
         gold: i32,
         round: i32,
         lives: Option<i32>,
@@ -2213,7 +2199,6 @@ impl ShopStabilizer {
             bag,
             starred_targets,
             starred_augments,
-            starred_souvenirs,
             gold,
             round,
             lives: lives.unwrap_or(3).max(0) as usize,
@@ -2295,8 +2280,8 @@ mod tests {
                         == SkillAffinity::CoreSkill
             })
             .max_by(|a, b| {
-                db.arch_aug_win_points(hero, arch, &a.id)
-                    .total_cmp(&db.arch_aug_win_points(hero, arch, &b.id))
+                db.arch_aug_utility(hero, arch, &a.id)
+                    .total_cmp(&db.arch_aug_utility(hero, arch, &b.id))
             })
             .expect("shredder chakram archetype must have at least one CoreSkill affix");
 
@@ -2341,7 +2326,6 @@ mod tests {
             bag: &bag,
             starred_targets: &starred_vec,
             starred_augments: &[],
-            starred_souvenirs: &[],
             gold: budget,
             round: 8,
             lives: 3,
@@ -2594,7 +2578,6 @@ mod tests {
             bag: &bag,
             starred_targets: &starred_vec,
             starred_augments: &[],
-            starred_souvenirs: &[],
             gold: 3000,
             round: 5,
             lives: 3,
@@ -2667,9 +2650,9 @@ mod tests {
     #[test]
     fn v2_offbuild_overpriced_downgrade_and_core_skill_part_boost() {
         let db = real_db();
-        let hero = "npc_dota_hero_shredder";
-        let arch = "shredder_shredder_chakram_damage";
-        let stars: HashSet<String> = ["item_bloodstone".to_string()].into_iter().collect();
+        let hero = "npc_dota_hero_kunkka";
+        let arch = "kunkka_magic_ghostship";
+        let stars: HashSet<String> = ["item_octarine_core".to_string()].into_iter().collect();
         let board = build_recommendation_board_for_archetype(
             &db,
             hero,
@@ -2689,9 +2672,11 @@ mod tests {
             .find(|a| {
                 a.hero == hero
                     && a.pool != "cursed"
+                    && a.pool != "Eldritch"
                     && !a.target.is_empty()
-                    && board.core_skill_profile.classify_skill(&a.target).0
+                    && db.classify_affix_affinity(hero, arch, &board.core_skill_profile, &a.id).0
                         == SkillAffinity::CoreSkill
+                    && db.arch_aug_utility(hero, arch, &a.short) > 1.0
             })
             .expect("CoreSkill affix required");
         let offbuild_affix = db
@@ -2701,6 +2686,7 @@ mod tests {
             .find(|a| {
                 a.hero == hero
                     && a.pool != "cursed"
+                    && a.pool != "Eldritch"
                     && !a.target.is_empty()
                     && board.core_skill_profile.classify_skill(&a.target).0
                         == SkillAffinity::OffBuildSkill
@@ -2722,7 +2708,6 @@ mod tests {
             bag: &[],
             starred_targets: &starred_vec,
             starred_augments: &[],
-            starred_souvenirs: &[],
             gold: 6000,
             round: 7,
             lives: 3,
@@ -2838,7 +2823,6 @@ mod tests {
             bag: &bag,
             starred_targets: &starred_vec,
             starred_augments: &[],
-            starred_souvenirs: &[],
             gold: 5000,
             round: 5,
             lives: 3,
@@ -2884,7 +2868,6 @@ mod tests {
             bag: &bag,
             starred_targets: &starred_vec,
             starred_augments: &[],
-            starred_souvenirs: &[],
             gold: 5000,
             round: 7,
             lives: 3,
@@ -2918,21 +2901,21 @@ mod tests {
     #[test]
     fn v05_review_p0_1_starred_attached_parts_and_stabilizer_preserve_gold_value_and_highlight() {
         let db = real_db();
-        let hero = "npc_dota_hero_axe";
-        let arch = "axe_counter_helix";
+        let hero = "npc_dota_hero_kez";
+        let arch = "kez_phys_katana";
         let profile = db.classify_arch_skills(hero, arch);
         let off_skill = profile
             .off_build_skills
             .first()
-            .expect("axe_counter_helix must have an off_build skill")
+            .expect("kez_phys_katana must have an off_build skill")
             .clone();
-        // Find a real affix targeting `off_skill`
+        // Find a real non-shard/non-scepter affix targeting `off_skill`
         let off_affix = db
             .raw
             .affixes
             .iter()
-            .find(|a| a.target == off_skill)
-            .expect("must have an affix targeting Axe off_build skill")
+            .find(|a| a.target == off_skill && a.pool != "Shard" && a.pool != "Scepter")
+            .expect("must have a non-shard affix targeting Kez off_build skill")
             .id
             .clone();
 
@@ -2946,7 +2929,7 @@ mod tests {
         let board = build_recommendation_board_for_archetype(
             &db,
             hero,
-            Archetype::Frontline,
+            Archetype::Physical,
             arch,
             &[],
             &starred,
@@ -3018,7 +3001,6 @@ mod tests {
             bag: std::slice::from_ref(&owned_other), // own a different kit item so augment has a valid socket without owning `target_parent`
             starred_targets: &starred_vec,
             starred_augments: &starred_augs,
-            starred_souvenirs: &[],
             gold: 3000,
             round: 6,
             lives: 3,
@@ -3152,7 +3134,6 @@ mod tests {
             &[target_parent],
             &starred_vec,
             &starred_augs,
-            &[],
             3000,
             6,
             Some(3),

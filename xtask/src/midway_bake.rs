@@ -897,10 +897,6 @@ pub fn cmd_build_midway(repo_root: &Path, args: &[String]) -> Result<(), String>
             .unwrap_or("rphys")
             .to_string();
         let eco = eco_v["hero"][&npc].as_f64().unwrap_or(1.0) as f32;
-        let team_base = wm_v
-            .pointer(&format!("/team/h/{npc}/0"))
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0) as f32;
 
         let parse_pair_map = |ptr: &str| -> BTreeMap<String, (f32, f32)> {
             let mut m = BTreeMap::new();
@@ -929,7 +925,8 @@ pub fn cmd_build_midway(repo_root: &Path, args: &[String]) -> Result<(), String>
             build_archetypes: Vec::new(),
             aghanim_archetype: None,
             eco,
-            team_base,
+            clear_count: 0,
+            clear_share: 0.0,
             item_stats,
             late_stats,
             souv_stats,

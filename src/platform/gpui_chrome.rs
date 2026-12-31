@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use gpui::{
-    div, img, prelude::FluentBuilder, px, rgba, AnyElement, App, Div, FontWeight,
+    canvas, div, img, prelude::FluentBuilder, px, rgba, AnyElement, App, Div, FontWeight,
     InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString, Styled, Window,
 };
 
@@ -52,32 +52,51 @@ pub enum ChromeAction {
     OpenGithub,
 }
 
-/// Exact DIP rectangle of the `[ClickThrough]` button inside Window 2 so that Window 3
-/// (`ct_btn_hwnd`) aligns cleanly over ONLY the click-through exit button when click-through is ON.
-pub fn ct_floating_rect_dip(collapsed: bool, midway_guide_active: bool) -> NavRect {
+/// First-frame fallback DIP rectangle of the `[ClickThrough]` button inside Window 2's REAL
+/// client area (`actual_client_w_dip = client_px_w / scale`, zero hardcoded window widths).
+/// Steady-state frames read GPUI's prepaint `Bounds<Pixels>` directly from `"top-btn-ct"` /
+/// `"strip-btn-ct"` for 0px drift across all DPI scales and `WS_THICKFRAME` border widths.
+pub fn ct_floating_rect_dip(actual_client_w_dip: f32, collapsed: bool) -> NavRect {
     if collapsed {
-        let total_w = if midway_guide_active {
-            MIDWAY_COLLAPSED_W
-        } else {
-            COLLAPSED_W
-        };
         // Right side has strictly 2 buttons (zero Close button): [CT 38px] gap 4 [Expand 22px] + pad 6 + 5px shell inset
         let btn_w = 38.0;
         let btn_h = 20.0;
         let right_offset = SHELL_INSET + 6.0 + 22.0 + 4.0;
-        let x = (total_w - right_offset - btn_w).max(SHELL_INSET);
+        let x = (actual_client_w_dip - right_offset - btn_w).max(SHELL_INSET);
         let y = SHELL_INSET + (26.0 - btn_h) * 0.5;
         NavRect::new(x, y, btn_w, btn_h)
     } else {
-        // Expanded 460px top bar: 5px shell inset + 8px right padding + 4 medallions (24px + 4px gap)
+        // Expanded top bar: 5px shell inset + 8px right padding + 4 medallions (24px + 4px gap)
         // Medallions from right: Close, Collapse, Settings, Pin, ClickThrough
         let right_inset = SHELL_INSET + 8.0 + 4.0 * (24.0 + 4.0);
         let btn_w = 24.0;
         let btn_h = 24.0;
-        let x = EXPANDED_W - right_inset - btn_w;
+        let x = (actual_client_w_dip - right_inset - btn_w).max(SHELL_INSET);
         let y = SHELL_INSET + ((TOP_BAR_H - 1.0) - btn_h) * 0.5;
         NavRect::new(x, y, btn_w, btn_h)
     }
+}
+
+pub type CtBoundsCallback = Arc<dyn Fn(bool, NavRect, &mut App) + Send + Sync>;
+
+fn ct_bounds_probe(collapsed: bool, cb: Option<CtBoundsCallback>) -> AnyElement {
+    canvas(
+        move |bounds, _window, cx| {
+            if let Some(ref f) = cb {
+                let left: f32 = bounds.origin.x.into();
+                let top: f32 = bounds.origin.y.into();
+                let w: f32 = bounds.size.width.into();
+                let h: f32 = bounds.size.height.into();
+                if w >= 1.0 && h >= 1.0 {
+                    f(collapsed, NavRect::new(left, top, w, h), cx);
+                }
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
 }
 
 pub struct TopBarProps<'a> {
@@ -85,6 +104,9 @@ pub struct TopBarProps<'a> {
     pub mode: AppMode,
     pub opacity: OpacityPreset,
     pub click_through: bool,
+    pub ct_hovered: bool,
+    pub ct_pressed: bool,
+    pub on_ct_bounds: Option<CtBoundsCallback>,
     pub pinned_topmost: bool,
     pub settings_open: bool,
     pub model_sync_status: ModelSyncStatus,
@@ -268,16 +290,16 @@ where
         );
     }
 
-    let ct_spec = CtButtonVisualSpec::resolve(
-        props.mode,
-        false,
-        if props.click_through {
-            CtVisualState::On
-        } else {
-            CtVisualState::Off
-        },
-        props.opacity,
-    );
+    let ct_state = if !props.click_through {
+        CtVisualState::Off
+    } else if props.ct_pressed {
+        CtVisualState::OnPressed
+    } else if props.ct_hovered {
+        CtVisualState::OnHover
+    } else {
+        CtVisualState::On
+    };
+    let ct_spec = CtButtonVisualSpec::resolve(props.mode, false, ct_state, props.opacity);
     let ct_btn = forged_interactive(
         "top-btn-ct",
         if props.click_through {
@@ -288,6 +310,7 @@ where
         p,
         move |_, w, cx| d_ct(ChromeAction::ToggleClickThrough, w, cx),
     )
+    .relative()
     .w(px(24.0))
     .h(px(24.0))
     .rounded(px(12.0))
@@ -297,7 +320,15 @@ where
     .flex()
     .items_center()
     .justify_center()
-    .child(svg_icon(icons::CLICK_THROUGH, 12.0, rgba8_to_hsla(ct_spec.fg)));
+    .child(
+        div()
+            .pt(px(ct_spec.press_offset_y_dip))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(svg_icon(icons::CLICK_THROUGH, 12.0, rgba8_to_hsla(ct_spec.fg))),
+    )
+    .child(ct_bounds_probe(false, props.on_ct_bounds.clone()));
 
     bar = bar.child(
         div()
@@ -338,11 +369,15 @@ where
 
 /// Dual-form collapsed strip (standard 184x36 or Midway 280x84 with wrapped combat guide).
 /// Strictly hosts ONLY `[ClickThrough]` and `[Expand]` (zero Close button).
+#[allow(clippy::too_many_arguments)]
 pub fn render_collapsed_strip<F>(
     lang: Language,
     mode: AppMode,
     opacity: OpacityPreset,
     click_through: bool,
+    ct_hovered: bool,
+    ct_pressed: bool,
+    on_ct_bounds: Option<CtBoundsCallback>,
     midway_title: Option<String>,
     midway_guide: Option<String>,
     assets: &Arc<GpuiAssetCache>,
@@ -356,16 +391,16 @@ where
     let d_ct = dispatch.clone();
     let d_exp = dispatch.clone();
 
-    let ct_spec = CtButtonVisualSpec::resolve(
-        mode,
-        true,
-        if click_through {
-            CtVisualState::On
-        } else {
-            CtVisualState::Off
-        },
-        opacity,
-    );
+    let ct_state = if !click_through {
+        CtVisualState::Off
+    } else if ct_pressed {
+        CtVisualState::OnPressed
+    } else if ct_hovered {
+        CtVisualState::OnHover
+    } else {
+        CtVisualState::On
+    };
+    let ct_spec = CtButtonVisualSpec::resolve(mode, true, ct_state, opacity);
     let ct_bg = rgba8_to_hsla(ct_spec.bg);
     let ct_border = rgba8_to_hsla(ct_spec.border);
     let ct_fg = rgba8_to_hsla(ct_spec.fg);
@@ -425,6 +460,7 @@ where
                         p,
                         move |_, w, cx| d_ct(ChromeAction::ToggleClickThrough, w, cx),
                     )
+                    .relative()
                     .w(px(38.0))
                     .h(px(20.0))
                     .rounded(px(2.0))
@@ -434,11 +470,13 @@ where
                     .flex()
                     .items_center()
                     .justify_center()
+                    .pt(px(ct_spec.press_offset_y_dip))
                     .text_size(px(9.0))
                     .font_family(FONT_SANS)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ct_fg)
-                    .child(SharedString::from(tr(lang, UiKey::ClickThrough))),
+                    .child(SharedString::from(tr(lang, UiKey::ClickThrough)))
+                    .child(ct_bounds_probe(true, on_ct_bounds)),
                 )
                 .child(
                     forged_interactive("strip-btn-expand", HoverTone::Standard, p, move |_, w, cx| {
@@ -1182,18 +1220,25 @@ mod tests {
 
     #[test]
     fn ct_floating_rect_matches_shell_inset_and_never_overlaps_expand() {
-        // Expanded 460x600: CT medallion is 24x24 to the left of [Pin][Settings][Collapse][Close]
-        let exp = ct_floating_rect_dip(false, false);
-        assert_eq!(exp.left, 311.0);
-        assert_eq!(exp.right, 335.0);
-        assert_eq!(exp.top, 11.5);
-        assert_eq!(exp.bottom, 35.5);
+        // Expanded real client width 444 DIP (460 outer minus 2x8 WS_THICKFRAME invisible borders):
+        // CT medallion is 24x24 to the left of [Pin][Settings][Collapse][Close]
+        let exp_444 = ct_floating_rect_dip(444.0, false);
+        assert_eq!(exp_444.left, 295.0);
+        assert_eq!(exp_444.right, 319.0);
+        assert_eq!(exp_444.top, 11.5);
+        assert_eq!(exp_444.bottom, 35.5);
 
-        // Standard collapsed 184x36: right side has ONLY [CT 38x20] gap 4 [Expand 22x20]
-        let col_std = ct_floating_rect_dip(true, false);
-        let expand_left_std = COLLAPSED_W - SHELL_INSET - 6.0 - 22.0;
-        assert_eq!(col_std.left, 109.0);
-        assert_eq!(col_std.right, 147.0);
+        // Full 460 DIP client width (borderless): right-aligned identically to client width
+        let exp_460 = ct_floating_rect_dip(460.0, false);
+        assert_eq!(exp_460.left, 311.0);
+        assert_eq!(exp_460.right, 335.0);
+
+        // Standard collapsed (168 DIP real client width when 184 outer - 16 NC border):
+        // right side has ONLY [CT 38x20] gap 4 [Expand 22x20]
+        let col_std = ct_floating_rect_dip(168.0, true);
+        let expand_left_std = 168.0 - SHELL_INSET - 6.0 - 22.0;
+        assert_eq!(col_std.left, 93.0);
+        assert_eq!(col_std.right, 131.0);
         assert_eq!(col_std.top, 8.0);
         assert_eq!(col_std.bottom, 28.0);
         assert!(
@@ -1201,11 +1246,11 @@ mod tests {
             "Window 3 CT button must never overlap Collapsed Expand button"
         );
 
-        // Midway collapsed 280x84: top_row stays anchored at top (y=8..28)
-        let col_mw = ct_floating_rect_dip(true, true);
-        let expand_left_mw = MIDWAY_COLLAPSED_W - SHELL_INSET - 6.0 - 22.0;
-        assert_eq!(col_mw.left, 205.0);
-        assert_eq!(col_mw.right, 243.0);
+        // Midway collapsed (264 DIP real client width when 280 outer - 16 NC border):
+        let col_mw = ct_floating_rect_dip(264.0, true);
+        let expand_left_mw = 264.0 - SHELL_INSET - 6.0 - 22.0;
+        assert_eq!(col_mw.left, 189.0);
+        assert_eq!(col_mw.right, 227.0);
         assert_eq!(col_mw.top, 8.0);
         assert_eq!(col_mw.bottom, 28.0);
         assert!(col_mw.right + 4.0 <= expand_left_mw);

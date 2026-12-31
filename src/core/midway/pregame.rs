@@ -85,8 +85,6 @@ pub struct HeroPickSlotBadge {
     pub score_delta: f32,
     /// ASCII badge text e.g. `#1 +12%`
     pub badge_text: String,
-    /// True when this hero is starred in `MidwayPrefs.starred_heroes` (renders `★`).
-    pub starred: bool,
     /// Full-screen normalized rect (already mapped through `Place::mid_norm_to_screen`).
     pub rect: NormRect,
 }
@@ -233,19 +231,6 @@ pub fn scan_hero_pick_grid(
     teammates: &[String],
     max_badges: usize,
 ) -> HeroPickGridOverlay {
-    let empty_stars = std::collections::BTreeSet::new();
-    scan_hero_pick_grid_with_stars(shot, place, db, teammates, max_badges, &empty_stars)
-}
-
-/// Scan the 31-hero pick grid on `shot` with cross-match `starred_heroes` (same-tier priority).
-pub fn scan_hero_pick_grid_with_stars(
-    shot: &Shot,
-    place: &Place,
-    db: &MidwayDb,
-    teammates: &[String],
-    max_badges: usize,
-    starred_heroes: &std::collections::BTreeSet<String>,
-) -> HeroPickGridOverlay {
     let teammate_set: HashSet<&str> = teammates.iter().map(|s| s.as_str()).collect();
     let mut available_npcs = HashSet::new();
     let mut slot_rects = std::collections::HashMap::with_capacity(31);
@@ -278,14 +263,13 @@ pub fn scan_hero_pick_grid_with_stars(
         };
     }
 
-    // Score ONLY truly available heroes with the existing synergy-aware + same-tier star engine!
+    // Score ONLY truly available heroes with the synergy-aware engine.
     let avail_vec: Vec<String> = available_npcs.iter().map(|s| (*s).to_string()).collect();
-    let all_recs = crate::core::midway::recommend::recommend_hero_picks_with_stars(
+    let all_recs = crate::core::midway::recommend::recommend_hero_picks_with_ids(
         db,
         teammates,
         &avail_vec,
         |_| 0,
-        starred_heroes,
     );
     let mut badges = Vec::new();
     for rec in all_recs {
@@ -293,19 +277,13 @@ pub fn scan_hero_pick_grid_with_stars(
             continue;
         };
         let rank = (badges.len() + 1) as u8;
-        let pct = rec.score.round() as i32;
-        let badge_text = if pct >= 0 {
-            format!("#{rank} +{pct}%")
-        } else {
-            format!("#{rank} {pct}%")
-        };
+        let badge_text = format!("#{rank} · {:.1}%", rec.clear_share);
         badges.push(HeroPickSlotBadge {
             rank,
             hero_npc: rec.hero_npc,
             hero_zh: rec.zh,
             score_delta: rec.score,
             badge_text,
-            starred: rec.starred,
             rect,
         });
         if badges.len() >= max_badges.clamp(1, 5) {

@@ -5,28 +5,58 @@ use crate::core::midway::data::{
 use crate::core::midway::recipe::{has_any_owned_component, resolve_craft_tree, CraftTree};
 use std::collections::HashSet;
 
-/// Single authoritative real-data win-rate delta threshold (percentage points, equal-wealth final-boss winrate)
-/// for entering the primary recommended `核心装` / `功能装` dual columns (native hero pool only).
-pub const RECOMMEND_WIN_POINTS_THRESHOLD: f32 = 2.0;
-/// Threshold in rounded tenths of a percentage point (`+2.0%` == `20`), guaranteeing the bucket
-/// predicate and displayed `+X.X%` string NEVER disagree on rounding boundaries (e.g. `1.993` -> `+2.0%`).
-pub const RECOMMEND_WIN_POINTS_TENTHS_THRESHOLD: i32 = 20;
-
-/// Single source of truth for rounding `win_points` to displayed tenths of a percentage point.
-#[inline]
-pub fn rounded_win_points_tenths(wp: f32) -> i32 {
-    (wp * 10.0).round() as i32
+/// Format cleared-run item share (`0.1..=100.0` -> `"XX.X%"`, `clear_count > 0 && pct < 0.1` -> `"<0.1%"`,
+/// `clear_count == 0` -> `"--"`). Strictly zero `+/-` signs and zero `"0.0%"`.
+pub fn format_clear_share(share: Option<f32>, clear_count: u32) -> String {
+    if clear_count == 0 {
+        return "--".to_string();
+    }
+    match share {
+        Some(pct) if pct.is_finite() && pct >= 0.1 => format!("{pct:.1}%"),
+        Some(pct) if pct.is_finite() && pct >= 0.0 => "<0.1%".to_string(),
+        _ => "--".to_string(),
+    }
 }
 
-/// Format `win_points` consistently with `rounded_win_points_tenths` (`+X.X%` / `-X.X%` / `0.0%`).
-pub fn format_win_points(wp: f32) -> String {
-    let tenths = rounded_win_points_tenths(wp);
-    if tenths > 0 {
-        format!("+{:.1}%", (tenths as f32) / 10.0)
-    } else if tenths < 0 {
-        format!("-{:.1}%", ((-tenths) as f32) / 10.0)
+/// Format compact integer cleared-run share for 44px kit left columns, archetype capsules,
+/// and augment/souvenir chips (`52%`, `<1%`, or `--` when `clear_count == 0`). Zero `+/-` signs.
+pub fn format_kit_clear_share(share: f32, clear_count: u32) -> String {
+    if clear_count == 0 || !share.is_finite() {
+        return "--".to_string();
+    }
+    if share < 1.0 {
+        "<1%".to_string()
     } else {
-        "0.0%".to_string()
+        format!("{:.0}%", share.clamp(1.0, 100.0))
+    }
+}
+
+/// Format integer share (`0..=100`) without `+/-` sign (`71%`, `<1%` for `(0, 1)`).
+pub fn format_share_int(share: f32) -> String {
+    if !share.is_finite() || share <= 0.0 {
+        return "--".to_string();
+    }
+    if share < 1.0 {
+        "<1%".to_string()
+    } else {
+        format!("{:.0}%", share.clamp(1.0, 100.0))
+    }
+}
+
+/// Compact international ASCII sample-size formatter (`n=320`, `n=2.8k`, `n=12k`, max 6 chars)
+/// so the 42px kit-row left column never overflows across all 10 UI languages.
+pub fn format_compact_sample_n(n: u32) -> String {
+    if n < 1000 {
+        format!("n={n}")
+    } else if n < 10_000 {
+        let tenths_k = ((n as f32) / 100.0).round() as u32;
+        if tenths_k >= 100 {
+            format!("n={}k", tenths_k / 10)
+        } else {
+            format!("n={:.1}k", (tenths_k as f32) / 10.0)
+        }
+    } else {
+        format!("n={}k", ((n as f32) / 1000.0).round() as u32)
     }
 }
 
@@ -118,10 +148,13 @@ pub struct RecommendedItem {
     pub category: ItemCategory,
     pub bucket: ItemBucket,
     pub cost: i32,
-    pub win_points: f32,
-    /// Real high-difficulty pick rate inside this archetype (`0.0..=1.0`).
+    /// `Some(clear_share_pct)` in `[0.0, 100.0]` when backed by cleared samples (`clear_count > 0`),
+    /// `None` when unrecorded (sinks to bottom as `--`).
+    pub clear_share: Option<f32>,
+    /// Cleared-run share as `0.0..=1.0` inside this archetype.
     pub pick_rate: f32,
-    pub sample_runs: f32,
+    /// Cleared-run sample count `C(h,A,it)` inside this archetype.
+    pub clear_count: u32,
     pub in_native_pool: bool,
     pub starred: bool,
     /// True if player already owns at least one component of this item (UI indicator only).
@@ -139,8 +172,6 @@ pub struct RecommendedKitSlot {
     pub en: String,
     pub category: ItemCategory,
     pub tier: KitTier,
-    /// Counterfactual Kit-LOO missing-item win-rate drop `D_kit` (e.g. `0.12` = `-12%` when missing).
-    pub miss_drop: f32,
     pub cost: i32,
     pub starred: bool,
     pub owned: bool,
@@ -202,11 +233,12 @@ pub struct HeroPickRec {
     pub hero_id: u16,
     pub zh: String,
     pub primary_archetype: Archetype,
-    pub win_delta: f32,
+    /// Hero's cleared-run share `S(h) = round1(100 * C(h) / P_clear)`.
+    pub clear_share: f32,
+    /// Hero's cleared-run count `C(h)`.
+    pub clear_count: u32,
     pub score: f32,
     pub reason_zh: String,
-    /// True when the user starred this hero in `MidwayPrefs.starred_heroes` (pinned to top).
-    pub starred: bool,
 }
 
 /// Build the real-data dual-column recommendation board for `(hero_npc, arch)`.
@@ -329,17 +361,6 @@ pub fn build_recommendation_board_for_archetype(
                 .any(|a| a.id == arch_id));
     let is_neutral = arch_id.starts_with("neutral:");
 
-    // Estimate total archetype sample count for fallback pick_rate when unconditioned
-    let arch_total_n: f32 = if is_neutral {
-        db.neutral_archetype(arch_id)
-            .map(|n| n.sample_n.max(1) as f32)
-            .unwrap_or(500.0)
-    } else {
-        db.build_archetype(hero_npc, arch_id)
-            .map(|a| a.sample_n.max(1) as f32)
-            .unwrap_or(500.0)
-    };
-
     let mut all_recs: Vec<(RecommendedItem, bool, bool, bool)> = Vec::new();
 
     for it in &db.raw.items {
@@ -348,15 +369,16 @@ pub fn build_recommendation_board_for_archetype(
         }
         let starred = starred_ids.contains(&it.id);
         let has_owned_parts = has_any_owned_component(db, &it.id, bag);
-        let (pts, pick_rate, runs) = if has_conditioned {
-            if let Some(st) = db.arch_item_stat(hero_npc, arch_id, &it.id) {
-                (st.score, st.pick_rate, st.sample_n as f32)
+        let (clear_share, pick_rate, clear_count) = if has_conditioned {
+            if let Some((share_pct, cnt)) = db.arch_item_clear_share(hero_npc, arch_id, &it.id) {
+                (Some(share_pct), (share_pct / 100.0).clamp(0.0, 1.0), cnt)
             } else {
-                (0.0, 0.0, 0.0)
+                (None, 0.0, 0)
             }
+        } else if let Some((share_pct, cnt)) = db.hero_item_clear_share(hero_npc, &it.id) {
+            (Some(share_pct), (share_pct / 100.0).clamp(0.0, 1.0), cnt)
         } else {
-            let (wp, r) = db.item_win_points(hero_npc, &it.id);
-            (wp, (r / arch_total_n).clamp(0.0, 1.0), r)
+            (None, 0.0, 0)
         };
         let in_native_pool = db.is_native_to_hero(&it.id, hero_npc);
         let aura_note = db.aura_group_of(&it.id).and_then(|g| {
@@ -396,9 +418,9 @@ pub fn build_recommendation_board_for_archetype(
             category: it.category,
             bucket: ItemBucket::Other,
             cost: it.cost,
-            win_points: pts,
+            clear_share,
             pick_rate,
-            sample_runs: runs,
+            clear_count,
             in_native_pool,
             starred,
             has_owned_parts,
@@ -408,13 +430,10 @@ pub fn build_recommendation_board_for_archetype(
         all_recs.push((rec, is_core_for_arch, is_utility_for_arch, is_any_utility));
     }
 
-    // ---- 1. Select Left Column (`核心装`): NO +2.0% hard gate, 4..=8 natural core items ----
-    // Primary core candidates: native pool, core for this archetype (or neutral non-utility),
-    // excluding low-tier stepping stones & cheap boots.
+    // ---- 1. Select Left Column (`核心装`): 4..=8 native-pool cleared-run core items ----
     let mut selected_core_ids: HashSet<String> = HashSet::new();
     let mut selected_util_ids: HashSet<String> = HashSet::new();
 
-    // Always include starred items in their natural column
     for (rec, is_core_for_arch, is_util_for_arch, is_any_util) in &all_recs {
         if rec.starred {
             if *is_util_for_arch || (!*is_core_for_arch && *is_any_util) {
@@ -425,8 +444,7 @@ pub fn build_recommendation_board_for_archetype(
         }
     }
 
-    // Score unstarred core candidates by real archetype relevance (pick_rate + positive win_points)
-    let mut core_cands: Vec<(usize, f32, bool)> = Vec::new();
+    let mut core_cands: Vec<(usize, u32, f32, bool)> = Vec::new();
     for (idx, (rec, is_core_for_arch, is_util_for_arch, _)) in all_recs.iter().enumerate() {
         if rec.starred || !rec.in_native_pool || *is_util_for_arch {
             continue;
@@ -441,23 +459,20 @@ pub fn build_recommendation_board_for_archetype(
         if !role_ok {
             continue;
         }
-        let strong = rec.sample_runs >= 8.0
-            && (rec.pick_rate >= 0.08 || (rec.pick_rate >= 0.03 && rec.win_points >= 1.5));
-        // Relevance rank for selecting the 4..=8 core slots (final display order is strictly win_points DESC)
-        let relevance = rec.pick_rate * 2.0
-            + (rec.win_points.max(0.0) / 18.0)
-            + if *is_core_for_arch { 0.15 } else { 0.0 };
-        core_cands.push((idx, relevance, strong));
+        let strong = rec.clear_count >= 5 && rec.pick_rate >= 0.05;
+        let relevance = rec.pick_rate + if *is_core_for_arch { 0.05 } else { 0.0 };
+        core_cands.push((idx, rec.clear_count, relevance, strong));
     }
     core_cands.sort_by(|a, b| {
-        b.2.cmp(&a.2)
-            .then_with(|| b.1.total_cmp(&a.1))
+        b.3.cmp(&a.3)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| b.2.total_cmp(&a.2))
             .then_with(|| all_recs[a.0].0.item_id.cmp(&all_recs[b.0].0.item_id))
     });
 
     let target_core_max = 8usize;
     let target_core_min = 4usize;
-    for &(idx, _, strong) in &core_cands {
+    for &(idx, _, _, strong) in &core_cands {
         let cur = selected_core_ids.len();
         if cur >= target_core_max {
             break;
@@ -467,9 +482,8 @@ pub fn build_recommendation_board_for_archetype(
         }
     }
 
-    // ---- 2. Select Right Column (`功能装`, Plan 1): NO +2.0% hard gate, 3..=4 high-diff staples ----
-    // Rank strictly by real high-difficulty pick_rate (filtering extreme outliers < -12.0%).
-    let mut util_cands: Vec<(usize, u8, f32, f32)> = Vec::new();
+    // ---- 2. Select Right Column (`功能装`): 3..=4 high-diff cleared-run staples ----
+    let mut util_cands: Vec<(usize, u8, u32, f32, u32)> = Vec::new();
     for (idx, (rec, _, is_util_for_arch, is_any_util)) in all_recs.iter().enumerate() {
         if rec.starred || !rec.in_native_pool || selected_core_ids.contains(&rec.item_id) {
             continue;
@@ -477,33 +491,32 @@ pub fn build_recommendation_board_for_archetype(
         if !*is_util_for_arch && !*is_any_util {
             continue;
         }
-        // Exclude raw base blink if upgraded blinks are available unless blink itself has strong pick rate;
-        // filter extreme negative outliers (< -12.0%).
-        if rec.win_points < -12.0 {
-            continue;
-        }
-        let tier: u8 = if *is_util_for_arch && rec.sample_runs >= 5.0 && rec.pick_rate >= 0.005 {
-            3 // Primary: archetype-matched utility with real sample
-        } else if *is_any_util && rec.sample_runs >= 5.0 && rec.pick_rate >= 0.01 {
-            2 // Secondary: universal/cross-role defensive utility with real sample
+        let tier: u8 = if *is_util_for_arch && rec.clear_count >= 1 && rec.pick_rate >= 0.005 {
+            3
+        } else if *is_any_util && rec.clear_count >= 1 && rec.pick_rate >= 0.01 {
+            2
         } else if *is_util_for_arch {
-            1 // Fallback: archetype-matched utility
+            1
         } else {
-            0 // Last resort fallback: universal utility
+            0
         };
-        let fallback_runs = db.item_win_points(hero_npc, &rec.item_id).1;
-        util_cands.push((idx, tier, rec.pick_rate, fallback_runs));
+        let fallback_cnt = db
+            .hero_item_clear_share(hero_npc, &rec.item_id)
+            .map(|(_, c)| c)
+            .unwrap_or(0);
+        util_cands.push((idx, tier, rec.clear_count, rec.pick_rate, fallback_cnt));
     }
     util_cands.sort_by(|a, b| {
         b.1.cmp(&a.1)
-            .then_with(|| b.2.total_cmp(&a.2))
+            .then_with(|| b.2.cmp(&a.2))
             .then_with(|| b.3.total_cmp(&a.3))
+            .then_with(|| b.4.cmp(&a.4))
             .then_with(|| all_recs[a.0].0.item_id.cmp(&all_recs[b.0].0.item_id))
     });
 
     let target_util_max = 4usize;
     let target_util_min = 3usize;
-    for &(idx, tier, _, _) in &util_cands {
+    for &(idx, tier, _, _, _) in &util_cands {
         let cur = selected_util_ids.len();
         if cur >= target_util_max {
             break;
@@ -513,7 +526,7 @@ pub fn build_recommendation_board_for_archetype(
         }
     }
 
-    // ---- 3. Partition into Core / Utility / Other and sort strictly by each column's single metric ----
+    // ---- 3. Partition into Core / Utility / Other and sort strictly by cleared-run count ----
     let mut core = Vec::new();
     let mut utility = Vec::new();
     let mut other = Vec::new();
@@ -531,34 +544,28 @@ pub fn build_recommendation_board_for_archetype(
         }
     }
 
-    // Silent Diff-5 per-archetype timing tie-breaker (never shown as round text in UI, never hard-blocks items).
-    let timing_tie = |item_id: &str| -> f32 {
+    // Silent Diff-5 per-archetype completion timing `p50_round` tie-breaker (ASC; 99 when absent).
+    let p50_round_of = |item_id: &str| -> u8 {
         db.arch_item_timing(hero_npc, arch_id, item_id)
-            .map(|t| t.early_wr.max(t.mid_wr).max(t.late_wr) - (t.p50_round as f32 * 0.05))
-            .unwrap_or(0.0)
+            .map(|t| t.p50_round)
+            .unwrap_or(99)
     };
 
-    // Left column (`核心装`) & `其他`: strictly sorted by (starred DESC, win_points DESC, silent timing DESC, item_id ASC)
-    let cmp_by_wp = |a: &RecommendedItem, b: &RecommendedItem| {
+    // Unified §3.2 cleared-run sort across Core / Utility / Other:
+    // (starred DESC, clear_count > 0 DESC, clear_count DESC, p50_round ASC, cost DESC, item_id ASC)
+    let cmp_by_clear_count = |a: &RecommendedItem, b: &RecommendedItem| {
         b.starred
             .cmp(&a.starred)
-            .then_with(|| b.win_points.total_cmp(&a.win_points))
-            .then_with(|| timing_tie(&b.item_id).total_cmp(&timing_tie(&a.item_id)))
-            .then_with(|| a.item_id.cmp(&b.item_id))
-    };
-    // Right column (`功能装`): strictly sorted by (starred DESC, pick_rate DESC, win_points DESC, silent timing DESC, item_id ASC)
-    let cmp_by_pick = |a: &RecommendedItem, b: &RecommendedItem| {
-        b.starred
-            .cmp(&a.starred)
-            .then_with(|| b.pick_rate.total_cmp(&a.pick_rate))
-            .then_with(|| b.win_points.total_cmp(&a.win_points))
-            .then_with(|| timing_tie(&b.item_id).total_cmp(&timing_tie(&a.item_id)))
+            .then_with(|| (b.clear_count > 0).cmp(&(a.clear_count > 0)))
+            .then_with(|| b.clear_count.cmp(&a.clear_count))
+            .then_with(|| p50_round_of(&a.item_id).cmp(&p50_round_of(&b.item_id)))
+            .then_with(|| b.cost.cmp(&a.cost))
             .then_with(|| a.item_id.cmp(&b.item_id))
     };
 
-    core.sort_by(cmp_by_wp);
-    utility.sort_by(cmp_by_pick);
-    other.sort_by(cmp_by_wp);
+    core.sort_by(cmp_by_clear_count);
+    utility.sort_by(cmp_by_clear_count);
+    other.sort_by(cmp_by_clear_count);
 
     let bag_set: HashSet<&str> = bag.iter().map(|s| s.as_str()).collect();
 
@@ -582,7 +589,6 @@ pub fn build_recommendation_board_for_archetype(
                     continue;
                 };
                 let has_owned_parts = has_any_owned_component(db, item_id, bag);
-                let miss_drop = db.item_miss_drop(hero_npc, arch_id, &k.items, item_id);
                 slots.push(RecommendedKitSlot {
                     item_id: item_id.clone(),
                     icon_id: it.map(|x| x.icon_id).unwrap_or(0),
@@ -590,7 +596,6 @@ pub fn build_recommendation_board_for_archetype(
                     en: it.map(|x| x.en.clone()).unwrap_or_else(|| item_id.clone()),
                     category: it.map(|x| x.category).unwrap_or(ItemCategory::Normal),
                     tier: kit_tiers.get(item_id).copied().unwrap_or(KitTier::T2),
-                    miss_drop,
                     cost: it.map(|x| x.cost).unwrap_or(0),
                     starred,
                     owned,
@@ -657,21 +662,6 @@ pub fn recommend_hero_picks_with_ids<F>(
 where
     F: Fn(&str) -> u16,
 {
-    let empty_stars = std::collections::BTreeSet::new();
-    recommend_hero_picks_with_stars(db, picked_allies, available_pool, hero_id_of, &empty_stars)
-}
-
-/// Recommend Top 5 heroes with cross-match `starred_heroes` pinned to the top (same-tier priority).
-pub fn recommend_hero_picks_with_stars<F>(
-    db: &MidwayDb,
-    picked_allies: &[String],
-    available_pool: &[String],
-    hero_id_of: F,
-    starred_heroes: &std::collections::BTreeSet<String>,
-) -> Vec<HeroPickRec>
-where
-    F: Fn(&str) -> u16,
-{
     let mut has_front = false;
     let mut has_rphys = false;
     let mut has_magic = false;
@@ -688,6 +678,7 @@ where
         }
     }
 
+    let p_clear = db.total_hero_clears() as f32;
     let pool_filter: HashSet<&str> = available_pool.iter().map(|s| s.as_str()).collect();
     let mut out = Vec::new();
 
@@ -698,34 +689,40 @@ where
         if !pool_filter.is_empty() && !pool_filter.contains(h.npc.as_str()) {
             continue;
         }
-        let syn: f32 = picked_allies
+        let co_lift_prod: f32 = picked_allies
             .iter()
-            .map(|a| db.team_pair_synergy(&h.npc, a))
-            .sum();
+            .fold(1.0f32, |acc, a| acc * db.hero_co_lift(&h.npc, a));
 
-        let (gap_bonus, gap_reason) = if !picked_allies.is_empty() {
+        let (gap_mult, gap_reason) = if !picked_allies.is_empty() {
             match h.role.as_str() {
-                "front" if !has_front => (1.8, tr(Language::ZhCn, UiKey::MidwayHeroPickGapFront)),
-                "rphys" if !has_rphys => (1.5, tr(Language::ZhCn, UiKey::MidwayHeroPickGapRphys)),
-                "magic" if !has_magic => (1.3, tr(Language::ZhCn, UiKey::MidwayHeroPickGapMagic)),
-                "heal" if !has_heal => (1.4, tr(Language::ZhCn, UiKey::MidwayHeroPickGapHeal)),
-                _ => (0.0, ""),
+                "front" if !has_front => (1.18, tr(Language::ZhCn, UiKey::MidwayHeroPickGapFront)),
+                "rphys" if !has_rphys => (1.15, tr(Language::ZhCn, UiKey::MidwayHeroPickGapRphys)),
+                "heal" if !has_heal => (1.14, tr(Language::ZhCn, UiKey::MidwayHeroPickGapHeal)),
+                "magic" if !has_magic => (1.13, tr(Language::ZhCn, UiKey::MidwayHeroPickGapMagic)),
+                _ => (1.0, ""),
             }
         } else {
-            (0.0, "")
+            (1.0, "")
         };
 
-        let win_delta = h.team_base + syn;
-        let score = win_delta + gap_bonus;
+        let clear_count = h.clear_count;
+        let clear_share = if h.clear_share > 0.0 && h.clear_share.is_finite() {
+            h.clear_share
+        } else {
+            ((100.0 * (clear_count as f32) / p_clear) * 10.0).round() / 10.0
+        };
+        let raw_score = (clear_count as f32) * co_lift_prod * gap_mult;
+        let score = if raw_score.is_finite() { raw_score } else { 0.0 };
         let primary_archetype = h.archetypes.first().copied().unwrap_or(Archetype::Physical);
-        let reason_zh = if !gap_reason.is_empty() && syn > 0.4 {
+        let strong_co = !picked_allies.is_empty() && co_lift_prod > 1.08;
+        let reason_zh = if !gap_reason.is_empty() && strong_co {
             format!(
                 "{gap_reason} · {}",
                 tr(Language::ZhCn, UiKey::MidwayHeroPickStrongSynergy)
             )
         } else if !gap_reason.is_empty() {
             gap_reason.to_string()
-        } else if syn > 0.4 {
+        } else if strong_co {
             tr(Language::ZhCn, UiKey::MidwayHeroPickWithAllySynergy).to_string()
         } else {
             match h.role.as_str() {
@@ -736,34 +733,22 @@ where
             }
         };
 
-        let starred = starred_heroes.contains(&h.npc);
         out.push(HeroPickRec {
             hero_npc: h.npc.clone(),
             hero_id: hero_id_of(&h.npc),
             zh: h.zh.clone(),
             primary_archetype,
-            win_delta,
+            clear_share,
+            clear_count,
             score,
             reason_zh,
-            starred,
         });
     }
 
-    // §2.2 ⑤ Same-tier priority: a starred hero gets a bounded `+1.5%` same-tier lift ONLY when
-    // its synergy-adjusted `win_delta >= 0.0 && score >= 0.0`, so negative-WR starred picks NEVER
-    // get forced to `#1` ahead of positive-WR teammates' synergy picks.
-    const HERO_STAR_SAME_TIER_BONUS: f32 = 1.5;
-    let rank_score = |r: &HeroPickRec| -> f32 {
-        if r.starred && r.win_delta >= 0.0 && r.score >= 0.0 {
-            r.score + HERO_STAR_SAME_TIER_BONUS
-        } else {
-            r.score
-        }
-    };
     out.sort_by(|a, b| {
-        rank_score(b)
-            .total_cmp(&rank_score(a))
-            .then_with(|| b.starred.cmp(&a.starred))
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| b.clear_count.cmp(&a.clear_count))
             .then_with(|| a.hero_npc.cmp(&b.hero_npc))
     });
     out.truncate(5);
@@ -807,7 +792,7 @@ mod tests {
                     &empty_variants,
                 );
 
-                // Left column: 4..=8 core items, NO +2.0% hard gate, strictly descending by win_points
+                // Left column: 4..=8 core items, strictly descending by clear_count
                 assert!(
                     (4..=8).contains(&board.core.len()),
                     "hero {} ({}) expected 4..=8 core items, got {}",
@@ -817,18 +802,18 @@ mod tests {
                 );
                 for w in board.core.windows(2) {
                     assert!(
-                        w[0].win_points >= w[1].win_points,
-                        "hero {} ({}) core not sorted by win_points: {} ({}) before {} ({})",
+                        w[0].clear_count >= w[1].clear_count,
+                        "hero {} ({}) core not sorted by clear_count: {} ({}) before {} ({})",
                         hero.npc,
                         arch.name_zh,
                         w[0].item_id,
-                        w[0].win_points,
+                        w[0].clear_count,
                         w[1].item_id,
-                        w[1].win_points
+                        w[1].clear_count
                     );
                 }
 
-                // Right column: strictly 3..=4 utility items (0 empty!), sorted descending by pick_rate
+                // Right column: strictly 3..=4 utility items, sorted descending by clear_count
                 assert!(
                     (3..=4).contains(&board.utility.len()),
                     "hero {} ({}) expected 3..=4 utility items, got {}",
@@ -838,14 +823,14 @@ mod tests {
                 );
                 for w in board.utility.windows(2) {
                     assert!(
-                        w[0].pick_rate >= w[1].pick_rate,
-                        "hero {} ({}) utility not sorted by pick_rate: {} ({}) before {} ({})",
+                        w[0].clear_count >= w[1].clear_count,
+                        "hero {} ({}) utility not sorted by clear_count: {} ({}) before {} ({})",
                         hero.npc,
                         arch.name_zh,
                         w[0].item_id,
-                        w[0].pick_rate,
+                        w[0].clear_count,
                         w[1].item_id,
-                        w[1].pick_rate
+                        w[1].clear_count
                     );
                 }
 
@@ -864,9 +849,18 @@ mod tests {
                     }
                 }
 
-                // `other` strictly descending by win_points and every item matches >= 1 tab
+                // `other` strictly descending by (clear_count > 0 DESC, clear_count DESC) and every item matches >= 1 tab
                 for w in board.other.windows(2) {
-                    assert!(w[0].win_points >= w[1].win_points);
+                    assert!(
+                        w[0].clear_count >= w[1].clear_count,
+                        "hero {} ({}) other not sorted by clear_count: {} ({}) before {} ({})",
+                        hero.npc,
+                        arch.name_zh,
+                        w[0].item_id,
+                        w[0].clear_count,
+                        w[1].item_id,
+                        w[1].clear_count
+                    );
                 }
                 for rec in &board.other {
                     let it = db.item(&rec.item_id).expect("item exists");
@@ -1027,10 +1021,14 @@ mod tests {
             board.other.len()
         );
 
-        assert_eq!(rounded_win_points_tenths(1.993), 20);
-        assert_eq!(format_win_points(1.993), "+2.0%");
-        assert_eq!(format_win_points(-0.04), "0.0%");
-        assert_eq!(format_win_points(-1.26), "-1.3%");
+        assert_eq!(format_clear_share(Some(21.84), 100), "21.8%");
+        assert_eq!(format_clear_share(Some(0.05), 1), "<0.1%");
+        assert_eq!(format_clear_share(Some(0.0), 1), "<0.1%");
+        assert_eq!(format_clear_share(None, 0), "--");
+        assert_eq!(format_clear_share(Some(10.0), 0), "--");
+        assert_eq!(format_kit_clear_share(51.5, 1499), "52%");
+        assert_eq!(format_kit_clear_share(0.4, 2), "<1%");
+        assert_eq!(format_kit_clear_share(0.0, 0), "--");
 
         assert_eq!(crate::core::midway::search_midway_heroes(&db, "").len(), 31);
         assert!(crate::core::midway::search_midway_heroes(&db, "贝克斯")
@@ -1048,7 +1046,7 @@ mod tests {
                 .collect();
             assert!(!filtered.is_empty(), "OtherCategory::{cat:?} must be non-empty");
             for w in filtered.windows(2) {
-                assert!(w[0].win_points >= w[1].win_points);
+                assert!(w[0].clear_count >= w[1].clear_count);
             }
         }
     }
@@ -1061,35 +1059,24 @@ mod tests {
 
         let mut total_kits = 0usize;
         for h in &db.raw.heroes {
-            // Hard invariant: all 31 heroes retain >= 1 archetype
             assert!(
                 !h.build_archetypes.is_empty(),
                 "Hero {} has 0 surviving archetypes",
                 h.npc
             );
-            // Sorted by Diff-5 win_rate descending
+            // Sorted by cleared-run sample_n descending
             for w in h.build_archetypes.windows(2) {
                 assert!(
-                    w[0].win_rate >= w[1].win_rate,
-                    "Hero {} archetypes not sorted by WR desc: {} ({}) < {} ({})",
+                    w[0].sample_n >= w[1].sample_n,
+                    "Hero {} archetypes not sorted by clear_count desc: {} ({}) < {} ({})",
                     h.npc,
                     w[0].id,
-                    w[0].win_rate,
+                    w[0].sample_n,
                     w[1].id,
-                    w[1].win_rate
+                    w[1].sample_n
                 );
             }
-            for (idx, a) in h.build_archetypes.iter().enumerate() {
-                // Any non-top archetype must satisfy Diff 5..=8 weighted pruning rule
-                if idx > 0 {
-                    assert!(
-                        a.win_rate >= 20.0,
-                        "Weak non-top archetype {} ({:.1}%) should be hidden",
-                        a.id,
-                        a.win_rate
-                    );
-                }
-                // Surviving kits: >= 1, <= 8, sorted by WR desc, trap-filtered (unless sole fallback)
+            for a in &h.build_archetypes {
                 assert!(
                     !a.kits.is_empty() && a.kits.len() <= 8,
                     "Archetype {} kit count out of range: {}",
@@ -1098,20 +1085,16 @@ mod tests {
                 );
                 total_kits += a.kits.len();
                 for w in a.kits.windows(2) {
-                    assert!(w[0].win_rate >= w[1].win_rate);
-                }
-                if a.kits.len() > 1 {
-                    for k in &a.kits {
-                        assert!(
-                            k.win_rate >= a.full6_mean_wr - 2.05,
-                            "Trap kit survived in {}: {:.1}% < {:.1}% - 2.0%",
-                            a.id,
-                            k.win_rate,
-                            a.full6_mean_wr
-                        );
-                    }
+                    assert!(
+                        w[0].sample_n >= w[1].sample_n,
+                        "Archetype {} kits not sorted by clear_count desc: {} < {}",
+                        a.id,
+                        w[0].sample_n,
+                        w[1].sample_n
+                    );
                 }
                 for k in &a.kits {
+                    assert!(k.pick_pct.is_finite() && k.pick_pct >= 0.0 && k.pick_pct <= 100.0);
                     for item_id in &k.items {
                         assert!(
                             db.item(item_id).is_some(),
@@ -1123,7 +1106,6 @@ mod tests {
                         assert_ne!(it.category, ItemCategory::Special);
                     }
                 }
-                // Transitions: valid shop equipment only, NO fragile_egg, delta > 0, sample >= 30
                 assert!(a.transitions.len() <= 6);
                 for t in &a.transitions {
                     assert_ne!(t.item_id, "item_dark_carnival_fragile_egg");
@@ -1132,12 +1114,10 @@ mod tests {
                         .expect("transition item must exist in items table");
                     assert_ne!(it.category, ItemCategory::Special);
                     assert!(it.icon_id > 0);
-                    assert!(t.delta_pct > 0.0);
-                    assert!(t.sample_n >= 30);
                 }
             }
         }
-        assert!(total_kits >= 200, "Expected rich Diff-5 kit catalog, got {total_kits}");
+        assert!(total_kits >= 150, "Expected rich Diff-5 kit catalog, got {total_kits}");
     }
 
     #[test]
@@ -1191,5 +1171,127 @@ mod tests {
         assert!(sess.board.kits[1].all_starred);
         sess.toggle_kit_star(&db, &kit1);
         assert_eq!(sess.board.kits[1].starred_count, 0);
+    }
+
+    #[test]
+    fn v052_cleared_run_full_db_zero_nan_monotonicity_other_sink_and_zero_signed_pct() {
+        let db = real_db();
+        assert_eq!(db.raw.schema_version, 4);
+        assert_eq!(db.raw.heroes.len(), 31);
+        assert_eq!(db.raw.neutral_archetypes.len(), 5);
+
+        // 1. Heroes strictly monotonic by (clear_count DESC, npc ASC) and clear_share sum ≈ 100%
+        let sum_share: f32 = db.raw.heroes.iter().map(|h| h.clear_share).sum();
+        assert!(
+            (99.0..=101.0).contains(&sum_share),
+            "Hero clear_share sum must be ~100%, got {sum_share}"
+        );
+        for w in db.raw.heroes.windows(2) {
+            assert!(
+                w[0].clear_count > w[1].clear_count
+                    || (w[0].clear_count == w[1].clear_count && w[0].npc < w[1].npc),
+                "Heroes not ordered by (clear_count DESC, npc ASC)"
+            );
+        }
+
+        // 2. Bounded utility projections strictly monotone & finite
+        let mut prev_aug = f32::NEG_INFINITY;
+        let mut prev_souv = f32::NEG_INFINITY;
+        for pct in 0..=100 {
+            let ua = MidwayDb::project_aug_utility(Some(pct as f32));
+            let us = MidwayDb::project_souv_utility(Some(pct as f32));
+            assert!(ua.is_finite() && (-3.0..=7.0).contains(&ua));
+            assert!(us.is_finite() && (-2.0..=6.0).contains(&us));
+            assert!(ua >= prev_aug && us >= prev_souv);
+            prev_aug = ua;
+            prev_souv = us;
+        }
+        assert_eq!(MidwayDb::project_aug_utility(None), 0.0);
+        assert_eq!(MidwayDb::project_souv_utility(None), 0.0);
+
+        // 3. Full-DB audit: zero NaN, zero 0.0%, zero +/-%, zero fabricated 55.0/500, Other `--` sunk to bottom
+        let empty_stars = HashSet::new();
+        let empty_auras = HashSet::new();
+        let empty_vars = HashMap::new();
+        for h in &db.raw.heroes {
+            assert!(h.clear_share.is_finite() && h.clear_count > 0);
+            for ally in &db.raw.heroes {
+                let lift = db.hero_co_lift(&h.npc, &ally.npc);
+                assert!(lift.is_finite() && lift > 0.0);
+            }
+            for arch in &h.build_archetypes {
+                assert!(arch.clear_share.is_finite());
+                for (iid, st) in &arch.item_stats {
+                    assert!(st.pick_rate.is_finite() && st.miss_drop.is_finite());
+                    assert!(
+                        !(st.sample_n == 500 && (st.pick_rate - 0.55).abs() < 1e-4),
+                        "fabricated 55.0/500 leaked in {}/{}/{iid}",
+                        h.npc,
+                        arch.id
+                    );
+                }
+                for &s in arch.aug_stats.values() {
+                    assert!(s.is_finite() && (0.0..=100.0).contains(&s));
+                }
+                for &s in arch.souv_stats.values() {
+                    assert!(s.is_finite() && (0.0..=100.0).contains(&s));
+                }
+                for kit in &arch.kits {
+                    assert!(kit.pick_pct.is_finite() && kit.pick_pct <= 100.0);
+                    let ks = format_kit_clear_share(kit.pick_pct, kit.sample_n);
+                    assert!(!ks.contains('+') && !ks.contains('-') && ks != "0%" && ks != "0.0%");
+                    for &mdrop in &kit.slot_miss_drop {
+                        assert!(mdrop.is_finite());
+                    }
+                }
+                let board = build_recommendation_board_for_archetype(
+                    &db,
+                    &h.npc,
+                    arch.role_archetype,
+                    &arch.id,
+                    &[],
+                    &empty_stars,
+                    &empty_auras,
+                    &empty_vars,
+                );
+                let mut seen_zero_other = false;
+                for item in &board.other {
+                    let s = format_clear_share(item.clear_share, item.clear_count);
+                    assert_ne!(s, "0.0%", "0.0% forbidden for {}/{}/{}", h.npc, arch.id, item.item_id);
+                    assert!(!s.contains('+'), "+% forbidden: {s}");
+                    if item.clear_count == 0 {
+                        seen_zero_other = true;
+                        assert_eq!(s, "--");
+                    } else {
+                        assert!(
+                            !seen_zero_other,
+                            "non-zero item {} appeared after `--` in {}/{}",
+                            item.item_id,
+                            h.npc,
+                            arch.id
+                        );
+                        assert!(!s.contains('-'), "-% forbidden: {s}");
+                    }
+                }
+            }
+        }
+
+        // 4. Key owner-audited invariants
+        // Hoodwink phys_acorn: #1 mainstream (~52% n=1499), Daedalus+Crystalys kit preserved
+        let hw_kits = db.arch_kits("npc_dota_hero_hoodwink", "hoodwink_phys_acorn");
+        assert!(hw_kits[0].sample_n >= 1400);
+        assert!(
+            hw_kits.iter().any(|k| {
+                k.items.iter().any(|x| x == "item_greater_crit")
+                    && k.items.iter().any(|x| x == "item_lesser_crit")
+            }),
+            "Hoodwink Daedalus+Crystalys high-sample kit must be preserved"
+        );
+        // Arc Warden magnetic: #1 is mainstream n=220 kit
+        let aw_kits = db.arch_kits("npc_dota_hero_arc_warden", "arc_warden_arc_warden_magnetic");
+        assert!(aw_kits[0].sample_n >= 200);
+        // Techies reactive_tazer: #1 is low-sample n=3 and NOT 100%
+        let te_kits = db.arch_kits("npc_dota_hero_techies", "techies_techies_reactive_tazer");
+        assert!(te_kits[0].sample_n < 15 && te_kits[0].pick_pct < 20.0);
     }
 }

@@ -188,19 +188,110 @@ fn kit_is_role_pure(role: &str, items: &[String]) -> bool {
     }
 }
 
+/// Prior seed items for classifying Lina runs inside `HeroArchClassifier` ONLY.
+/// Strictly NEVER written to `arch.item_stats` in `assets/midway_data.json`.
+const LINA_PHYS_CLASSIFIER_SEEDS: &[&str] = &[
+    "item_hydras_breath",
+    "item_greater_crit",
+    "item_satanic",
+    "item_mjollnir",
+    "item_dc_ballista",
+    "item_moon_shard",
+    "item_butterfly",
+];
+const LINA_MAGIC_CLASSIFIER_SEEDS: &[&str] = &[
+    "item_octarine_core",
+    "item_bloodstone",
+    "item_dc_spell_prism",
+    "item_ultimate_scepter",
+    "item_yasha_and_kaya",
+    "item_wind_waker",
+    "item_dc_quickening_charm",
+    "item_devastator",
+    "item_kaya_and_sange",
+    "item_ethereal_blade",
+];
+
+fn round1_f32(v: f64) -> f32 {
+    if !v.is_finite() {
+        return 0.0;
+    }
+    ((v * 10.0).round() / 10.0) as f32
+}
+
+fn round2_f32(v: f64) -> f32 {
+    if !v.is_finite() {
+        return 0.0;
+    }
+    ((v * 100.0).round() / 100.0) as f32
+}
+
+fn adaptive_kit_clear_min_n(f6_clear_n: u32) -> u32 {
+    10u32.max(((f6_clear_n as f64) * 0.015).ceil() as u32)
+}
+
+fn kit_total_cost(items: &[String; 6], item_costs: &HashMap<&str, i32>) -> i32 {
+    items
+        .iter()
+        .map(|id| item_costs.get(id.as_str()).copied().unwrap_or(0))
+        .sum()
+}
+
+/// Filter and sort cleared-run 6-slot kits per DIVERGE_DESIGN §3.2:
+/// threshold `max(10, ceil(0.015 * C6(h,A)))` with `>=5 -> >=1` fallback;
+/// sort by `(C6(K) DESC, clear_share DESC, kit_cost DESC, items ASC)`, top 8.
+fn finalize_cleared_kits(
+    kits: &mut Vec<ArchKit>,
+    full6_n: &mut u32,
+    item_costs: &HashMap<&str, i32>,
+) {
+    if kits.is_empty() {
+        return;
+    }
+    let max_kit_n = kits.iter().map(|k| k.sample_n).max().unwrap_or(0);
+    let denom = (*full6_n).max(max_kit_n).max(1);
+    *full6_n = denom;
+    let min_n = adaptive_kit_clear_min_n(denom);
+
+    let mut selected: Vec<ArchKit> = kits
+        .iter()
+        .filter(|k| k.sample_n >= min_n)
+        .cloned()
+        .collect();
+    if selected.is_empty() {
+        selected = kits.iter().filter(|k| k.sample_n >= 5).cloned().collect();
+    }
+    if selected.is_empty() {
+        selected = kits.iter().filter(|k| k.sample_n >= 1).cloned().collect();
+    }
+    if selected.is_empty() {
+        selected = kits.clone();
+    }
+
+    for k in &mut selected {
+        let pct = (100.0 * k.sample_n as f64 / denom as f64).clamp(0.0, 100.0);
+        k.pick_pct = round1_f32(pct);
+    }
+
+    selected.sort_by(|a, b| {
+        b.sample_n
+            .cmp(&a.sample_n)
+            .then_with(|| b.pick_pct.total_cmp(&a.pick_pct))
+            .then_with(|| {
+                kit_total_cost(&b.items, item_costs).cmp(&kit_total_cost(&a.items, item_costs))
+            })
+            .then_with(|| a.items.cmp(&b.items))
+    });
+    selected.truncate(8);
+    *kits = selected;
+}
+
 /// Normalize archetype buckets & role classifications before Diff-5 streaming/baking:
-/// 1) Split Lina into `lina_phys_fiery` (物理炽魂, Physical) and `lina_magic_fiery` (法核炽魂, Magic)
-///    with clean prior seeds so pure-caster runs never pollute the physical Fiery Soul bucket.
+/// 1) Ensure Lina has both `lina_phys_fiery` (物理炽魂, Physical) and `lina_magic_fiery` (法核炽魂, Magic)
+///    buckets without injecting any fabricated `item_stats` entries (classifier priors live purely
+///    inside `HeroArchClassifier`).
 /// 2) Fix misclassified role labels on existing single/multi archetypes so purity guards match reality.
 fn prepare_archetype_buckets(md: &mut MidwayData) {
-    let mk_stat = |pr: f32| ArchItemStat {
-        pick_rate: pr,
-        score: 55.0,
-        eq_delta: 3.0,
-        sample_n: 500,
-        miss_drop: 0.0,
-        miss_eff_n: 0,
-    };
     for hero in &mut md.heroes {
         for arch in &mut hero.build_archetypes {
             match arch.id.as_str() {
@@ -219,62 +310,26 @@ fn prepare_archetype_buckets(md: &mut MidwayData) {
                 .find(|a| a.id == "lina_phys_fiery")
             {
                 phys.role_archetype = Archetype::Physical;
-                for id in [
-                    "item_hydras_breath",
-                    "item_greater_crit",
-                    "item_satanic",
-                    "item_mjollnir",
-                    "item_dc_ballista",
-                    "item_moon_shard",
-                    "item_butterfly",
-                ] {
-                    phys.item_stats.insert(id.to_string(), mk_stat(0.65));
-                }
-                for id in [
-                    "item_octarine_core",
-                    "item_bloodstone",
-                    "item_dc_spell_prism",
-                    "item_dc_quickening_charm",
-                    "item_ethereal_blade",
-                    "item_ultimate_scepter",
-                ] {
-                    phys.item_stats.remove(id);
-                }
             }
             if !hero
                 .build_archetypes
                 .iter()
                 .any(|a| a.id == "lina_magic_fiery")
             {
-                let mut magic_items = BTreeMap::new();
-                for id in [
-                    "item_octarine_core",
-                    "item_bloodstone",
-                    "item_dc_spell_prism",
-                    "item_ultimate_scepter",
-                    "item_yasha_and_kaya",
-                    "item_wind_waker",
-                    "item_dc_quickening_charm",
-                    "item_devastator",
-                    "item_kaya_and_sange",
-                    "item_ethereal_blade",
-                ] {
-                    magic_items.insert(id.to_string(), mk_stat(0.65));
-                }
                 hero.build_archetypes.push(HeroBuildArchetype {
                     id: "lina_magic_fiery".to_string(),
                     name_zh: "法核炽魂".to_string(),
                     role_archetype: Archetype::Magic,
-                    win_rate: 35.0,
+                    clear_share: 0.0,
                     sample_n: 0,
-                    full6_mean_wr: 55.0,
                     full6_n: 0,
                     kits: Vec::new(),
                     transitions: Vec::new(),
                     item_timings: BTreeMap::new(),
                     opening_souvenirs: Vec::new(),
-                    opening_souvenir_wr: BTreeMap::new(),
-                    item_stats: magic_items,
+                    opening_souvenir_share: BTreeMap::new(),
+                    opening_souvenir_n: BTreeMap::new(),
+                    item_stats: BTreeMap::new(),
                     aug_stats: BTreeMap::new(),
                     souv_stats: BTreeMap::new(),
                     visitor_stats: BTreeMap::new(),
@@ -463,24 +518,76 @@ pub fn cmd_bake_midway_n5(repo_root: &Path, args: &[String]) -> Result<(), Strin
     let before_bytes = fs::metadata(&data_path).map(|m| m.len()).unwrap_or(0);
     let raw_json =
         fs::read_to_string(&data_path).map_err(|e| format!("read {}: {e}", data_path.display()))?;
+    let raw_val: serde_json::Value =
+        serde_json::from_str(&raw_json).map_err(|e| format!("parse midway_data.json value: {e}"))?;
     let mut md: MidwayData =
         serde_json::from_str(&raw_json).map_err(|e| format!("parse midway_data.json: {e}"))?;
 
-    // Fast path: `--local-lean` without `--live`/`--summary` updates counterfactual miss_drop &
-    // slot_miss_drop in place on top of the existing live-baked assets/midway_data.json.
+    // Fast path: `--local-lean` without `--live`/`--summary` performs lossless v3->v4 cleared-run
+    // conversion of existing 288-shard archetypes/kits (idempotent on v4+) AND recomputes all
+    // 31 heroes' & 5 neutrals' cleared-pool stats (`d>=5 && w==1`) + counterfactual miss_drops.
     if local_lean && !live_fetch && !explicit_summary {
+        prepare_archetype_buckets(&mut md);
         let lean_path = resolve_local_lean_path(repo_root, local_lean_path.as_deref())?;
+        // Build classifier BEFORE mutating item_stats/aug_stats so v3->v4 and v4->v4 are clean.
         let classifier = HeroArchClassifier::from_midway_data(&md);
+        let migrated_v3 = md.schema_version < 4;
+        if migrated_v3 {
+            convert_v3_winrate_data_to_cleared_counts(&mut md, &raw_val);
+        }
+        let item_costs: HashMap<String, i32> =
+            md.items.iter().map(|it| (it.id.clone(), it.cost)).collect();
+        let item_costs_ref: HashMap<&str, i32> = item_costs
+            .iter()
+            .map(|(k, &v)| (k.as_str(), v))
+            .collect();
+        for hero in &mut md.heroes {
+            for arch in &mut hero.build_archetypes {
+                finalize_cleared_kits(&mut arch.kits, &mut arch.full6_n, &item_costs_ref);
+            }
+            let arch_sum: u32 = hero
+                .build_archetypes
+                .iter()
+                .map(|a| a.sample_n)
+                .sum::<u32>()
+                .max(1);
+            for arch in &mut hero.build_archetypes {
+                arch.clear_share = round1_f32(100.0 * arch.sample_n as f64 / arch_sum as f64);
+            }
+            hero.build_archetypes
+                .sort_by(|a, b| b.sample_n.cmp(&a.sample_n).then_with(|| a.id.cmp(&b.id)));
+            if let Some(ag) = hero.aghanim_archetype.as_mut() {
+                finalize_cleared_kits(&mut ag.kits, &mut ag.full6_n, &item_costs_ref);
+                let ag_den = (arch_sum + ag.sample_n).max(1);
+                ag.clear_share =
+                    round1_f32((100.0 * ag.sample_n as f64 / ag_den as f64).min(100.0));
+            }
+        }
+        for narch in &mut md.neutral_archetypes {
+            finalize_cleared_kits(&mut narch.kits, &mut narch.full6_n, &item_costs_ref);
+        }
+
+        let lean_summary = recompute_cleared_pool_from_lean(&mut md, &lean_path, &classifier)?;
         let forming_records = load_local_lean_forming_records(&lean_path, &classifier)?;
         let cf_report = compute_counterfactual_miss_drops(&mut md, &forming_records);
 
-        md.schema_version = md.schema_version.max(3);
+        md.schema_version = 4;
         let out_json =
             serde_json::to_string(&md).map_err(|e| format!("serialize midway_data: {e}"))?;
         fs::write(&data_path, &out_json)
             .map_err(|e| format!("write {}: {e}", data_path.display()))?;
         let after_bytes = out_json.len() as u64;
 
+        println!(
+            "=== Local-Lean Cleared-Run (v4) Re-Bake Complete (migrated_v3={migrated_v3}) ===\n\
+             Cleared matches (d>=5 && w==1): {} | Cleared player records P_clear: {}\n\
+             Heroes updated: {} | Hero archetypes updated: {} | Neutral archetypes updated: {}",
+            lean_summary.cleared_matches,
+            lean_summary.cleared_players,
+            lean_summary.heroes_updated,
+            lean_summary.hero_archs_updated,
+            lean_summary.neutral_archs_updated,
+        );
         print_counterfactual_report(
             &lean_path.display().to_string(),
             &cf_report,
@@ -519,7 +626,7 @@ pub fn cmd_bake_midway_n5(repo_root: &Path, args: &[String]) -> Result<(), Strin
                         .iter()
                         .map(|t| t.item_id.clone())
                         .collect();
-                    (a.id.clone(), a.win_rate, a.sample_n, top_kit, trans)
+                    (a.id.clone(), a.clear_share, a.sample_n, top_kit, trans)
                 })
                 .collect();
             Some((h.zh.clone(), archs))
@@ -557,6 +664,7 @@ pub fn cmd_bake_midway_n5(repo_root: &Path, args: &[String]) -> Result<(), Strin
     } else if local_lean {
         let lean_path = resolve_local_lean_path(repo_root, local_lean_path.as_deref())?;
         let classifier = HeroArchClassifier::from_midway_data(&md);
+        let _ = recompute_cleared_pool_from_lean(&mut md, &lean_path, &classifier)?;
         let recs = load_local_lean_forming_records(&lean_path, &classifier)?;
         Some((
             lean_path.display().to_string(),
@@ -579,7 +687,7 @@ pub fn cmd_bake_midway_n5(repo_root: &Path, args: &[String]) -> Result<(), Strin
         n.guide_zh = sanitize_zh_copy(&n.guide_zh);
     }
 
-    md.schema_version = md.schema_version.max(3);
+    md.schema_version = 4;
 
     let out_json = serde_json::to_string(&md).map_err(|e| format!("serialize midway_data: {e}"))?;
     fs::write(&data_path, &out_json)
@@ -677,9 +785,9 @@ pub fn cmd_bake_midway_n5(repo_root: &Path, args: &[String]) -> Result<(), Strin
                     })
                     .collect();
                 println!(
-                    "    AFTER  {:24} wr={:5.1}% n={:5} | kit=[{}] | trans=[{}]",
+                    "    AFTER  {:24} share={:5.1}% n={:5} | kit=[{}] | trans=[{}]",
                     a.id,
-                    a.win_rate,
+                    a.clear_share,
                     a.sample_n,
                     fmt_items(&kit),
                     trans_detail.join(", ")
@@ -695,13 +803,13 @@ pub fn cmd_bake_midway_n5(repo_root: &Path, args: &[String]) -> Result<(), Strin
                 .take(8)
                 .map(|e| {
                     let zh = item_zh_map.get(e.item_id.as_str()).copied().unwrap_or(&e.item_id);
-                    format!("{zh}(wr={:.1}%,d={:+.1}%,p={:.1}%,n={})", e.win_rate, e.wr_delta, e.pick_pct, e.sample_n)
+                    format!("{zh}(p={:.1}%,n={})", e.pick_pct, e.sample_n)
                 })
                 .collect();
             let arcane = list
                 .iter()
                 .find(|e| e.item_id == "item_arcane_boots")
-                .map(|e| format!("arcane(wr={:.1}%,d={:+.1}%,p={:.1}%,n={})", e.win_rate, e.wr_delta, e.pick_pct, e.sample_n))
+                .map(|e| format!("arcane(p={:.1}%,n={})", e.pick_pct, e.sample_n))
                 .unwrap_or_else(|| "arcane=none".to_string());
             println!("  {key}: {} | {arcane}", top.join(", "));
         }
@@ -763,9 +871,8 @@ fn build_filtered_kits(
     item_map: &HashMap<&str, &MidwayItem>,
     zh_to_id: &HashMap<&str, &str>,
 ) -> (Vec<ArchKit>, bool) {
-    let f6n = sa.six_slot_n;
-    let f6wr = sa.six_slot_wr;
-    let min_n = 15u32.max(((f6n as f64) * 0.02).ceil() as u32);
+    let mut f6_clear_n = sa.six_slot_n.max(1);
+    let item_costs: HashMap<&str, i32> = item_map.iter().map(|(&k, v)| (k, v.cost)).collect();
 
     let convert = |b: &SummaryKit| -> Option<ArchKit> {
         if b.canonical_items.len() != 6 {
@@ -813,65 +920,25 @@ fn build_filtered_kits(
 
         Some(ArchKit {
             items: arr,
-            win_rate: (b.cluster_wr as f32 * 10.0).round() / 10.0,
-            wr_delta: ((b.cluster_wr - f6wr) as f32 * 10.0).round() / 10.0,
-            pick_pct: (b.share_pct as f32 * 10.0).round() / 10.0,
+            pick_pct: round1_f32(b.share_pct),
             sample_n: b.cluster_n,
             flex_items,
             slot_miss_drop: Vec::new(),
         })
     };
 
-    let mut passed: Vec<ArchKit> = sa
+    let mut pure: Vec<ArchKit> = sa
         .builds_6slot
         .iter()
-        .filter(|b| {
-            b.cluster_n >= min_n
-                && b.cluster_wr >= f6wr - 2.0
-                && kit_is_role_pure(&sa.role, &b.canonical_items)
-        })
+        .filter(|b| kit_is_role_pure(&sa.role, &b.canonical_items))
         .filter_map(convert)
         .collect();
-
-    let mut used_fallback = false;
-    if passed.is_empty() {
-        let mut fb: Vec<ArchKit> = sa
-            .builds_6slot
-            .iter()
-            .filter(|b| b.cluster_n >= 10 && kit_is_role_pure(&sa.role, &b.canonical_items))
-            .filter_map(convert)
-            .collect();
-        if fb.is_empty() {
-            fb = sa
-                .builds_6slot
-                .iter()
-                .filter(|b| kit_is_role_pure(&sa.role, &b.canonical_items))
-                .filter_map(convert)
-                .collect();
-        }
-        if fb.is_empty() {
-            fb = sa.builds_6slot.iter().filter_map(convert).collect();
-        }
-        fb.sort_by(|a, b| {
-            b.win_rate
-                .partial_cmp(&a.win_rate)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| b.sample_n.cmp(&a.sample_n))
-        });
-        if let Some(best) = fb.into_iter().next() {
-            passed.push(best);
-            used_fallback = true;
-        }
+    let used_fallback = pure.is_empty();
+    if pure.is_empty() {
+        pure = sa.builds_6slot.iter().filter_map(convert).collect();
     }
-
-    passed.sort_by(|a, b| {
-        b.win_rate
-            .partial_cmp(&a.win_rate)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| b.sample_n.cmp(&a.sample_n))
-    });
-    passed.truncate(8);
-    (passed, used_fallback)
+    finalize_cleared_kits(&mut pure, &mut f6_clear_n, &item_costs);
+    (pure, used_fallback)
 }
 
 fn collect_recursive_components(
@@ -1074,12 +1141,10 @@ fn apply_diff5_to_midway_data(
     };
 
     for hero in &mut md.heroes {
-        // First update Diff-5 stats from summary.json on every archetype
+        // First update Diff-5 cleared-run stats from summary.json on every archetype
         for arch in &mut hero.build_archetypes {
             if let Some(sa) = summary.archetypes.get(&arch.id) {
-                arch.win_rate = (sa.wr as f32 * 10.0).round() / 10.0;
                 arch.sample_n = sa.n;
-                arch.full6_mean_wr = (sa.six_slot_wr as f32 * 10.0).round() / 10.0;
                 arch.full6_n = sa.six_slot_n;
 
                 let (kits, fb) = build_filtered_kits(sa, &item_map, &zh_to_id);
@@ -1097,10 +1162,9 @@ fn apply_diff5_to_midway_data(
                 arch.kits = kits;
                 arch.item_timings = build_timings(sa, &item_map);
 
-                // Update opening skill order from top Diff-5 winning 3-skill opening while keeping tail
-                if let Some(best_sk) = sa.skill3.iter().filter(|s| s.n >= 30).max_by(|a, b| {
-                    a.wr.partial_cmp(&b.wr)
-                        .unwrap_or(std::cmp::Ordering::Equal)
+                // Update opening skill order from top cleared-run 3-skill opening while keeping tail
+                if let Some(best_sk) = sa.skill3.iter().filter(|s| s.n >= 10).max_by(|a, b| {
+                    a.n.cmp(&b.n).then_with(|| b.order.cmp(&a.order))
                 }) {
                     let prefix: Vec<String> = best_sk
                         .order
@@ -1130,62 +1194,35 @@ fn apply_diff5_to_midway_data(
             }
         }
 
-        // Compute Diff-5 hero baseline WR (sample-weighted across hero's archetypes)
-        let tot_n: u64 = hero.build_archetypes.iter().map(|a| a.sample_n as u64).sum();
-        let hero_base_wr: f32 = if tot_n > 0 {
-            (hero
-                .build_archetypes
-                .iter()
-                .map(|a| a.win_rate as f64 * a.sample_n as f64)
-                .sum::<f64>()
-                / tot_n as f64) as f32
-        } else {
-            36.8
-        };
-
-        // Sort descending by Diff-5 win_rate
-        hero.build_archetypes.sort_by(|a, b| {
-            b.win_rate
-                .partial_cmp(&a.win_rate)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| b.sample_n.cmp(&a.sample_n))
-        });
-
-        // Apply Owner pruning rule (`2 隐藏`), calibrated for Diff 5..=8 weighted clear rates,
-        // preserving hard invariant >= 1 highest-WR archetype
-        let mut kept = Vec::new();
-        for (idx, arch) in hero.build_archetypes.drain(..).enumerate() {
-            let should_hide =
-                arch.win_rate < 20.0 || (arch.win_rate < hero_base_wr - 12.0 && arch.win_rate < 26.0);
-            if should_hide && idx > 0 {
-                report.hidden_archs.push(HiddenArchInfo {
-                    hero_npc: hero.npc.clone(),
-                    arch_id: arch.id,
-                    name_zh: arch.name_zh,
-                    diff5_wr: arch.win_rate,
-                    hero_base_wr,
-                    sample_n: arch.sample_n,
-                });
-            } else {
-                report.hero_kits += arch.kits.len();
-                report.total_transitions += arch.transitions.len();
-                kept.push(arch);
-            }
+        // Compute archetype cleared-run share and sort by (clear_count DESC, id ASC)
+        let tot_n: u32 = hero
+            .build_archetypes
+            .iter()
+            .map(|a| a.sample_n)
+            .sum::<u32>()
+            .max(1);
+        for arch in &mut hero.build_archetypes {
+            arch.clear_share = round1_f32(100.0 * arch.sample_n as f64 / tot_n as f64);
+            report.hero_kits += arch.kits.len();
+            report.total_transitions += arch.transitions.len();
         }
-        if kept.is_empty() {
+        hero.build_archetypes
+            .sort_by(|a, b| b.sample_n.cmp(&a.sample_n).then_with(|| a.id.cmp(&b.id)));
+        if hero.build_archetypes.is_empty() {
             return Err(format!("Hero {} ended up with 0 archetypes!", hero.npc));
         }
-        report.hero_archs_kept += kept.len();
-        let default_role = kept
+        report.hero_archs_kept += hero.build_archetypes.len();
+        let default_role = hero
+            .build_archetypes
             .first()
             .map(|a| a.role_archetype)
             .or_else(|| hero.archetypes.first().copied())
             .unwrap_or(dbt::core::midway::data::Archetype::Physical);
-        let default_skills = kept
+        let default_skills = hero
+            .build_archetypes
             .first()
             .map(|a| a.skill_order.clone())
             .unwrap_or_default();
-        hero.build_archetypes = kept;
 
         // Bake standalone secret Aghanim (The Apex Mage) build archetype for this hero
         let agha_id = format!("aghanim:{}", hero.short);
@@ -1204,9 +1241,8 @@ fn apply_diff5_to_midway_data(
                 build_filtered_transitions(&hero.npc, sa, &top_kit_tree, &item_map, offers);
             let item_timings = build_timings(sa, &item_map);
             let mut skill_order = default_skills;
-            if let Some(best_sk) = sa.skill3.iter().filter(|s| s.n >= 10).max_by(|a, b| {
-                a.wr.partial_cmp(&b.wr)
-                    .unwrap_or(std::cmp::Ordering::Equal)
+            if let Some(best_sk) = sa.skill3.iter().filter(|s| s.n >= 5).max_by(|a, b| {
+                a.n.cmp(&b.n).then_with(|| b.order.cmp(&a.order))
             }) {
                 let prefix: Vec<String> = best_sk
                     .order
@@ -1237,7 +1273,6 @@ fn apply_diff5_to_midway_data(
                 &item_map,
             );
 
-            // Build concise, mechanism-grounded Chinese Aghanim guide from top kit's core non-boot items
             let core_names: Vec<String> = kits
                 .first()
                 .map(|k| {
@@ -1262,20 +1297,20 @@ fn apply_diff5_to_midway_data(
             } else {
                 "阿哈利姆隐藏路线，首关遇拉比克买书留包不吃，优先拉满持续输出与生存装，终局交书直面巅峰法师。".to_string()
             };
-
+            let ag_den = (tot_n + sa.n).max(1);
             hero.aghanim_archetype = Some(HeroBuildArchetype {
                 id: agha_id,
                 name_zh: "阿哈利姆".to_string(),
                 role_archetype: default_role,
-                win_rate: (sa.wr as f32 * 10.0).round() / 10.0,
+                clear_share: round1_f32((100.0 * sa.n as f64 / ag_den as f64).min(100.0)),
                 sample_n: sa.n,
-                full6_mean_wr: (sa.six_slot_wr as f32 * 10.0).round() / 10.0,
                 full6_n: sa.six_slot_n,
                 kits,
                 transitions,
                 item_timings,
                 opening_souvenirs: Vec::new(),
-                opening_souvenir_wr: BTreeMap::new(),
+                opening_souvenir_share: BTreeMap::new(),
+                opening_souvenir_n: BTreeMap::new(),
                 item_stats: BTreeMap::new(),
                 aug_stats,
                 souv_stats,
@@ -1290,9 +1325,7 @@ fn apply_diff5_to_midway_data(
     // Update all 5 neutral souvenir archetypes (all retained, owned-only visibility in UI)
     for narch in &mut md.neutral_archetypes {
         if let Some(sa) = summary.archetypes.get(&narch.id) {
-            narch.r0_win_rate = (sa.wr as f32 * 10.0).round() / 10.0;
             narch.sample_n = sa.n;
-            narch.full6_mean_wr = (sa.six_slot_wr as f32 * 10.0).round() / 10.0;
             narch.full6_n = sa.six_slot_n;
 
             let (kits, fb) = build_filtered_kits(sa, &item_map, &zh_to_id);
@@ -1771,8 +1804,8 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<(SummaryFile, Vec<FormingRec
                             .map(|r| r.trim_start_matches(REL_PREFIX))
                             .collect();
 
-                        // Record real (item_id x augment_id) socket synergy on regular Diff 5..=8 runs
-                        if !is_agha_run {
+                        // Record real (item_id x augment_id) socket synergy ONLY on cleared regular Diff 5..=8 runs
+                        if !is_agha_run && win {
                             for slot_item in &fs_st.items {
                                 let cid = canonical_item_id(slot_item.item.as_str());
                                 if !vsi.contains(cid) {
@@ -1789,11 +1822,11 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<(SummaryFile, Vec<FormingRec
                                     out.aug_totals
                                         .entry(aug_short.to_string())
                                         .or_default()
-                                        .add_w(win, weight);
+                                        .add_w(true, weight);
                                     out.aug_item_stats
                                         .entry((aug_short.to_string(), cid.to_string()))
                                         .or_default()
-                                        .add_w(win, weight);
+                                        .add_w(true, weight);
                                 }
                             }
                         }
@@ -1883,6 +1916,10 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<(SummaryFile, Vec<FormingRec
                         }
                         let final_set: HashSet<&str> = final_items.iter().copied().collect();
 
+                        // Aggregate archetype/kit/skill stats strictly on cleared runs (`w == 1`)
+                        if !win {
+                            continue;
+                        }
                         for aid in &target_archs {
                             let agg = out.archs.entry(aid.clone()).or_default();
                             agg.total.add_w(win, weight);
@@ -2232,11 +2269,11 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<(SummaryFile, Vec<FormingRec
         );
     }
 
-    // Build compact empirical `(augment_short -> compatible items)` synergy table
+    // Build compact empirical cleared-run `(augment_short -> compatible items)` synergy table
     let mut augment_item_synergy: BTreeMap<String, Vec<AugmentItemSynergy>> = BTreeMap::new();
     let mut grouped_aug_items: BTreeMap<String, Vec<(String, WinStat)>> = BTreeMap::new();
     for ((aug_short, item_id), st) in merged_aug_items {
-        if st.raw_total >= 30 {
+        if st.raw_total >= 5 {
             grouped_aug_items
                 .entry(aug_short)
                 .or_default()
@@ -2250,28 +2287,22 @@ fn run_live_diff5_stream(md: &MidwayData) -> Result<(SummaryFile, Vec<FormingRec
         if tot.total_w == 0 {
             continue;
         }
-        let base_wr = tot.wr();
         let mut list: Vec<AugmentItemSynergy> = entries
             .into_iter()
             .map(|(item_id, st)| {
-                let wr = st.wr();
                 let pick_pct = st.total_w as f64 * 100.0 / tot.total_w as f64;
                 AugmentItemSynergy {
                     item_id,
-                    win_rate: (wr as f32 * 10.0).round() / 10.0,
-                    wr_delta: ((wr - base_wr) as f32 * 10.0).round() / 10.0,
-                    pick_pct: (pick_pct as f32 * 100.0).round() / 100.0,
+                    pick_pct: round2_f32(pick_pct),
                     sample_n: st.raw_total as u32,
                 }
             })
             .collect();
-        // Sort by empirical synergy quality: win-rate delta weighted by adoption confidence
         list.sort_by(|a, b| {
-            let sa = a.wr_delta + (a.pick_pct.min(10.0) * 0.4);
-            let sb = b.wr_delta + (b.pick_pct.min(10.0) * 0.4);
-            sb.partial_cmp(&sa)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| b.sample_n.cmp(&a.sample_n))
+            b.sample_n
+                .cmp(&a.sample_n)
+                .then_with(|| b.pick_pct.total_cmp(&a.pick_pct))
+                .then_with(|| a.item_id.cmp(&b.item_id))
         });
         list.truncate(45);
         if !list.is_empty() {
@@ -2314,16 +2345,42 @@ impl HeroArchClassifier {
                     .build_archetypes
                     .iter()
                     .map(|a| {
-                        let item_pr = a
-                            .item_stats
-                            .iter()
-                            .map(|(k, st)| (k.clone(), st.pick_rate as f64))
-                            .collect();
-                        let aug_weight = a
-                            .aug_stats
-                            .iter()
-                            .map(|(k, &v)| (k.clone(), (v as f64 / 15.0).clamp(-0.9, 2.0) + 1.0))
-                            .collect();
+                        // Internal symmetric classifier priors for Lina's dual Fiery Soul split
+                        // (never persisted into `arch.item_stats`). Replace item_pr & clear
+                        // asymmetric legacy aug_weight so classification is 100% symmetric and
+                        // idempotent across re-bakes.
+                        let (item_pr, aug_weight) = if a.id == "lina_phys_fiery" {
+                            let seeds = LINA_PHYS_CLASSIFIER_SEEDS
+                                .iter()
+                                .map(|&id| (id.to_string(), 0.65))
+                                .collect();
+                            (seeds, HashMap::new())
+                        } else if a.id == "lina_magic_fiery" {
+                            let seeds = LINA_MAGIC_CLASSIFIER_SEEDS
+                                .iter()
+                                .map(|&id| (id.to_string(), 0.65))
+                                .collect();
+                            (seeds, HashMap::new())
+                        } else {
+                            let pr = a
+                                .item_stats
+                                .iter()
+                                .map(|(k, st)| (k.clone(), st.pick_rate as f64))
+                                .collect();
+                            let aw = a
+                                .aug_stats
+                                .iter()
+                                .map(|(k, &v)| {
+                                    let w = if md.schema_version >= 4 {
+                                        (v as f64 / 100.0).clamp(0.0, 1.0)
+                                    } else {
+                                        (v as f64 / 15.0).clamp(-0.9, 2.0) + 1.0
+                                    };
+                                    (k.clone(), w)
+                                })
+                                .collect();
+                            (pr, aw)
+                        };
                         ArchClassifierEntry {
                             id: a.id.clone(),
                             role: a.role_archetype.key().to_string(),
@@ -2450,6 +2507,8 @@ struct LeanPlayerRow {
     #[serde(default)]
     dp: Option<String>,
     #[serde(default)]
+    so: Vec<String>,
+    #[serde(default)]
     nw: i32,
 }
 
@@ -2473,6 +2532,579 @@ fn resolve_local_lean_path(repo_root: &Path, explicit: Option<&Path>) -> Result<
         work_path.display(),
         repo_path.display()
     ))
+}
+
+/// Lossless v3 -> v4 cleared-count conversion of existing 288-shard archetypes, 6-slot kits
+/// (including 31 Aghanim routes and 5 neutral archetypes), and `augment_item_synergy`.
+/// Uses `raw_val` (raw v3 JSON) to read legacy `win_rate` / `raw_win_rate` / `full6_mean_wr`
+/// without keeping dead win-rate fields on `MidwayData` runtime structs.
+fn convert_v3_winrate_data_to_cleared_counts(md: &mut MidwayData, raw_val: &serde_json::Value) {
+    let conv_arch_val = |arch: &mut HeroBuildArchetype, aval: &serde_json::Value| {
+        let arch_wr = aval
+            .get("win_rate")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(50.0)
+            .clamp(0.0, 100.0);
+        let f6_wr = aval
+            .get("full6_mean_wr")
+            .and_then(|v| v.as_f64())
+            .filter(|&w| w > 0.0)
+            .unwrap_or(arch_wr)
+            .clamp(0.0, 100.0);
+        arch.sample_n = ((arch.sample_n as f64) * (arch_wr / 100.0)).round().max(0.0) as u32;
+        arch.full6_n = ((arch.full6_n as f64) * (f6_wr / 100.0)).round().max(0.0) as u32;
+        if let Some(kvals) = aval.get("kits").and_then(|v| v.as_array()) {
+            for (k, kv) in arch.kits.iter_mut().zip(kvals.iter()) {
+                let k_wr = kv
+                    .get("raw_win_rate")
+                    .and_then(|v| v.as_f64())
+                    .or_else(|| kv.get("win_rate").and_then(|v| v.as_f64()))
+                    .unwrap_or(f6_wr)
+                    .clamp(0.0, 100.0);
+                k.sample_n = ((k.sample_n as f64) * (k_wr / 100.0)).round().max(0.0) as u32;
+            }
+        }
+    };
+
+    if let Some(hvals) = raw_val.get("heroes").and_then(|v| v.as_array()) {
+        let hero_vmap: HashMap<&str, &serde_json::Value> = hvals
+            .iter()
+            .filter_map(|hv| hv.get("npc").and_then(|s| s.as_str()).map(|npc| (npc, hv)))
+            .collect();
+        for hero in &mut md.heroes {
+            let Some(&hv) = hero_vmap.get(hero.npc.as_str()) else {
+                continue;
+            };
+            if let Some(avals) = hv.get("build_archetypes").and_then(|v| v.as_array()) {
+                let arch_vmap: HashMap<&str, &serde_json::Value> = avals
+                    .iter()
+                    .filter_map(|av| av.get("id").and_then(|s| s.as_str()).map(|id| (id, av)))
+                    .collect();
+                for arch in &mut hero.build_archetypes {
+                    if let Some(&av) = arch_vmap.get(arch.id.as_str()) {
+                        conv_arch_val(arch, av);
+                    }
+                }
+            }
+            if let (Some(ag), Some(agv)) = (hero.aghanim_archetype.as_mut(), hv.get("aghanim_archetype")) {
+                if !agv.is_null() {
+                    conv_arch_val(ag, agv);
+                }
+            }
+        }
+    }
+
+    if let Some(nvals) = raw_val.get("neutral_archetypes").and_then(|v| v.as_array()) {
+        let nvmap: HashMap<&str, &serde_json::Value> = nvals
+            .iter()
+            .filter_map(|nv| nv.get("id").and_then(|s| s.as_str()).map(|id| (id, nv)))
+            .collect();
+        for narch in &mut md.neutral_archetypes {
+            let Some(&nv) = nvmap.get(narch.id.as_str()) else {
+                continue;
+            };
+            let n_wr = nv
+                .get("r0_win_rate")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(50.0)
+                .clamp(0.0, 100.0);
+            let f6_wr = nv
+                .get("full6_mean_wr")
+                .and_then(|v| v.as_f64())
+                .filter(|&w| w > 0.0)
+                .unwrap_or(n_wr)
+                .clamp(0.0, 100.0);
+            narch.sample_n = ((narch.sample_n as f64) * (n_wr / 100.0)).round().max(0.0) as u32;
+            narch.full6_n = ((narch.full6_n as f64) * (f6_wr / 100.0)).round().max(0.0) as u32;
+            if let Some(kvals) = nv.get("kits").and_then(|v| v.as_array()) {
+                for (k, kv) in narch.kits.iter_mut().zip(kvals.iter()) {
+                    let k_wr = kv
+                        .get("raw_win_rate")
+                        .and_then(|v| v.as_f64())
+                        .or_else(|| kv.get("win_rate").and_then(|v| v.as_f64()))
+                        .unwrap_or(f6_wr)
+                        .clamp(0.0, 100.0);
+                    k.sample_n = ((k.sample_n as f64) * (k_wr / 100.0)).round().max(0.0) as u32;
+                }
+            }
+        }
+    }
+
+    if let Some(syn_map) = raw_val
+        .get("augment_item_synergy")
+        .and_then(|v| v.as_object())
+    {
+        for (aug_short, list) in &mut md.augment_item_synergy {
+            let wr_by_item: HashMap<&str, f64> = syn_map
+                .get(aug_short)
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|e| {
+                            let id = e.get("item_id")?.as_str()?;
+                            let wr = e.get("win_rate")?.as_f64()?;
+                            Some((id, wr.clamp(0.0, 100.0)))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            for entry in list.iter_mut() {
+                let wr = wr_by_item.get(entry.item_id.as_str()).copied().unwrap_or(50.0);
+                entry.sample_n = ((entry.sample_n as f64) * (wr / 100.0)).round().max(0.0) as u32;
+            }
+            let tot_clear: u64 = list.iter().map(|e| e.sample_n as u64).sum::<u64>().max(1);
+            for entry in list.iter_mut() {
+                entry.pick_pct = round2_f32(100.0 * entry.sample_n as f64 / tot_clear as f64);
+            }
+            list.sort_by(|a, b| {
+                b.sample_n
+                    .cmp(&a.sample_n)
+                    .then_with(|| b.pick_pct.total_cmp(&a.pick_pct))
+                    .then_with(|| a.item_id.cmp(&b.item_id))
+            });
+        }
+    }
+}
+
+struct LeanClearedSummary {
+    cleared_matches: u64,
+    cleared_players: u64,
+    heroes_updated: usize,
+    hero_archs_updated: usize,
+    neutral_archs_updated: usize,
+}
+
+/// Recompute ALL cleared-pool (`d >= 5 && w == 1`) counts & shares across all 31 heroes
+/// and 5 neutral archetypes from `/Users/rin/.rin/work/fulcrum/high_diff_lean.jsonl.gz`:
+/// - Hero `clear_count`, `clear_share`, pairwise `team_pairs` co-clear counts, `global_items`
+/// - Per-archetype `item_stats` (ALL `C >= 1`, zero `n>=5` cutoff), `aug_stats` (`S_aug`),
+///   `souv_stats` (`S_souv`), `skill_order` (top cleared 10-skill sequence), `opening_souvenirs`
+/// - Per-neutral `clear_share`, `hero_clear_shares`, `hero_clear_counts`, `item_stats`, `aug_stats`, `souv_stats`
+fn recompute_cleared_pool_from_lean(
+    md: &mut MidwayData,
+    lean_path: &Path,
+    classifier: &HeroArchClassifier,
+) -> Result<LeanClearedSummary, String> {
+    let recommendable_items: HashSet<String> = md
+        .items
+        .iter()
+        .filter(|it| it.is_recommendable())
+        .map(|it| it.id.clone())
+        .collect();
+    let valid_affixes: HashSet<String> = md.affixes.iter().map(|a| a.short.clone()).collect();
+    let valid_souvs: HashSet<String> = md.souvenirs.iter().map(|s| s.short.clone()).collect();
+    let neutral_set: HashSet<&str> = NEUTRAL_ARCHS.iter().map(|(s, _)| *s).collect();
+
+    let mut cleared_matches = 0u64;
+    let mut cleared_players = 0u64;
+    let mut hero_c: HashMap<String, u32> = HashMap::new();
+    let mut pair_c: HashMap<(String, String), u32> = HashMap::new();
+    let mut global_item_c: HashMap<String, u32> = HashMap::new();
+    let mut hero_item_c: HashMap<String, HashMap<String, u32>> = HashMap::new();
+    let mut hero_aug_c: HashMap<String, HashMap<String, u32>> = HashMap::new();
+    let mut hero_souv_c: HashMap<String, HashMap<String, u32>> = HashMap::new();
+    let mut hero_dp_c: HashMap<String, HashMap<String, u32>> = HashMap::new();
+
+    let mut arch_c: HashMap<String, u32> = HashMap::new();
+    let mut arch_item_c: HashMap<String, HashMap<String, u32>> = HashMap::new();
+    let mut arch_aug_c: HashMap<String, HashMap<String, u32>> = HashMap::new();
+    let mut arch_souv_c: HashMap<String, HashMap<String, u32>> = HashMap::new();
+    let mut arch_dp_c: HashMap<String, HashMap<String, u32>> = HashMap::new();
+    let mut arch_skill10_c: HashMap<String, HashMap<Vec<String>, u32>> = HashMap::new();
+
+    let mut neut_c: HashMap<String, u32> = HashMap::new();
+    let mut neut_hero_c: HashMap<String, HashMap<String, u32>> = HashMap::new();
+    let mut neut_item_c: HashMap<String, HashMap<String, u32>> = HashMap::new();
+    let mut neut_aug_c: HashMap<String, HashMap<String, u32>> = HashMap::new();
+    let mut neut_souv_c: HashMap<String, HashMap<String, u32>> = HashMap::new();
+
+    let file = fs::File::open(lean_path)
+        .map_err(|e| format!("open local lean {}: {e}", lean_path.display()))?;
+    let reader = BufReader::new(GzDecoder::new(file));
+
+    for (line_idx, line_res) in reader.lines().enumerate() {
+        let line = line_res
+            .map_err(|e| format!("read {} line {}: {e}", lean_path.display(), line_idx + 1))?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let m: LeanMatchRow = serde_json::from_str(trimmed)
+            .map_err(|e| format!("parse {} line {}: {e}", lean_path.display(), line_idx + 1))?;
+        if m.d < 5 || m.w != 1 {
+            continue;
+        }
+        cleared_matches += 1;
+
+        let match_heroes: Vec<String> = m.p.iter().map(|p| p.h.clone()).collect();
+        for i in 0..match_heroes.len() {
+            for j in (i + 1)..match_heroes.len() {
+                let (a, b) = if match_heroes[i] < match_heroes[j] {
+                    (match_heroes[i].clone(), match_heroes[j].clone())
+                } else {
+                    (match_heroes[j].clone(), match_heroes[i].clone())
+                };
+                if a != b {
+                    *pair_c.entry((a, b)).or_insert(0) += 1;
+                }
+            }
+        }
+
+        for p in m.p {
+            cleared_players += 1;
+            *hero_c.entry(p.h.clone()).or_insert(0) += 1;
+
+            let mut fi_dedup: Vec<String> = Vec::with_capacity(p.fi.len());
+            for raw_it in &p.fi {
+                let cid = canonical_item_id(raw_it);
+                if !cid.is_empty() && !fi_dedup.iter().any(|x| x == cid) {
+                    fi_dedup.push(cid.to_string());
+                }
+            }
+
+            let mut rec_items: Vec<&str> = Vec::new();
+            for iid in &fi_dedup {
+                if recommendable_items.contains(iid) {
+                    rec_items.push(iid.as_str());
+                    *global_item_c.entry(iid.clone()).or_insert(0) += 1;
+                    *hero_item_c
+                        .entry(p.h.clone())
+                        .or_default()
+                        .entry(iid.clone())
+                        .or_insert(0) += 1;
+                }
+            }
+
+            let mut augs_dedup: Vec<String> = Vec::with_capacity(p.a.len());
+            for raw_aug in p.a.keys() {
+                let short = raw_aug.trim_start_matches(AUG_PREFIX);
+                if !short.is_empty() && !augs_dedup.iter().any(|x| x == short) {
+                    augs_dedup.push(short.to_string());
+                    if valid_affixes.contains(short) {
+                        *hero_aug_c
+                            .entry(p.h.clone())
+                            .or_default()
+                            .entry(short.to_string())
+                            .or_insert(0) += 1;
+                    }
+                }
+            }
+
+            let mut souvs_dedup: Vec<String> = Vec::with_capacity(p.s.len() + 1);
+            for raw_s in &p.s {
+                let short = raw_s.trim_start_matches(REL_PREFIX);
+                if !short.is_empty() && !souvs_dedup.iter().any(|x| x == short) {
+                    souvs_dedup.push(short.to_string());
+                }
+            }
+            let dp_short = p
+                .dp
+                .as_deref()
+                .map(|s| s.trim_start_matches(REL_PREFIX))
+                .filter(|s| !s.is_empty());
+            if let Some(dp) = dp_short {
+                if !souvs_dedup.iter().any(|x| x == dp) {
+                    souvs_dedup.push(dp.to_string());
+                }
+                *hero_dp_c
+                    .entry(p.h.clone())
+                    .or_default()
+                    .entry(dp.to_string())
+                    .or_insert(0) += 1;
+            }
+            for s in &souvs_dedup {
+                if valid_souvs.contains(s) {
+                    *hero_souv_c
+                        .entry(p.h.clone())
+                        .or_default()
+                        .entry(s.clone())
+                        .or_insert(0) += 1;
+                }
+            }
+
+            let fi_refs: Vec<&str> = fi_dedup.iter().map(|s| s.as_str()).collect();
+            let aug_refs: Vec<&str> = augs_dedup.iter().map(|s| s.as_str()).collect();
+            if let Some(aid) = classifier.classify(&p.h, &fi_refs, &aug_refs) {
+                *arch_c.entry(aid.clone()).or_insert(0) += 1;
+                let a_items = arch_item_c.entry(aid.clone()).or_default();
+                for &iid in &rec_items {
+                    *a_items.entry(iid.to_string()).or_insert(0) += 1;
+                }
+                let a_augs = arch_aug_c.entry(aid.clone()).or_default();
+                for aug in &augs_dedup {
+                    if valid_affixes.contains(aug) {
+                        *a_augs.entry(aug.clone()).or_insert(0) += 1;
+                    }
+                }
+                let a_souvs = arch_souv_c.entry(aid.clone()).or_default();
+                for s in &souvs_dedup {
+                    if valid_souvs.contains(s) {
+                        *a_souvs.entry(s.clone()).or_insert(0) += 1;
+                    }
+                }
+                if let Some(dp) = dp_short {
+                    *arch_dp_c
+                        .entry(aid.clone())
+                        .or_default()
+                        .entry(dp.to_string())
+                        .or_insert(0) += 1;
+                }
+                let so_clean: Vec<String> = p
+                    .so
+                    .into_iter()
+                    .filter(|sk| !sk.is_empty() && !sk.contains("attribute_bonus"))
+                    .take(10)
+                    .collect();
+                if so_clean.len() >= 3 {
+                    *arch_skill10_c
+                        .entry(aid)
+                        .or_default()
+                        .entry(so_clean)
+                        .or_insert(0) += 1;
+                }
+            }
+
+            for (ns, _) in NEUTRAL_ARCHS {
+                if souvs_dedup.iter().any(|s| s == ns) {
+                    let ns_key = ns.to_string();
+                    *neut_c.entry(ns_key.clone()).or_insert(0) += 1;
+                    *neut_hero_c
+                        .entry(ns_key.clone())
+                        .or_default()
+                        .entry(p.h.clone())
+                        .or_insert(0) += 1;
+                    let n_items = neut_item_c.entry(ns_key.clone()).or_default();
+                    for &iid in &rec_items {
+                        *n_items.entry(iid.to_string()).or_insert(0) += 1;
+                    }
+                    let n_augs = neut_aug_c.entry(ns_key.clone()).or_default();
+                    for aug in &augs_dedup {
+                        if valid_affixes.contains(aug) {
+                            *n_augs.entry(aug.clone()).or_insert(0) += 1;
+                        }
+                    }
+                    let n_souvs = neut_souv_c.entry(ns_key).or_default();
+                    for s in &souvs_dedup {
+                        if valid_souvs.contains(s) {
+                            *n_souvs.entry(s.clone()).or_insert(0) += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let p_clear_f = cleared_players.max(1) as f64;
+    md.global_items.clear();
+    for (iid, cnt) in global_item_c {
+        let share = round2_f32(100.0 * cnt as f64 / p_clear_f);
+        md.global_items.insert(iid, (share, cnt as f32));
+    }
+
+    md.team_pairs.clear();
+    for ((a, b), cnt) in pair_c {
+        md.team_pairs.insert(format!("{a}|{b}"), (cnt as f32, 0.0));
+    }
+
+    let mut heroes_updated = 0usize;
+    let mut hero_archs_updated = 0usize;
+    for hero in &mut md.heroes {
+        let ch = hero_c.get(&hero.npc).copied().unwrap_or(0);
+        hero.clear_count = ch;
+        hero.clear_share = round1_f32(100.0 * ch as f64 / p_clear_f);
+        let ch_f = ch.max(1) as f64;
+        if ch > 0 {
+            heroes_updated += 1;
+        }
+
+        hero.item_stats.clear();
+        if let Some(m) = hero_item_c.get(&hero.npc) {
+            for (iid, &cnt) in m {
+                hero.item_stats
+                    .insert(iid.clone(), (round2_f32(100.0 * cnt as f64 / ch_f), cnt as f32));
+            }
+        }
+        hero.aug_stats.clear();
+        if let Some(m) = hero_aug_c.get(&hero.npc) {
+            for (aug, &cnt) in m {
+                hero.aug_stats
+                    .insert(aug.clone(), (round1_f32(100.0 * cnt as f64 / ch_f), cnt as f32));
+            }
+        }
+        hero.souv_stats.clear();
+        if let Some(m) = hero_souv_c.get(&hero.npc) {
+            for (s, &cnt) in m {
+                hero.souv_stats
+                    .insert(s.clone(), (round1_f32(100.0 * cnt as f64 / ch_f), cnt as f32));
+            }
+        }
+
+        let h_dp_map = hero_dp_c.get(&hero.npc);
+        for arch in &mut hero.build_archetypes {
+            let Some(&ca) = arch_c.get(&arch.id) else {
+                continue;
+            };
+            if ca == 0 {
+                continue;
+            }
+            hero_archs_updated += 1;
+            let ca_f = ca as f64;
+
+            // ALL items with C(h, A, it) >= 1 (zero n>=5 cutoff!)
+            let mut new_items = BTreeMap::new();
+            if let Some(im) = arch_item_c.get(&arch.id) {
+                for (iid, &cnt) in im {
+                    if cnt == 0 {
+                        continue;
+                    }
+                    let pr = ((cnt as f64 / ca_f) * 100_000.0).round() as f32 / 100_000.0;
+                    new_items.insert(
+                        iid.clone(),
+                        ArchItemStat {
+                            pick_rate: pr.clamp(0.00001, 1.0),
+                            sample_n: cnt,
+                            miss_drop: 0.0,
+                            miss_eff_n: 0,
+                        },
+                    );
+                }
+            }
+            arch.item_stats = new_items;
+
+            let mut new_augs = BTreeMap::new();
+            if let Some(am) = arch_aug_c.get(&arch.id) {
+                for (aug, &cnt) in am {
+                    if cnt == 0 {
+                        continue;
+                    }
+                    let pct = round1_f32((100.0 * cnt as f64 / ca_f).clamp(0.1, 100.0));
+                    new_augs.insert(aug.clone(), pct);
+                }
+            }
+            arch.aug_stats = new_augs;
+
+            let mut new_souvs = BTreeMap::new();
+            if let Some(sm) = arch_souv_c.get(&arch.id) {
+                for (s, &cnt) in sm {
+                    if cnt == 0 {
+                        continue;
+                    }
+                    let pct = round1_f32((100.0 * cnt as f64 / ca_f).clamp(0.1, 100.0));
+                    new_souvs.insert(s.clone(), pct);
+                }
+            }
+            arch.souv_stats = new_souvs;
+
+            if let Some(sk_map) = arch_skill10_c.get(&arch.id) {
+                if let Some((best_seq, _)) = sk_map.iter().max_by(|a, b| {
+                    a.1.cmp(b.1).then_with(|| b.0.cmp(a.0))
+                }) {
+                    arch.skill_order = best_seq.clone();
+                }
+            }
+
+            // Conditional opening souvenirs: `share >= 55% && C >= 10` (excluding neutral souvenirs)
+            arch.opening_souvenirs.clear();
+            arch.opening_souvenir_share.clear();
+            arch.opening_souvenir_n.clear();
+            if let (Some(adp), Some(hdp)) = (arch_dp_c.get(&arch.id), h_dp_map) {
+                let mut qualified: Vec<(String, u32, f32)> = Vec::new();
+                for (dp, &cnt) in adp {
+                    if neutral_set.contains(dp.as_str()) {
+                        continue;
+                    }
+                    let tot_h_dp = hdp.get(dp).copied().unwrap_or(cnt).max(1);
+                    let share = round1_f32((100.0 * cnt as f64 / tot_h_dp as f64).min(100.0));
+                    arch.opening_souvenir_share.insert(dp.clone(), share);
+                    arch.opening_souvenir_n.insert(dp.clone(), cnt);
+                    if cnt >= 10 && share >= 55.0 {
+                        qualified.push((dp.clone(), cnt, share));
+                    }
+                }
+                qualified.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                arch.opening_souvenirs = qualified.into_iter().map(|(s, _, _)| s).collect();
+            }
+        }
+    }
+
+    // Sort 31 heroes by `(clear_count DESC, npc ASC)`
+    md.heroes
+        .sort_by(|a, b| b.clear_count.cmp(&a.clear_count).then_with(|| a.npc.cmp(&b.npc)));
+
+    let mut neutral_archs_updated = 0usize;
+    for narch in &mut md.neutral_archetypes {
+        let ns = narch.souvenir_short.as_str();
+        let cn = neut_c.get(ns).copied().unwrap_or(0);
+        narch.clear_share = round1_f32(100.0 * cn as f64 / p_clear_f);
+        if cn == 0 {
+            continue;
+        }
+        neutral_archs_updated += 1;
+        let cn_f = cn as f64;
+
+        narch.hero_clear_shares.clear();
+        narch.hero_clear_counts.clear();
+        if let Some(hm) = neut_hero_c.get(ns) {
+            for (h_npc, &cnt) in hm {
+                let ch = hero_c.get(h_npc).copied().unwrap_or(cnt).max(1);
+                let sh = round1_f32((100.0 * cnt as f64 / ch as f64).min(100.0));
+                narch.hero_clear_counts.insert(h_npc.clone(), cnt);
+                narch.hero_clear_shares.insert(h_npc.clone(), sh);
+            }
+        }
+
+        let mut new_items = BTreeMap::new();
+        if let Some(im) = neut_item_c.get(ns) {
+            for (iid, &cnt) in im {
+                if cnt == 0 {
+                    continue;
+                }
+                let pr = ((cnt as f64 / cn_f) * 100_000.0).round() as f32 / 100_000.0;
+                new_items.insert(
+                    iid.clone(),
+                    ArchItemStat {
+                        pick_rate: pr.clamp(0.00001, 1.0),
+                        sample_n: cnt,
+                        miss_drop: 0.0,
+                        miss_eff_n: 0,
+                    },
+                );
+            }
+        }
+        narch.item_stats = new_items;
+
+        let mut new_augs = BTreeMap::new();
+        if let Some(am) = neut_aug_c.get(ns) {
+            for (aug, &cnt) in am {
+                if cnt == 0 {
+                    continue;
+                }
+                let pct = round1_f32((100.0 * cnt as f64 / cn_f).clamp(0.1, 100.0));
+                new_augs.insert(aug.clone(), pct);
+            }
+        }
+        narch.aug_stats = new_augs;
+
+        let mut new_souvs = BTreeMap::new();
+        if let Some(sm) = neut_souv_c.get(ns) {
+            for (s, &cnt) in sm {
+                if cnt == 0 {
+                    continue;
+                }
+                let pct = round1_f32((100.0 * cnt as f64 / cn_f).clamp(0.1, 100.0));
+                new_souvs.insert(s.clone(), pct);
+            }
+        }
+        narch.souv_stats = new_souvs;
+    }
+
+    Ok(LeanClearedSummary {
+        cleared_matches,
+        cleared_players,
+        heroes_updated,
+        hero_archs_updated,
+        neutral_archs_updated,
+    })
 }
 
 fn load_local_lean_forming_records(
@@ -2646,27 +3278,13 @@ fn mh_weighted_drop(
     }
 }
 
-fn fallback_item_win_points(
-    global_items: &BTreeMap<String, (f32, f32)>,
-    hero_item_stats: Option<&BTreeMap<String, (f32, f32)>>,
-    item_id: &str,
-) -> f32 {
-    let g = global_items.get(item_id).copied().unwrap_or((0.0, 0.0));
-    let h = hero_item_stats
-        .and_then(|m| m.get(item_id).copied())
-        .unwrap_or((0.0, 0.0));
-    let shrink_h = if h.1 > 0.0 { h.1 / (h.1 + 80.0) } else { 0.0 };
-    let shrink_g = if g.1 > 0.0 { g.1 / (g.1 + 120.0) } else { 0.0 };
-    g.0 * shrink_g + h.0 * shrink_h
-}
-
-fn compute_mu0(arch_stat: Option<&ArchItemStat>, fallback_win_points: f32) -> f64 {
-    let raw = if let Some(st) = arch_stat {
-        0.45 * (st.eq_delta as f64 / 100.0) + 0.04 * (st.pick_rate as f64)
-    } else {
-        0.45 * (fallback_win_points as f64 / 100.0)
-    };
-    raw.clamp(-0.05, 0.16)
+fn compute_mu0(arch_stat: Option<&ArchItemStat>) -> f64 {
+    match arch_stat {
+        Some(st) if st.sample_n > 0 && st.pick_rate.is_finite() => {
+            (0.18 * (st.pick_rate as f64).clamp(0.0, 1.0)).clamp(0.0, 0.14)
+        }
+        _ => 0.0,
+    }
 }
 
 fn shrink_d_arch(u_arch: f64, raw_arch: f64, mu0: f64) -> f64 {
@@ -2911,7 +3529,6 @@ fn compute_counterfactual_miss_drops(
         hero_agha_domains.insert(hero_npc.to_string(), (all_with_agha, all_mean));
     }
 
-    let global_items = md.global_items.clone();
     let mut report = CounterfactualReport {
         forming_rows,
         ..Default::default()
@@ -2919,7 +3536,6 @@ fn compute_counterfactual_miss_drops(
 
     // 1) Hero regular build archetypes & Aghanim archetypes
     for hero in &mut md.heroes {
-        let hero_item_stats = hero.item_stats.clone();
         let (reg_domain, reg_mean_wr) = hero_domains
             .get(&hero.npc)
             .map(|(v, m)| (v.as_slice(), *m))
@@ -2950,8 +3566,7 @@ fn compute_counterfactual_miss_drops(
                 if prior_used {
                     report.extreme_prior_triggers += 1;
                 }
-                let fb_wp = fallback_item_win_points(&global_items, Some(&hero_item_stats), item_id);
-                let mu0 = compute_mu0(Some(st), fb_wp);
+                let mu0 = compute_mu0(Some(st));
                 let d_arch = shrink_d_arch(u_arch, raw_arch, mu0);
                 st.miss_drop = round_drop(d_arch);
                 st.miss_eff_n = u_arch.floor().max(0.0) as u32;
@@ -2984,9 +3599,7 @@ fn compute_counterfactual_miss_drops(
                         if pu {
                             report.extreme_prior_triggers += 1;
                         }
-                        let fb_wp =
-                            fallback_item_win_points(&global_items, Some(&hero_item_stats), item_id);
-                        let mu0 = compute_mu0(None, fb_wp);
+                        let mu0 = compute_mu0(None);
                         let val = shrink_d_arch(u_a, raw_a, mu0);
                         d_arch_cache.insert(item_id.clone(), val);
                         val
@@ -3036,8 +3649,7 @@ fn compute_counterfactual_miss_drops(
                 if pu {
                     report.extreme_prior_triggers += 1;
                 }
-                let fb_wp = fallback_item_win_points(&global_items, Some(&hero_item_stats), item_id);
-                let mu0 = compute_mu0(Some(st), fb_wp);
+                let mu0 = compute_mu0(Some(st));
                 let d_arch = shrink_d_arch(u_a, raw_a, mu0);
                 st.miss_drop = round_drop(d_arch);
                 st.miss_eff_n = u_a.floor().max(0.0) as u32;
@@ -3069,9 +3681,7 @@ fn compute_counterfactual_miss_drops(
                         if pu {
                             report.extreme_prior_triggers += 1;
                         }
-                        let fb_wp =
-                            fallback_item_win_points(&global_items, Some(&hero_item_stats), item_id);
-                        let mu0 = compute_mu0(None, fb_wp);
+                        let mu0 = compute_mu0(None);
                         let val = shrink_d_arch(u_a, raw_a, mu0);
                         d_arch_cache.insert(item_id.clone(), val);
                         val
@@ -3125,8 +3735,7 @@ fn compute_counterfactual_miss_drops(
             if pu {
                 report.extreme_prior_triggers += 1;
             }
-            let fb_wp = fallback_item_win_points(&global_items, None, item_id);
-            let mu0 = compute_mu0(Some(st), fb_wp);
+            let mu0 = compute_mu0(Some(st));
             let d_arch = shrink_d_arch(u_a, raw_a, mu0);
             st.miss_drop = round_drop(d_arch);
             st.miss_eff_n = u_a.floor().max(0.0) as u32;
@@ -3153,8 +3762,7 @@ fn compute_counterfactual_miss_drops(
                     if pu {
                         report.extreme_prior_triggers += 1;
                     }
-                    let fb_wp = fallback_item_win_points(&global_items, None, item_id);
-                    let mu0 = compute_mu0(None, fb_wp);
+                    let mu0 = compute_mu0(None);
                     let val = shrink_d_arch(u_a, raw_a, mu0);
                     d_arch_cache.insert(item_id.clone(), val);
                     val
@@ -3273,8 +3881,6 @@ mod tests {
             item_stats.insert(
                 (*id).to_string(),
                 ArchItemStat {
-                    score: 1.0,
-                    eq_delta: 4.0,
                     pick_rate: 0.5,
                     sample_n: 50,
                     miss_drop: 0.0,
@@ -3283,7 +3889,7 @@ mod tests {
             );
         }
         MidwayData {
-            schema_version: 3,
+            schema_version: 4,
             client_build: "test".to_string(),
             heroes: vec![MidwayHero {
                 npc: hero_npc.to_string(),
@@ -3296,15 +3902,12 @@ mod tests {
                     id: arch_id.to_string(),
                     name_zh: "测试流派".to_string(),
                     role_archetype: Archetype::Physical,
-                    win_rate: 55.0,
+                    clear_share: 100.0,
                     sample_n: 200,
-                    full6_mean_wr: 55.0,
                     full6_n: 100,
                     kits: vec![ArchKit {
                         items: kit_items.map(|s| s.to_string()),
-                        win_rate: 60.0,
-                        wr_delta: 5.0,
-                        pick_pct: 20.0,
+                        pick_pct: 40.0,
                         sample_n: 40,
                         flex_items: Vec::new(),
                         slot_miss_drop: Vec::new(),
@@ -3312,7 +3915,8 @@ mod tests {
                     transitions: Vec::new(),
                     item_timings: BTreeMap::new(),
                     opening_souvenirs: Vec::new(),
-                    opening_souvenir_wr: BTreeMap::new(),
+                    opening_souvenir_share: BTreeMap::new(),
+                    opening_souvenir_n: BTreeMap::new(),
                     item_stats,
                     aug_stats: BTreeMap::new(),
                     souv_stats: BTreeMap::new(),
@@ -3323,7 +3927,8 @@ mod tests {
                 }],
                 aghanim_archetype: None,
                 eco: 1.0,
-                team_base: 0.0,
+                clear_count: 200,
+                clear_share: 100.0,
                 item_stats: BTreeMap::new(),
                 late_stats: BTreeMap::new(),
                 souv_stats: BTreeMap::new(),
@@ -3352,7 +3957,6 @@ mod tests {
         let mut md = make_minimal_md("npc_hero_a", "arch_a", kit);
         // Zero out mu0 priors so empirical MH drop is crystal clear
         for st in md.heroes[0].build_archetypes[0].item_stats.values_mut() {
-            st.eq_delta = 0.0;
             st.pick_rate = 0.0;
         }
 
@@ -3436,65 +4040,54 @@ mod tests {
     #[test]
     fn test_three_level_shrinkage_exact_formula() {
         let st = ArchItemStat {
-            score: 3.0,
-            eq_delta: 10.0, // eq_delta_prob = 0.10
             pick_rate: 0.50,
             sample_n: 100,
             miss_drop: 0.0,
             miss_eff_n: 0,
         };
-        // mu0 = clamp(0.45*0.10 + 0.04*0.50, -0.05, 0.16) = 0.065
-        let mu0 = compute_mu0(Some(&st), 0.0);
-        assert!((mu0 - 0.065).abs() < 1e-9);
+        // mu0 = (0.18 * 0.50).clamp(0.0, 0.14) = 0.09
+        let mu0 = compute_mu0(Some(&st));
+        assert!((mu0 - 0.09).abs() < 1e-9);
 
         // U_arch = 0 -> D_arch == mu0; U_kit = 0 -> D_kit == D_arch
         assert!((shrink_d_arch(0.0, 0.25, mu0) - mu0).abs() < 1e-9);
         assert!((shrink_d_kit(0.0, 0.30, mu0) - mu0).abs() < 1e-9);
 
-        // Intermediate: U_arch = 24, raw_arch = 0.185 -> D_arch = (24*0.185 + 12*0.065)/36 = 0.145
-        let d_arch = shrink_d_arch(24.0, 0.185, mu0);
-        assert!((d_arch - 0.145).abs() < 1e-9);
+        // Intermediate: U_arch = 24, raw_arch = 0.21 -> D_arch = (24*0.21 + 12*0.09)/36 = 0.17
+        let d_arch = shrink_d_arch(24.0, 0.21, mu0);
+        assert!((d_arch - 0.17).abs() < 1e-9);
 
-        // U_kit = 16, raw_kit = 0.205 -> D_kit = (16*0.205 + 8*0.145)/24 = 0.185
-        let d_kit = shrink_d_kit(16.0, 0.205, d_arch);
-        assert!((d_kit - 0.185).abs() < 1e-9);
+        // U_kit = 16, raw_kit = 0.23 -> D_kit = (16*0.23 + 8*0.17)/24 = 0.21
+        let d_kit = shrink_d_kit(16.0, 0.23, d_arch);
+        assert!((d_kit - 0.21).abs() < 1e-9);
 
-        // Clamping bounds: mu0 in [-0.05, 0.16], D_arch/D_kit in [-0.5, 0.5]
+        // Clamping bounds: mu0 in [0.0, 0.14], D_arch/D_kit in [-0.5, 0.5]
         let extreme_st = ArchItemStat {
-            score: 10.0,
-            eq_delta: 80.0,
             pick_rate: 1.0,
             sample_n: 100,
             miss_drop: 0.0,
             miss_eff_n: 0,
         };
-        assert!((compute_mu0(Some(&extreme_st), 0.0) - 0.16).abs() < 1e-9);
+        assert!((compute_mu0(Some(&extreme_st)) - 0.14).abs() < 1e-9);
         assert!((shrink_d_kit(1000.0, 0.90, 0.10) - 0.5).abs() < 1e-9);
         assert!((shrink_d_kit(1000.0, -0.90, -0.10) - (-0.5)).abs() < 1e-9);
     }
 
     #[test]
-    fn test_missing_arch_item_stat_falls_back_to_item_win_points() {
+    fn test_missing_arch_item_stat_defaults_mu0_to_zero() {
         let kit = ["i0", "i1", "i2", "i3", "i4", "missing_item"];
         let mut md = make_minimal_md("npc_hero_b", "arch_b", kit);
-        // Remove "missing_item" from arch.item_stats and populate hero + global item_win_points
         md.heroes[0].build_archetypes[0]
             .item_stats
             .remove("missing_item");
-        md.global_items
-            .insert("missing_item".to_string(), (12.0, 120.0)); // 12 * 120/240 = 6.0
-        md.heroes[0]
-            .item_stats
-            .insert("missing_item".to_string(), (20.0, 80.0)); // 20 * 80/160 = 10.0
-        // Combined item_win_points = 16.0 -> eq_delta_prob = 0.16 -> mu0 = 0.45 * 0.16 = 0.072
 
-        // No forming records -> U_arch = 0, U_kit = 0 -> D_kit == D_arch == mu0 == 0.072
+        // No forming records & absent stat -> U_arch = 0, U_kit = 0, mu0 = 0.0 -> D_kit == 0.0
         compute_counterfactual_miss_drops(&mut md, &[]);
         let drops = &md.heroes[0].build_archetypes[0].kits[0].slot_miss_drop;
         assert_eq!(drops.len(), 6);
         assert!(
-            (drops[5] - 0.072).abs() < 1e-6,
-            "missing arch stat must fall back to item_win_points mu0=0.072, got {}",
+            drops[5].abs() < 1e-6,
+            "missing arch stat must default mu0 to 0.0, got {}",
             drops[5]
         );
     }
@@ -3508,8 +4101,6 @@ mod tests {
             n_stats.insert(
                 (*id).to_string(),
                 ArchItemStat {
-                    score: 1.0,
-                    eq_delta: 0.0,
                     pick_rate: 0.0,
                     sample_n: 50,
                     miss_drop: 0.0,
@@ -3522,23 +4113,20 @@ mod tests {
             souvenir_short: "deploy_turrets".to_string(),
             name_zh: "基恩炮台".to_string(),
             role_archetype: Archetype::Magic,
-            r0_win_rate: 58.0,
-            hero_adj_lift: 4.0,
+            clear_share: 3.3,
             sample_n: 100,
-            full6_mean_wr: 58.0,
             full6_n: 80,
             kits: vec![ArchKit {
                 items: kit.map(|s| s.to_string()),
-                win_rate: 62.0,
-                wr_delta: 4.0,
-                pick_pct: 25.0,
+                pick_pct: 37.5,
                 sample_n: 30,
                 flex_items: Vec::new(),
                 slot_miss_drop: Vec::new(),
             }],
             transitions: Vec::new(),
             item_timings: BTreeMap::new(),
-            hero_win_rates: BTreeMap::new(),
+            hero_clear_shares: BTreeMap::new(),
+            hero_clear_counts: BTreeMap::new(),
             item_stats: n_stats,
             aug_stats: BTreeMap::new(),
             souv_stats: BTreeMap::new(),

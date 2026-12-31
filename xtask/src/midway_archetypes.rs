@@ -704,8 +704,8 @@ pub fn mine_all_hero_archetypes(
         neutral_archetypes
             .iter()
             .map(|n| format!(
-                "{}({} R0={:.1}% lift={:+.1}pp N={})",
-                n.name_zh, n.souvenir_short, n.r0_win_rate, n.hero_adj_lift, n.sample_n
+                "{}({} share={:.1}% N={})",
+                n.name_zh, n.souvenir_short, n.clear_share, n.sample_n
             ))
             .collect::<Vec<_>>()
     );
@@ -976,12 +976,11 @@ fn mine_single_hero(
                 .iter()
                 .map(|r| (if r.win { 1.0 } else { 0.0 }) - q_wr[q_of(r.nw)])
                 .sum();
-            let eq_delta = (eq_sum / n_it as f32) * 100.0;
+            let _eq_delta = (eq_sum / n_it as f32) * 100.0;
             let eb_eq = (eq_sum / (n_it as f32 + 80.0)) * 100.0;
             let usual = (rate / 0.15).min(1.0);
             let score = if eb_eq > 0.0 { eb_eq * usual } else { eb_eq };
             let r_score = (score * 100.0).round() / 100.0;
-            let r_eq = (eq_delta * 10.0).round() / 10.0;
             let r_rate = (rate * 1000.0).round() / 1000.0;
             if !is_noise_item(iid) && items_map.get(iid).is_some_and(|x| x.cost >= 2400) {
                 ranked_items.push((iid.to_string(), r_score));
@@ -989,8 +988,6 @@ fn mine_single_hero(
             item_stats.insert(
                 iid.to_string(),
                 ArchItemStat {
-                    score: r_score,
-                    eq_delta: r_eq,
                     pick_rate: r_rate,
                     sample_n: n_it as u32,
                     miss_drop: 0.0,
@@ -1104,15 +1101,15 @@ fn mine_single_hero(
                 id: slug,
                 name_zh,
                 role_archetype: role,
-                win_rate: (c_wr * 1000.0).round() / 10.0,
+                clear_share: (c_wr * 1000.0).round() / 10.0,
                 sample_n: cn as u32,
-                full6_mean_wr: 0.0,
                 full6_n: 0,
                 kits: Vec::new(),
                 transitions: Vec::new(),
                 item_timings: BTreeMap::new(),
                 opening_souvenirs: Vec::new(),
-                opening_souvenir_wr: BTreeMap::new(),
+                opening_souvenir_share: BTreeMap::new(),
+                opening_souvenir_n: BTreeMap::new(),
                 item_stats,
                 aug_stats,
                 souv_stats,
@@ -1124,32 +1121,13 @@ fn mine_single_hero(
         ));
     }
 
-    // Order by unbiased high-difficulty win rate descending (default = index 0)
+    // Order by sample_n descending (default = index 0)
     out_with_cluster.sort_by(|a, b| {
-        b.1.win_rate
-            .total_cmp(&a.1.win_rate)
-            .then_with(|| b.1.sample_n.cmp(&a.1.sample_n))
+        b.1.sample_n
+            .cmp(&a.1.sample_n)
+            .then_with(|| a.1.id.cmp(&b.1.id))
     });
 
-    // Drop weak niche non-default archetypes (`win_rate < 48.0 && default_wr - win_rate > 6.0`)
-    if out_with_cluster.len() >= 2 {
-        let default_wr = out_with_cluster[0].1.win_rate;
-        let mut idx = 0usize;
-        out_with_cluster.retain(|(_, a)| {
-            let keep = idx == 0 || !(a.win_rate < 48.0 && (default_wr - a.win_rate) > 6.0);
-            idx += 1;
-            keep
-        });
-    }
-
-    // Dual hard threshold (strictly R0 DoorPrize `r.dp` only, zero late-run survivor bias):
-    // Only allow `opening_souvenirs` for a non-default archetype B when:
-    // 1. S is NOT a cross-hero neutral souvenir (handled separately by `neutral_archetypes`);
-    // 2. B strongly depends on S at R0 (share >= 45%, lift >= 1.25, n(B|S) >= 20, total >= 30);
-    // 3. WR(B | R0=S) >= WR(default_A | R0=S) + 2.0pp
-    //    AND WR(B | R0=S) >= default_A.win_rate + 2.0pp
-    //    AND B.win_rate >= default_A.win_rate - 3.0pp.
-    // Hard counterexamples: Kunkka `blade_dance` & `admirals_cutlass` are strictly rejected!
     if out_with_cluster.len() >= 2 {
         let mut old_to_sorted: Vec<Option<usize>> = vec![None; m];
         for (sorted_idx, (old_c, _)) in out_with_cluster.iter().enumerate() {
@@ -1158,7 +1136,6 @@ fn mine_single_hero(
         let m_out = out_with_cluster.len();
         let mut arch_totals = vec![0usize; m_out];
         let mut r0_total = 0usize;
-        // souv_by_arch[sid][sorted_idx] = (n, wins) strictly from R0 DoorPrize `r.dp`
         let mut souv_by_arch: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
         for (r, &lb) in kept_recs.iter().zip(labels.iter()) {
             let Some(si) = old_to_sorted[lb] else {
@@ -1180,49 +1157,29 @@ fn mine_single_hero(
                 e[si].1 += 1;
             }
         }
-        let total_f = r0_total.max(1) as f32;
-        let def_base_wr = out_with_cluster[0].1.win_rate;
+        let _total_f = r0_total.max(1) as f32;
 
         for (sid, counts) in souv_by_arch {
-            let tot: usize = counts.iter().map(|&(n, _)| n).sum();
-            if tot < 30 {
+            let tot_w: usize = counts.iter().map(|&(_, w)| w).sum();
+            if tot_w < 10 {
                 continue;
             }
-            let (def_n, def_w) = counts[0];
-            let def_wr_given_s = if def_n >= 10 {
-                (def_w as f32 / def_n as f32) * 100.0
-            } else {
-                def_base_wr
-            };
-            let mut best_b: Option<(usize, f32)> = None;
-            for b in 1..m_out {
-                let (bn, bw) = counts[b];
-                if bn < 20 {
-                    continue;
-                }
-                let sh = bn as f32 / tot as f32;
-                let base = (arch_totals[b] as f32 / total_f).max(0.01);
-                let lift = sh / base;
-                let b_wr = (bw as f32 / bn as f32) * 100.0;
-                let b_base_wr = out_with_cluster[b].1.win_rate;
-                if sh >= 0.45
-                    && lift >= 1.25
-                    && b_wr >= def_wr_given_s + 2.0
-                    && b_wr >= def_base_wr + 2.0
-                    && b_base_wr >= def_base_wr - 3.0
-                {
-                    if best_b.is_none_or(|(_, bw_best)| b_wr > bw_best) {
-                        best_b = Some((b, b_wr));
+            for b in 0..m_out {
+                let (_, bw) = counts[b];
+                if bw >= 10 {
+                    let sh = ((bw as f32 / tot_w as f32) * 1000.0).round() / 10.0;
+                    out_with_cluster[b]
+                        .1
+                        .opening_souvenir_share
+                        .insert(sid.clone(), sh);
+                    out_with_cluster[b]
+                        .1
+                        .opening_souvenir_n
+                        .insert(sid.clone(), bw as u32);
+                    if sh >= 55.0 {
+                        out_with_cluster[b].1.opening_souvenirs.push(sid.clone());
                     }
                 }
-            }
-            if let Some((b, b_wr)) = best_b {
-                let rounded_wr = (b_wr * 10.0).round() / 10.0;
-                out_with_cluster[b].1.opening_souvenirs.push(sid.clone());
-                out_with_cluster[b]
-                    .1
-                    .opening_souvenir_wr
-                    .insert(sid, rounded_wr);
             }
         }
     }
@@ -1438,11 +1395,13 @@ fn mine_neutral_archetypes(
                 e.1 += 1;
             }
         }
-        let mut hero_win_rates = BTreeMap::new();
+        let mut hero_clear_shares = BTreeMap::new();
+        let mut hero_clear_counts = BTreeMap::new();
         for (h_npc, (hn, hw)) in by_h_wr {
             if hn >= 15 {
                 let wr_pct = ((hw as f32 / hn as f32) * 1000.0).round() / 10.0;
-                hero_win_rates.insert(h_npc.to_string(), wr_pct);
+                hero_clear_shares.insert(h_npc.to_string(), wr_pct);
+                hero_clear_counts.insert(h_npc.to_string(), hw as u32);
             }
         }
 
@@ -1505,12 +1464,11 @@ fn mine_neutral_archetypes(
                 .iter()
                 .map(|r| (if r.win { 1.0 } else { 0.0 }) - q_wr[q_of(r.nw)])
                 .sum();
-            let eq_delta = (eq_sum / n_it as f32) * 100.0;
+            let _eq_delta = (eq_sum / n_it as f32) * 100.0;
             let eb_eq = (eq_sum / (n_it as f32 + 80.0)) * 100.0;
             let usual = (rate / 0.15).min(1.0);
             let score = if eb_eq > 0.0 { eb_eq * usual } else { eb_eq };
             let r_score = (score * 100.0).round() / 100.0;
-            let r_eq = (eq_delta * 10.0).round() / 10.0;
             let r_rate = (rate * 1000.0).round() / 1000.0;
             if !is_noise_item(iid) && items_map.get(iid).is_some_and(|x| x.cost >= 2400) {
                 ranked_items.push((iid.to_string(), r_score));
@@ -1518,8 +1476,6 @@ fn mine_neutral_archetypes(
             item_stats.insert(
                 iid.to_string(),
                 ArchItemStat {
-                    score: r_score,
-                    eq_delta: r_eq,
                     pick_rate: r_rate,
                     sample_n: n_it as u32,
                     miss_drop: 0.0,
@@ -1595,20 +1551,20 @@ fn mine_neutral_archetypes(
             .map(|(a, _)| a)
             .unwrap_or(Archetype::Magic);
 
+        let _ = adj_lift;
         out.push(NeutralBuildArchetype {
             id: format!("neutral:{sid}"),
             souvenir_short: sid.clone(),
             name_zh: neutral_archetype_name_zh(sid, souvs_map),
             role_archetype,
-            r0_win_rate: (r0_wr * 10.0).round() / 10.0,
-            hero_adj_lift: (adj_lift * 10.0).round() / 10.0,
+            clear_share: (r0_wr * 10.0).round() / 10.0,
             sample_n: cn as u32,
-            full6_mean_wr: 0.0,
             full6_n: 0,
             kits: Vec::new(),
             transitions: Vec::new(),
             item_timings: BTreeMap::new(),
-            hero_win_rates,
+            hero_clear_shares,
+            hero_clear_counts,
             item_stats,
             aug_stats,
             souv_stats,
@@ -1619,9 +1575,9 @@ fn mine_neutral_archetypes(
     }
 
     out.sort_by(|a, b| {
-        b.hero_adj_lift
-            .total_cmp(&a.hero_adj_lift)
-            .then_with(|| b.r0_win_rate.total_cmp(&a.r0_win_rate))
+        b.sample_n
+            .cmp(&a.sample_n)
+            .then_with(|| a.id.cmp(&b.id))
     });
     out
 }

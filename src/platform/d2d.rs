@@ -6,7 +6,7 @@ use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{GENERIC_WRITE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
+    D2D1_FIGURE_END_CLOSED, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
     D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
@@ -868,152 +868,6 @@ impl DCompTarget {
     }
 }
 
-/// Lightweight DirectComposition renderer for the dedicated floating `[ClickThrough]` HWND (Window 3).
-/// Driven 1:1 by `core::ui_nav::CtButtonVisualSpec` for pixel parity with Window 2 GPUI chrome:
-/// - Expanded (`24x24`): circular Forged Gold medallion (`Ø24`, `1px` gold border) + `12x12` cursor vector.
-/// - Collapsed (`38x20`): `r=2` rounded Forged Gold pill (`1px` gold border) + `Segoe UI 9.0px SemiBold`.
-pub struct ClickThroughBtnRenderer {
-    target: DCompTarget,
-}
-
-impl ClickThroughBtnRenderer {
-    pub fn new(
-        gfx: &GraphicsEngine,
-        hwnd: HWND,
-        phys_w: u32,
-        phys_h: u32,
-        dpi: f32,
-    ) -> Result<Self, String> {
-        let target = DCompTarget::new(gfx, hwnd, phys_w, phys_h, dpi)?;
-        Ok(Self { target })
-    }
-
-    pub fn resize(&mut self, phys_w: u32, phys_h: u32, dpi: f32) -> Result<(), String> {
-        self.target.resize(phys_w, phys_h, dpi)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn render(
-        &self,
-        gfx: &GraphicsEngine,
-        scale: f32,
-        lang: crate::core::i18n::Language,
-        mode: crate::core::model::AppMode,
-        collapsed: bool,
-        hovered: bool,
-        pressed: bool,
-    ) -> bool {
-        use crate::core::i18n::{tr, UiKey};
-        use crate::core::model::OpacityPreset;
-        use crate::core::ui_nav::{
-            CtButtonVisualSpec, CtVisualState, Rgba8, CT_CURSOR_POLY, CT_CURSOR_STROKE_W,
-            CT_CURSOR_TAIL, CT_CURSOR_VIEWBOX,
-        };
-        use windows::Win32::Graphics::DirectWrite::{
-            DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-            DWRITE_TEXT_ALIGNMENT_CENTER,
-        };
-
-        let to_d2d = |c: Rgba8| rgba(c.r, c.g, c.b, c.a);
-        let state = if pressed {
-            CtVisualState::OnPressed
-        } else if hovered {
-            CtVisualState::OnHover
-        } else {
-            CtVisualState::On
-        };
-        let spec = CtButtonVisualSpec::resolve(mode, collapsed, state, OpacityPreset::Standard);
-        let bg = to_d2d(spec.bg);
-        let border = to_d2d(spec.border);
-        let fg = to_d2d(spec.fg);
-
-        let s = scale.max(0.5);
-        let dip_w = (self.target.width_px as f32) / s;
-        let dip_h = (self.target.height_px as f32) / s;
-
-        self.target.begin_frame();
-        if !collapsed {
-            // Expanded 24x24 Forged Gold circular medallion: outer edge matches Ø24 exactly.
-            let cx = dip_w * 0.5;
-            let cy = dip_h * 0.5;
-            let radius = (dip_w.min(dip_h) * 0.5 - 0.5).max(1.0);
-            fill_circle(&self.target.dc, cx, cy, radius, bg);
-            stroke_circle(&self.target.dc, cx, cy, radius, border, 1.0);
-
-            // Exact 12x12 vector cursor icon matching `gpui_theme::icons::CLICK_THROUGH` (`16 -> 12`).
-            let icon_sz = 12.0f32;
-            let ox = (dip_w - icon_sz) * 0.5;
-            let oy = (dip_h - icon_sz) * 0.5 + spec.press_offset_y_dip;
-            let k = icon_sz / CT_CURSOR_VIEWBOX;
-            let stroke_w = CT_CURSOR_STROKE_W * k;
-            let poly: Vec<D2D_POINT_2F> = CT_CURSOR_POLY
-                .iter()
-                .map(|&(px, py)| D2D_POINT_2F {
-                    x: ox + px * k,
-                    y: oy + py * k,
-                })
-                .collect();
-            unsafe {
-                if let (Ok(geom), Ok(b)) =
-                    (gfx.d2d_factory.CreatePathGeometry(), brush(&self.target.dc, fg))
-                {
-                    if let Ok(sink) = geom.Open() {
-                        sink.BeginFigure(poly[0], D2D1_FIGURE_BEGIN_HOLLOW);
-                        sink.AddLines(&poly[1..]);
-                        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                        if sink.Close().is_ok() {
-                            self.target
-                                .dc
-                                .DrawGeometry(&geom, &b, stroke_w, gfx.round_style());
-                        }
-                    }
-                    let t0 = D2D_POINT_2F {
-                        x: ox + CT_CURSOR_TAIL[0].0 * k,
-                        y: oy + CT_CURSOR_TAIL[0].1 * k,
-                    };
-                    let t1 = D2D_POINT_2F {
-                        x: ox + CT_CURSOR_TAIL[1].0 * k,
-                        y: oy + CT_CURSOR_TAIL[1].1 * k,
-                    };
-                    self.target
-                        .dc
-                        .DrawLine(t0, t1, &b, stroke_w, gfx.round_style());
-                }
-            }
-        } else {
-            // Collapsed 38x20 Forged Gold rounded pill: outer r=2.0 with 1.0px stroke (inner r=1.5).
-            let r = D2D_RECT_F {
-                left: 0.5,
-                top: 0.5,
-                right: (dip_w - 0.5).max(1.0),
-                bottom: (dip_h - 0.5).max(1.0),
-            };
-            fill_round_rect(&self.target.dc, r, 1.5, bg);
-            stroke_round_rect(&self.target.dc, r, 1.5, border, 1.0);
-
-            let label = tr(lang, UiKey::ClickThrough);
-            let text_r = D2D_RECT_F {
-                left: r.left,
-                top: r.top + spec.press_offset_y_dip,
-                right: r.right,
-                bottom: r.bottom + spec.press_offset_y_dip,
-            };
-            if let Ok(fmt) = gfx.create_text_format_with_family(
-                "Segoe UI",
-                9.0,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                DWRITE_TEXT_ALIGNMENT_CENTER,
-                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                false,
-                false,
-            ) {
-                draw_text_simple(&self.target.dc, gfx, label, &fmt, text_r, fg);
-            }
-        }
-        self.target.end_frame(gfx)
-    }
-}
-
 pub fn brush(dc: &ID2D1DeviceContext, color: D2D1_COLOR_F) -> Result<ID2D1SolidColorBrush, String> {
     unsafe {
         let rt: &ID2D1RenderTarget = dc;
@@ -1297,25 +1151,6 @@ pub fn stroke_dashed_rect(
     }
 }
 
-pub fn fill_circle(
-    dc: &ID2D1DeviceContext,
-    cx: f32,
-    cy: f32,
-    r: f32,
-    color: D2D1_COLOR_F,
-) {
-    if let Ok(b) = brush(dc, color) {
-        let ell = D2D1_ELLIPSE {
-            point: D2D_POINT_2F { x: cx, y: cy },
-            radiusX: r,
-            radiusY: r,
-        };
-        unsafe {
-            dc.FillEllipse(&ell, &b);
-        }
-    }
-}
-
 pub fn stroke_circle(
     dc: &ID2D1DeviceContext,
     cx: f32,
@@ -1334,8 +1169,4 @@ pub fn stroke_circle(
             dc.DrawEllipse(&ell, &b, stroke_width, None);
         }
     }
-}
-
-pub fn point_in_rect(x: f32, y: f32, r: D2D_RECT_F) -> bool {
-    x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
 }

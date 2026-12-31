@@ -3,8 +3,9 @@
 //! Orchestrates:
 //! - Window 2 (GPUI Forged Bronze Theater / Obsidian Iron main overlay panel)
 //! - Window 1 (DirectComposition `MidwayOverlayWindow` HUD — untouched)
-//! - Window 3 (Independent DirectComposition `ClickThroughBtnRenderer` HWND — exposes ONLY
-//!   the `[ClickThrough]` exit button when click-through is ON, enforcing the click-through iron rule)
+//! - Window 3 (Pure USER32/GDI `LWA_ALPHA = 1` Layered hit-test shell HWND — intercepts ONLY
+//!   the `[ClickThrough]` exit button when click-through is ON and forwards hover/press/click
+//!   into GPUI Window 2 for sole visual rendering, enforcing the click-through iron rule)
 //! - Hidden `Win32EventBridge` (`MAIN_CLASS_NAME`) receiving GSI, vision, Midway vision,
 //!   updater, OpenDota meta refresh, single-instance activation, and global `Alt+B` hotkey.
 //!
@@ -32,9 +33,10 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::Root;
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromPoint, ValidateRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    BeginPaint, EndPaint, FillRect, GetMonitorInfoW, GetStockObject, MonitorFromPoint, BLACK_BRUSH,
+    HBRUSH, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -45,12 +47,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, IsWindow, LoadCursorW,
-    PostMessageW, RegisterClassW, SetCursor, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW,
-    HTCLIENT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MA_NOACTIVATE,
-    SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_CANCELMODE,
+    PostMessageW, RegisterClassW, SetCursor, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
+    CS_HREDRAW, CS_VREDRAW, HTCLIENT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_HAND, LWA_ALPHA,
+    MA_NOACTIVATE, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_CANCELMODE,
     WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT,
-    WM_SETCURSOR, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    WM_SETCURSOR, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -69,20 +71,20 @@ use crate::core::model::{
 };
 use crate::core::search::{search_heroes, SearchHit};
 use crate::core::ui_nav::{
-    ClickThroughPressMachine, CombatCollapseController, CtFloatingButton, CtPaintKey,
-    CtPlacementKey, CtWindowSyncTracker, WindowShellState, GSI_LAUNCH_OPTION,
+    ClickThroughPressMachine, CombatCollapseController, CtFloatingButton, CtPlacementKey,
+    CtWindowSyncTracker, NavRect, WindowShellState, GSI_LAUNCH_OPTION,
 };
 use crate::core::updater::{UpdateState, REPO_URL};
 use crate::core::vision::build_hero_templates_from_atlas;
 use crate::platform::capture::{
     spawn_midway_vision_scanner, spawn_vision_scanner, MidwayVisionUpdate, VisionUpdate,
 };
-use crate::platform::d2d::{ClickThroughBtnRenderer, GraphicsEngine};
+use crate::platform::d2d::GraphicsEngine;
 use crate::platform::gpui_assets::GpuiAssetCache;
 use crate::platform::gpui_chrome::{
     ct_floating_rect_dip, render_about_modal, render_collapsed_strip, render_footer_status,
-    render_settings_popover, render_top_bar, ChromeAction, TopBarProps, COLLAPSED_H, COLLAPSED_W,
-    EXPANDED_H, EXPANDED_W, MIDWAY_COLLAPSED_H, MIDWAY_COLLAPSED_W,
+    render_settings_popover, render_top_bar, ChromeAction, CtBoundsCallback, TopBarProps,
+    COLLAPSED_H, COLLAPSED_W, EXPANDED_H, EXPANDED_W, MIDWAY_COLLAPSED_H, MIDWAY_COLLAPSED_W,
 };
 use crate::platform::gpui_draft::{render_draft_body, DraftUiAction, DraftViewProps};
 use crate::platform::gpui_midway::{
@@ -99,8 +101,8 @@ use crate::platform::updater::{
 };
 use crate::platform::win32_hwnd_glue::{
     clear_move_event_queued, extract_hwnd_raw, install_event_sender, notify_floating_ct_clicked,
-    strip_dwm_frame_and_rounding, BridgeEvent, GpuiHwndGlue, Win32EventBridge,
-    WM_APP_META_REFRESHED,
+    notify_floating_ct_state, strip_dwm_frame_and_rounding, BridgeEvent, GpuiHwndGlue,
+    Win32EventBridge, WM_APP_META_REFRESHED,
 };
 use crate::platform::winhttp::refresh_hero_stats_incremental;
 use crate::platform::{
@@ -136,38 +138,12 @@ impl Future for YieldOnce {
 }
 
 struct CtBtnState {
-    gfx: Rc<GraphicsEngine>,
     hwnd: HWND,
-    renderer: ClickThroughBtnRenderer,
-    dpi: f32,
-    lang: Language,
-    mode: AppMode,
-    collapsed: bool,
     hovered_btn: Option<CtFloatingButton>,
     pressed_inside: bool,
     tracking_leave: bool,
     press: ClickThroughPressMachine,
     tracker: CtWindowSyncTracker,
-    healthy: bool,
-}
-
-impl CtBtnState {
-    fn render(&mut self) -> bool {
-        let scale = (self.dpi / 96.0).max(0.5);
-        let hovered = self.hovered_btn == Some(CtFloatingButton::ClickThrough);
-        let pressed = self.press.ct_btn_pressed && self.pressed_inside;
-        let ok = self.renderer.render(
-            &self.gfx,
-            scale,
-            self.lang,
-            self.mode,
-            self.collapsed,
-            hovered,
-            pressed,
-        );
-        self.healthy = ok;
-        ok
-    }
 }
 
 thread_local! {
@@ -178,45 +154,37 @@ fn is_ct_btn_window_alive() -> bool {
     CT_BTN_STATE.with(|slot| {
         slot.try_borrow()
             .ok()
-            .and_then(|g| g.as_ref().map(|st| (st.hwnd, st.healthy)))
-            .is_some_and(|(hwnd, healthy)| {
-                healthy && !hwnd.0.is_null() && unsafe { IsWindow(hwnd).as_bool() }
-            })
+            .and_then(|g| g.as_ref().map(|st| st.hwnd))
+            .is_some_and(|hwnd| !hwnd.0.is_null() && unsafe { IsWindow(hwnd).as_bool() })
     })
 }
 
 fn create_click_through_btn_window(
-    gfx: Rc<GraphicsEngine>,
     owner_hwnd: HWND,
     pinned: bool,
-    dpi: f32,
-    lang: Language,
-    mode: AppMode,
-    collapsed: bool,
 ) -> Result<HWND, String> {
     let class_w = to_wide_null(CT_BTN_CLASS_NAME);
     let title_w = to_wide_null("DbtClickThroughBtn");
     unsafe {
         let hinst = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
-        let hcursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
+        let hcursor = LoadCursorW(None, IDC_HAND).unwrap_or_default();
+        let black_brush = HBRUSH(GetStockObject(BLACK_BRUSH).0);
         let wc = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(ct_btn_wndproc),
             hInstance: hinst.into(),
             hCursor: hcursor,
+            hbrBackground: black_brush,
             lpszClassName: PCWSTR(class_w.as_ptr()),
             ..Default::default()
         };
         let _ = RegisterClassW(&wc);
 
-        let scale = (dpi / 96.0).max(0.5);
-        let btn = ct_floating_rect_dip(collapsed, false);
-        let bw = ((btn.right - btn.left) * scale).round().max(1.0) as i32;
-        let bh = ((btn.bottom - btn.top) * scale).round().max(1.0) as i32;
-
-        // Pure WS_EX_NOREDIRECTIONBITMAP — NEVER WS_EX_LAYERED or WS_EX_TRANSPARENT,
-        // and NEVER WDA_EXCLUDEFROMCAPTURE.
-        let mut ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        // Pure USER32/GDI Layered hit-test shell (`bAlpha = 1/255`):
+        // - NO DirectComposition twin renderer or redirectionless surface
+        // - NO WS_EX_TRANSPARENT (100% solid mouse interception over Win2 & Dota 2)
+        // - NEVER WDA_EXCLUDEFROMCAPTURE (always OBS/QQ capture-friendly)
+        let mut ex = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         if pinned {
             ex |= WS_EX_TOPMOST;
         }
@@ -227,8 +195,8 @@ fn create_click_through_btn_window(
             WS_POPUP,
             0,
             0,
-            bw,
-            bh,
+            1,
+            1,
             owner_hwnd,
             None,
             hinst,
@@ -236,27 +204,17 @@ fn create_click_through_btn_window(
         )
         .map_err(|e| format!("CreateWindowExW (ct_btn) failed: {e}"))?;
 
-        // Strip Windows 11 1px DWM border and automatic corner rounding so circular/rounded
-        // DirectComposition edges stay crisp and transparent.
         strip_dwm_frame_and_rounding(ct_hwnd);
+        SetLayeredWindowAttributes(ct_hwnd, COLORREF(0), 1, LWA_ALPHA)
+            .map_err(|e| format!("SetLayeredWindowAttributes (ct_btn) failed: {e}"))?;
 
-        let renderer = ClickThroughBtnRenderer::new(&gfx, ct_hwnd, bw as u32, bh as u32, dpi)?;
-        let mut tracker = CtWindowSyncTracker::default();
-        tracker.seed_surface(bw as u32, bh as u32, dpi.to_bits());
         let st = CtBtnState {
-            gfx,
             hwnd: ct_hwnd,
-            renderer,
-            dpi,
-            lang,
-            mode,
-            collapsed,
             hovered_btn: None,
             pressed_inside: false,
             tracking_leave: false,
             press: ClickThroughPressMachine::default(),
-            tracker,
-            healthy: true,
+            tracker: CtWindowSyncTracker::default(),
         };
         CT_BTN_STATE.with(|slot| {
             *slot.borrow_mut() = Some(st);
@@ -285,14 +243,13 @@ unsafe extern "system" fn ct_btn_wndproc(
     match msg {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_PAINT => {
-            let _ = ValidateRect(hwnd, None);
-            CT_BTN_STATE.with(|slot| {
-                if let Ok(mut guard) = slot.try_borrow_mut() {
-                    if let Some(st) = guard.as_mut() {
-                        let _ = st.render();
-                    }
-                }
-            });
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            if !hdc.0.is_null() {
+                let brush = HBRUSH(GetStockObject(BLACK_BRUSH).0);
+                let _ = FillRect(hdc, &ps.rcPaint, brush);
+            }
+            let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
@@ -305,6 +262,7 @@ unsafe extern "system" fn ct_btn_wndproc(
                 && py >= rc.top
                 && py < rc.bottom;
             let mut need_track = false;
+            let mut state_changed: Option<(bool, bool)> = None;
             CT_BTN_STATE.with(|slot| {
                 if let Ok(mut guard) = slot.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
@@ -321,7 +279,8 @@ unsafe extern "system" fn ct_btn_wndproc(
                         if st.hovered_btn != next_hov || st.pressed_inside != next_pressed_inside {
                             st.hovered_btn = next_hov;
                             st.pressed_inside = next_pressed_inside;
-                            let _ = st.render();
+                            state_changed =
+                                Some((st.hovered_btn.is_some(), st.pressed_inside));
                         }
                     }
                 }
@@ -335,9 +294,13 @@ unsafe extern "system" fn ct_btn_wndproc(
                 };
                 let _ = TrackMouseEvent(&mut tme);
             }
+            if let Some((hov, prs)) = state_changed {
+                notify_floating_ct_state(hov, prs);
+            }
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
+            let mut state_changed = false;
             CT_BTN_STATE.with(|slot| {
                 if let Ok(mut guard) = slot.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
@@ -345,11 +308,14 @@ unsafe extern "system" fn ct_btn_wndproc(
                         if st.hovered_btn.is_some() || st.pressed_inside {
                             st.hovered_btn = None;
                             st.pressed_inside = false;
-                            let _ = st.render();
+                            state_changed = true;
                         }
                     }
                 }
             });
+            if state_changed {
+                notify_floating_ct_state(false, false);
+            }
             LRESULT(0)
         }
         WM_SETCURSOR => {
@@ -372,6 +338,7 @@ unsafe extern "system" fn ct_btn_wndproc(
                 && py >= rc.top
                 && py < rc.bottom;
             let mut need_capture = false;
+            let mut state_changed = false;
             if inside {
                 CT_BTN_STATE.with(|slot| {
                     if let Ok(mut guard) = slot.try_borrow_mut() {
@@ -379,15 +346,22 @@ unsafe extern "system" fn ct_btn_wndproc(
                             need_capture = st
                                 .press
                                 .on_ct_floating_down(CtFloatingButton::ClickThrough);
-                            st.hovered_btn = Some(CtFloatingButton::ClickThrough);
-                            st.pressed_inside = true;
-                            let _ = st.render();
+                            if st.hovered_btn != Some(CtFloatingButton::ClickThrough)
+                                || !st.pressed_inside
+                            {
+                                st.hovered_btn = Some(CtFloatingButton::ClickThrough);
+                                st.pressed_inside = true;
+                                state_changed = true;
+                            }
                         }
                     }
                 });
             }
             if need_capture {
                 let _ = SetCapture(hwnd);
+            }
+            if state_changed {
+                notify_floating_ct_state(true, true);
             }
             LRESULT(0)
         }
@@ -402,6 +376,7 @@ unsafe extern "system" fn ct_btn_wndproc(
                 && py < rc.bottom;
             let mut release_capture = false;
             let mut triggered = false;
+            let mut state_changed: Option<(bool, bool)> = None;
             CT_BTN_STATE.with(|slot| {
                 if let Ok(mut guard) = slot.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
@@ -419,9 +394,10 @@ unsafe extern "system" fn ct_btn_wndproc(
                             st.hovered_btn = None;
                             st.tracking_leave = false;
                             triggered = true;
+                            state_changed = Some((false, false));
                         } else if was_pressed_inside {
                             st.hovered_btn = hit;
-                            let _ = st.render();
+                            state_changed = Some((hit.is_some(), false));
                         }
                     }
                 }
@@ -429,12 +405,16 @@ unsafe extern "system" fn ct_btn_wndproc(
             if release_capture {
                 let _ = ReleaseCapture();
             }
+            if let Some((hov, prs)) = state_changed {
+                notify_floating_ct_state(hov, prs);
+            }
             if triggered {
                 notify_floating_ct_clicked();
             }
             LRESULT(0)
         }
         WM_CAPTURECHANGED | WM_CANCELMODE => {
+            let mut state_changed: Option<(bool, bool)> = None;
             CT_BTN_STATE.with(|slot| {
                 if let Ok(mut guard) = slot.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
@@ -442,11 +422,14 @@ unsafe extern "system" fn ct_btn_wndproc(
                         st.press.on_ct_btn_cancel();
                         st.pressed_inside = false;
                         if was_pressed {
-                            let _ = st.render();
+                            state_changed = Some((st.hovered_btn.is_some(), false));
                         }
                     }
                 }
             });
+            if let Some((hov, prs)) = state_changed {
+                notify_floating_ct_state(hov, prs);
+            }
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -535,6 +518,9 @@ pub struct DbtView {
     pending_initial_pos: Option<(Option<(i32, i32)>, f32, f32)>,
     pending_pos_size: Option<(i32, i32, i32, i32, bool)>,
     pending_focus_ime: bool,
+    ct_floating_hovered: bool,
+    ct_floating_pressed: bool,
+    ct_measured_rect_dip: Option<(bool, NavRect)>,
 
     // Background worker channels & flags
     gsi_rx: Receiver<GsiSnapshot>,
@@ -617,16 +603,7 @@ impl DbtView {
         };
         glue.configure_overlay(shell.pinned_topmost, false);
 
-        let dpi = glue.dpi();
-        let _ = create_click_through_btn_window(
-            rt.gfx.clone(),
-            glue.hwnd(),
-            shell.pinned_topmost,
-            dpi,
-            lang,
-            AppMode::DraftBp,
-            shell.collapsed,
-        );
+        let _ = create_click_through_btn_window(glue.hwnd(), shell.pinned_topmost);
 
         let bridge_hwnd_raw = rt.bridge.hwnd_raw();
         let bridge_rx = rt.bridge_rx;
@@ -732,6 +709,9 @@ impl DbtView {
             pending_initial_pos: Some((saved_pos, init_w, init_h)),
             pending_pos_size: None,
             pending_focus_ime: false,
+            ct_floating_hovered: false,
+            ct_floating_pressed: false,
+            ct_measured_rect_dip: None,
             gsi_rx: rt.gsi_rx,
             vision_rx: rt.vision_rx,
             midway_vision_rx: rt.midway_vision_rx,
@@ -837,14 +817,15 @@ impl DbtView {
                 pinned_topmost: bool,
                 click_through: bool,
                 focus_ime: bool,
-                lang: Language,
-                mode: AppMode,
                 collapsed: bool,
-                has_mw_guide: bool,
+                measured_ct_rect_dip: Option<NavRect>,
             }
 
             let Ok(snap) = this.update(cx, |this, _cx| {
                 this.win32_sync_pending = false;
+                let measured = this
+                    .ct_measured_rect_dip
+                    .and_then(|(c, r)| (c == this.shell.collapsed).then_some(r));
                 Win32ShellSyncSnapshot {
                     glue: this.glue,
                     initial_pos: this.pending_initial_pos.take(),
@@ -853,10 +834,8 @@ impl DbtView {
                     pinned_topmost: this.shell.pinned_topmost,
                     click_through: this.shell.effective_click_through(),
                     focus_ime: std::mem::take(&mut this.pending_focus_ime),
-                    lang: this.lang(),
-                    mode: this.app_mode,
                     collapsed: this.shell.collapsed,
-                    has_mw_guide: this.midway_collapsed_guide().is_some(),
+                    measured_ct_rect_dip: measured,
                 }
             }) else {
                 return;
@@ -909,22 +888,21 @@ impl DbtView {
             }
             let _ = snap.glue.set_click_through(want_ct);
 
-            // 4. Sync Window 3 using fresh Win2 rect & dual-key idempotent tracker.
-            let (wr, dpi) = snap.glue.rect_and_dpi();
+            // 4. Sync Window 3 using REAL client-area screen origin + GPUI prepaint bounds
+            //    (with real client-width fallback on first frame — zero hardcoded window widths).
+            let (origin, client_sz, dpi) = snap.glue.client_screen_rect_and_dpi();
             let scale = (dpi / 96.0).max(0.5);
-            let btn = ct_floating_rect_dip(snap.collapsed, snap.has_mw_guide);
-            let bx = wr.left + (btn.left * scale).round() as i32;
-            let by = wr.top + (btn.top * scale).round() as i32;
+            let btn = snap
+                .measured_ct_rect_dip
+                .unwrap_or_else(|| ct_floating_rect_dip(client_sz.cx as f32 / scale, snap.collapsed));
+            let bx = origin.x + (btn.left * scale).round() as i32;
+            let by = origin.y + (btn.top * scale).round() as i32;
             let bw = ((btn.right - btn.left) * scale).round().max(1.0) as u32;
             let bh = ((btn.bottom - btn.top) * scale).round().max(1.0) as u32;
 
             CT_BTN_STATE.with(|slot| {
                 if let Ok(mut guard) = slot.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
-                        st.lang = snap.lang;
-                        st.mode = snap.mode;
-                        st.collapsed = snap.collapsed;
-
                         let placement = CtPlacementKey {
                             visible: want_ct,
                             x: bx,
@@ -934,17 +912,7 @@ impl DbtView {
                             topmost: snap.pinned_topmost,
                             dpi_bits: dpi.to_bits(),
                         };
-                        let paint = CtPaintKey {
-                            w: bw,
-                            h: bh,
-                            dpi_bits: dpi.to_bits(),
-                            lang: snap.lang,
-                            mode: snap.mode,
-                            collapsed: snap.collapsed,
-                            hovered: st.hovered_btn == Some(CtFloatingButton::ClickThrough),
-                            pressed: st.press.ct_btn_pressed && st.pressed_inside,
-                        };
-                        let plan = st.tracker.plan(placement, paint);
+                        let plan = st.tracker.plan(placement);
 
                         if plan.hide_window {
                             st.hovered_btn = None;
@@ -955,16 +923,6 @@ impl DbtView {
                                 let _ = ShowWindow(st.hwnd, SW_HIDE);
                             }
                             return;
-                        }
-
-                        if let Some((rw, rh, r_dpi_bits)) = plan.resize_surface {
-                            let r_dpi = f32::from_bits(r_dpi_bits);
-                            if st.renderer.resize(rw, rh, r_dpi).is_err() {
-                                st.healthy = false;
-                                ct_failed = true;
-                                return;
-                            }
-                            st.dpi = r_dpi;
                         }
 
                         if let Some(swp) = plan.set_window_pos {
@@ -985,15 +943,11 @@ impl DbtView {
                                 );
                             }
                         }
-
-                        if plan.render_d2d && !st.render() {
-                            ct_failed = true;
-                        }
                     }
                 }
             });
 
-            // 5. Fallback safety: if Win3/DComp failed, immediately restore interactive Win2.
+            // 5. Fallback safety: if Win3 creation/liveness failed, immediately restore interactive Win2.
             if ct_failed {
                 let _ = snap.glue.set_click_through(false);
                 CT_BTN_STATE.with(|slot| {
@@ -1213,6 +1167,10 @@ impl DbtView {
     fn toggle_click_through(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prev_collapsed = self.shell.collapsed;
         self.shell.toggle_click_through();
+        if !self.shell.effective_click_through() {
+            self.ct_floating_hovered = false;
+            self.ct_floating_pressed = false;
+        }
         self.close_search_popovers(window, cx);
         if prev_collapsed != self.shell.collapsed {
             self.apply_window_size_anchored(true, cx);
@@ -1524,13 +1482,6 @@ impl DbtView {
                 self.midway_session.manual_hero_preview = true;
                 self.select_midway_hero(&npc, window, cx);
             }
-            MidwayAction::ToggleHeroStar(npc) => {
-                self.midway_session.toggle_hero_star(&self.midway_db, &npc);
-                self.sync_prefs_from_shell();
-                save_prefs(&self.prefs);
-                self.sync_midway_overlay();
-                cx.notify();
-            }
             MidwayAction::BackToHeroPicks => {
                 self.midway_session.manual_hero_preview = false;
                 cx.notify();
@@ -1538,15 +1489,6 @@ impl DbtView {
             MidwayAction::SelectArchetype(arch_id) => {
                 self.midway_session
                     .select_archetype_id(&self.midway_db, &arch_id);
-                self.sync_midway_overlay();
-                cx.notify();
-            }
-            MidwayAction::ToggleArchetypeStar(arch_id) => {
-                let hero_npc = self.midway_session.hero_npc.clone();
-                self.midway_session
-                    .toggle_archetype_star(&self.midway_db, &hero_npc, &arch_id);
-                self.sync_prefs_from_shell();
-                save_prefs(&self.prefs);
                 self.sync_midway_overlay();
                 cx.notify();
             }
@@ -1578,22 +1520,6 @@ impl DbtView {
             MidwayAction::PromoteSkillPrio(slot_key) => {
                 self.midway_session
                     .promote_skill_prio(&self.midway_db, &slot_key);
-                self.sync_prefs_from_shell();
-                save_prefs(&self.prefs);
-                self.sync_midway_overlay();
-                cx.notify();
-            }
-            MidwayAction::ToggleArchSouvenirStar(short) => {
-                self.midway_session
-                    .toggle_arch_souvenir_star(&self.midway_db, &short);
-                self.sync_prefs_from_shell();
-                save_prefs(&self.prefs);
-                self.sync_midway_overlay();
-                cx.notify();
-            }
-            MidwayAction::ToggleGlobalSouvenirStar(short) => {
-                self.midway_session
-                    .toggle_global_souvenir_star(&self.midway_db, &short);
                 self.sync_prefs_from_shell();
                 save_prefs(&self.prefs);
                 self.sync_midway_overlay();
@@ -1750,6 +1676,13 @@ impl DbtView {
             BridgeEvent::HotkeyPressed => self.handle_hotkey(window, cx),
             BridgeEvent::MainWindowMovedOrResized => self.handle_window_moved(cx),
             BridgeEvent::FloatingClickThroughClicked => self.toggle_click_through(window, cx),
+            BridgeEvent::FloatingClickThroughState { hovered, pressed } => {
+                if self.ct_floating_hovered != hovered || self.ct_floating_pressed != pressed {
+                    self.ct_floating_hovered = hovered;
+                    self.ct_floating_pressed = pressed;
+                    cx.notify();
+                }
+            }
         }
     }
 
@@ -2161,6 +2094,27 @@ impl Render for DbtView {
             view_chrome.update(cx, |this, cx| this.handle_chrome_action(act, w, cx));
         };
 
+        let view_ct_bounds = cx.entity().downgrade();
+        let on_ct_bounds: CtBoundsCallback = Arc::new(move |collapsed, rect, cx| {
+            let _ = view_ct_bounds.update(cx, |this, cx| {
+                let changed = match this.ct_measured_rect_dip {
+                    Some((c, prev)) if c == collapsed => {
+                        (prev.left - rect.left).abs() > 0.25
+                            || (prev.top - rect.top).abs() > 0.25
+                            || (prev.right - rect.right).abs() > 0.25
+                            || (prev.bottom - rect.bottom).abs() > 0.25
+                    }
+                    _ => true,
+                };
+                if changed {
+                    this.ct_measured_rect_dip = Some((collapsed, rect));
+                    if this.shell.visible && this.shell.effective_click_through() {
+                        this.schedule_win32_shell_sync(cx);
+                    }
+                }
+            });
+        });
+
         if self.shell.collapsed {
             let (mw_title, mw_guide) = match self.midway_collapsed_guide() {
                 Some((t, g)) => (Some(t), Some(g)),
@@ -2171,6 +2125,9 @@ impl Render for DbtView {
                 self.app_mode,
                 self.shell.opacity_preset,
                 ct_effective,
+                self.ct_floating_hovered,
+                self.ct_floating_pressed,
+                Some(on_ct_bounds),
                 mw_title,
                 mw_guide,
                 &self.assets,
@@ -2186,6 +2143,9 @@ impl Render for DbtView {
                 mode: self.app_mode,
                 opacity: self.shell.opacity_preset,
                 click_through: ct_effective,
+                ct_hovered: self.ct_floating_hovered,
+                ct_pressed: self.ct_floating_pressed,
+                on_ct_bounds: Some(on_ct_bounds),
                 pinned_topmost: self.shell.pinned_topmost,
                 settings_open: self.settings_open,
                 model_sync_status: self.model_sync_status,

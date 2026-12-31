@@ -647,10 +647,11 @@ pub enum MidwayStarDim {
     Items,
     Augments,
     SkillPrio,
-    Souvenirs,
 }
 
-/// Cross-match per-bucket (`"hero_npc|arch_id"`) favorites across dimensions ①..④.
+/// Cross-match per-bucket (`"hero_npc|arch_id"`) favorites across dimensions ①..③
+/// (items, augments, skill priority). Legacy `souvenirs` fields in old `prefs.json`
+/// are silently ignored on read and pruned on save.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MidwayArchPrefs {
     /// ① Finished equipment stars (migrated from legacy `midway_stars`).
@@ -662,43 +663,27 @@ pub struct MidwayArchPrefs {
     /// ③ Custom skill-up priority order (e.g. `["R", "W", "Q", "E"]`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skill_prio: Vec<String>,
-    /// ④ Archetype-scoped starred souvenir short IDs (`*`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub souvenirs: Vec<String>,
 }
 
 impl MidwayArchPrefs {
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
-            && self.augments.is_empty()
-            && self.skill_prio.is_empty()
-            && self.souvenirs.is_empty()
+        self.items.is_empty() && self.augments.is_empty() && self.skill_prio.is_empty()
     }
 }
 
-/// Equal 5-dimension cross-match favorites for Mode 2 (Midway of Madness).
+/// Cross-match favorites for Mode 2 (Midway of Madness).
+/// Legacy `starred_heroes`, `starred_archetypes`, and `global_souvenirs` keys in old
+/// `prefs.json` are silently ignored on read (no `deny_unknown_fields`) and pruned on save.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MidwayPrefs {
-    /// ⑤ Global starred/pinned heroes (`hero_npc`).
-    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
-    pub starred_heroes: std::collections::BTreeSet<String>,
-    /// ⑤ Cross-match default archetype per hero (`hero_npc -> arch_id`).
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub starred_archetypes: std::collections::BTreeMap<String, String>,
-    /// ④ Global `#` starred souvenir short IDs.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
-    pub global_souvenirs: std::collections::BTreeSet<String>,
-    /// Per-bucket (`"hero_npc|arch_id"`) favorites for dimensions ①..④.
+    /// Per-bucket (`"hero_npc|arch_id"`) favorites for equipment, augments, and skill priority.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub buckets: std::collections::BTreeMap<String, MidwayArchPrefs>,
 }
 
 impl MidwayPrefs {
     pub fn is_empty(&self) -> bool {
-        self.starred_heroes.is_empty()
-            && self.starred_archetypes.is_empty()
-            && self.global_souvenirs.is_empty()
-            && self.buckets.values().all(MidwayArchPrefs::is_empty)
+        self.buckets.values().all(MidwayArchPrefs::is_empty)
     }
 
     pub fn prune_empty_buckets(&mut self) {
@@ -1041,23 +1026,6 @@ mod tests {
             vec!["skill:windrunner_focusfire", "item_extra_charge"]
         );
         assert_eq!(bucket.skill_prio, vec!["R", "W", "Q", "E"]);
-        assert_eq!(bucket.souvenirs, vec!["anvil"]);
-        assert!(prefs
-            .midway_prefs
-            .starred_heroes
-            .contains("npc_dota_hero_windrunner"));
-        assert_eq!(
-            prefs
-                .midway_prefs
-                .starred_archetypes
-                .get("npc_dota_hero_windrunner")
-                .map(|s| s.as_str()),
-            Some("windrunner_windrunner_focusfire_dc")
-        );
-        assert!(prefs
-            .midway_prefs
-            .global_souvenirs
-            .contains("refresher_shard"));
 
         let saved = serde_json::to_vec(&prefs).expect("serialize migrated prefs");
         let reloaded = UserPrefs::from_json_bytes(&saved).expect("reload migrated prefs");
@@ -1075,23 +1043,14 @@ mod tests {
         let legacy_models = legacy_fulcrum.join("models");
         std::fs::create_dir_all(&legacy_models).unwrap();
 
-        // Write legacy Fulcrum prefs with v0.5 5-dim stars + legacy meta_matrix + 4 model files
+        // Write legacy Fulcrum prefs with retained 3-dim stars + legacy meta_matrix + 4 model files
         let mut legacy_prefs = UserPrefs::default();
-        legacy_prefs
-            .midway_prefs
-            .starred_heroes
-            .insert("npc_dota_hero_mirana".to_string());
-        legacy_prefs
-            .midway_prefs
-            .global_souvenirs
-            .insert("refresher_shard".to_string());
         legacy_prefs.midway_prefs.buckets.insert(
             "npc_dota_hero_mirana|mirana_phys_leap".to_string(),
             MidwayArchPrefs {
                 items: vec!["item_dc_ballista".to_string()],
                 augments: vec!["skill:mirana_leap".to_string()],
                 skill_prio: vec!["R".into(), "Q".into(), "E".into(), "W".into()],
-                souvenirs: vec!["anvil".to_string()],
             },
         );
         std::fs::write(
@@ -1120,10 +1079,7 @@ mod tests {
 
         // 2. Idempotency: updating DBT/prefs.json must NEVER be clobbered on subsequent launches
         let mut newer_prefs = migrated_prefs.clone();
-        newer_prefs
-            .midway_prefs
-            .starred_heroes
-            .insert("npc_dota_hero_axe".to_string());
+        newer_prefs.comfort_heroes.insert(2);
         std::fs::write(
             dbt_dir.join("prefs.json"),
             serde_json::to_vec_pretty(&newer_prefs).unwrap(),

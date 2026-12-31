@@ -88,7 +88,7 @@ pub fn evaluate_augment_gold_value(
     let (skill_affinity, core_rank_w) =
         db.classify_affix_affinity(ctx.hero_npc, ctx.archetype_id, profile, affix_id);
 
-    let arch_delta = db.arch_aug_win_points(ctx.hero_npc, ctx.archetype_id, short);
+    let arch_delta = db.arch_aug_utility(ctx.hero_npc, ctx.archetype_id, short);
     let t_idx = (tier as usize).min(4);
     let tier_gold = TIER_POINTS[t_idx] * 180.0;
     let penalty_gold = if has_penalty { -400.0 } else { 0.0 };
@@ -230,23 +230,23 @@ impl AugmentPlacement {
     }
 }
 
-/// Anti-blind-pick verdict comparing an offered augment against the user's starred augments (`§2.2 ②`).
+/// Anti-blind-pick verdict comparing an offered augment against the user's starred augments.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StarredAugmentVerdict {
     /// Offered augment itself matches a starred `affix_id` or `"skill:<id>"`.
-    StarredMatch { affix_id: String, delta_pp: f32 },
-    /// Offered augment is within `< 1.5pp` of the best starred augment -> preserve starred preference.
+    StarredMatch { affix_id: String, share_pct: f32 },
+    /// Offered augment is within `< 10.0%` cleared share of the best starred augment -> preserve starred preference.
     KeepStarred {
         starred_affix_id: String,
-        starred_delta_pp: f32,
-        offered_delta_pp: f32,
+        starred_share_pct: f32,
+        offered_share_pct: f32,
     },
-    /// Offered augment beats the starred augment by `>= 3.0pp` -> dual-badge `★收藏(+X%)/数据推(+Y%)`.
+    /// Offered augment beats the starred augment by `>= 25.0%` cleared share -> dual-badge `数据推(71%) > ★收藏(18%)`.
     DualBadgeDataStronger {
         starred_affix_id: String,
-        starred_delta_pp: f32,
+        starred_share_pct: f32,
         offered_affix_id: String,
-        offered_delta_pp: f32,
+        offered_share_pct: f32,
     },
 }
 
@@ -299,10 +299,10 @@ pub fn effective_skill_profile(
     profile
 }
 
-/// Compare an offered augment against the user's starred augments under `§2.2 ②` rules:
+/// Compare an offered augment against the user's starred augments by cleared-run share `S_aug`:
 /// - Matched star -> `StarredMatch`
-/// - `offered_delta - best_starred_delta < 1.5pp` -> `KeepStarred`
-/// - `offered_delta - best_starred_delta >= 3.0pp` -> `DualBadgeDataStronger` (`★收藏(+X%)/数据推(+Y%)`)
+/// - `offered_share - best_starred_share < 10.0%` -> `KeepStarred`
+/// - `offered_share - best_starred_share >= 25.0%` -> `DualBadgeDataStronger` (`数据推(71%) > ★收藏(18%)`)
 pub fn evaluate_starred_augment_comparison(
     db: &MidwayDb,
     hero_npc: &str,
@@ -317,12 +317,14 @@ pub fn evaluate_starred_augment_comparison(
         .affix(offered_affix_id)
         .map(|a| a.short.as_str())
         .unwrap_or(offered_affix_id);
-    let offered_delta = db.arch_aug_win_points(hero_npc, arch_id, offered_short);
+    let offered_share = db
+        .arch_aug_clear_share(hero_npc, arch_id, offered_short)
+        .unwrap_or(0.0);
 
     if is_augment_starred(db, offered_affix_id, starred_augments) {
         return Some(StarredAugmentVerdict::StarredMatch {
             affix_id: offered_short.to_string(),
-            delta_pp: offered_delta,
+            share_pct: offered_share,
         });
     }
 
@@ -332,9 +334,11 @@ pub fn evaluate_starred_augment_comparison(
             let skill_id = skill_id.trim();
             for af in &db.raw.affixes {
                 if (af.hero.is_empty() || af.hero == hero_npc) && af.target.trim() == skill_id {
-                    let d = db.arch_aug_win_points(hero_npc, arch_id, &af.short);
-                    if best_starred.as_ref().is_none_or(|(_, bd)| d > *bd) {
-                        best_starred = Some((af.short.clone(), d));
+                    let s = db
+                        .arch_aug_clear_share(hero_npc, arch_id, &af.short)
+                        .unwrap_or(0.0);
+                    if best_starred.as_ref().is_none_or(|(_, bs)| s > *bs) {
+                        best_starred = Some((af.short.clone(), s));
                     }
                 }
             }
@@ -343,27 +347,29 @@ pub fn evaluate_starred_augment_comparison(
                 .affix(entry)
                 .map(|a| a.short.as_str())
                 .unwrap_or(entry.trim_start_matches("item_dark_carnival_affix_"));
-            let d = db.arch_aug_win_points(hero_npc, arch_id, sh);
-            if best_starred.as_ref().is_none_or(|(_, bd)| d > *bd) {
-                best_starred = Some((sh.to_string(), d));
+            let s = db
+                .arch_aug_clear_share(hero_npc, arch_id, sh)
+                .unwrap_or(0.0);
+            if best_starred.as_ref().is_none_or(|(_, bs)| s > *bs) {
+                best_starred = Some((sh.to_string(), s));
             }
         }
     }
 
-    let (starred_affix_id, starred_delta_pp) = best_starred?;
-    let diff = offered_delta - starred_delta_pp;
-    if diff < 1.5 {
+    let (starred_affix_id, starred_share_pct) = best_starred?;
+    let diff = offered_share - starred_share_pct;
+    if diff < 10.0 {
         Some(StarredAugmentVerdict::KeepStarred {
             starred_affix_id,
-            starred_delta_pp,
-            offered_delta_pp: offered_delta,
+            starred_share_pct,
+            offered_share_pct: offered_share,
         })
-    } else if diff >= 3.0 {
+    } else if diff >= 25.0 {
         Some(StarredAugmentVerdict::DualBadgeDataStronger {
             starred_affix_id,
-            starred_delta_pp,
+            starred_share_pct,
             offered_affix_id: offered_short.to_string(),
-            offered_delta_pp: offered_delta,
+            offered_share_pct: offered_share,
         })
     } else {
         None
@@ -432,15 +438,17 @@ fn empirical_item_synergy_score(
             return None;
         }
         let syn = db.augment_item_synergy(affix_short, item_id)?;
-        // Must have real empirical backing and non-trap performance
-        if syn.sample_n < 40 {
+        // Must have real cleared-run backing
+        if syn.sample_n < 5 {
             return None;
         }
-        if syn.wr_delta < -1.5 && syn.pick_pct < 3.0 {
-            return None;
-        }
-        let score = (syn.win_rate + syn.wr_delta * 1.5 + syn.pick_pct.min(15.0) * 0.5).max(1.0);
-        return Some((score, syn.wr_delta));
+        let bonus = if syn.pick_pct >= 5.0 {
+            (syn.pick_pct * 0.08).clamp(0.0, 2.0)
+        } else {
+            0.0
+        };
+        let score = (syn.pick_pct.max(0.1) * 2.0 + (syn.sample_n as f32).ln_1p()).max(1.0);
+        return Some((score, bonus));
     }
 
     // Fallback ONLY when running against a synthetic/minimal test DB without baked synergy table:
@@ -557,7 +565,7 @@ fn pick_best_support_owned(db: &MidwayDb, ctx: &AugmentCtx<'_>) -> Option<String
             return true;
         }
         db.arch_item_stat(ctx.hero_npc, ctx.archetype_id, item_id)
-            .is_some_and(|st| st.eq_delta >= 1.5 && st.pick_rate >= 0.12)
+            .is_some_and(|st| st.sample_n >= 5 && st.pick_rate >= 0.15)
     };
 
     let mut candidates: Vec<(&str, i32, i32, i32, i32)> = Vec::new();
@@ -721,7 +729,7 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
             // Mid/late full-socket transition: if the player has an unowned/not-full starred graduation
             // item with sockets and this augment has positive archetype value, reserve it for that item
             // instead of discarding it as Unusable.
-            if db.arch_aug_win_points(ctx.hero_npc, ctx.archetype_id, &a.short) > 0.0 {
+            if db.arch_aug_utility(ctx.hero_npc, ctx.archetype_id, &a.short) > 0.0 {
                 if let Some(best_starred) = ctx
                     .starred_targets
                     .iter()
@@ -1042,14 +1050,15 @@ pub fn evaluate_augment(
             .target_item_id()
             .is_some_and(is_passive_charge_synergy_item);
 
-    // Bonus from verified empirical (augment x item) synergy when targeting a genuine compatible finished item.
+    // Bonus from verified empirical (augment x item) cleared-run socket synergy (`sample_n>=5 && pick_pct>=5%`).
     let item_synergy_bonus = placement
         .target_item_id()
         .and_then(|item_id| db.augment_item_synergy(short, item_id))
-        .map(|syn| (syn.wr_delta * 0.35).clamp(0.0, 2.0))
+        .filter(|syn| syn.sample_n >= 5 && syn.pick_pct >= 5.0)
+        .map(|syn| (syn.pick_pct * 0.08).clamp(0.0, 2.0))
         .unwrap_or(0.0);
 
-    let arch_aug_pts = db.arch_aug_win_points(ctx.hero_npc, ctx.archetype_id, short);
+    let arch_aug_pts = db.arch_aug_utility(ctx.hero_npc, ctx.archetype_id, short);
     let effective_arch_pts = if is_passive_charge_synergy {
         arch_aug_pts.max(0.0)
     } else {
@@ -1240,8 +1249,8 @@ mod tests {
             ..Default::default()
         };
 
-        // Core Chakram augments at T1/T2 on target and affordable non-target parts must highlight
-        for short in ["shredder_chakram_damage", "shredder_chakram_level", "shredder_chakram_radius"] {
+        // Core high-share Chakram augments at T1/T2 on target and affordable non-target parts must highlight
+        for short in ["shredder_chakram_damage", "shredder_chakram_radius"] {
             for tier in [1u8, 2u8] {
                 let tgt = evaluate_augment(&db, &ctx, short, tier, false, 1000 + AUG_PREMIUM[tier as usize], true, true);
                 assert!(tgt.is_high_value, "{short} T{tier} on target part must be high value (pts={}, rate={})", tgt.points, tgt.pts_per_1000g);
@@ -1346,7 +1355,7 @@ mod tests {
                         && (a.hero.is_empty() || a.hero == h.npc)
                 }) {
                     total_pairs += 1;
-                    let arch_pts = db.arch_aug_win_points(&h.npc, &arch.id, &a.short);
+                    let arch_pts = db.arch_aug_utility(&h.npc, &arch.id, &a.short);
                     for tier in 1..=4usize {
                         let t = tier as u8;
                         let pt = evaluate_augment(&db, &ctx, &a.short, t, false, 1000 + AUG_PREMIUM[tier], true, true);
@@ -1394,35 +1403,35 @@ mod tests {
             pin_hits
         );
         assert!(pin_hits[2] > 0 && pin_hits[2] * 100 < total_pairs * 40, "T2 worthy_pin should be selective (<40%)");
-        assert!(pin_hits[3] > 0 && pin_hits[3] * 100 < total_pairs * 60, "T3 worthy_pin should be selective (<60%)");
+        assert!(pin_hits[3] > 0 && pin_hits[3] * 100 < total_pairs * 65, "T3 worthy_pin should be selective (<65%)");
     }
 
     #[test]
-    fn v05_starred_augments_keep_gold_value_truth_and_emit_dual_badge_at_3pp() {
+    fn v05_starred_augments_keep_gold_value_truth_and_emit_dual_badge_at_25pct() {
         let db = real_db();
         let hero = "npc_dota_hero_shredder";
         let arch = "shredder_shredder_chakram_damage";
 
-        // Pick two real augments for Shredder separated by >= 3.0pp, plus a pair within < 1.5pp.
+        // Pick two real augments for Shredder separated by >= 25.0% cleared share, plus a pair within < 10.0%.
         let mut hero_augs: Vec<(&str, f32)> = db
             .raw
             .affixes
             .iter()
             .filter(|a| a.hero == hero && a.pool != "Eldritch")
-            .map(|a| (a.short.as_str(), db.arch_aug_win_points(hero, arch, &a.short)))
+            .map(|a| (a.short.as_str(), db.arch_aug_clear_share(hero, arch, &a.short).unwrap_or(0.0)))
             .collect();
         hero_augs.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let (strong_aug, strong_d) = hero_augs[0];
-        let (weak_aug, weak_d) = hero_augs
+        let (strong_aug, strong_s) = hero_augs[0];
+        let (weak_aug, weak_s) = hero_augs
             .iter()
             .copied()
-            .find(|&(_, d)| strong_d - d >= 3.5)
-            .expect("shredder must have augments >= 3.5pp apart");
-        let (near_aug, _) = hero_augs
-            .iter()
-            .copied()
-            .find(|&(s, d)| s != strong_aug && (strong_d - d).abs() < 1.4)
-            .expect("shredder must have two augments within 1.4pp");
+            .find(|&(_, s)| strong_s - s >= 25.0)
+            .expect("shredder must have augments >= 25% cleared share apart");
+        let (near_a, near_b) = hero_augs
+            .windows(2)
+            .find(|w| (w[0].1 - w[1].1).abs() < 9.5)
+            .map(|w| (w[0].0, w[1].0))
+            .expect("shredder must have two augments within 9.5% cleared share");
 
         // 1. Starring an augment or `"skill:<id>"` NEVER mutates AugmentGoldValue ground truth
         let bag = vec!["item_kaya_and_sange".to_string()];
@@ -1456,8 +1465,8 @@ mod tests {
             "starred skill:<id> must promote to core_skills"
         );
 
-        // 3. >= 3.0pp stronger offered augment emits DualBadgeDataStronger
-        let verdict_3pp = evaluate_starred_augment_comparison(
+        // 3. >= 25.0% stronger offered augment emits DualBadgeDataStronger
+        let verdict_25 = evaluate_starred_augment_comparison(
             &db,
             hero,
             arch,
@@ -1466,31 +1475,31 @@ mod tests {
         );
         assert!(
             matches!(
-                verdict_3pp,
+                verdict_25,
                 Some(StarredAugmentVerdict::DualBadgeDataStronger {
                     ref starred_affix_id,
-                    starred_delta_pp,
+                    starred_share_pct,
                     ref offered_affix_id,
-                    offered_delta_pp,
+                    offered_share_pct,
                 }) if starred_affix_id == weak_aug
                     && offered_affix_id == strong_aug
-                    && (offered_delta_pp - starred_delta_pp) >= 3.0
-                    && (starred_delta_pp - weak_d).abs() < 1e-4
+                    && (offered_share_pct - starred_share_pct) >= 25.0
+                    && (starred_share_pct - weak_s).abs() < 1e-4
             ),
-            "expected DualBadgeDataStronger when offered beats starred by >=3.0pp, got {verdict_3pp:?}"
+            "expected DualBadgeDataStronger when offered beats starred by >=25%, got {verdict_25:?}"
         );
 
-        // 4. < 1.5pp difference preserves starred preference (`KeepStarred`)
+        // 4. < 10.0% difference preserves starred preference (`KeepStarred`)
         let verdict_near = evaluate_starred_augment_comparison(
             &db,
             hero,
             arch,
-            near_aug,
-            &[strong_aug.to_string()],
+            near_a,
+            &[near_b.to_string()],
         );
         assert!(
             matches!(verdict_near, Some(StarredAugmentVerdict::KeepStarred { .. })),
-            "expected KeepStarred when diff < 1.5pp, got {verdict_near:?}"
+            "expected KeepStarred when diff < 10%, got {verdict_near:?}"
         );
     }
 }

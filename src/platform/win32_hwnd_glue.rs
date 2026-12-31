@@ -17,12 +17,13 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use async_channel::Sender;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -30,7 +31,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, ReleaseCapture, SetFocus, UnregisterHotKey, HOT_KEY_MODIFIERS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos,
+    CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
     GetSystemMetrics, GetWindowLongW, GetWindowRect, IsWindowVisible, LoadIconW,
     RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowLongW,
     SetWindowPos, SetWindowTextW, ShowWindow, GWL_EXSTYLE, GWLP_WNDPROC, HTCAPTION,
@@ -71,6 +72,7 @@ pub enum BridgeEvent {
     HotkeyPressed,
     MainWindowMovedOrResized,
     FloatingClickThroughClicked,
+    FloatingClickThroughState { hovered: bool, pressed: bool },
 }
 
 static ALLOW_ACTIVATE: AtomicBool = AtomicBool::new(false);
@@ -322,6 +324,24 @@ impl GpuiHwndGlue {
             let _ = GetWindowRect(self.hwnd(), &mut rc);
         }
         (rc, self.dpi())
+    }
+
+    /// Real physical client-area screen origin `(ox, oy)`, client size `(cw, ch)`, and DPI.
+    /// Eliminates the `+8 DIP` Win10/11 `WS_THICKFRAME` invisible resize-border drift between
+    /// `GetWindowRect` and GPUI's client-space layout coordinates.
+    pub fn client_screen_rect_and_dpi(self) -> (POINT, SIZE, f32) {
+        let hwnd = self.hwnd();
+        let mut cr = RECT::default();
+        let mut origin = POINT { x: 0, y: 0 };
+        unsafe {
+            let _ = GetClientRect(hwnd, &mut cr);
+            let _ = ClientToScreen(hwnd, &mut origin);
+        }
+        let sz = SIZE {
+            cx: (cr.right - cr.left).max(0),
+            cy: (cr.bottom - cr.top).max(0),
+        };
+        (origin, sz, self.dpi())
     }
 
     /// Compute target physical `(x, y, w, h)` for a DIP resize without sending Win32 messages.
@@ -604,4 +624,10 @@ unsafe extern "system" fn bridge_wnd_proc(
 /// Emit a click event from the independent Window 3 (`ct_btn_hwnd`) into the GPUI event loop.
 pub fn notify_floating_ct_clicked() {
     emit_event(BridgeEvent::FloatingClickThroughClicked);
+}
+
+/// Forward hover/press transitions from the transparent Window 3 hit-shell into GPUI so Window 2
+/// renders `CtVisualState::{On, OnHover, OnPressed}` with zero duplicate D2D chrome.
+pub fn notify_floating_ct_state(hovered: bool, pressed: bool) {
+    emit_event(BridgeEvent::FloatingClickThroughState { hovered, pressed });
 }

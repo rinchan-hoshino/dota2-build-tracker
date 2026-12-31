@@ -11,8 +11,8 @@ use dbt::core::i18n::Language;
 use dbt::core::midway::data::{ItemCategory, MidwayDb};
 use dbt::core::midway::recipe::CraftNode;
 use dbt::core::midway::recommend::{
-    format_win_points, item_matches_other_category, rounded_win_points_tenths, OtherCategory,
-    RecommendedItem, RECOMMEND_WIN_POINTS_TENTHS_THRESHOLD,
+    format_clear_share, format_compact_sample_n, format_kit_clear_share, format_share_int,
+    item_matches_other_category, OtherCategory, RecommendedItem,
 };
 use dbt::core::midway::{search_midway_heroes, MidwaySession};
 use dbt::core::model::{AppMode, HeroDb};
@@ -1107,16 +1107,11 @@ fn draw_compact_card(
         if rec.starred { C_BRONZE } else { C_IRON },
     );
 
-    let tenths = rounded_win_points_tenths(rec.win_points);
-    let wp_lbl = format_win_points(rec.win_points);
-    let wp_col = if !rec.in_native_pool {
-        C_ASH
-    } else if tenths >= RECOMMEND_WIN_POINTS_TENTHS_THRESHOLD {
-        C_WIN_POS
-    } else if tenths >= 0 {
-        C_ASH
-    } else {
-        C_WIN_NEG
+    let wp_lbl = format_clear_share(rec.clear_share, rec.clear_count);
+    let wp_col = match rec.clear_share {
+        Some(pct) if rec.clear_count > 0 && pct >= 20.0 => C_IVORY,
+        Some(_) if rec.clear_count > 0 => C_ASH,
+        _ => C_IRON,
     };
     c.draw_text_clipped(&wp_lbl, x + 46, y + 23, 44, 10.0, wp_col);
 
@@ -1268,12 +1263,8 @@ fn draw_hero_pick_card(
     c.stroke_rect(x + 150, y + 7, 36, 15, 1, C_BRONZE_DIM);
     c.draw_text_centered(rec.primary_archetype.zh(), x + 150, y + 7, 36, 15, 8.8, C_BRONZE);
     c.draw_text_clipped(&rec.reason_zh, x + 68, y + 26, 280, 9.8, C_ASH);
-    let delta = if rec.win_delta >= 0.0 {
-        format!("+{:.1}%", rec.win_delta)
-    } else {
-        format!("{:.1}%", rec.win_delta)
-    };
-    c.draw_text_right(&delta, x + w - 10, y + 15, 12.0, if rec.win_delta >= 0.0 { C_WIN_POS } else { C_WIN_NEG });
+    let share_lbl = format!("{:.1}%", rec.clear_share);
+    c.draw_text_right(&share_lbl, x + w - 10, y + 15, 12.0, C_BRONZE);
 }
 
 fn draw_collapsed_capsule(
@@ -2210,7 +2201,7 @@ pub fn cmd_render_v027_grid(repo_root: &Path, args: &[String]) -> Result<(), Str
                 let active = cap.id == sess.selected_archetype_id;
                 c.fill_rect(sx, ry, seg_w - 2, row_h, if active { C_BRONZE_WELL } else { C_SLATE_2 });
                 c.stroke_rect(sx, ry, seg_w - 2, row_h, 1, if active { C_BRONZE } else { C_BRONZE_DARK });
-                let lbl = format!("{} {:.1}%", cap.name_zh, cap.win_rate);
+                let lbl = format!("{} {}", cap.name_zh, format_share_int(cap.clear_share));
                 c.draw_text_centered(
                     &lbl,
                     sx,
@@ -2228,7 +2219,7 @@ pub fn cmd_render_v027_grid(repo_root: &Path, args: &[String]) -> Result<(), Str
             c.fill_rect(px + 12, cy, pw - 24, 22, C_BRONZE_WELL);
             c.stroke_rect(px + 12, cy, pw - 24, 22, 1, C_BRONZE);
             c.draw_text_clipped(
-                &format!("可转 {} {:.1}%", hint.name_zh, hint.win_rate),
+                &format!("可转 {} ({})", hint.name_zh, format_share_int(hint.clear_share)),
                 px + 20,
                 cy + 4,
                 pw - 64,
@@ -2254,7 +2245,7 @@ pub fn cmd_render_v027_grid(repo_root: &Path, args: &[String]) -> Result<(), Str
             c.stroke_rect(ix, iy, col_w, 42, 1, if is_ant { C_ANTIQUE } else { C_BRONZE_DARK });
             c.draw_text_clipped(&item.zh, ix + 8, iy + 5, col_w - 64, 11.5, C_IVORY);
             c.draw_text_clipped(
-                &format!("+{:.1}%", item.win_points),
+                &format_clear_share(item.clear_share, item.clear_count),
                 ix + col_w - 52,
                 iy + 5,
                 46,
@@ -2545,7 +2536,7 @@ fn draw_v028_window2_panel(
                 1,
                 if active { C_BRONZE } else { C_BRONZE_DARK },
             );
-            let lbl = format!("{} {:.1}%", cap.name_zh, cap.win_rate);
+            let lbl = format!("{} {}", cap.name_zh, format_share_int(cap.clear_share));
             c.draw_text_centered(
                 &lbl,
                 sx,
@@ -2566,7 +2557,7 @@ fn draw_v028_window2_panel(
         c.fill_rect(ox + pad, cy, 432, 20, C_BRONZE_WELL);
         c.stroke_rect(ox + pad, cy, 432, 20, 1, C_BRONZE);
         c.draw_text_clipped(
-            &format!("可转 {} {:.1}%", hint.name_zh, hint.win_rate),
+            &format!("可转 {} ({})", hint.name_zh, format_share_int(hint.clear_share)),
             ox + pad + 8,
             cy + 4,
             390,
@@ -2696,14 +2687,11 @@ fn draw_v028_window2_panel(
                 Rgba([130, 198, 190, 240]),
             );
         } else {
-            let tenths = rounded_win_points_tenths(rec.win_points);
-            let wp_lbl = format_win_points(rec.win_points);
-            let wp_col = if !rec.in_native_pool {
-                C_ASH
-            } else if tenths > 0 {
-                C_WIN_POS
-            } else {
-                C_ASH
+            let wp_lbl = format_clear_share(rec.clear_share, rec.clear_count);
+            let wp_col = match rec.clear_share {
+                Some(pct) if rec.clear_count > 0 && pct >= 20.0 => C_IVORY,
+                Some(_) if rec.clear_count > 0 => C_ASH,
+                _ => C_IRON,
             };
             c.draw_text_clipped(&wp_lbl, x + 46, y + 23, 46, 10.0, wp_col);
         }
@@ -3165,7 +3153,7 @@ pub fn cmd_render_v028_grid(repo_root: &Path, args: &[String]) -> Result<(), Str
         let archs: Vec<(String, String, f32)> = sess
             .visible_archetypes
             .iter()
-            .map(|c| (c.id.clone(), c.name_zh.clone(), c.win_rate))
+            .map(|c| (c.id.clone(), c.name_zh.clone(), c.clear_share))
             .collect();
         for (aid, aname, awr) in &archs {
             sess.select_archetype_id(&db, aid);
@@ -4972,12 +4960,9 @@ fn draw_n5_window2_tile(
     cv.draw_text_clipped(&h_disp, ox + pad + 58, oy + 49, 146, 13.0, C_IVORY);
     cv.draw_text_centered("▾", ox + pad + 202, oy + 42, 18, 30, 11.0, Rgba([150, 154, 164, 255]));
 
-    // 3. Archetype strip (2-row wrap, max 3 per row — mirrors `midway_ui.rs`)
-    let arch_lbl = tr(lang, UiKey::ArchetypeLabel);
-    let arch_lbl_w = (cv.measure_text(arch_lbl, 9.5) + 4.0).clamp(44.0, 62.0) as i32;
-    cv.draw_text_clipped(arch_lbl, ox + pad, oy + 83, arch_lbl_w, 9.5, Rgba([150, 154, 164, 255]));
-    let arch_bar_x = ox + pad + arch_lbl_w + 4;
-    let arch_bar_max_w = (460 - pad - (pad + arch_lbl_w + 4)).max(240);
+    // 3. Archetype strip (2-row wrap, max 3 per row)
+    let arch_bar_x = ox + pad;
+    let arch_bar_max_w = (460 - pad * 2).max(240);
     let caps = &session.visible_archetypes;
     let max_per_row = 3usize;
     let row_h = 22i32;
@@ -4998,7 +4983,7 @@ fn draw_n5_window2_tile(
         for (idx, c) in row_caps.iter().enumerate() {
             let sx = arch_bar_x + (idx as i32) * (seg_w + 2);
             let active = c.id == session.selected_archetype_id;
-            let lbl = format!("{} {:.1}%", archetype_name(lang, &c.id, &c.name_zh), c.win_rate);
+            let lbl = format!("{} {}", archetype_name(lang, &c.id, &c.name_zh), format_share_int(c.clear_share));
             if c.is_aghanim {
                 let bg = if active { Rgba([26, 38, 56, 255]) } else { Rgba([22, 31, 45, 255]) };
                 let bdr = if active { Rgba([124, 178, 228, 255]) } else { Rgba([92, 138, 184, 255]) };
@@ -5062,12 +5047,14 @@ fn draw_n5_window2_tile(
         // Header row
         let hy = cy + 4;
         cv.draw_text_clipped(&format!("#{}", kit_idx + 1), ox + pad + 8, hy + 3, 24, 10.0, C_BRONZE);
-        let wr_col = if kit.kit.wr_delta >= 0.5 { C_WIN_POS } else { Rgba([232, 223, 206, 255]) };
-        let wr_lbl = format!("{} {:.1}%", tr(lang, UiKey::KitFullWrPrefix), kit.kit.win_rate);
+        let wr_col = if kit_idx == 0 || kit.kit.pick_pct >= 20.0 { C_BRONZE } else { Rgba([232, 223, 206, 255]) };
+        let wr_lbl = format!(
+            "{}  {}",
+            format_kit_clear_share(kit.kit.pick_pct, kit.kit.sample_n),
+            format_compact_sample_n(kit.kit.sample_n)
+        );
         let wr_w = (cv.measure_text(&wr_lbl, 11.0) + 6.0).clamp(64.0, 140.0) as i32;
         cv.draw_text_clipped(&wr_lbl, ox + pad + 32, hy + 2, wr_w, 11.0, wr_col);
-        let pick_lbl = format!("{} {:.0}%", tr(lang, UiKey::KitPickPrefix), kit.kit.pick_pct.max(1.0));
-        cv.draw_text_clipped(&pick_lbl, ox + pad + 32 + wr_w + 8, hy + 3, 90, 9.5, Rgba([138, 141, 150, 255]));
 
         let right = ox + pad + content_w;
         let star_lbl = if kit.all_starred {
@@ -6620,7 +6607,7 @@ pub fn cmd_render_hover_audit(repo_root: &Path, args: &[String]) -> Result<(), S
         let caps = &sess.visible_archetypes;
         for (i, c) in caps.iter().take(3).enumerate() {
             let cx = x + 12 + (i as i32) * 148;
-            let lbl = format!("{} {:.1}%", archetype_name(Language::ZhCn, &c.id, &c.name_zh), c.win_rate);
+            let lbl = format!("{} {}", archetype_name(Language::ZhCn, &c.id, &c.name_zh), format_share_int(c.clear_share));
             let tone = if c.is_aghanim {
                 HoverTone::Accent
             } else if i == 0 {
@@ -6646,7 +6633,18 @@ pub fn cmd_render_hover_audit(repo_root: &Path, args: &[String]) -> Result<(), S
             let ky = y + 138;
             cv.fill_rect(x + 12, ky, 444, 62, C_BRONZE_WELL);
             cv.stroke_rect(x + 12, ky, 444, 62, 1, C_BRONZE);
-            cv.draw_text_clipped(&format!("#1  满装 {:.1}%   占比 {:.0}%", kit.kit.win_rate, kit.kit.pick_pct.max(1.0)), x + 20, ky + 6, 300, 10.5, C_IVORY);
+            cv.draw_text_clipped(
+                &format!(
+                    "#1  {}  {}",
+                    format_kit_clear_share(kit.kit.pick_pct, kit.kit.sample_n),
+                    format_compact_sample_n(kit.kit.sample_n)
+                ),
+                x + 20,
+                ky + 6,
+                300,
+                10.5,
+                C_IVORY,
+            );
             draw_hover_chip(&mut cv, x + 368, ky + 4, 58, 18, "★ 全套", HoverTone::Active, true, true);
             draw_hover_chip(&mut cv, x + 430, ky + 4, 20, 18, "▾", HoverTone::Standard, false, false);
 

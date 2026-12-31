@@ -101,13 +101,10 @@ const SHOP_LEGEND_SAFE_RECT: NormRect = NormRect {
 // Shared non-shop / banner accents
 const REWARD_CARD_BG: D2D1_COLOR_F = rgba(18, 22, 30, 0.94); // #12161E 94%
 const REWARD_PILL_BG: D2D1_COLOR_F = rgba(18, 22, 30, 0.88); // #12161E 88%
-const EMERALD_TEXT: D2D1_COLOR_F = rgba(74, 222, 128, 1.0); // #4ADE80
-const EMERALD_WASH: D2D1_COLOR_F = rgba(74, 222, 128, 0.12);
 const BRONZE_MUTED_BORDER: D2D1_COLOR_F = rgba(91, 75, 48, 0.92); // #5B4B30
 const DARK_HALO: D2D1_COLOR_F = rgba(10, 12, 16, 0.80);
 const PILL_BG: D2D1_COLOR_F = rgba(17, 13, 26, 0.93);
 const TEXT_MUTED: D2D1_COLOR_F = rgba(203, 210, 220, 0.96); // #CBD2DC
-const TEXT_CRIMSON: D2D1_COLOR_F = rgba(235, 118, 118, 0.96);
 
 unsafe extern "system" fn overlay_wndproc(
     hwnd: HWND,
@@ -318,14 +315,6 @@ fn estimate_label_width(text: &str, font_px: f32) -> f32 {
     units * font_px
 }
 
-fn format_delta(v: f32) -> String {
-    if v >= 0.0 {
-        format!("+{v:.1}%")
-    } else {
-        format!("{v:.1}%")
-    }
-}
-
 fn render_reward_overlay(
     dc: &ID2D1DeviceContext,
     gfx: &GraphicsEngine,
@@ -387,8 +376,6 @@ fn render_reward_overlay(
         (w_dip * 0.22).max(120.0)
     };
 
-    let any_star_fenced = reward.cards.iter().any(|c| c.star_fenced);
-
     for (idx, card) in reward.cards.iter().enumerate() {
         let is_winner = reward.pick_idx == Some(idx);
         let cx = card.x * w_dip;
@@ -402,27 +389,12 @@ fn render_reward_overlay(
             } else {
                 visitor_option_name(lang, &card.id)
             };
-            let delta_txt = format_delta(card.win_delta);
-            let (win_prefix, frame_col, glow_rgb) = if card.is_starred {
-                (
-                    tr(lang, UiKey::OverlayStarredSouvPick),
-                    PRIMARY_GOLD_FRAME,
-                    (243u8, 195u8, 90u8),
-                )
-            } else if any_star_fenced {
-                (
-                    tr(lang, UiKey::OverlayDataBest),
-                    EMERALD_TEXT,
-                    (79u8, 209u8, 136u8),
-                )
-            } else {
-                (
-                    format_reward_pick_prefix(lang),
-                    PRIMARY_GOLD_FRAME,
-                    (243u8, 195u8, 90u8),
-                )
-            };
-            let line1_txt = format!("{win_prefix} · {delta_txt}");
+            let (win_prefix, frame_col, glow_rgb) = (
+                format_reward_pick_prefix(lang),
+                PRIMARY_GOLD_FRAME,
+                (243u8, 195u8, 90u8),
+            );
+            let line1_txt = win_prefix.to_string();
             let line2_txt = if reason_txt.is_empty() {
                 opt_name
             } else if reason_txt.starts_with('→') {
@@ -464,24 +436,8 @@ fn render_reward_overlay(
                 bottom: card_r.bottom - 4.0,
             };
             draw_text_simple(dc, gfx, &line2_txt, f_sub, l2, TEXT_MUTED);
-        } else {
-            let delta_txt = format_delta(card.win_delta);
-            let star_prefix = if card.is_starred {
-                if card.is_global_star {
-                    format!("#{} · ", tr(lang, UiKey::OverlayStarredAug).trim_start_matches('★'))
-                } else {
-                    format!("{} · ", tr(lang, UiKey::OverlayStarredAug))
-                }
-            } else {
-                String::new()
-            };
-            let pill_txt = if reason_txt.is_empty() {
-                format!("{star_prefix}{delta_txt}")
-            } else if reason_txt.starts_with('→') {
-                format!("{star_prefix}{delta_txt} {reason_txt}")
-            } else {
-                format!("{star_prefix}{delta_txt} · {reason_txt}")
-            };
+        } else if !reason_txt.is_empty() {
+            let pill_txt = reason_txt;
             let max_pill_w = col_cap.clamp(76.0, 210.0);
             let pw = (estimate_label_width(&pill_txt, 10.0) + 18.0).clamp(76.0, max_pill_w);
             let ph = 24.0f32;
@@ -494,19 +450,8 @@ fn render_reward_overlay(
                 bottom: top + ph,
             };
             fill_chamfer_rect(dc, gfx, pill_r, 3.0, REWARD_PILL_BG);
-            if card.is_starred {
-                stroke_rect(dc, pill_r, PRIMARY_GOLD_FRAME, 1.5);
-            } else {
-                stroke_rect(dc, pill_r, BRONZE_MUTED_BORDER, 1.0);
-            }
-            let txt_col = if card.is_starred {
-                PRIMARY_GOLD_FRAME
-            } else if card.win_delta < 0.0 {
-                TEXT_CRIMSON
-            } else {
-                TEXT_MUTED
-            };
-            draw_text_simple(dc, gfx, &pill_txt, f_sub, pill_r, txt_col);
+            stroke_rect(dc, pill_r, BRONZE_MUTED_BORDER, 1.0);
+            draw_text_simple(dc, gfx, &pill_txt, f_sub, pill_r, TEXT_MUTED);
         }
     }
 }
@@ -536,33 +481,18 @@ fn render_hero_pick_grid_overlay(
             bottom: (badge.rect.y + badge.rect.h) * h_dip,
         };
         let is_top1 = badge.rank == 1;
-        let frame_col = if badge.starred {
+        let frame_col = if is_top1 {
             PRIMARY_GOLD_FRAME
-        } else if is_top1 {
-            EMERALD_TEXT
         } else {
-            PRIMARY_GOLD_FRAME
+            BRONZE_MUTED_BORDER
         };
-        let wash_col = if badge.starred {
-            PRIMARY_GOLD_FILL
-        } else if is_top1 {
-            EMERALD_WASH
-        } else {
-            PRIMARY_GOLD_FILL
-        };
+        let wash_col = PRIMARY_GOLD_FILL;
 
         let outer = inflate_rect(r, 1.5);
-        if badge.starred {
-            draw_outer_glow(dc, outer, 243, 195, 90, 0.30, 6.0);
-        }
         fill_rect(dc, r, wash_col);
-        stroke_rect(dc, outer, frame_col, if is_top1 || badge.starred { 2.4 } else { 2.0 });
+        stroke_rect(dc, outer, frame_col, if is_top1 { 2.4 } else { 2.0 });
 
-        let disp_badge = if badge.starred {
-            format!("★ {}", badge.badge_text)
-        } else {
-            badge.badge_text.clone()
-        };
+        let disp_badge = badge.badge_text.clone();
         let pill_w = (estimate_label_width(&disp_badge, 11.0) + 14.0).clamp(52.0, 112.0);
         let pill_h = 18.0f32;
         let cx = (r.left + r.right) * 0.5;
@@ -928,11 +858,7 @@ pub fn render_midway_overlay(
                 format!("{base_label} · {dual}")
             }
         } else if b.is_starred {
-            if matches!(b.tag, OverlayTag::Souvenir) {
-                tr(lang, UiKey::OverlayStarredSouvPick).to_string()
-            } else {
-                format!("{} {base_label}", tr(lang, UiKey::OverlayStarredAug))
-            }
+            format!("{} {base_label}", tr(lang, UiKey::OverlayStarredAug))
         } else {
             base_label
         };

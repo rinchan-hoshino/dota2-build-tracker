@@ -21,13 +21,14 @@ use gpui_component::input::{Input, InputState};
 
 use crate::core::gsi::GamePhase;
 use crate::core::i18n::{
-    affix_name_by_id, archetype_guide, archetype_name, format_miss_drop, format_visitor_custody,
-    hero_name, item_name, skill_target_display_name, souvenir_name, tr, Language, UiKey,
+    affix_name_by_id, archetype_guide, archetype_name, format_visitor_custody, hero_name,
+    item_name, skill_target_display_name, souvenir_name, tr, Language, UiKey,
 };
 use crate::core::midway::augment::{effective_skill_profile, is_augment_starred};
 use crate::core::midway::data::{ItemCategory, KitTier, MidwayDb, SkillAffinity};
 use crate::core::midway::recipe::{CraftNode, CraftTree};
 use crate::core::midway::recommend::{
+    format_clear_share, format_compact_sample_n, format_kit_clear_share, format_share_int,
     item_matches_other_category, OtherCategory, RecommendedItem, RecommendedKit,
 };
 use crate::core::midway::{search_midway_heroes, MidwaySession};
@@ -56,17 +57,13 @@ pub enum MidwayAction {
     OpenHeroPicker,
     CloseHeroPicker,
     SelectHero(String),
-    ToggleHeroStar(String),
     BackToHeroPicks,
     SelectArchetype(String),
-    ToggleArchetypeStar(String),
     AcceptSwitchHint,
     DismissSwitchHint,
     ToggleDrawerTab(MidwayDrawerTab),
     ToggleAugmentStar(String),
     PromoteSkillPrio(String),
-    ToggleArchSouvenirStar(String),
-    ToggleGlobalSouvenirStar(String),
     ResetDimStars(MidwayStarDim),
     ResetArchStars,
     ToggleKitStar([String; 6]),
@@ -505,15 +502,7 @@ where
     let effective_skill_order = session.effective_skill_prio(db);
     let skill_order_str = effective_skill_order.join(">");
     let skill_custom = !skill_prio_slice.is_empty();
-    let arch_souv_cnt = session.current_arch_souvenirs().len();
-    let global_souv_cnt = session.midway_prefs.global_souvenirs.len();
-    let souv_has_any = arch_souv_cnt > 0 || global_souv_cnt > 0;
-    let souv_micro_label = match (arch_souv_cnt, global_souv_cnt) {
-        (0, 0) => tr(lang, UiKey::MidwayMicroSouvLabel).to_string(),
-        (a, 0) => format!("{}★{a}", tr(lang, UiKey::MidwayMicroSouvLabel)),
-        (0, g) => format!("{}#{g}", tr(lang, UiKey::MidwayMicroSouvLabel)),
-        (a, g) => format!("{}★{a}#{g}", tr(lang, UiKey::MidwayMicroSouvLabel)),
-    };
+    let souv_micro_label = tr(lang, UiKey::MidwayMicroSouvLabel).to_string();
 
     let d_aug_tab = dispatch.clone();
     let d_sk_tab = dispatch.clone();
@@ -641,7 +630,7 @@ where
         p.bg_recessed
     })
     .border_1()
-    .border_color(if active_tab == MidwayDrawerTab::Souvenirs || souv_has_any {
+    .border_color(if active_tab == MidwayDrawerTab::Souvenirs {
         p.gold_plate_border
     } else {
         p.bronze_hairline
@@ -654,7 +643,7 @@ where
         div()
             .text_size(px(9.5))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(if souv_has_any || active_tab == MidwayDrawerTab::Souvenirs {
+            .text_color(if active_tab == MidwayDrawerTab::Souvenirs {
                 p.gold_bright
             } else {
                 p.text_warm
@@ -676,8 +665,8 @@ where
             })
             .collect::<Vec<_>>()
             .join(" ")
-    } else if let Some((top_aug, _, delta)) = ranked_augs.first() {
-        format!("{} +{delta:.0}%", affix_name_by_id(lang, top_aug))
+    } else if let Some((top_aug, _, share)) = ranked_augs.first() {
+        format!("{} {}", affix_name_by_id(lang, top_aug), format_share_int(*share))
     } else {
         String::new()
     };
@@ -829,17 +818,13 @@ where
                     .items_center()
                     .gap(px(3.0))
                     .overflow_y_scroll();
-                for (ai, (aug_id, aff, delta)) in ranked_augs.iter().enumerate() {
+                for (ai, (aug_id, aff, share)) in ranked_augs.iter().enumerate() {
                     let starred = is_augment_starred(db, aug_id, starred_augs);
                     let is_core = *aff == SkillAffinity::CoreSkill;
                     let aid = aug_id.clone();
                     let d_ag = dispatch.clone();
                     let name = affix_name_by_id(lang, aug_id);
-                    let delta_str = if *delta >= 0.0 {
-                        format!("+{delta:.0}%")
-                    } else {
-                        format!("{delta:.0}%")
-                    };
+                    let share_str = format_share_int(*share);
                     aug_row = aug_row.child(
                         forged_interactive(
                             SharedString::from(format!("mw-drw-aug-{ai}")),
@@ -873,7 +858,7 @@ where
                                 .text_color(if starred { p.text_ivory } else { p.text_warm })
                                 .truncate()
                                 .max_w(px(108.0))
-                                .child(SharedString::from(format!("{name} {delta_str}"))),
+                                .child(SharedString::from(format!("{name} {share_str}"))),
                         ),
                     );
                 }
@@ -957,73 +942,21 @@ where
                 drawer = drawer.child(row);
             }
             MidwayDrawerTab::Souvenirs => {
+                // Read-only souvenir win-rate reference chips: strictly plain `div()`
+                // (zero pointer cursor, zero hover highlight, zero starring controls).
                 let mut souvs: Vec<(String, f32)> = active_souv_stats(db, session)
                     .map(|m| m.iter().map(|(k, &v)| (k.clone(), v)).collect())
                     .unwrap_or_default();
-                for s in session.current_arch_souvenirs() {
-                    if !souvs.iter().any(|(k, _)| k == s) {
-                        souvs.push((s.clone(), 0.0));
-                    }
-                }
-                for gs in &session.midway_prefs.global_souvenirs {
-                    if !souvs.iter().any(|(k, _)| k == gs) {
-                        souvs.push((gs.clone(), 0.0));
-                    }
-                }
-                souvs.sort_by(|a, b| {
-                    let (aa, ag) = session.is_souvenir_starred(&a.0);
-                    let (ba, bg) = session.is_souvenir_starred(&b.0);
-                    (ba || bg)
-                        .cmp(&(aa || ag))
-                        .then_with(|| b.1.total_cmp(&a.1))
-                });
-
-                let d_rst = dispatch.clone();
-                let header_row = div()
-                    .w_full()
-                    .h(px(18.0))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(9.0))
-                            .text_color(p.text_muted)
-                            .child(SharedString::from(tr(lang, UiKey::MidwaySouvStarTip))),
-                    )
-                    .child(
-                        forged_interactive(
-                            "mw-drw-souv-reset",
-                            HoverTone::Danger,
-                            p,
-                            move |_, w, cx| d_rst(MidwayAction::ResetDimStars(MidwayStarDim::Souvenirs), w, cx),
-                        )
-                        .w(px(18.0))
-                        .h(px(18.0))
-                        .rounded(px(2.0))
-                        .bg(p.bg_card)
-                        .border_1()
-                        .border_color(p.bronze_hairline)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(svg_icon(icons::REFRESH, 9.5, p.text_warm)),
-                    );
+                souvs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
                 let mut chips = div()
                     .w_full()
-                    .h(px(42.0))
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .gap(px(3.0))
                     .overflow_hidden();
-                for (si, (short, delta)) in souvs.iter().take(6).enumerate() {
-                    let (arch_star, global_star) = session.is_souvenir_starred(short);
-                    let sh_l = short.clone();
-                    let sh_r = short.clone();
-                    let d_l = dispatch.clone();
-                    let d_r = dispatch.clone();
+                for (short, share) in souvs.iter().take(6) {
                     let fallback_zh = db
                         .souvenir(short)
                         .map(|s| s.zh.as_str())
@@ -1033,56 +966,25 @@ where
                         .map(|s| s.en.as_str())
                         .unwrap_or(short.as_str());
                     let label = souvenir_name(lang, short, fallback_zh, fallback_en);
-                    let prefix = match (arch_star, global_star) {
-                        (true, true) => "★#",
-                        (true, false) => "★",
-                        (false, true) => "#",
-                        (false, false) => "",
-                    };
                     chips = chips.child(
-                        forged_interactive(
-                            SharedString::from(format!("mw-drw-sv-{si}")),
-                            if arch_star || global_star {
-                                HoverTone::Active
-                            } else {
-                                HoverTone::Standard
-                            },
-                            p,
-                            move |_, w, cx| d_l(MidwayAction::ToggleArchSouvenirStar(sh_l.clone()), w, cx),
-                        )
-                        .on_mouse_down(MouseButton::Right, move |_, w, cx| {
-                            d_r(MidwayAction::ToggleGlobalSouvenirStar(sh_r.clone()), w, cx);
-                        })
-                        .h(px(19.0))
-                        .px(px(5.0))
-                        .rounded(px(2.0))
-                        .bg(if arch_star {
-                            p.gold_plate_bg
-                        } else if global_star {
-                            p.purple_antique_bg
-                        } else {
-                            p.bg_card
-                        })
-                        .border_1()
-                        .border_color(if arch_star {
-                            p.gold_bright
-                        } else if global_star {
-                            p.purple_arcane
-                        } else {
-                            p.bronze_hairline
-                        })
-                        .flex()
-                        .items_center()
-                        .text_size(px(9.0))
-                        .text_color(if arch_star || global_star {
-                            p.text_ivory
-                        } else {
-                            p.text_warm
-                        })
-                        .child(SharedString::from(format!("{prefix}{label} {delta:+.0}%"))),
+                        div()
+                            .h(px(19.0))
+                            .px(px(5.0))
+                            .rounded(px(2.0))
+                            .bg(p.bg_card)
+                            .border_1()
+                            .border_color(p.bronze_hairline)
+                            .flex()
+                            .items_center()
+                            .text_size(px(9.0))
+                            .text_color(p.text_warm)
+                            .child(SharedString::from(format!(
+                                "{label} {}",
+                                format_share_int(*share)
+                            ))),
                     );
                 }
-                drawer = drawer.child(header_row).child(chips);
+                drawer = drawer.child(chips);
             }
             MidwayDrawerTab::None => {}
         }
@@ -1111,15 +1013,22 @@ where
     let d_expand = dispatch.clone();
     let kit_items = kit.kit.items.clone();
 
-    let wr_color = if kit.kit.wr_delta >= 1.5 {
+    let share_color = if idx == 0 || kit.kit.pick_pct >= 20.0 {
         p.gold_bright
-    } else if kit.kit.wr_delta >= 0.0 {
-        p.radiant_green
+    } else if kit.kit.sample_n < 15 {
+        p.text_dim
     } else {
         p.text_warm
     };
+    let sample_color = if kit.kit.sample_n < 15 {
+        p.text_dim
+    } else {
+        p.text_muted
+    };
+    let share_str = format_kit_clear_share(kit.kit.pick_pct, kit.kit.sample_n);
+    let sample_str = format_compact_sample_n(kit.kit.sample_n);
 
-    // Left compact control column inside the strict 56px row: `[★]` whole-kit star + `61% ▾` expand
+    // Left compact control column (`44px` inside strict `56px` row): `[★ #1]` + `52% ▾` + `n=1.5k`
     let left_col = div()
         .w(px(44.0))
         .h_full()
@@ -1127,8 +1036,8 @@ where
         .flex()
         .flex_col()
         .items_center()
-        .justify_center()
-        .gap(px(2.0))
+        .justify_between()
+        .py(px(1.0))
         .child(
             forged_interactive(
                 SharedString::from(format!("mw-kit-star-{idx}")),
@@ -1141,7 +1050,7 @@ where
                 move |_, w, cx| d_star(MidwayAction::ToggleKitStar(kit_items.clone()), w, cx),
             )
             .w(px(40.0))
-            .h(px(20.0))
+            .h(px(18.0))
             .rounded(px(2.0))
             .bg(if kit.all_starred {
                 p.gold_plate_bg
@@ -1164,7 +1073,7 @@ where
                 } else {
                     icons::STAR_OUTLINE
                 },
-                9.5,
+                9.0,
                 if kit.all_starred {
                     p.gold_bright
                 } else {
@@ -1173,7 +1082,7 @@ where
             ))
             .child(
                 div()
-                    .text_size(px(9.0))
+                    .text_size(px(8.8))
                     .font_weight(FontWeight::BOLD)
                     .text_color(if kit.all_starred {
                         p.gold_bright
@@ -1190,29 +1099,45 @@ where
                 p,
                 move |_, w, cx| d_expand(MidwayAction::ToggleExpandKit(idx), w, cx),
             )
-            .w(px(40.0))
-            .h(px(22.0))
+            .w(px(42.0))
+            .h(px(30.0))
             .rounded(px(2.0))
             .flex()
+            .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(1.0))
+            .gap(px(0.5))
             .child(
                 div()
-                    .text_size(px(10.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(wr_color)
-                    .child(SharedString::from(format!("{:.0}%", kit.kit.win_rate))),
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(1.0))
+                    .child(
+                        div()
+                            .text_size(px(9.8))
+                            .line_height(px(12.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(share_color)
+                            .child(SharedString::from(share_str)),
+                    )
+                    .child(svg_icon(
+                        if expanded {
+                            icons::CHEVRON_UP
+                        } else {
+                            icons::CHEVRON_DOWN
+                        },
+                        8.0,
+                        p.text_muted,
+                    )),
             )
-            .child(svg_icon(
-                if expanded {
-                    icons::CHEVRON_UP
-                } else {
-                    icons::CHEVRON_DOWN
-                },
-                8.5,
-                p.text_muted,
-            )),
+            .child(
+                div()
+                    .text_size(px(8.0))
+                    .line_height(px(10.0))
+                    .text_color(sample_color)
+                    .child(SharedString::from(sample_str)),
+            ),
         );
 
     // 6-slot compact horizontal strip: `28×28` icon + `T0..T3` + `缺-XX%` + `11px` localized name
@@ -1244,14 +1169,6 @@ where
             KitTier::T2 => ("T2", p.text_warm),
             KitTier::T3 => ("T3", p.text_dim),
         };
-        let drop_str = format_miss_drop(lang, slot.miss_drop);
-        let drop_col = if slot.miss_drop >= 0.08 {
-            p.gold_bright
-        } else if slot.miss_drop >= 0.03 {
-            p.text_warm
-        } else {
-            p.text_dim
-        };
 
         slots_row = slots_row.child(
             forged_interactive(
@@ -1276,15 +1193,14 @@ where
             .items_center()
             .justify_between()
             .overflow_hidden()
-            // Top full-width meta row (`10px`): `T0..T3` + `缺-XX%` across full ~58px slot width (zero truncation)
+            // Top full-width meta row (`10px`): clean `T0..T3` priority badge only
             .child(
                 div()
                     .w_full()
                     .h(px(10.0))
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap(px(1.0))
+                    .justify_start()
                     .overflow_hidden()
                     .child(
                         div()
@@ -1294,14 +1210,6 @@ where
                             .text_color(tier_col)
                             .flex_shrink_0()
                             .child(SharedString::from(tier_str)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(8.0))
-                            .line_height(px(10.0))
-                            .text_color(drop_col)
-                            .flex_shrink_0()
-                            .child(SharedString::from(drop_str)),
                     ),
             )
             // Middle (`28×28` icon)
@@ -1673,17 +1581,21 @@ where
                             .truncate()
                             .child(SharedString::from(name)),
                     )
-                    .child(
+                    .child({
+                        let share_col = match item.clear_share {
+                            Some(pct) if item.clear_count > 0 && pct >= 20.0 => p.text_ivory,
+                            Some(_) if item.clear_count > 0 => p.text_muted,
+                            _ => p.text_dim,
+                        };
                         div()
                             .text_size(px(9.5))
-                            .text_color(if item.win_points >= 0.0 {
-                                p.radiant_green
-                            } else {
-                                p.dire_red
-                            })
+                            .text_color(share_col)
                             .flex_shrink_0()
-                            .child(SharedString::from(format!("{:+.1}%", item.win_points))),
-                    )
+                            .child(SharedString::from(format_clear_share(
+                                item.clear_share,
+                                item.clear_count,
+                            )))
+                    })
                     .child(
                         div()
                             .text_size(px(9.5))
@@ -1905,18 +1817,15 @@ where
         scroll_col = scroll_col.child(section_eyebrow(tr(lang, UiKey::HeroRecsTitle), p));
         for (i, rec) in session.hero_pick_recs.iter().enumerate() {
             let npc = rec.hero_npc.clone();
-            let npc_star = rec.hero_npc.clone();
             let d_sel = dispatch.clone();
-            let d_hstar = dispatch.clone();
             let r_name = hero_display_name(lang, db, &rec.hero_npc);
-            let h_starred = rec.starred || session.is_hero_starred(&rec.hero_npc);
             scroll_col = scroll_col.child(
                 div()
                     .w_full()
                     .p(px(6.0))
                     .bg(p.bg_card)
                     .border_1()
-                    .border_color(if h_starred || i == 0 {
+                    .border_color(if i == 0 {
                         p.gold_plate_border
                     } else {
                         p.bronze_hairline
@@ -1957,59 +1866,55 @@ where
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(p.text_ivory)
-                                        .truncate()
-                                        .child(SharedString::from(r_name)),
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .min_w(px(0.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(p.text_ivory)
+                                                .truncate()
+                                                .child(SharedString::from(r_name)),
+                                        )
+                                        .when(!rec.reason_zh.is_empty(), |el| {
+                                            el.child(
+                                                div()
+                                                    .text_size(px(9.8))
+                                                    .text_color(p.text_muted)
+                                                    .truncate()
+                                                    .child(SharedString::from(format!(
+                                                        "· {}",
+                                                        rec.reason_zh
+                                                    ))),
+                                            )
+                                        }),
                                 ),
                         )
                         .child(
                             div()
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(if rec.win_delta >= 0.0 {
+                                .text_color(if i == 0 {
                                     p.gold_bright
                                 } else {
-                                    p.text_muted
+                                    p.text_ivory
                                 })
-                                .child(SharedString::from(format!("{:+.1}%", rec.win_delta))),
+                                .flex_shrink_0()
+                                .child(SharedString::from(format!("{:.1}%", rec.clear_share))),
                         ),
-                    )
-                    .child(
-                        forged_interactive(
-                            SharedString::from(format!("mw-pick-star-{i}")),
-                            if h_starred { HoverTone::Active } else { HoverTone::Standard },
-                            p,
-                            move |_, w, cx| d_hstar(MidwayAction::ToggleHeroStar(npc_star.clone()), w, cx),
-                        )
-                        .w(px(22.0))
-                        .h(px(22.0))
-                        .rounded(px(2.0))
-                        .bg(p.bg_recessed)
-                        .border_1()
-                        .border_color(if h_starred { p.gold_bright } else { p.bronze_hairline })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(svg_icon(
-                            if h_starred { icons::STAR_FILLED } else { icons::STAR_OUTLINE },
-                            10.0,
-                            if h_starred { p.gold_bright } else { p.text_muted },
-                        )),
                     ),
             );
         }
     } else {
-        // 2. Archetype capsule strip (`28px` height, per-capsule `*` default star + `[↺]` when bucket has stars)
+        // 2. Archetype capsule strip (`28px` height, click to switch + `[↺]` when bucket has stars)
         if !session.visible_archetypes.is_empty() {
             let mut caps_wrap = div().w_full().flex().flex_wrap().items_center().gap(px(4.0));
             for (i, cap) in session.visible_archetypes.iter().enumerate() {
                 let active = cap.id == session.selected_archetype_id;
                 let aid = cap.id.clone();
-                let aid_star = cap.id.clone();
                 let d_a = dispatch.clone();
-                let d_as = dispatch.clone();
                 let label = archetype_name(lang, &cap.id, &cap.name_zh);
                 let (bg, border, fg) = if cap.is_aghanim {
                     if active {
@@ -2030,69 +1935,32 @@ where
                 };
 
                 caps_wrap = caps_wrap.child(
-                    div()
-                        .h(px(MIDWAY_ARCH_CAPSULE_H_DIP))
-                        .rounded(px(2.0))
-                        .bg(bg)
-                        .border_1()
-                        .border_color(border)
-                        .flex()
-                        .items_center()
-                        .overflow_hidden()
-                        .child(
-                            forged_interactive(
-                                SharedString::from(format!("mw-arch-star-{i}")),
-                                if cap.is_starred_default {
-                                    HoverTone::Active
-                                } else {
-                                    HoverTone::Standard
-                                },
-                                p,
-                                move |_, w, cx| d_as(MidwayAction::ToggleArchetypeStar(aid_star.clone()), w, cx),
-                            )
-                            .w(px(20.0))
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(svg_icon(
-                                if cap.is_starred_default {
-                                    icons::STAR_FILLED
-                                } else {
-                                    icons::STAR_OUTLINE
-                                },
-                                9.5,
-                                if cap.is_starred_default {
-                                    p.gold_bright
-                                } else {
-                                    p.text_dim
-                                },
-                            )),
-                        )
-                        .child(
-                            forged_interactive(
-                                SharedString::from(format!("mw-arch-{i}")),
-                                if active {
-                                    HoverTone::Active
-                                } else {
-                                    HoverTone::Standard
-                                },
-                                p,
-                                move |_, w, cx| d_a(MidwayAction::SelectArchetype(aid.clone()), w, cx),
-                            )
-                            .h_full()
-                            .pr(px(7.0))
-                            .pl(px(2.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .font_weight(if active {
-                                        FontWeight::BOLD
-                                    } else {
-                                        FontWeight::MEDIUM
+                    forged_interactive(
+                        SharedString::from(format!("mw-arch-{i}")),
+                        if active {
+                            HoverTone::Active
+                        } else {
+                            HoverTone::Standard
+                        },
+                        p,
+                        move |_, w, cx| d_a(MidwayAction::SelectArchetype(aid.clone()), w, cx),
+                    )
+                    .h(px(MIDWAY_ARCH_CAPSULE_H_DIP))
+                    .px(px(7.0))
+                    .rounded(px(2.0))
+                    .bg(bg)
+                    .border_1()
+                    .border_color(border)
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_weight(if active {
+                                FontWeight::BOLD
+                            } else {
+                                FontWeight::MEDIUM
                                     })
                                     .text_color(fg)
                                     .child(SharedString::from(label)),
@@ -2101,9 +1969,8 @@ where
                                 div()
                                     .text_size(px(9.5))
                                     .text_color(if active { p.gold_bright } else { p.text_dim })
-                                    .child(SharedString::from(format!("{:.1}%", cap.win_rate))),
+                                    .child(SharedString::from(format_share_int(cap.clear_share))),
                             ),
-                        ),
                 );
             }
             if session.current_bucket_has_any_stars() {
@@ -2164,10 +2031,10 @@ where
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text_ivory)
                         .child(SharedString::from(format!(
-                            "{} {} ({:.1}%)",
+                            "{} {} ({})",
                             tr(lang, UiKey::SwitchHintPrefix),
                             target_name,
-                            hint.win_rate
+                            format_share_int(hint.clear_share)
                         ))),
                     )
                     .child(
@@ -2430,13 +2297,7 @@ where
     if props.hero_picker_open {
         let d_bg = dispatch.clone();
         let d_x = dispatch.clone();
-        let mut matches = search_midway_heroes(db, props.hero_query);
-        // §2.2 ⑤ Pin starred heroes to top of the 31-hero 6-column picker modal
-        matches.sort_by(|a, b| {
-            let sa = session.is_hero_starred(&a.npc);
-            let sb = session.is_hero_starred(&b.npc);
-            sb.cmp(&sa)
-        });
+        let matches = search_midway_heroes(db, props.hero_query);
 
         let mut grid = div()
             .id("mw-hero-grid")
@@ -2451,83 +2312,52 @@ where
             let mut row = div().w_full().flex().items_center().gap(px(4.0));
             for h in chunk {
                 let npc = h.npc.clone();
-                let npc_star = h.npc.clone();
                 let d_h = dispatch.clone();
-                let d_hs = dispatch.clone();
                 let hid = resolve_hero_id(props.hero_db, &h.npc);
                 let h_label = hero_name(lang, &h.npc, &h.zh, &h.en);
                 let selected = h.npc == session.hero_npc;
-                let h_starred = session.is_hero_starred(&h.npc);
                 row = row.child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .child(
-                            forged_interactive(
-                                SharedString::from(format!("mw-hp-{}", h.short)),
-                                if selected {
-                                    HoverTone::Active
-                                } else {
-                                    HoverTone::Standard
-                                },
-                                p,
-                                move |_, w, cx| d_h(MidwayAction::SelectHero(npc.clone()), w, cx),
-                            )
+                    forged_interactive(
+                        SharedString::from(format!("mw-hp-{}", h.short)),
+                        if selected {
+                            HoverTone::Active
+                        } else {
+                            HoverTone::Standard
+                        },
+                        p,
+                        move |_, w, cx| d_h(MidwayAction::SelectHero(npc.clone()), w, cx),
+                    )
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .p(px(3.0))
+                    .rounded(px(2.0))
+                    .bg(if selected {
+                        p.gold_plate_bg
+                    } else {
+                        p.bg_card
+                    })
+                    .border_1()
+                    .border_color(if selected {
+                        p.gold_bright
+                    } else {
+                        p.bronze_hairline
+                    })
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(2.0))
+                    .when_some(
+                        hid.and_then(|id| props.assets.hero_portrait(id)),
+                        |el, im| el.child(img(im).w(px(52.0)).h(px(30.0)).rounded(px(1.5))),
+                    )
+                    .child(
+                        div()
                             .w_full()
-                            .p(px(3.0))
-                            .rounded(px(2.0))
-                            .bg(if selected {
-                                p.gold_plate_bg
-                            } else {
-                                p.bg_card
-                            })
-                            .border_1()
-                            .border_color(if selected || h_starred {
-                                p.gold_bright
-                            } else {
-                                p.bronze_hairline
-                            })
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(px(2.0))
-                            .when_some(
-                                hid.and_then(|id| props.assets.hero_portrait(id)),
-                                |el, im| el.child(img(im).w(px(52.0)).h(px(30.0)).rounded(px(1.5))),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .text_size(px(8.8))
-                                    .text_color(if selected { p.text_ivory } else { p.text_warm })
-                                    .truncate()
-                                    .child(SharedString::from(h_label)),
-                            ),
-                        )
-                        .child(
-                            forged_interactive(
-                                SharedString::from(format!("mw-hp-star-{}", h.short)),
-                                if h_starred { HoverTone::Active } else { HoverTone::Standard },
-                                p,
-                                move |_, w, cx| d_hs(MidwayAction::ToggleHeroStar(npc_star.clone()), w, cx),
-                            )
-                            .absolute()
-                            .top(px(2.0))
-                            .right(px(2.0))
-                            .w(px(14.0))
-                            .h(px(14.0))
-                            .rounded(px(2.0))
-                            .bg(rgba(0x100B18D8))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(svg_icon(
-                                if h_starred { icons::STAR_FILLED } else { icons::STAR_OUTLINE },
-                                9.0,
-                                if h_starred { p.gold_bright } else { p.text_muted },
-                            )),
-                        ),
+                            .text_size(px(8.8))
+                            .text_color(if selected { p.text_ivory } else { p.text_warm })
+                            .truncate()
+                            .child(SharedString::from(h_label)),
+                    ),
                 );
             }
             // Pad incomplete final row to keep 6 equal columns

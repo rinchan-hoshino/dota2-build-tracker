@@ -396,14 +396,10 @@ pub enum UiKey {
     BanRecs,
     DraftBalance,
     // Mode 2 Midway Window 2
-    ArchetypeLabel,
     SwitchHintPrefix,
     HeroRecsTitle,
     EmptyStarBanner,
     KitsSectionTitle,
-    KitFullWrPrefix,
-    KitPickPrefix,
-    WinRateShort,
     LockedCountPrefix,
     StarWholeKit,
     UnstarWholeKit,
@@ -536,10 +532,8 @@ pub enum UiKey {
     MidwayMicroSkillLabel,
     MidwayMicroSouvLabel,
     MidwaySkillPromoteHint,
-    MidwaySouvStarTip,
     MidwayResetBucket,
     OverlayStarredAug,
-    OverlayStarredSouvPick,
     OverlayDataBest,
     OverlayDataDiffPrefix,
     OverlayDataRecPrefix,
@@ -587,14 +581,10 @@ impl UiKey {
         UiKey::PickRecs,
         UiKey::BanRecs,
         UiKey::DraftBalance,
-        UiKey::ArchetypeLabel,
         UiKey::SwitchHintPrefix,
         UiKey::HeroRecsTitle,
         UiKey::EmptyStarBanner,
         UiKey::KitsSectionTitle,
-        UiKey::KitFullWrPrefix,
-        UiKey::KitPickPrefix,
-        UiKey::WinRateShort,
         UiKey::LockedCountPrefix,
         UiKey::StarWholeKit,
         UiKey::UnstarWholeKit,
@@ -722,10 +712,8 @@ impl UiKey {
         UiKey::MidwayMicroSkillLabel,
         UiKey::MidwayMicroSouvLabel,
         UiKey::MidwaySkillPromoteHint,
-        UiKey::MidwaySouvStarTip,
         UiKey::MidwayResetBucket,
         UiKey::OverlayStarredAug,
-        UiKey::OverlayStarredSouvPick,
         UiKey::OverlayDataBest,
         UiKey::OverlayDataDiffPrefix,
         UiKey::OverlayDataRecPrefix,
@@ -857,9 +845,6 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "阵容维度", "陣容維度", "Draft Balance", "Баланс драфта",
             "編成バランス", "조합 밸런스", "Draft-Balance", "Équilibre", "Balance", "Equilíbrio",
         ],
-        UiKey::ArchetypeLabel => [
-            "流派胜率", "流派勝率", "Build WR", "Билд WR", "ビルド勝", "빌드 승률", "Build-WR", "Build WR", "Build WR", "Build WR",
-        ],
         UiKey::SwitchHintPrefix => [
             "可转", "可轉", "Pivot", "Перейти", "切替", "전환", "Wechsel", "Pivot", "Cambiar", "Trocar",
         ],
@@ -876,18 +861,6 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
         UiKey::KitsSectionTitle => [
             "六件套", "六件套", "6-Slot Kits", "Сборки 6 слотов",
             "6枠ビルド", "6슬롯 세트", "6-Slot-Builds", "Builds 6 objets", "Sets de 6 objetos", "Kits 6 itens",
-        ],
-        UiKey::KitFullWrPrefix => [
-            "满装", "滿裝", "6-Slot", "6 сл.",
-            "完成", "풀템", "6-Slot", "6 obj.", "6 obj.", "6 it.",
-        ],
-        UiKey::KitPickPrefix => [
-            "占比", "佔比", "Pick", "Пик",
-            "採用", "픽률", "Wahl", "Choix", "Uso", "Uso",
-        ],
-        UiKey::WinRateShort => [
-            "胜", "勝", "WR", "Вин",
-            "勝", "승", "WR", "WR", "WR", "WR",
         ],
         UiKey::LockedCountPrefix => [
             "锁", "鎖", "Starred ", "Цели ", "登録 ", "즐겨찾기 ", "Ziele ", "Suivis ", "Fijados ", "Alvos ",
@@ -1309,14 +1282,14 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "Choisissez d'abord un héros", "Elige un héroe primero", "Escolha um herói primeiro",
         ],
         UiKey::MidwayArchBestSingleWr => [
-            "单英雄最高胜率", "單英雄最高勝率", "Highest hero win rate", "Лучший винрейт героя",
-            "単体最高勝率", "영웅 최고 승률", "Höchste Helden-WR", "Meilleur WR du héros",
-            "Mayor tasa del héroe", "Maior taxa do herói",
+            "主流通关流派", "主流通關流派", "Mainstream Clear", "Основной билд",
+            "主流クリア構成", "주류 클리어 빌드", "Mainstream-Clear", "Build principal",
+            "Build principal", "Build principal",
         ],
         UiKey::MidwayArchBestHighDiffWr => [
-            "高难最高胜率", "高難最高勝率", "Highest high-diff win rate", "Лучший винрейт на высок. сложн.",
-            "高難度最高勝率", "고난이도 최고 승률", "Höchste High-Diff-WR", "Meilleur WR haute diff.",
-            "Mayor tasa en alta dif.", "Maior taxa em alta dif.",
+            "主流通关流派", "主流通關流派", "Mainstream Clear", "Основной билд",
+            "主流クリア構成", "주류 클리어 빌드", "Mainstream-Clear", "Build principal",
+            "Build principal", "Build principal",
         ],
         UiKey::MidwayArchTeamFrontline => [
             "前排", "前排", "Frontline", "Танк", "前衛", "전열", "Frontline", "Frontline", "Vanguardia", "Vanguarda",
@@ -1408,11 +1381,6 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "クリックで優先度↑", "클릭하여 우선순위↑", "Klick für Prio ↑",
             "Cliquer pour monter", "Pulsa para subir", "Clique para priorizar",
         ],
-        UiKey::MidwaySouvStarTip => [
-            "左键流派★ 右键全局#", "左鍵流派★ 右鍵全域#", "L-click ★ · R-click #",
-            "ЛКМ ★ · ПКМ #", "左クリック★ 右クリック#", "좌클릭★ 우클릭#",
-            "Links ★ · Rechts #", "Clic G ★ · Clic D #", "Clic izq ★ · Der #", "Esq ★ · Dir #",
-        ],
         UiKey::MidwayResetBucket => [
             "重置本项收藏", "重設本項收藏", "Reset favorites", "Сбросить избранное",
             "お気に入り初期化", "즐겨찾기 초기화", "Favoriten zurücksetzen",
@@ -1421,10 +1389,6 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
         UiKey::OverlayStarredAug => [
             "★收藏", "★收藏", "★STAR", "★ИЗБР.", "★お気に入り", "★즐겨찾기",
             "★FAV", "★FAV", "★FAV", "★FAV",
-        ],
-        UiKey::OverlayStarredSouvPick => [
-            "★收藏首选", "★收藏首選", "★STAR PICK", "★ВЫБОР ИЗБР.", "★お気に入り優先",
-            "★즐겨찾기 우선", "★FAV-WAHL", "★CHOIX FAV", "★FAV ELEGIDO", "★ESCOLHA FAV",
         ],
         UiKey::OverlayDataBest => [
             "数据最优", "數據最優", "DATA BEST", "ЛУЧШИЙ ПО ДАННЫМ", "データ最適",
@@ -1998,76 +1962,43 @@ pub fn format_overlay_tag(
         OverlayTag::BaitIntermediate {
             item_id,
             parent_id,
-            miss_drop_pct,
+            miss_drop_pct: _,
         } => {
             let inter = item_name_by_id(lang, item_id);
             let parent = item_name_by_id(lang, parent_id);
-            let pct = (*miss_drop_pct).max(0);
             match lang {
-                Language::ZhCn => format!("◆底材 {inter}→{parent}(-{pct}%)"),
-                Language::ZhTw => format!("◆底材 {inter}→{parent}(-{pct}%)"),
-                Language::EnUs => format!("◆BAIT {inter}→{parent}(-{pct}%)"),
-                Language::RuRu => format!("◆БАЗА {inter}→{parent}(-{pct}%)"),
-                Language::JaJp => format!("◆下地 {inter}→{parent}(-{pct}%)"),
-                Language::KoKr => format!("◆재료 {inter}→{parent}(-{pct}%)"),
-                Language::DeDe => format!("◆BASIS {inter}→{parent}(-{pct}%)"),
-                Language::FrFr => format!("◆BASE {inter}→{parent}(-{pct}%)"),
-                Language::EsEs => format!("◆BASE {inter}→{parent}(-{pct}%)"),
-                Language::PtBr => format!("◆BASE {inter}→{parent}(-{pct}%)"),
+                Language::ZhCn => format!("◆底材 {inter}→{parent}"),
+                Language::ZhTw => format!("◆底材 {inter}→{parent}"),
+                Language::EnUs => format!("◆BAIT {inter}→{parent}"),
+                Language::RuRu => format!("◆БАЗА {inter}→{parent}"),
+                Language::JaJp => format!("◆下地 {inter}→{parent}"),
+                Language::KoKr => format!("◆재료 {inter}→{parent}"),
+                Language::DeDe => format!("◆BASIS {inter}→{parent}"),
+                Language::FrFr => format!("◆BASE {inter}→{parent}"),
+                Language::EsEs => format!("◆BASE {inter}→{parent}"),
+                Language::PtBr => format!("◆BASE {inter}→{parent}"),
             }
         }
     }
 }
 
-/// Format counterfactual missing-item drop (`D_kit` / `D_arch`) for the 56px kit row across 10 languages.
-/// Positive `miss_drop` (e.g. `0.19`) renders as `缺-19%` (CJK) / `-19%` (other).
-pub fn format_miss_drop(lang: Language, miss_drop: f32) -> String {
-    let pct = (miss_drop * 100.0).round() as i32;
-    let abs_pct = pct.abs();
-    let prefix = match lang {
-        Language::ZhCn | Language::ZhTw => "缺",
-        Language::JaJp => "欠",
-        Language::KoKr => "결",
-        Language::EnUs
-        | Language::RuRu
-        | Language::DeDe
-        | Language::FrFr
-        | Language::EsEs
-        | Language::PtBr => "",
-    };
-    if pct > 0 {
-        format!("{prefix}-{abs_pct}%")
-    } else if pct < 0 {
-        format!("{prefix}+{abs_pct}%")
-    } else {
-        format!("{prefix}0%")
-    }
-}
-
-/// Format `StarredAugmentVerdict::DualBadgeDataStronger` (`★收藏(+X%)/数据推(+Y%)`) across 10 languages.
+/// Format `StarredAugmentVerdict::DualBadgeDataStronger` (`数据推(71%) > ★收藏(18%)`) across 10 languages.
 pub fn format_dual_aug_verdict(
     lang: Language,
     verdict: &crate::core::midway::augment::StarredAugmentVerdict,
 ) -> Option<String> {
     use crate::core::midway::augment::StarredAugmentVerdict;
+    use crate::core::midway::recommend::format_share_int;
     match verdict {
         StarredAugmentVerdict::DualBadgeDataStronger {
-            starred_delta_pp,
-            offered_delta_pp,
+            starred_share_pct,
+            offered_share_pct,
             ..
         } => {
             let star_lbl = tr(lang, UiKey::OverlayStarredAug);
             let data_lbl = tr(lang, UiKey::OverlayDataRecPrefix);
-            let sx = if *starred_delta_pp >= 0.0 {
-                format!("+{:.1}%", starred_delta_pp)
-            } else {
-                format!("{:.1}%", starred_delta_pp)
-            };
-            let sy = if *offered_delta_pp >= 0.0 {
-                format!("+{:.1}%", offered_delta_pp)
-            } else {
-                format!("{:.1}%", offered_delta_pp)
-            };
+            let sx = format_share_int(*starred_share_pct);
+            let sy = format_share_int(*offered_share_pct);
             Some(format!("{data_lbl}({sy}) > {star_lbl}({sx})"))
         }
         _ => None,
@@ -3286,9 +3217,9 @@ mod tests {
         };
         let dual = StarredAugmentVerdict::DualBadgeDataStronger {
             starred_affix_id: "a".to_string(),
-            starred_delta_pp: 1.5,
+            starred_share_pct: 18.0,
             offered_affix_id: "b".to_string(),
-            offered_delta_pp: 5.5,
+            offered_share_pct: 71.0,
         };
         let skill_diff = SkillUpHint {
             key_label: "W".to_string(),
@@ -3311,19 +3242,16 @@ mod tests {
             }
             let bait_s = format_overlay_tag(lang, &bait_tag);
             assert!(
-                bait_s.contains("◆") && bait_s.contains("(-12%)"),
-                "BaitIntermediate missing marker/pct for {lang:?}: {bait_s}"
-            );
-            let md_s = format_miss_drop(lang, 0.19);
-            assert!(
-                md_s.contains("-19%"),
-                "format_miss_drop(0.19) invalid for {lang:?}: {md_s}"
+                bait_s.contains("◆") && bait_s.contains("→") && !bait_s.contains("-%") && !bait_s.contains("+%"),
+                "BaitIntermediate missing marker for {lang:?}: {bait_s}"
             );
             let dual_s = format_dual_aug_verdict(lang, &dual).expect("dual verdict string");
             assert!(
-                dual_s.contains("+1.5%")
-                    && dual_s.contains("+5.5%")
+                dual_s.contains("(18%)")
+                    && dual_s.contains("(71%)")
                     && dual_s.contains(" > ")
+                    && !dual_s.contains('+')
+                    && !dual_s.contains('-')
                     && !dual_s.starts_with(tr(lang, UiKey::OverlayStarredAug)),
                 "format_dual_aug_verdict invalid for {lang:?}: {dual_s}"
             );
@@ -3333,7 +3261,6 @@ mod tests {
                 "format_skill_up_label invalid for {lang:?}: {sk_s}"
             );
         }
-        assert_eq!(format_miss_drop(Language::ZhCn, 0.19), "缺-19%");
         assert!(format_overlay_tag(Language::ZhCn, &bait_tag).starts_with("◆底材 "));
     }
 

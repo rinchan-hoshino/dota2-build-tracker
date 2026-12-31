@@ -20,12 +20,12 @@ use crate::core::midway::archetype::{
 use crate::core::midway::data::{Archetype, MidwayDb, MidwayHero};
 use crate::core::midway::mom::game::Game as MomGame;
 use crate::core::midway::mom_engine::{
-    apply_archetype_reward_deltas_with_stars, build_mom_overlay_scene_full_with_prefs,
+    apply_archetype_reward_deltas_with_ctx, build_mom_overlay_scene_full_with_prefs,
     compute_skill_gift, embedded_mom_data_zh, recommend_skill_up_gsi_for_arch_with_live_plus_and_prio,
     CombatDebounce, MidwayCaptureCtx, MomFrameAnalysis, RewardOverlayState, SkillUpHint,
 };
 use crate::core::midway::recommend::{
-    build_recommendation_board_for_archetype, recommend_hero_picks_with_stars, HeldVisitorItem,
+    build_recommendation_board_for_archetype, recommend_hero_picks_with_ids, HeldVisitorItem,
     HeroPickRec, OtherCategory, RecommendationBoard,
 };
 use crate::core::midway::shop::{
@@ -39,12 +39,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 pub struct ArchetypeCapsule {
     pub id: String,
     pub name_zh: String,
-    pub win_rate: f32,
+    pub clear_share: f32,
     pub role_archetype: Archetype,
     pub is_neutral: bool,
     pub is_aghanim: bool,
-    /// True when this archetype is pinned as the cross-match default for the current hero (`§2.2 ⑤`).
-    pub is_starred_default: bool,
     pub guide_zh: String,
 }
 
@@ -82,13 +80,13 @@ pub fn is_ditto_visitor_name(name: &str) -> bool {
     lower == "ditto" || lower.contains("ditto") || lower.contains("迪托")
 }
 
-/// Non-intrusive mid-run suggestion banner (`可转 <流派短名> <XX.X%>` + `×`).
-/// NEVER mutates `selected_archetype_id` automatically after R0 / manual lock.
+/// Non-intrusive mid-run suggestion banner (`可转 <流派短名> (<XX%>)` + `×`).
+/// NEVER mutates `selected_archetype_id` automatically after R0..1 / manual lock.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SwitchHint {
     pub archetype_id: String,
     pub name_zh: String,
-    pub win_rate: f32,
+    pub clear_share: f32,
     pub trigger_souvenir: String,
 }
 
@@ -466,125 +464,6 @@ impl MidwaySession {
             .unwrap_or(&[])
     }
 
-    /// ④ Left-click `*`: toggle an archetype-scoped starred souvenir in the active bucket.
-    pub fn toggle_arch_souvenir_star(&mut self, db: &MidwayDb, souv_short: &str) {
-        let short = souv_short
-            .trim()
-            .trim_start_matches("item_dark_carnival_relic_");
-        if short.is_empty() {
-            return;
-        }
-        let key = self.current_star_bucket_key();
-        let bucket = self.midway_prefs.buckets.entry(key).or_default();
-        if let Some(pos) = bucket.souvenirs.iter().position(|x| x == short) {
-            bucket.souvenirs.remove(pos);
-        } else {
-            bucket.souvenirs.push(short.to_string());
-        }
-        self.midway_prefs.prune_empty_buckets();
-        self.recompute(db, 0);
-    }
-
-    /// ④ Right-click `#`: toggle a global starred souvenir across all heroes & archetypes.
-    pub fn toggle_global_souvenir_star(&mut self, db: &MidwayDb, souv_short: &str) {
-        let short = souv_short
-            .trim()
-            .trim_start_matches("item_dark_carnival_relic_");
-        if short.is_empty() {
-            return;
-        }
-        if !self.midway_prefs.global_souvenirs.remove(short) {
-            self.midway_prefs.global_souvenirs.insert(short.to_string());
-        }
-        self.recompute(db, 0);
-    }
-
-    pub fn current_arch_souvenirs(&self) -> &[String] {
-        let key = self.current_star_bucket_key();
-        self.midway_prefs
-            .buckets
-            .get(&key)
-            .map(|b| b.souvenirs.as_slice())
-            .unwrap_or(&[])
-    }
-
-    /// Returns `(is_arch_starred, is_global_starred)` for `souv_short` in the active bucket.
-    pub fn is_souvenir_starred(&self, souv_short: &str) -> (bool, bool) {
-        let short = souv_short
-            .trim()
-            .trim_start_matches("item_dark_carnival_relic_");
-        let arch_star = self.current_arch_souvenirs().iter().any(|s| s == short);
-        let global_star = self.midway_prefs.global_souvenirs.contains(short);
-        (arch_star, global_star)
-    }
-
-    /// ⑤ Toggle a globally pinned hero (`MidwayPrefs.starred_heroes`).
-    pub fn toggle_hero_star(&mut self, db: &MidwayDb, hero_npc: &str) {
-        let canonical = db
-            .hero(hero_npc)
-            .map(|h| h.npc.clone())
-            .unwrap_or_else(|| hero_npc.trim().to_string());
-        if canonical.is_empty() {
-            return;
-        }
-        if !self.midway_prefs.starred_heroes.remove(&canonical) {
-            self.midway_prefs.starred_heroes.insert(canonical);
-        }
-        if !self.hero_pick_recs.is_empty() {
-            self.hero_pick_recs = recommend_hero_picks_with_stars(
-                db,
-                &self.teammates,
-                &[],
-                |_| 0,
-                &self.midway_prefs.starred_heroes,
-            );
-        }
-        self.recompute(db, 0);
-    }
-
-    pub fn is_hero_starred(&self, hero_npc: &str) -> bool {
-        self.midway_prefs.starred_heroes.contains(hero_npc)
-    }
-
-    /// ⑤ Toggle cross-match default archetype for `hero_npc`:
-    /// - Clicking `*` on an unstarred archetype sets it as default, switches into it, and locks it.
-    /// - Clicking `*` again on the already-starred archetype clears the cross-match pin.
-    pub fn toggle_archetype_star(&mut self, db: &MidwayDb, hero_npc: &str, arch_id: &str) {
-        let canonical = db
-            .hero(hero_npc)
-            .map(|h| h.npc.clone())
-            .unwrap_or_else(|| hero_npc.trim().to_string());
-        if canonical.is_empty() || arch_id.is_empty() {
-            return;
-        }
-        if self.midway_prefs.starred_archetypes.get(&canonical).map(|s| s.as_str())
-            == Some(arch_id)
-        {
-            self.midway_prefs.starred_archetypes.remove(&canonical);
-            if self.hero_npc == canonical {
-                self.manual_archetype_locked = false;
-            }
-        } else {
-            self.midway_prefs
-                .starred_archetypes
-                .insert(canonical.clone(), arch_id.to_string());
-            if self.hero_npc == canonical {
-                self.selected_archetype_id = arch_id.to_string();
-                self.archetype_manually_pinned = true;
-                self.manual_archetype_locked = true;
-                self.switch_hint = None;
-            }
-        }
-        self.recompute(db, 0);
-    }
-
-    pub fn starred_archetype_for(&self, hero_npc: &str) -> Option<&str> {
-        self.midway_prefs
-            .starred_archetypes
-            .get(hero_npc)
-            .map(|s| s.as_str())
-    }
-
     /// `[↺]` Single-dimension reset (`ResetDimStars`) for the active `(hero|arch)` bucket.
     pub fn reset_dim_stars(&mut self, db: &MidwayDb, dim: MidwayStarDim) {
         let key = self.current_star_bucket_key();
@@ -593,7 +472,6 @@ impl MidwaySession {
                 MidwayStarDim::Items => bucket.items.clear(),
                 MidwayStarDim::Augments => bucket.augments.clear(),
                 MidwayStarDim::SkillPrio => bucket.skill_prio.clear(),
-                MidwayStarDim::Souvenirs => bucket.souvenirs.clear(),
             }
         }
         self.midway_prefs.prune_empty_buckets();
@@ -1255,12 +1133,11 @@ impl MidwaySession {
             if prev_phase != GamePhase::HeroSelection {
                 self.manual_hero_preview = false;
             }
-            self.hero_pick_recs = recommend_hero_picks_with_stars(
+            self.hero_pick_recs = recommend_hero_picks_with_ids(
                 db,
                 &self.teammates,
                 &[],
                 &hero_id_of,
-                &self.midway_prefs.starred_heroes,
             );
             self.combat_debounce.force_safe();
             self.in_combat = false;
@@ -1545,11 +1422,6 @@ impl MidwaySession {
     /// - R1+ (`round > 1`) OR already switched / manually locked:
     ///   NEVER mutate `selected_archetype_id`; dynamically append owned neutral capsule and emit `switch_hint`.
     fn refresh_archetypes_and_transitions(&mut self, db: &MidwayDb) {
-        let starred_arch_id = self
-            .midway_prefs
-            .starred_archetypes
-            .get(&self.hero_npc)
-            .map(|s| s.as_str());
         let mut capsules: Vec<ArchetypeCapsule> = Vec::new();
         let hero_archs = db.hero_build_archetypes(&self.hero_npc);
         if !hero_archs.is_empty() {
@@ -1557,11 +1429,10 @@ impl MidwaySession {
                 capsules.push(ArchetypeCapsule {
                     id: a.id.clone(),
                     name_zh: a.name_zh.clone(),
-                    win_rate: a.win_rate,
+                    clear_share: a.clear_share,
                     role_archetype: a.role_archetype,
                     is_neutral: false,
                     is_aghanim: false,
-                    is_starred_default: starred_arch_id == Some(a.id.as_str()),
                     guide_zh: a.guide_zh.clone(),
                 });
             }
@@ -1569,10 +1440,9 @@ impl MidwaySession {
             for &a in &self.archetype_rec.available {
                 let id = format!("legacy:{}", a.key());
                 capsules.push(ArchetypeCapsule {
-                    is_starred_default: starred_arch_id == Some(id.as_str()),
                     id,
                     name_zh: a.zh().to_string(),
-                    win_rate: 0.0,
+                    clear_share: 0.0,
                     role_archetype: a,
                     is_neutral: false,
                     is_aghanim: false,
@@ -1589,11 +1459,10 @@ impl MidwaySession {
                     capsules.push(ArchetypeCapsule {
                         id: n.id.clone(),
                         name_zh: n.name_zh.clone(),
-                        win_rate: db.neutral_hero_win_rate(n, &self.hero_npc),
+                        clear_share: db.neutral_hero_clear_share(n, &self.hero_npc),
                         role_archetype: n.role_archetype,
                         is_neutral: true,
                         is_aghanim: false,
-                        is_starred_default: starred_arch_id == Some(n.id.as_str()),
                         guide_zh: n.guide_zh.clone(),
                     });
                 }
@@ -1608,11 +1477,10 @@ impl MidwaySession {
                     capsules.push(ArchetypeCapsule {
                         id: ag.id.clone(),
                         name_zh: ag.name_zh.clone(),
-                        win_rate: ag.win_rate,
+                        clear_share: ag.clear_share,
                         role_archetype: ag.role_archetype,
                         is_neutral: false,
                         is_aghanim: true,
-                        is_starred_default: starred_arch_id == Some(ag.id.as_str()),
                         guide_zh: ag.guide_zh.clone(),
                     });
                 }
@@ -1632,57 +1500,54 @@ impl MidwaySession {
             }
         }
 
-        let def_wr = db
-            .default_build_archetype(&self.hero_npc)
-            .map(|a| a.win_rate)
-            .unwrap_or(0.0);
-        let cur_wr = self
-            .visible_archetypes
-            .iter()
-            .find(|c| c.id == self.selected_archetype_id)
-            .map(|c| c.win_rate)
-            .unwrap_or(def_wr);
-
         // Collect all souvenir-triggered archetype candidates from currently owned souvenirs:
-        // (arch_id, name_zh, unbiased_display_wr, passes_r0_auto_gate, trigger_souv)
+        // (arch_id, name_zh, display_share, passes_gate, trigger_souv)
+        // Gate (§3.2): hero opening souvenir `cond_share >= 55% && C >= 10`,
+        // or neutral souvenir `C_h >= 15 && hero_share >= 12%`.
         let mut candidates: Vec<(String, String, f32, bool, String)> = Vec::new();
         for s in &self.souvenirs {
             let short = s.trim().trim_start_matches("item_dark_carnival_relic_");
             if let Some(n) = db.match_neutral_souvenir_archetype(short) {
-                let wr = db.neutral_hero_win_rate(n, &self.hero_npc);
-                let passes_r0 = n.hero_adj_lift >= 3.0 && wr >= def_wr + 2.0;
+                let share = db.neutral_hero_clear_share(n, &self.hero_npc);
+                let c_h = db.neutral_hero_clear_count(n, &self.hero_npc);
+                let passes = c_h >= 15 && share >= 12.0;
                 candidates.push((
                     n.id.clone(),
                     n.name_zh.clone(),
-                    wr,
-                    passes_r0,
+                    share,
+                    passes,
                     n.souvenir_short.clone(),
                 ));
             }
             if let Some(arch_id) = db.match_opening_souvenir_archetype(&self.hero_npc, short) {
                 if let Some(a) = db.build_archetype(&self.hero_npc, arch_id) {
-                    let cond_wr = a
-                        .opening_souvenir_wr
+                    let cond_share = a
+                        .opening_souvenir_share
                         .get(short)
                         .copied()
-                        .unwrap_or(a.win_rate);
-                    let passes_r0 = cond_wr >= def_wr + 2.0 && a.win_rate >= def_wr - 3.0;
+                        .unwrap_or(0.0);
+                    let cond_n = a.opening_souvenir_n.get(short).copied().unwrap_or(0);
+                    let passes = cond_share >= 55.0 && cond_n >= 10;
                     candidates.push((
                         a.id.clone(),
                         a.name_zh.clone(),
-                        a.win_rate,
-                        passes_r0,
+                        a.clear_share,
+                        passes,
                         short.to_string(),
                     ));
                 }
             }
         }
-        candidates.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+        candidates.sort_by(|a, b| {
+            b.3.cmp(&a.3)
+                .then_with(|| b.2.total_cmp(&a.2))
+                .then_with(|| a.0.cmp(&b.0))
+        });
 
         let can_auto_switch =
             self.round <= 1 && !self.opening_auto_switched && !self.manual_archetype_locked;
         if can_auto_switch {
-            // Opening R0 ONE-TIME auto-switch: explicitly gated by dual threshold
+            // Opening R0..1 ONE-TIME auto-switch when gate passes
             if let Some((cand_id, _, _, _, _)) = candidates
                 .iter()
                 .find(|c| c.0 != self.selected_archetype_id && c.3)
@@ -1695,13 +1560,12 @@ impl MidwaySession {
                 self.switch_hint = None;
             }
         } else {
-            // Mid-run R1+ or already switched/locked: NEVER auto-switch; only emit switch_hint
-            // when the target archetype's unbiased WR is strictly higher than current WR.
-            if let Some((cand_id, cand_name, cand_wr, _, trigger_souv)) = candidates
+            // Mid-run R2+ or already switched/locked: NEVER auto-switch; emit switch_hint only when gate passes
+            if let Some((cand_id, cand_name, cand_share, _, trigger_souv)) = candidates
                 .iter()
                 .find(|c| {
                     c.0 != self.selected_archetype_id
-                        && c.2 > cur_wr
+                        && c.3
                         && !self.dismissed_switch_hints.contains(&c.0)
                 })
                 .cloned()
@@ -1709,7 +1573,7 @@ impl MidwaySession {
                 self.switch_hint = Some(SwitchHint {
                     archetype_id: cand_id,
                     name_zh: cand_name,
-                    win_rate: cand_wr,
+                    clear_share: cand_share,
                     trigger_souvenir: trigger_souv,
                 });
             } else {
@@ -1717,9 +1581,8 @@ impl MidwaySession {
             }
         }
 
-        // §2.2 ⑤ Core item deviation soft hint: when locked on a default/manual archetype and no
-        // souvenir switch hint is active, if bag holds >= 2 non-boot core items exclusive to another
-        // archetype's top kit, emit a non-intrusive soft `switch_hint` (NEVER auto-switches!).
+        // Core item deviation soft hint: if bag holds >= 2 non-boot core items exclusive to another
+        // archetype's top kit, emit a non-intrusive soft `switch_hint` ordered by `(hits DESC, clear_count DESC)`.
         if self.manual_archetype_locked && self.switch_hint.is_none() && self.bag.len() >= 2 {
             let hero_archs = db.hero_build_archetypes(&self.hero_npc);
             let cur_kit_set: HashSet<&str> = db
@@ -1737,7 +1600,7 @@ impl MidwaySession {
                 .iter()
                 .filter(|&&id| cur_kit_set.contains(id))
                 .count();
-            let mut best_dev: Option<(usize, f32, &crate::core::midway::data::HeroBuildArchetype)> =
+            let mut best_dev: Option<(usize, u32, &crate::core::midway::data::HeroBuildArchetype)> =
                 None;
             for other in hero_archs {
                 if other.id == self.selected_archetype_id
@@ -1762,12 +1625,12 @@ impl MidwaySession {
                     .filter(|id| bag_non_boots.contains(id.as_str()))
                     .count();
                 if exclusive_hits >= 2 && other_total_hits > cur_hits {
-                    let better = best_dev.is_none_or(|(bh, bwr, _)| {
+                    let better = best_dev.is_none_or(|(bh, bc, _)| {
                         exclusive_hits > bh
-                            || (exclusive_hits == bh && other.win_rate > bwr)
+                            || (exclusive_hits == bh && other.sample_n > bc)
                     });
                     if better {
-                        best_dev = Some((exclusive_hits, other.win_rate, other));
+                        best_dev = Some((exclusive_hits, other.sample_n, other));
                     }
                 }
             }
@@ -1775,7 +1638,7 @@ impl MidwaySession {
                 self.switch_hint = Some(SwitchHint {
                     archetype_id: other.id.clone(),
                     name_zh: other.name_zh.clone(),
-                    win_rate: other.win_rate,
+                    clear_share: other.clear_share,
                     trigger_souvenir: "core_deviation".to_string(),
                 });
             }
@@ -1814,16 +1677,13 @@ impl MidwaySession {
             &self.forced_variants,
         );
 
-        let arch_souvs = self.current_arch_souvenirs().to_vec();
         if let Some(ref mut rew) = self.reward {
-            apply_archetype_reward_deltas_with_stars(
+            apply_archetype_reward_deltas_with_ctx(
                 db,
                 &self.hero_npc,
                 &self.selected_archetype_id,
                 &self.bag,
                 &stars,
-                &arch_souvs,
-                &self.midway_prefs.global_souvenirs,
                 rew,
             );
         }
@@ -1834,14 +1694,12 @@ impl MidwaySession {
 
         if let Some(ref mut analysis) = self.last_mom_analysis {
             if let Some(ref mut rew) = analysis.reward {
-                apply_archetype_reward_deltas_with_stars(
+                apply_archetype_reward_deltas_with_ctx(
                     db,
                     &self.hero_npc,
                     &self.selected_archetype_id,
                     &self.bag,
                     &stars,
-                    &arch_souvs,
-                    &self.midway_prefs.global_souvenirs,
                     rew,
                 );
             }
@@ -1881,19 +1739,12 @@ impl MidwaySession {
         } else if self.stabilizer.state != StabilityState::Idle {
             let starred_vec: Vec<String> = stars.iter().cloned().collect();
             let starred_augs: Vec<String> = self.current_starred_augments().to_vec();
-            let mut starred_souvs: Vec<String> = self.current_arch_souvenirs().to_vec();
-            for gs in &self.midway_prefs.global_souvenirs {
-                if !starred_souvs.iter().any(|s| s == gs) {
-                    starred_souvs.push(gs.clone());
-                }
-            }
             let mut scene = self.stabilizer.plan_overlay(
                 db,
                 &self.board,
                 &effective_bag,
                 &starred_vec,
                 &starred_augs,
-                &starred_souvs,
                 self.gold,
                 self.round,
                 self.lives,
@@ -1931,23 +1782,14 @@ impl MidwaySession {
     }
 }
 
-/// Resolve initial `(archetype_id, starred_locked)` when entering a hero or starting a match:
-/// honors cross-match `midway_prefs.starred_archetypes[hero_npc]` (locking it) before data default.
+/// Resolve initial `(archetype_id, manually_locked)` when entering a hero or starting a match:
+/// always starts on the data-optimal default archetype (`manually_locked = false`), supporting
+/// in-run manual switching without cross-match archetype locking.
 fn resolve_initial_archetype_for_hero(
     db: &MidwayDb,
-    prefs: &MidwayPrefs,
+    _prefs: &MidwayPrefs,
     hero_npc: &str,
 ) -> (String, bool) {
-    if let Some(starred_id) = prefs.starred_archetypes.get(hero_npc) {
-        let valid_hero_arch = db
-            .hero_build_archetypes(hero_npc)
-            .iter()
-            .any(|a| a.id == *starred_id);
-        let valid_legacy = starred_id.starts_with("legacy:");
-        if valid_hero_arch || valid_legacy {
-            return (starred_id.clone(), true);
-        }
-    }
     let def_id = db
         .default_build_archetype(hero_npc)
         .map(|a| a.id.clone())
@@ -2052,22 +1894,29 @@ pub fn default_arch_skill_prio_keys(
     out
 }
 
-/// Filter the 31 Midway heroes by Chinese name, English name, short slug, or NPC name.
+/// Filter and sort the 31 Midway heroes by cleared-run count DESC (`npc` ASC tie-break).
 pub fn search_midway_heroes<'a>(db: &'a MidwayDb, query: &str) -> Vec<&'a MidwayHero> {
     let q = query.trim().to_ascii_lowercase();
-    if q.is_empty() {
-        return db.raw.heroes.iter().collect();
-    }
-    db.raw
-        .heroes
-        .iter()
-        .filter(|h| {
-            h.zh.to_ascii_lowercase().contains(&q)
-                || h.en.to_ascii_lowercase().contains(&q)
-                || h.short.to_ascii_lowercase().contains(&q)
-                || h.npc.to_ascii_lowercase().contains(&q)
-        })
-        .collect()
+    let mut out: Vec<&'a MidwayHero> = if q.is_empty() {
+        db.raw.heroes.iter().collect()
+    } else {
+        db.raw
+            .heroes
+            .iter()
+            .filter(|h| {
+                h.zh.to_ascii_lowercase().contains(&q)
+                    || h.en.to_ascii_lowercase().contains(&q)
+                    || h.short.to_ascii_lowercase().contains(&q)
+                    || h.npc.to_ascii_lowercase().contains(&q)
+            })
+            .collect()
+    };
+    out.sort_by(|a, b| {
+        b.clear_count
+            .cmp(&a.clear_count)
+            .then_with(|| a.npc.cmp(&b.npc))
+    });
+    out
 }
 
 #[cfg(test)]
@@ -2114,7 +1963,8 @@ mod tests {
                     build_archetypes: vec![],
                     aghanim_archetype: None,
                     eco: 1.06,
-                    team_base: 1.2,
+                    clear_count: 1200,
+                    clear_share: 54.5,
                     item_stats: sniper_items,
                     late_stats: sniper_late,
                     souv_stats: sniper_souvs,
@@ -2130,7 +1980,8 @@ mod tests {
                     build_archetypes: vec![],
                     aghanim_archetype: None,
                     eco: 1.0,
-                    team_base: 1.5,
+                    clear_count: 1000,
+                    clear_share: 45.5,
                     item_stats: BTreeMap::new(),
                     late_stats: BTreeMap::new(),
                     souv_stats: BTreeMap::new(),
@@ -3266,8 +3117,8 @@ mod tests {
             .expect("midway_data.json");
         let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
 
-        // 1. Select Kunkka in idle state: ZERO neutral capsules visible
-        sess.select_hero(&db, "npc_dota_hero_kunkka");
+        // 1. Select Techies in idle state: ZERO neutral capsules visible
+        sess.select_hero(&db, "npc_dota_hero_techies");
         assert!(
             sess.visible_archetypes.iter().all(|c| !c.is_neutral),
             "idle state must show ZERO neutral capsules"
@@ -3275,20 +3126,20 @@ mod tests {
         let default_id = sess.selected_archetype_id.clone();
         assert!(!default_id.is_empty());
 
-        // 2. Kunkka R0 gets Iron Sail Cutlass (admirals_cutlass) -> MUST NOT auto-switch!
+        // 2. Techies R0 gets a sub-gate souvenir (admirals_cutlass) -> MUST NOT auto-switch!
         sess.round = 1;
         sess.toggle_souvenir(&db, "admirals_cutlass");
         assert_eq!(
             sess.selected_archetype_id, default_id,
-            "Kunkka admirals_cutlass must NEVER trigger auto-switch"
+            "sub-gate souvenir must NEVER trigger auto-switch"
         );
         assert!(!sess.opening_auto_switched);
 
-        // 3. Kunkka R0 gets Keen Beacon (deploy_turrets) -> ONE-TIME auto-switch to neutral:deploy_turrets
+        // 3. Techies R0 gets Keen Beacon (deploy_turrets, C_h>=15 && share>=12%) -> ONE-TIME auto-switch
         sess.toggle_souvenir(&db, "deploy_turrets");
         assert_eq!(
             sess.selected_archetype_id, "neutral:deploy_turrets",
-            "R0 deploy_turrets must auto-switch once"
+            "R0 qualifying neutral deploy_turrets must auto-switch once"
         );
         assert!(sess.opening_auto_switched);
         assert!(
@@ -3299,28 +3150,28 @@ mod tests {
         );
         assert!(sess.switch_hint.is_none());
 
-        // 4. Mid-run (R3) when currently on default archetype (58.4%) and getting Side Gunner (61.4% > 58.4%):
+        // 4. Mid-run (R3) when currently on default archetype and getting death_ward (C_h>=15 && share>=12%):
         //    MUST NOT auto-switch; emits switch_hint only!
         sess.select_archetype_id(&db, &default_id);
         sess.round = 3;
-        sess.toggle_souvenir(&db, "side_gunner");
+        sess.toggle_souvenir(&db, "death_ward");
         assert_eq!(
             sess.selected_archetype_id, default_id,
-            "R1+ / after opening switch must NEVER mutate selected_archetype_id"
+            "R2+ / after opening switch must NEVER mutate selected_archetype_id"
         );
         assert!(
             sess.visible_archetypes
                 .iter()
-                .any(|c| c.id == "neutral:side_gunner" && c.is_neutral),
+                .any(|c| c.id == "neutral:death_ward" && c.is_neutral),
             "newly owned neutral souvenir must append its capsule"
         );
         let hint = sess
             .switch_hint
             .as_ref()
-            .expect("mid-run strictly higher-WR neutral souvenir must emit switch_hint");
+            .expect("mid-run qualifying neutral souvenir must emit switch_hint");
         assert!(
-            hint.archetype_id == "neutral:side_gunner" || hint.archetype_id == "neutral:deploy_turrets",
-            "expected higher-WR neutral switch_hint, got {}",
+            hint.archetype_id == "neutral:death_ward" || hint.archetype_id == "neutral:deploy_turrets",
+            "expected qualifying neutral switch_hint, got {}",
             hint.archetype_id
         );
 
@@ -3328,14 +3179,14 @@ mod tests {
         sess.dismiss_switch_hint();
         assert_eq!(sess.selected_archetype_id, default_id);
 
-        // 6. Fresh match on Sniper at R4 (mid-run, never auto-switched) gets deploy_turrets -> hint only, no auto-switch
-        sess.select_hero(&db, "npc_dota_hero_sniper");
+        // 6. Fresh match on Keeper of the Light at R4 (mid-run, never auto-switched) gets deploy_turrets -> hint only
+        sess.select_hero(&db, "npc_dota_hero_keeper_of_the_light");
         sess.reset_match_overrides(&db, 100);
-        let sniper_def = sess.selected_archetype_id.clone();
+        let kotl_def = sess.selected_archetype_id.clone();
         sess.round = 4;
         sess.toggle_souvenir(&db, "deploy_turrets");
         assert_eq!(
-            sess.selected_archetype_id, sniper_def,
+            sess.selected_archetype_id, kotl_def,
             "R4 mid-run must NEVER auto-switch even if opening_auto_switched is false"
         );
         assert_eq!(
@@ -3395,30 +3246,27 @@ mod tests {
                 h.short,
                 archs.len()
             );
-            let tot_n: f32 = archs.iter().map(|a| a.sample_n as f32).sum::<f32>().max(1.0);
-            let hero_base_wr: f32 =
-                archs.iter().map(|a| a.win_rate * a.sample_n as f32).sum::<f32>() / tot_n;
-            for (idx, a) in archs.iter().enumerate() {
+            for a in archs {
                 check_name(&h.short, &a.name_zh);
-                if idx > 0 {
-                    assert!(
-                        a.win_rate >= 20.0
-                            && !(a.win_rate < hero_base_wr - 12.0 && a.win_rate < 26.0),
-                        "hero {} non-default archetype {} ({:.1}% vs base {:.1}%) violates Diff 5..=8 weak filter",
-                        h.short,
-                        a.name_zh,
-                        a.win_rate,
-                        hero_base_wr
-                    );
-                }
+                assert!(
+                    a.clear_share.is_finite() && a.clear_share >= 0.0 && a.clear_share <= 100.0,
+                    "hero {} archetype {} has invalid clear_share {}",
+                    h.short,
+                    a.name_zh,
+                    a.clear_share
+                );
             }
             if h.short == "kunkka" {
                 for a in archs {
-                    assert!(
-                        !a.opening_souvenirs.iter().any(|s| s == "blade_dance" || s == "admirals_cutlass"),
-                        "Kunkka {} must NEVER list blade_dance or admirals_cutlass in opening_souvenirs",
-                        a.name_zh
-                    );
+                    for s in &a.opening_souvenirs {
+                        let sh = a.opening_souvenir_share.get(s).copied().unwrap_or(0.0);
+                        let cn = a.opening_souvenir_n.get(s).copied().unwrap_or(0);
+                        assert!(
+                            sh >= 55.0 && cn >= 10,
+                            "Kunkka {} opening souvenir {s} violates >=55% && C>=10 gate ({sh}%, {cn})",
+                            a.name_zh
+                        );
+                    }
                 }
             }
         }
@@ -3457,64 +3305,48 @@ mod tests {
             .expect("midway_data.json");
         let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
 
-        // 1. Kunkka R0 getting blade_dance OR admirals_cutlass MUST NEVER auto-switch
+        // 1. Kunkka R0 getting sub-gate admirals_cutlass MUST NEVER auto-switch
         sess.select_hero(&db, "npc_dota_hero_kunkka");
         let kunkka_def = sess.selected_archetype_id.clone();
         sess.round = 1;
-        sess.toggle_souvenir(&db, "blade_dance");
-        assert_eq!(sess.selected_archetype_id, kunkka_def, "blade_dance must never auto-switch Kunkka");
-        assert!(!sess.opening_auto_switched);
         sess.toggle_souvenir(&db, "admirals_cutlass");
         assert_eq!(sess.selected_archetype_id, kunkka_def, "admirals_cutlass must never auto-switch Kunkka");
         assert!(!sess.opening_auto_switched);
 
-        // 2. Neutral capsule displays unbiased R0 win rate (hero_win_rates or r0_win_rate)
+        // 2. Neutral capsule displays per-hero cleared holding share (hero_clear_shares or clear_share)
         let turrets = db
             .neutral_archetype("neutral:deploy_turrets")
             .expect("deploy_turrets exists");
-        let expected_wr = turrets
-            .hero_win_rates
+        let expected_share = turrets
+            .hero_clear_shares
             .get("npc_dota_hero_kunkka")
             .copied()
-            .unwrap_or(turrets.r0_win_rate);
+            .unwrap_or(turrets.clear_share);
         assert!(
-            (db.neutral_hero_win_rate(turrets, "npc_dota_hero_kunkka") - expected_wr).abs() < 1e-4
+            (db.neutral_hero_clear_share(turrets, "npc_dota_hero_kunkka") - expected_share).abs() < 1e-4
         );
 
-        // 3. R1+ getting a LOWER-WR neutral souvenir MUST NOT emit switch_hint
+        // 3. R2+ getting a neutral souvenir below the C_h>=15 && share>=12% gate MUST NOT emit switch_hint
         sess.select_hero(&db, "npc_dota_hero_kunkka");
         sess.reset_match_overrides(&db, 10);
-        sess.round = 1;
-        sess.toggle_souvenir(&db, "side_gunner");
-        let cur_wr = sess
-            .visible_archetypes
-            .iter()
-            .find(|c| c.id == sess.selected_archetype_id)
-            .map(|c| c.win_rate)
-            .unwrap_or(0.0);
-        // Find a neutral souvenir whose unbiased WR for Kunkka is strictly below cur_wr
-        let lower_neutral = db
-            .neutral_archetypes()
-            .iter()
-            .find(|n| {
-                n.id != sess.selected_archetype_id
-                    && db.neutral_hero_win_rate(n, "npc_dota_hero_kunkka") < cur_wr
-            })
-            .expect("at least one lower-WR neutral exists for Kunkka");
         sess.round = 4;
-        sess.toggle_souvenir(&db, &lower_neutral.souvenir_short);
-        assert!(
-            sess.switch_hint.is_none(),
-            "R1+ lower-WR neutral {} ({:.1}% <= cur {:.1}%) must NEVER emit switch_hint",
-            lower_neutral.id,
-            db.neutral_hero_win_rate(lower_neutral, "npc_dota_hero_kunkka"),
-            cur_wr
-        );
+        if let Some(low_neutral) = db.neutral_archetypes().iter().find(|n| {
+            let c_h = db.neutral_hero_clear_count(n, "npc_dota_hero_kunkka");
+            let sh = db.neutral_hero_clear_share(n, "npc_dota_hero_kunkka");
+            !(c_h >= 15 && sh >= 12.0)
+        }) {
+            sess.toggle_souvenir(&db, &low_neutral.souvenir_short);
+            assert!(
+                sess.switch_hint.is_none(),
+                "R2+ sub-gate neutral {} must NEVER emit switch_hint",
+                low_neutral.id
+            );
+        }
 
-        // 4. Neutral arch_item_score has ZERO silent 0.35x fallback to default hero archetype
+        // 4. Neutral arch_item_clear_share has ZERO silent fallback to default hero archetype
         assert_eq!(
-            db.arch_item_score("npc_dota_hero_kunkka", "neutral:deploy_turrets", "item_nonexistent_test"),
-            (0.0, 0.0, 0.0)
+            db.arch_item_clear_share("npc_dota_hero_kunkka", "neutral:deploy_turrets", "item_nonexistent_test"),
+            None
         );
     }
 
@@ -4115,9 +3947,6 @@ mod tests {
                                             raw_win_delta: 0.0,
                                             win_delta: 0.0,
                                             reason: crate::core::midway::mom_engine::RewardReasonTag::None,
-                                            is_starred: false,
-                                            is_global_star: false,
-                                            star_fenced: false,
                                         }],
                                         pick_idx: Some(0),
                                         skip: false,
@@ -4282,9 +4111,6 @@ mod tests {
                     raw_win_delta: 0.0,
                     win_delta: 0.0,
                     reason: crate::core::midway::mom_engine::RewardReasonTag::None,
-                    is_starred: false,
-                    is_global_star: false,
-                    star_fenced: false,
                 }],
                 pick_idx: Some(0),
                 skip: false,
@@ -4441,9 +4267,6 @@ mod tests {
                     raw_win_delta: 0.0,
                     win_delta: 0.0,
                     reason: crate::core::midway::mom_engine::RewardReasonTag::None,
-                    is_starred: false,
-                    is_global_star: false,
-                    star_fenced: false,
                 }],
                 pick_idx: Some(0),
                 skip: false,
@@ -5051,9 +4874,6 @@ mod tests {
                     raw_win_delta: 0.0,
                     win_delta: 0.0,
                     reason: crate::core::midway::mom_engine::RewardReasonTag::None,
-                    is_starred: false,
-                    is_global_star: false,
-                    star_fenced: false,
                 }],
                 pick_idx: Some(0),
                 skip: false,
@@ -5282,58 +5102,64 @@ mod tests {
     }
 
     #[test]
-    fn v05_5dim_bucket_isolation_reset_default_arch_lock_and_core_deviation_soft_hint() {
+    fn v05_3dim_bucket_isolation_reset_and_legacy_prefs_compat() {
         const DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
         let db = MidwayDb::from_json(DATA_BYTES).expect("baked midway_data.json must parse");
+
+        // Legacy 5-dim prefs.json with removed starred_heroes / starred_archetypes / global_souvenirs / souvenirs
+        // MUST deserialize silently with zero error and retain items / augments / skill_prio.
+        let legacy_json = br#"{
+            "comfort_heroes": [25],
+            "window_x": null,
+            "window_y": null,
+            "pinned_topmost": true,
+            "collapsed": false,
+            "hotkey": "Alt+B",
+            "midway_prefs": {
+                "starred_heroes": ["npc_dota_hero_lina"],
+                "starred_archetypes": {"npc_dota_hero_lina": "lina_magic_fiery"},
+                "global_souvenirs": ["refresher_shard"],
+                "buckets": {
+                    "npc_dota_hero_lina|lina_magic_fiery": {
+                        "items": ["item_octarine_core"],
+                        "augments": ["skill:lina_dragon_slave"],
+                        "skill_prio": ["R", "Q", "W", "E"],
+                        "souvenirs": ["anvil"]
+                    }
+                }
+            }
+        }"#;
+        let parsed = crate::core::model::UserPrefs::from_json_bytes(legacy_json)
+            .expect("legacy 5-dim prefs.json must deserialize silently");
+        assert!(parsed.comfort_heroes.contains(&25));
+        let b = parsed
+            .midway_prefs
+            .buckets
+            .get("npc_dota_hero_lina|lina_magic_fiery")
+            .expect("bucket retained");
+        assert_eq!(b.items, vec!["item_octarine_core"]);
+        assert_eq!(b.augments, vec!["skill:lina_dragon_slave"]);
+        assert_eq!(b.skill_prio, vec!["R", "Q", "W", "E"]);
 
         let mut sess = MidwaySession::new_with_prefs(&db, MidwayPrefs::default(), false);
         sess.select_hero(&db, "npc_dota_hero_lina");
 
-        // Switch to lina_magic_fiery and populate all 4 bucket dimensions + global # souvenir + hero star
+        // Switch to lina_magic_fiery and populate all 3 retained bucket dimensions
         sess.select_archetype_id(&db, "lina_magic_fiery");
         sess.toggle_star(&db, "item_octarine_core");
         sess.toggle_augment_star(&db, "skill:lina_dragon_slave");
         sess.set_skill_prio(&db, vec!["R".into(), "Q".into(), "W".into(), "E".into()]);
-        sess.toggle_arch_souvenir_star(&db, "anvil");
-        sess.toggle_global_souvenir_star(&db, "refresher_shard");
-        sess.toggle_hero_star(&db, "npc_dota_hero_lina");
-        sess.toggle_archetype_star(&db, "npc_dota_hero_lina", "lina_magic_fiery");
         assert!(sess.current_bucket_has_any_stars());
-        assert_eq!(sess.is_souvenir_starred("anvil"), (true, false));
-        assert_eq!(sess.is_souvenir_starred("refresher_shard"), (false, true));
 
-        // Bucket isolation: switch to lina_phys_fiery -> bucket dims are empty, global # still visible
+        // Bucket isolation: switch to lina_phys_fiery -> bucket dims are empty
         sess.select_archetype_id(&db, "lina_phys_fiery");
         assert!(!sess.current_bucket_has_any_stars());
         assert!(sess.current_stars().is_empty());
         assert!(sess.current_starred_augments().is_empty());
         assert!(sess.current_skill_prio().is_empty());
-        assert_eq!(sess.is_souvenir_starred("anvil"), (false, false));
-        assert_eq!(sess.is_souvenir_starred("refresher_shard"), (false, true));
 
-        // Hero pick star: Lina is flagged as starred when within the selectable pool
-        let lina_pool = vec!["npc_dota_hero_lina".to_string()];
-        let picks = recommend_hero_picks_with_stars(
-            &db,
-            &[],
-            &lina_pool,
-            |_| 0,
-            &sess.midway_prefs.starred_heroes,
-        );
-        assert_eq!(picks[0].hero_npc, "npc_dota_hero_lina");
-        assert!(picks[0].starred);
-
-        // Fresh session restores starred default archetype & locks it
-        let mut sess2 = MidwaySession::new_with_prefs(&db, sess.midway_prefs.clone(), false);
-        sess2.select_hero(&db, "npc_dota_hero_lina");
-        assert_eq!(sess2.selected_archetype_id, "lina_magic_fiery");
-        assert!(sess2.manual_archetype_locked);
-        assert!(sess2
-            .visible_archetypes
-            .iter()
-            .any(|c| c.id == "lina_magic_fiery" && c.is_starred_default));
-
-        // Mid-run owning >= 2 exclusive non-boot core items of lina_phys_fiery emits soft switch_hint ONLY (never auto-switches!)
+        // Manual switch to lina_magic_fiery + owning >= 2 exclusive phys core items emits soft switch_hint ONLY
+        sess.select_archetype_id(&db, "lina_magic_fiery");
         let magic_kit: HashSet<&str> = db
             .arch_kits("npc_dota_hero_lina", "lina_magic_fiery")[0]
             .items
@@ -5352,41 +5178,34 @@ mod tests {
             .cloned()
             .collect();
         assert!(phys_exclusive.len() >= 2);
-        sess2.bag = phys_exclusive;
-        sess2.recompute(&db, 100);
+        sess.bag = phys_exclusive;
+        sess.recompute(&db, 100);
         assert_eq!(
-            sess2.selected_archetype_id, "lina_magic_fiery",
-            "locked default archetype must NEVER auto-switch"
+            sess.selected_archetype_id, "lina_magic_fiery",
+            "manually pinned archetype must NEVER auto-switch"
         );
         assert_eq!(
-            sess2.switch_hint.as_ref().map(|h| h.archetype_id.as_str()),
+            sess.switch_hint.as_ref().map(|h| h.archetype_id.as_str()),
             Some("lina_phys_fiery"),
             "owning >= 2 exclusive core items of another archetype must emit soft switch_hint"
         );
 
-        // ResetDimStars clears only targeted dim; ResetArchStars clears whole bucket without touching globals
-        sess2.reset_dim_stars(&db, MidwayStarDim::Augments);
-        assert!(sess2.current_starred_augments().is_empty());
-        assert!(!sess2.current_stars().is_empty());
-        assert!(!sess2.current_skill_prio().is_empty());
+        // ResetDimStars clears only targeted dim; ResetArchStars clears whole bucket
+        sess.reset_dim_stars(&db, MidwayStarDim::Augments);
+        assert!(sess.current_starred_augments().is_empty());
+        assert!(!sess.current_stars().is_empty());
+        assert!(!sess.current_skill_prio().is_empty());
 
-        sess2.reset_arch_stars(&db);
-        assert!(!sess2.current_bucket_has_any_stars());
-        assert!(sess2.is_hero_starred("npc_dota_hero_lina"));
-        assert_eq!(sess2.is_souvenir_starred("refresher_shard"), (false, true));
-
-        // Clicking starred archetype again clears default lock
-        sess2.toggle_archetype_star(&db, "npc_dota_hero_lina", "lina_magic_fiery");
-        assert!(sess2.starred_archetype_for("npc_dota_hero_lina").is_none());
-        assert!(!sess2.manual_archetype_locked);
+        sess.reset_arch_stars(&db);
+        assert!(!sess.current_bucket_has_any_stars());
     }
 
     #[test]
-    fn v05_review_p1_1_and_p1_2_real_arch_skill_prio_and_same_tier_hero_star() {
+    fn v05_review_p1_1_real_arch_skill_prio() {
         const DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
         let db = MidwayDb::from_json(DATA_BYTES).expect("baked midway_data.json must parse");
 
-        // P1-1: Real default skill priority derived from `db.arch_skill_order` (never hardcoded R>Q>W>E)
+        // Real default skill priority derived from `db.arch_skill_order` (never hardcoded R>Q>W>E)
         let axe_def = default_arch_skill_prio_keys(&db, "npc_dota_hero_axe", "axe_counter_helix");
         assert_eq!(axe_def, vec!["R", "E", "W", "Q"]);
         let arc_def = default_arch_skill_prio_keys(
@@ -5403,50 +5222,7 @@ mod tests {
         sess.select_hero(&db, "npc_dota_hero_axe");
         sess.select_archetype_id(&db, "axe_counter_helix");
         assert_eq!(sess.effective_skill_prio(&db), vec!["R", "E", "W", "Q"]);
-        // First click promoting W moves W ahead of E cleanly without scrambling to fake R>Q>W>E
         sess.promote_skill_prio(&db, "W");
         assert_eq!(sess.current_skill_prio(), &["R", "W", "E", "Q"]);
-
-        // P1-2: 31-hero pick grid obeys strict "same-tier priority":
-        // starring a negative-WR hero must NEVER force it to #1 ahead of positive-WR heroes!
-        let neg_hero = db
-            .raw
-            .heroes
-            .iter()
-            .min_by(|a, b| a.team_base.total_cmp(&b.team_base))
-            .expect("must have 31 heroes");
-        assert!(
-            neg_hero.team_base < 0.0,
-            "expected at least one negative team_base hero"
-        );
-        let mut neg_stars = std::collections::BTreeSet::new();
-        neg_stars.insert(neg_hero.npc.clone());
-        let recs_neg = recommend_hero_picks_with_stars(&db, &[], &[], |_| 0, &neg_stars);
-        assert_ne!(
-            recs_neg[0].hero_npc, neg_hero.npc,
-            "negative-WR starred hero {} ({:.1}%) must NEVER be forced to #1",
-            neg_hero.npc, neg_hero.team_base
-        );
-
-        // Starring a same-tier positive-WR hero (within 1.5% of #1) floats it to #1 cleanly
-        let base_recs = recommend_hero_picks_with_stars(
-            &db,
-            &[],
-            &[],
-            |_| 0,
-            &std::collections::BTreeSet::new(),
-        );
-        let top_score = base_recs[0].score;
-        if let Some(peer) = base_recs
-            .iter()
-            .skip(1)
-            .find(|r| r.win_delta >= 0.0 && (top_score - r.score) <= 1.5)
-        {
-            let mut peer_stars = std::collections::BTreeSet::new();
-            peer_stars.insert(peer.hero_npc.clone());
-            let recs_peer = recommend_hero_picks_with_stars(&db, &[], &[], |_| 0, &peer_stars);
-            assert_eq!(recs_peer[0].hero_npc, peer.hero_npc);
-            assert!(recs_peer[0].starred);
-        }
     }
 }

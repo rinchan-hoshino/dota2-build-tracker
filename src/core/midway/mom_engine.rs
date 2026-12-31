@@ -68,13 +68,6 @@ pub struct RewardCardOverlay {
     pub win_delta: f32,
     /// Strongly typed reason tag formatted exclusively by `i18n::format_reward_reason`.
     pub reason: RewardReasonTag,
-    /// True when this card matches the user's archetype `*` or global `#` starred souvenir.
-    pub is_starred: bool,
-    /// True when starred via global `#` (`MidwayPrefs.global_souvenirs`).
-    pub is_global_star: bool,
-    /// True when the anti-blind-pick circuit breaker triggered (`win_delta < -1.5%` or lags best by `>= 5.0%`),
-    /// keeping `pick_idx` on data-best while dual-badging this card as `★收藏`.
-    pub star_fenced: bool,
 }
 
 /// Overlay state for Crumpy (炸毛怪), Door Prize (入场奖品), and all 17 in-run visitors.
@@ -585,9 +578,6 @@ pub fn reward_to_overlay(r: &Reward, place: &Place) -> RewardOverlayState {
             raw_win_delta: opt.score as f32,
             win_delta: opt.score as f32,
             reason: parse_reward_reason(&opt.why),
-            is_starred: false,
-            is_global_star: false,
-            star_fenced: false,
         });
     }
     let mut state = RewardOverlayState {
@@ -750,7 +740,7 @@ pub fn apply_archetype_reward_deltas_with_ctx(
             delta = db
                 .arch_visitor_delta(hero_npc, arch_id, "DoorPrize", short)
                 .or_else(|| {
-                    let s = db.arch_souv_win_points(hero_npc, arch_id, short);
+                    let s = db.arch_souv_utility(hero_npc, arch_id, short);
                     if s.abs() > 0.001 {
                         Some(s)
                     } else {
@@ -772,91 +762,6 @@ pub fn apply_archetype_reward_deltas_with_ctx(
         }
     }
     finalize_reward_overlay(reward);
-}
-
-/// Apply user-starred souvenirs (archetype `*` and global `#`) onto a finalized `RewardOverlayState`
-/// with the `§2.2 ④` anti-blind-pick circuit breaker:
-/// - Starred card is promoted to `pick_idx` ONLY when `win_delta >= -1.5` AND `(best_data_delta - win_delta) < 5.0`.
-/// - Otherwise `pick_idx` stays on data-best and `card.star_fenced = true` (dual-badge `★收藏` + `数据最优`).
-pub fn apply_starred_souvenirs_to_reward(
-    reward: &mut RewardOverlayState,
-    arch_souvenirs: &[String],
-    global_souvenirs: &std::collections::BTreeSet<String>,
-) {
-    for c in &mut reward.cards {
-        c.is_starred = false;
-        c.is_global_star = false;
-        c.star_fenced = false;
-    }
-    if arch_souvenirs.is_empty() && global_souvenirs.is_empty() {
-        return;
-    }
-
-    fn norm_short(id: &str) -> &str {
-        id.trim()
-            .trim_start_matches("buy_")
-            .trim_start_matches("item_dark_carnival_relic_")
-    }
-
-    let best_data_delta = reward
-        .cards
-        .iter()
-        .filter(|c| !c.id.eq_ignore_ascii_case("leave"))
-        .map(|c| c.win_delta)
-        .fold(f32::NEG_INFINITY, f32::max);
-
-    let mut best_star: Option<(usize, f32, bool)> = None;
-    for (idx, c) in reward.cards.iter_mut().enumerate() {
-        if c.id.eq_ignore_ascii_case("leave") {
-            continue;
-        }
-        let sh = norm_short(&c.id);
-        let in_arch = arch_souvenirs.iter().any(|s| norm_short(s) == sh);
-        let in_global = global_souvenirs.iter().any(|s| norm_short(s) == sh);
-        if in_arch || in_global {
-            c.is_starred = true;
-            c.is_global_star = in_global && !in_arch;
-            let passes_guard = c.win_delta >= -1.5
-                && (best_data_delta.is_infinite() || (best_data_delta - c.win_delta) < 5.0);
-            if passes_guard {
-                let replace = match best_star {
-                    None => true,
-                    Some((_, bd, was_arch)) => {
-                        c.win_delta > bd + 1e-4
-                            || ((c.win_delta - bd).abs() <= 1e-4 && in_arch && !was_arch)
-                    }
-                };
-                if replace {
-                    best_star = Some((idx, c.win_delta, in_arch));
-                }
-            } else {
-                c.star_fenced = true;
-            }
-        }
-    }
-
-    if let Some((star_idx, _, _)) = best_star {
-        reward.pick_idx = Some(star_idx);
-        reward.skip = false;
-        reward.banner = None;
-    }
-}
-
-/// Full star-aware archetype reward delta evaluator combining `apply_archetype_reward_deltas_with_ctx`
-/// and `apply_starred_souvenirs_to_reward`.
-#[allow(clippy::too_many_arguments)]
-pub fn apply_archetype_reward_deltas_with_stars(
-    db: &MidwayDb,
-    hero_npc: &str,
-    arch_id: &str,
-    bag: &[String],
-    starred_items: &HashSet<String>,
-    arch_souvenirs: &[String],
-    global_souvenirs: &std::collections::BTreeSet<String>,
-    reward: &mut RewardOverlayState,
-) {
-    apply_archetype_reward_deltas_with_ctx(db, hero_npc, arch_id, bag, starred_items, reward);
-    apply_starred_souvenirs_to_reward(reward, arch_souvenirs, global_souvenirs);
 }
 
 /// Portable Mode 2 vision & recommendation engine.
@@ -1965,21 +1870,6 @@ pub fn build_mom_overlay_scene_full_with_prefs(
         let starred_augments: &[String] = bucket_prefs
             .map(|b| b.augments.as_slice())
             .unwrap_or(&[]);
-        let mut starred_souvenirs_vec: Vec<String> = Vec::new();
-        if let Some(bp) = bucket_prefs {
-            starred_souvenirs_vec.extend(bp.souvenirs.iter().cloned());
-        }
-        if let Some(mp) = midway_prefs {
-            for gs in &mp.global_souvenirs {
-                if !starred_souvenirs_vec.iter().any(|x| x == gs) {
-                    starred_souvenirs_vec.push(gs.clone());
-                }
-            }
-        }
-        let empty_hero_stars = std::collections::BTreeSet::new();
-        let starred_heroes = midway_prefs
-            .map(|p| &p.starred_heroes)
-            .unwrap_or(&empty_hero_stars);
 
         let shop = &analysis.shop;
         if !shop.open {
@@ -1995,30 +1885,23 @@ pub fn build_mom_overlay_scene_full_with_prefs(
                     }
                 }
                 let avail_vec: Vec<String> = avail_map.keys().map(|s| (*s).to_string()).collect();
-                let all_recs = crate::core::midway::recommend::recommend_hero_picks_with_stars(
+                let all_recs = crate::core::midway::recommend::recommend_hero_picks_with_ids(
                     db,
                     &analysis.mates,
                     &avail_vec,
                     |_| 0,
-                    starred_heroes,
                 );
                 let mut badges = Vec::new();
                 for rec in all_recs {
                     if let Some(&rect) = avail_map.get(rec.hero_npc.as_str()) {
                         let rank = (badges.len() + 1) as u8;
-                        let pct = rec.score.round() as i32;
-                        let badge_text = if pct >= 0 {
-                            format!("#{rank} +{pct}%")
-                        } else {
-                            format!("#{rank} {pct}%")
-                        };
+                        let badge_text = format!("#{rank} · {:.1}%", rec.clear_share);
                         badges.push(HeroPickSlotBadge {
                             rank,
                             hero_npc: rec.hero_npc,
                             hero_zh: rec.zh,
                             score_delta: rec.score,
                             badge_text,
-                            starred: rec.starred,
                             rect,
                         });
                         if badges.len() >= 5 {
@@ -2294,7 +2177,6 @@ pub fn build_mom_overlay_scene_full_with_prefs(
             bag,
             starred_targets: &starred_targets,
             starred_augments,
-            starred_souvenirs: &starred_souvenirs_vec,
             gold: eff_gold,
             round: eff_round,
             lives: eff_lives,
@@ -4634,9 +4516,6 @@ mod tests {
                     x: 0.42,
                     y: 0.40,
                     card_w: 0.14,
-                    is_starred: false,
-                    is_global_star: false,
-                    star_fenced: false,
                 },
                 RewardCardOverlay {
                     id: "leave".to_string(),
@@ -4647,9 +4526,6 @@ mod tests {
                     x: 0.64,
                     y: 0.40,
                     card_w: 0.14,
-                    is_starred: false,
-                    is_global_star: false,
-                    star_fenced: false,
                 },
             ],
             pick_idx: Some(1),
@@ -5836,69 +5712,6 @@ mod tests {
                 .any(|b| (b.rect.x - (0.256 - 0.068)).abs() < 0.03),
             "owning 2× Bracer must turn off Bracer highlight; got: {:?}",
             scene_two.boxes
-        );
-    }
-
-    #[test]
-    fn v05_souvenir_star_promotion_and_circuit_breaker_at_minus1p5_and_5pp() {
-        let mk_card = |id: &str, delta: f32| RewardCardOverlay {
-            id: id.to_string(),
-            name_zh: id.to_string(),
-            x: 0.5,
-            y: 0.5,
-            card_w: 0.145,
-            raw_win_delta: delta,
-            win_delta: delta,
-            reason: RewardReasonTag::None,
-            is_starred: false,
-            is_global_star: false,
-            star_fenced: false,
-        };
-
-        // Case A: Starred card win_delta = +1.0% vs data-best +4.5% (gap 3.5% < 5.0%, >= -1.5%) -> pick_idx moves to starred
-        let mut rew_pass = RewardOverlayState {
-            npc_en: "Door Prize".to_string(),
-            npc_zh: "入场奖品".to_string(),
-            cards: vec![mk_card("best_souv", 4.5), mk_card("my_fav", 1.0)],
-            pick_idx: Some(0),
-            skip: false,
-            banner: None,
-        };
-        let empty_global = std::collections::BTreeSet::new();
-        apply_starred_souvenirs_to_reward(&mut rew_pass, &["my_fav".to_string()], &empty_global);
-        assert_eq!(rew_pass.pick_idx, Some(1));
-        assert!(rew_pass.cards[1].is_starred && !rew_pass.cards[1].star_fenced);
-
-        // Case B: Starred card win_delta = -2.0% (< -1.5%) -> circuit breaker keeps data-best & sets star_fenced
-        let mut rew_neg = RewardOverlayState {
-            npc_en: "Door Prize".to_string(),
-            npc_zh: "入场奖品".to_string(),
-            cards: vec![mk_card("best_souv", 1.5), mk_card("trap_fav", -2.0)],
-            pick_idx: Some(0),
-            skip: false,
-            banner: None,
-        };
-        apply_starred_souvenirs_to_reward(&mut rew_neg, &["trap_fav".to_string()], &empty_global);
-        assert_eq!(rew_neg.pick_idx, Some(0), "win_delta < -1.5% must trigger circuit breaker");
-        assert!(rew_neg.cards[1].is_starred && rew_neg.cards[1].star_fenced);
-
-        // Case C: Global `#` starred card win_delta = +2.0% vs data-best +8.0% (gap 6.0% >= 5.0%) -> circuit breaker
-        let mut rew_gap = RewardOverlayState {
-            npc_en: "Door Prize".to_string(),
-            npc_zh: "入场奖品".to_string(),
-            cards: vec![mk_card("god_souv", 8.0), mk_card("global_fav", 2.0)],
-            pick_idx: Some(0),
-            skip: false,
-            banner: None,
-        };
-        let global_set: std::collections::BTreeSet<String> =
-            ["global_fav".to_string()].into_iter().collect();
-        apply_starred_souvenirs_to_reward(&mut rew_gap, &[], &global_set);
-        assert_eq!(rew_gap.pick_idx, Some(0), "gap >= 5.0% must trigger circuit breaker");
-        assert!(
-            rew_gap.cards[1].is_starred
-                && rew_gap.cards[1].is_global_star
-                && rew_gap.cards[1].star_fenced
         );
     }
 

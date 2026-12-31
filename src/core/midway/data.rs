@@ -117,12 +117,9 @@ impl ArchSkillProfile {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArchItemStat {
-    /// Natural single-list score: `EB_eq_delta(kappa=80) * min(pick_rate / 0.15, 1.0)`.
-    pub score: f32,
-    /// Equal-wealth controlled win-rate delta (percentage points, e.g. `+8.7`).
-    pub eq_delta: f32,
-    /// Pick rate inside this archetype (0.0..=1.0).
+    /// Cleared-run share inside this archetype (`C(h,A,it) / C(h,A)` in `0.0..=1.0`).
     pub pick_rate: f32,
+    /// Cleared-run sample count `C(h,A,it)` inside this archetype.
     pub sample_n: u32,
     /// Counterfactual missing-item win-rate drop `D_arch` in `[-0.5, +0.5]` (probability scale).
     #[serde(default)]
@@ -132,17 +129,14 @@ pub struct ArchItemStat {
     pub miss_eff_n: u32,
 }
 
-/// Complete 6-slot Diff-5 build kit family (4/6 overlap clustered, trap-filtered).
+/// Complete 6-slot Diff-5 cleared-run build kit family (4/6 overlap clustered, role-pure).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArchKit {
     /// Official 6-slot representative build (boots -> antiques -> core by cost desc).
     pub items: [String; 6],
-    /// Diff-5 6-slot family clear win rate (%).
-    pub win_rate: f32,
-    /// `win_rate - arch.full6_mean_wr` (percentage points).
-    pub wr_delta: f32,
-    /// Share of full-6 runs in this archetype (`0.0..=100.0`).
+    /// Share of full-6 cleared runs in this archetype (`0.0..=100.0`).
     pub pick_pct: f32,
+    /// Full-6 cleared-run sample count `C6(K)` in this archetype.
     pub sample_n: u32,
     /// Up to 3 most common swap items within this family (valid shop items in `items` table).
     #[serde(default)]
@@ -175,17 +169,13 @@ pub struct ArchItemTiming {
     pub late_wr: f32,
 }
 
-/// Empirical `(augment x item)` socket synergy baked from weighted Diff 5..=8 regular runs.
+/// Empirical `(augment x item)` cleared-run socket synergy baked from Diff 5+ clears.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AugmentItemSynergy {
     pub item_id: String,
-    /// Weighted clear win rate (%) when this augment is socketed on `item_id`.
-    pub win_rate: f32,
-    /// Win-rate delta vs this augment's overall average win rate (percentage points).
-    pub wr_delta: f32,
-    /// Share of all sockets of this augment placed on `item_id` (`0.0..=100.0`).
+    /// Share of cleared-run sockets of this augment placed on `item_id` (`0.0..=100.0`).
     pub pick_pct: f32,
-    /// Raw unweighted socket sample count.
+    /// Cleared-run socket sample count.
     pub sample_n: u32,
 }
 
@@ -197,19 +187,18 @@ pub struct HeroBuildArchetype {
     pub name_zh: String,
     /// Broad role category (`Physical | Magic | Frontline | Support`).
     pub role_archetype: Archetype,
-    /// Unbiased Diff-5 clear win rate in percent (e.g. `58.3`).
-    pub win_rate: f32,
+    /// Cleared-run share within this hero (`round1(100 * C(h,A) / sum C(h,A'))`).
+    #[serde(default, alias = "win_rate")]
+    pub clear_share: f32,
+    /// Cleared-run sample count `C(h,A)`.
     pub sample_n: u32,
-    /// Mean Diff-5 clear win rate (%) across all full-6-slot runs in this archetype.
-    #[serde(default)]
-    pub full6_mean_wr: f32,
-    /// Total full-6-slot Diff-5 runs in this archetype.
+    /// Total full-6-slot Diff-5 cleared runs `C6(h,A)` in this archetype.
     #[serde(default)]
     pub full6_n: u32,
-    /// Adaptive trap-filtered complete 6-slot kits (`1..=8`, sorted by `win_rate` desc).
+    /// Complete 6-slot cleared-run kits (`1..=8`, sorted by `sample_n` desc).
     #[serde(default)]
     pub kits: Vec<ArchKit>,
-    /// Positive-delta shop-buyable transition items (max 6, default unstarred).
+    /// Transition items (retained for schema compatibility; hidden in UI).
     #[serde(default)]
     pub transitions: Vec<ArchTransitionItem>,
     /// Silent per-item timing distribution (`item_id -> ArchItemTiming`).
@@ -218,25 +207,28 @@ pub struct HeroBuildArchetype {
     /// Core opening DoorPrize souvenirs (short IDs) that trigger a ONE-TIME auto-switch.
     #[serde(default)]
     pub opening_souvenirs: Vec<String>,
-    /// Conditional R0 win rate (%) for each souvenir in `opening_souvenirs`.
+    /// Conditional cleared share (%) for each souvenir in `opening_souvenirs`.
+    #[serde(default, alias = "opening_souvenir_wr")]
+    pub opening_souvenir_share: BTreeMap<String, f32>,
+    /// Conditional cleared count `C(h,A|dp=s)` for each opening souvenir.
     #[serde(default)]
-    pub opening_souvenir_wr: BTreeMap<String, f32>,
-    /// Archetype-conditioned natural single-list item stats (`item_id -> ArchItemStat`).
+    pub opening_souvenir_n: BTreeMap<String, u32>,
+    /// Archetype-conditioned cleared-run item stats (`item_id -> ArchItemStat`, all `C >= 1`).
     #[serde(default)]
     pub item_stats: BTreeMap<String, ArchItemStat>,
-    /// Archetype-conditioned augment win deltas (`aug_short -> delta_pct`).
+    /// Archetype-conditioned augment cleared-run share (`aug_short -> S_aug in 0..=100`).
     #[serde(default)]
     pub aug_stats: BTreeMap<String, f32>,
-    /// Archetype-conditioned souvenir win deltas (`souv_short -> delta_pct`).
+    /// Archetype-conditioned souvenir cleared-run share (`souv_short -> S_souv in 0..=100`).
     #[serde(default)]
     pub souv_stats: BTreeMap<String, f32>,
-    /// Archetype-conditioned visitor option win deltas (`"Npc:option" -> delta_pct`).
+    /// Archetype-conditioned visitor option scores (`"Npc:option" -> score`).
     #[serde(default)]
     pub visitor_stats: BTreeMap<String, f32>,
-    /// Archetype-conditioned LTO item/relic win deltas (`item_id -> delta_pct`).
+    /// Archetype-conditioned LTO item/relic scores (`item_id -> score`).
     #[serde(default)]
     pub lto_stats: BTreeMap<String, f32>,
-    /// Archetype-conditioned top skill order (first 10 non-attribute abilities).
+    /// Archetype-conditioned top cleared-run skill order (first 10 non-attribute abilities).
     #[serde(default)]
     pub skill_order: Vec<String>,
     /// Concise, mechanism-grounded Chinese combat playstyle guide (38-68 chars, shown expanded & collapsed).
@@ -254,42 +246,42 @@ pub struct NeutralBuildArchetype {
     pub name_zh: String,
     /// Broad role category (`Physical | Magic | Frontline | Support`).
     pub role_archetype: Archetype,
-    /// Unbiased R0 DoorPrize clear win rate in percent across all heroes.
-    pub r0_win_rate: f32,
-    /// Same-hero-adjusted high-difficulty win-rate lift in percentage points.
-    pub hero_adj_lift: f32,
+    /// Overall cleared-run holding rate (%) across all heroes.
+    #[serde(default, alias = "r0_win_rate")]
+    pub clear_share: f32,
+    /// Cleared-run sample count `C(N)`.
     pub sample_n: u32,
-    /// Mean Diff-5 clear win rate (%) across all full-6-slot runs in this neutral archetype.
-    #[serde(default)]
-    pub full6_mean_wr: f32,
-    /// Total full-6-slot Diff-5 runs in this neutral archetype.
+    /// Total full-6-slot Diff-5 cleared runs `C6(N)` in this neutral archetype.
     #[serde(default)]
     pub full6_n: u32,
-    /// Adaptive trap-filtered complete 6-slot kits (`1..=8`, sorted by `win_rate` desc).
+    /// Complete 6-slot cleared-run kits (`1..=8`, sorted by `sample_n` desc).
     #[serde(default)]
     pub kits: Vec<ArchKit>,
-    /// Positive-delta shop-buyable transition items (max 6, default unstarred).
+    /// Transition items (retained for schema compatibility; hidden in UI).
     #[serde(default)]
     pub transitions: Vec<ArchTransitionItem>,
     /// Silent per-item timing distribution (`item_id -> ArchItemTiming`).
     #[serde(default)]
     pub item_timings: BTreeMap<String, ArchItemTiming>,
-    /// Per-hero unbiased R0 conditional win rate (`hero_npc -> win_rate_pct`, N >= 15).
+    /// Per-hero cleared-run holding rate (`hero_npc -> clear_share_pct`).
+    #[serde(default, alias = "hero_win_rates")]
+    pub hero_clear_shares: BTreeMap<String, f32>,
+    /// Per-hero cleared-run holding count (`hero_npc -> C(h, N)`).
     #[serde(default)]
-    pub hero_win_rates: BTreeMap<String, f32>,
-    /// Conditioned natural single-list item stats (`item_id -> ArchItemStat`).
+    pub hero_clear_counts: BTreeMap<String, u32>,
+    /// Conditioned cleared-run item stats (`item_id -> ArchItemStat`, all `C >= 1`).
     #[serde(default)]
     pub item_stats: BTreeMap<String, ArchItemStat>,
-    /// Conditioned augment win deltas (`aug_short -> delta_pct`).
+    /// Conditioned augment cleared-run share (`aug_short -> S_aug in 0..=100`).
     #[serde(default)]
     pub aug_stats: BTreeMap<String, f32>,
-    /// Conditioned souvenir win deltas (`souv_short -> delta_pct`).
+    /// Conditioned souvenir cleared-run share (`souv_short -> S_souv in 0..=100`).
     #[serde(default)]
     pub souv_stats: BTreeMap<String, f32>,
-    /// Conditioned visitor option win deltas (`"Npc:option" -> delta_pct`).
+    /// Conditioned visitor option scores (`"Npc:option" -> score`).
     #[serde(default)]
     pub visitor_stats: BTreeMap<String, f32>,
-    /// Conditioned LTO item/relic win deltas (`item_id -> delta_pct`).
+    /// Conditioned LTO item/relic scores (`item_id -> score`).
     #[serde(default)]
     pub lto_stats: BTreeMap<String, f32>,
     /// Concise, mechanism-grounded Chinese combat playstyle guide (38-68 chars, shown expanded & collapsed).
@@ -308,7 +300,7 @@ pub struct MidwayHero {
     /// Valid archetypes for this hero (1..=3), ordered by default affinity.
     pub archetypes: Vec<Archetype>,
     /// Data-mined high-difficulty (Diff >= 5) distinct gameplay archetypes (1..=3),
-    /// ordered by default priority (highest-WR / primary archetype first).
+    /// ordered by cleared-run count DESC (`#1` default).
     #[serde(default)]
     pub build_archetypes: Vec<HeroBuildArchetype>,
     /// Secret Aghanim (The Apex Mage) standalone build archetype, surfaced ONLY after
@@ -317,15 +309,19 @@ pub struct MidwayHero {
     pub aghanim_archetype: Option<HeroBuildArchetype>,
     /// Economy multiplier relative to average hero.
     pub eco: f32,
-    /// Base team win-point delta.
-    pub team_base: f32,
-    /// Hero-specific item win deltas: item_id -> (delta_pct, sample_count)
+    /// High-difficulty cleared-run count `C(h)`.
+    #[serde(default)]
+    pub clear_count: u32,
+    /// High-difficulty cleared-run share `S(h) = round1(100 * C(h) / P_clear)`.
+    #[serde(default)]
+    pub clear_share: f32,
+    /// Hero-specific cleared-run item stats: `item_id -> (clear_share_pct, clear_count)`
     pub item_stats: BTreeMap<String, (f32, f32)>,
-    /// Hero-specific late completion winrate: item_id -> (winrate_pct, weighted_share)
+    /// Hero-specific late completion stats: `item_id -> (clear_share_pct, weighted_share)`
     pub late_stats: BTreeMap<String, (f32, f32)>,
-    /// Hero-specific souvenir win deltas: souv_short -> (delta_pct, sample_count)
+    /// Hero-specific cleared-run souvenir stats: `souv_short -> (clear_share_pct, clear_count)`
     pub souv_stats: BTreeMap<String, (f32, f32)>,
-    /// Hero-specific augment win deltas: aug_short -> (delta_pct, sample_count)
+    /// Hero-specific cleared-run augment stats: `aug_short -> (clear_share_pct, clear_count)`
     pub aug_stats: BTreeMap<String, (f32, f32)>,
 }
 
@@ -572,53 +568,90 @@ impl MidwayDb {
             .find(|g| g.ids.iter().any(|x| x == item_id))
     }
 
-    /// Empirical-Bayes shrunk hero + global item win-point delta.
-    pub fn item_win_points(&self, hero_npc: &str, item_id: &str) -> (f32, f32) {
-        let g = self.raw.global_items.get(item_id).copied().unwrap_or((0.0, 0.0));
-        let h = self
-            .hero(hero_npc)
-            .and_then(|hero| hero.item_stats.get(item_id).copied())
-            .unwrap_or((0.0, 0.0));
-        let shrink_h = h.1 / (h.1 + 80.0);
-        let shrink_g = g.1 / (g.1 + 120.0);
-        (g.0 * shrink_g + h.0 * shrink_h, h.1)
+    /// Total high-difficulty cleared player records `P_clear = sum C(h)` (`.max(1)` guarded).
+    pub fn total_hero_clears(&self) -> u32 {
+        self.raw
+            .heroes
+            .iter()
+            .map(|h| h.clear_count)
+            .sum::<u32>()
+            .max(1)
     }
 
-    pub fn team_pair_synergy(&self, hero_a: &str, hero_b: &str) -> f32 {
-        let (a, b) = if hero_a < hero_b {
-            (hero_a, hero_b)
+    /// Cleared-run co-occurrence lift between candidate `hero_npc` and picked ally `ally_npc`:
+    /// `co_lift(h, a) = (C(h, a) + 20 * p0) / (C(a) * p0 + 20)` where `p0 = 3 * C(h) / (P_clear - C(a))`.
+    pub fn hero_co_lift(&self, hero_npc: &str, ally_npc: &str) -> f32 {
+        let p_clear = self.total_hero_clears() as f32;
+        let ch = self.hero(hero_npc).map(|h| h.clear_count as f32).unwrap_or(0.0);
+        let ca = self.hero(ally_npc).map(|h| h.clear_count as f32).unwrap_or(0.0);
+        if ch <= 0.0 || ca <= 0.0 {
+            return 1.0;
+        }
+        let denom_p0 = (p_clear - ca).max(1.0);
+        let p0 = (3.0 * ch / denom_p0).clamp(0.0, 1.0);
+        let (a, b) = if hero_npc < ally_npc {
+            (hero_npc, ally_npc)
         } else {
-            (hero_b, hero_a)
+            (ally_npc, hero_npc)
         };
         let key = format!("{a}|{b}");
-        let (delta, n) = self.raw.team_pairs.get(&key).copied().unwrap_or((0.0, 0.0));
-        delta * (n / (n + 150.0))
+        let c_ha = self
+            .raw
+            .team_pairs
+            .get(&key)
+            .map(|x| x.0.max(0.0))
+            .unwrap_or(0.0);
+        let lift = (c_ha + 20.0 * p0) / (ca * p0 + 20.0).max(1.0);
+        if lift.is_finite() {
+            lift.max(0.01)
+        } else {
+            1.0
+        }
     }
 
-    pub fn aug_win_points(&self, hero_npc: &str, affix_short: &str) -> f32 {
-        let g = self
-            .affix(affix_short)
-            .map(|a| a.global_delta)
-            .unwrap_or(0.0);
-        let h = self
+    /// Fallback hero-level cleared-run item share & count (`(clear_share_pct, clear_count)`).
+    pub fn hero_item_clear_share(&self, hero_npc: &str, item_id: &str) -> Option<(f32, u32)> {
+        let (share, count) = self
             .hero(hero_npc)
-            .and_then(|hero| hero.aug_stats.get(affix_short).copied())
-            .map(|(d, n)| d * (n / (n + 40.0)))
-            .unwrap_or(0.0);
-        g + h
+            .and_then(|hero| hero.item_stats.get(item_id).copied())?;
+        let n = count.round().max(0.0) as u32;
+        if n > 0 && share.is_finite() {
+            Some((share.clamp(0.0, 100.0), n))
+        } else {
+            None
+        }
     }
 
-    pub fn souv_win_points(&self, hero_npc: &str, souv_short: &str) -> f32 {
-        let g = self
-            .souvenir(souv_short)
-            .map(|s| s.global_delta)
-            .unwrap_or(0.0);
-        let h = self
+    /// Bounded monotone projection from cleared-run souvenir share `S_souv in [0, 100]`
+    /// to shop/reward utility `U_souv in [-2.0, 6.0]` (`0.0` when absent).
+    #[inline]
+    pub fn project_souv_utility(clear_share_pct: Option<f32>) -> f32 {
+        match clear_share_pct {
+            Some(s) if s.is_finite() => ((s - 12.0) * 0.20).clamp(-2.0, 6.0),
+            _ => 0.0,
+        }
+    }
+
+    /// Bounded monotone projection from cleared-run augment share `S_aug in [0, 100]`
+    /// to shop/placement utility `U_aug in [-3.0, 7.0]` (`0.0` when absent).
+    #[inline]
+    pub fn project_aug_utility(clear_share_pct: Option<f32>) -> f32 {
+        match clear_share_pct {
+            Some(s) if s.is_finite() => ((s - 15.0) * 0.14).clamp(-3.0, 7.0),
+            _ => 0.0,
+        }
+    }
+
+    pub fn souv_utility(&self, hero_npc: &str, souv_short: &str) -> f32 {
+        let short = souv_short
+            .trim()
+            .trim_start_matches("item_dark_carnival_relic_");
+        let share = self
             .hero(hero_npc)
-            .and_then(|hero| hero.souv_stats.get(souv_short).copied())
-            .map(|(d, n)| d * (n / (n + 60.0)))
-            .unwrap_or(0.0);
-        g + h
+            .and_then(|hero| hero.souv_stats.get(short).copied())
+            .filter(|&(_, n)| n > 0.0)
+            .map(|(s, _)| s);
+        Self::project_souv_utility(share)
     }
 
     pub fn is_native_to_hero(&self, item_id: &str, hero_npc: &str) -> bool {
@@ -677,12 +710,20 @@ impl MidwayDb {
             .find(|n| n.souvenir_short == short)
     }
 
-    pub fn neutral_hero_win_rate(&self, neutral: &NeutralBuildArchetype, hero_npc: &str) -> f32 {
+    pub fn neutral_hero_clear_share(&self, neutral: &NeutralBuildArchetype, hero_npc: &str) -> f32 {
         neutral
-            .hero_win_rates
+            .hero_clear_shares
             .get(hero_npc)
             .copied()
-            .unwrap_or(neutral.r0_win_rate)
+            .unwrap_or(neutral.clear_share)
+    }
+
+    pub fn neutral_hero_clear_count(&self, neutral: &NeutralBuildArchetype, hero_npc: &str) -> u32 {
+        neutral
+            .hero_clear_counts
+            .get(hero_npc)
+            .copied()
+            .unwrap_or(0)
     }
 
     pub fn archetype_role(&self, hero_npc: &str, arch_id: &str) -> Archetype {
@@ -721,65 +762,95 @@ impl MidwayDb {
             .and_then(|a| a.item_stats.get(item_id))
     }
 
-    /// Archetype-conditioned natural item stat (`(natural_score, eq_delta, sample_n)`).
-    /// Supports both hero build archetypes and cross-hero `neutral:<short>` archetypes.
-    pub fn arch_item_score(&self, hero_npc: &str, arch_id: &str, item_id: &str) -> (f32, f32, f32) {
-        if arch_id.starts_with("neutral:") {
-            if let Some(n) = self.neutral_archetype(arch_id) {
-                if let Some(st) = n.item_stats.get(item_id) {
-                    return (st.score, st.eq_delta, st.sample_n as f32);
-                }
-                return (0.0, 0.0, 0.0);
+    /// Archetype-conditioned cleared-run item share (`(clear_share_pct, clear_count)`).
+    /// Returns `None` when `sample_n == 0`.
+    pub fn arch_item_clear_share(
+        &self,
+        hero_npc: &str,
+        arch_id: &str,
+        item_id: &str,
+    ) -> Option<(f32, u32)> {
+        if let Some(st) = self.arch_item_stat(hero_npc, arch_id, item_id) {
+            if st.sample_n > 0 && st.pick_rate.is_finite() {
+                return Some(((st.pick_rate * 100.0).clamp(0.0, 100.0), st.sample_n));
             }
+            return None;
         }
-        if let Some(arch) = self.build_archetype(hero_npc, arch_id) {
-            if let Some(st) = arch.item_stats.get(item_id) {
-                return (st.score, st.eq_delta, st.sample_n as f32);
-            }
-            return (0.0, 0.0, 0.0);
-        }
-        let (pts, runs) = self.item_win_points(hero_npc, item_id);
-        (pts, pts, runs)
+        None
     }
 
-    /// Archetype-conditioned augment win-point delta (supports hero and `neutral:<short>`).
-    pub fn arch_aug_win_points(&self, hero_npc: &str, arch_id: &str, affix_short: &str) -> f32 {
+    /// Archetype-conditioned cleared-run augment share `S_aug in [0.0, 100.0]`.
+    pub fn arch_aug_clear_share(
+        &self,
+        hero_npc: &str,
+        arch_id: &str,
+        affix_short: &str,
+    ) -> Option<f32> {
         let short = affix_short
             .trim()
             .trim_start_matches("item_dark_carnival_affix_");
         if arch_id.starts_with("neutral:") {
             if let Some(n) = self.neutral_archetype(arch_id) {
-                if let Some(&d) = n.aug_stats.get(short) {
-                    return d;
-                }
+                return n.aug_stats.get(short).copied().filter(|v| v.is_finite());
             }
         }
         if let Some(arch) = self.build_archetype(hero_npc, arch_id) {
-            if let Some(&d) = arch.aug_stats.get(short) {
-                return d;
+            if let Some(&v) = arch.aug_stats.get(short) {
+                if v.is_finite() {
+                    return Some(v.clamp(0.0, 100.0));
+                }
+            }
+            if !arch.aug_stats.is_empty() {
+                return None;
             }
         }
-        self.aug_win_points(hero_npc, short)
+        self.hero(hero_npc)
+            .and_then(|hero| hero.aug_stats.get(short).copied())
+            .filter(|&(s, n)| n > 0.0 && s.is_finite())
+            .map(|(s, _)| s.clamp(0.0, 100.0))
     }
 
-    /// Archetype-conditioned souvenir win-point delta (supports hero and `neutral:<short>`).
-    pub fn arch_souv_win_points(&self, hero_npc: &str, arch_id: &str, souv_short: &str) -> f32 {
+    /// Archetype-conditioned bounded augment utility `U_aug = ((S_aug - 15.0) * 0.14).clamp(-3.0, 7.0)`
+    /// (`0.0` when absent from table).
+    pub fn arch_aug_utility(&self, hero_npc: &str, arch_id: &str, affix_short: &str) -> f32 {
+        Self::project_aug_utility(self.arch_aug_clear_share(hero_npc, arch_id, affix_short))
+    }
+
+    /// Archetype-conditioned cleared-run souvenir share `S_souv in [0.0, 100.0]`.
+    pub fn arch_souv_clear_share(
+        &self,
+        hero_npc: &str,
+        arch_id: &str,
+        souv_short: &str,
+    ) -> Option<f32> {
         let short = souv_short
             .trim()
             .trim_start_matches("item_dark_carnival_relic_");
         if arch_id.starts_with("neutral:") {
             if let Some(n) = self.neutral_archetype(arch_id) {
-                if let Some(&d) = n.souv_stats.get(short) {
-                    return d;
-                }
+                return n.souv_stats.get(short).copied().filter(|v| v.is_finite());
             }
         }
         if let Some(arch) = self.build_archetype(hero_npc, arch_id) {
-            if let Some(&d) = arch.souv_stats.get(short) {
-                return d;
+            if let Some(&v) = arch.souv_stats.get(short) {
+                if v.is_finite() {
+                    return Some(v.clamp(0.0, 100.0));
+                }
+            }
+            if !arch.souv_stats.is_empty() {
+                return None;
             }
         }
-        self.souv_win_points(hero_npc, short)
+        self.hero(hero_npc)
+            .and_then(|hero| hero.souv_stats.get(short).copied())
+            .filter(|&(s, n)| n > 0.0 && s.is_finite())
+            .map(|(s, _)| s.clamp(0.0, 100.0))
+    }
+
+    /// Archetype-conditioned bounded souvenir utility `U_souv = ((S_souv - 12.0) * 0.20).clamp(-2.0, 6.0)`
+    /// (`0.0` when absent from table).
+    pub fn arch_souv_utility(&self, hero_npc: &str, arch_id: &str, souv_short: &str) -> f32 {
+        Self::project_souv_utility(self.arch_souv_clear_share(hero_npc, arch_id, souv_short))
     }
 
     /// Archetype-conditioned top skill order (first 10 non-attribute abilities).
@@ -956,12 +1027,11 @@ impl MidwayDb {
             .find(|e| e.item_id == canonical)
     }
 
-    /// Three-level counterfactual missing-item win-rate drop `D_miss in [-0.5, +0.5]`
-    /// (probability scale; e.g. `0.12` = missing this item drops win rate by 12pp):
+    /// Three-level counterfactual missing-item drop `D_miss in [-0.5, +0.5]`
+    /// (probability scale; preserves R4~R6 antique engine):
     /// 1. Matched `ArchKit` (`|kit_ctx ∩ kit.items| >= 5`) -> `kit.slot_miss_drop[i]`
-    /// 2. Archetype `item_stats[item_id].miss_drop` (when counterfactual data is present)
-    /// 3. Prior `mu_0 = clamp(0.45 * eq_delta_prob + 0.04 * pick_rate, -0.05, 0.16)`
-    ///    (falling back to `item_win_points` when archetype stat is absent).
+    /// 2. Archetype `item_stats[item_id].miss_drop` (when MH counterfactual data is present)
+    /// 3. Bounded cleared-share prior `mu_0 = (0.18 * clear_share_01).clamp(0.0, 0.14)` (`0.0` when absent).
     pub fn item_miss_drop(
         &self,
         hero_npc: &str,
@@ -996,20 +1066,24 @@ impl MidwayDb {
                 }
             }
             if let Some((_, d_kit)) = best_match {
-                return d_kit.clamp(-0.5, 0.5);
+                return if d_kit.is_finite() {
+                    d_kit.clamp(-0.5, 0.5)
+                } else {
+                    0.0
+                };
             }
         }
 
         if let Some(st) = self.arch_item_stat(hero_npc, arch_id, canonical) {
-            if st.miss_eff_n > 0 || st.miss_drop != 0.0 {
+            if (st.miss_eff_n > 0 || st.miss_drop != 0.0) && st.miss_drop.is_finite() {
                 return st.miss_drop.clamp(-0.5, 0.5);
             }
-            let eq_prob = st.eq_delta / 100.0;
-            return (0.45 * eq_prob + 0.04 * st.pick_rate).clamp(-0.05, 0.16);
+            if st.sample_n > 0 && st.pick_rate.is_finite() {
+                return (0.18 * st.pick_rate.clamp(0.0, 1.0)).clamp(0.0, 0.14);
+            }
         }
 
-        let (wp, _) = self.item_win_points(hero_npc, canonical);
-        (0.45 * (wp / 100.0)).clamp(-0.05, 0.16)
+        0.0
     }
 
     /// Compute counterfactual `miss_drop`-driven four-tier priorities (`T0..=T3`) for any
@@ -1151,7 +1225,10 @@ impl MidwayDb {
     }
 
     /// Cluster the hero's skill pool for `(hero_npc, arch_id)` into `CoreSkill` (1..=2),
-    /// `SupportSkill`, and `OffBuildSkill` from real `aug_stats` data.
+    /// `SupportSkill`, and `OffBuildSkill` from cleared-run `aug_stats` shares `S_aug in [0, 100]`:
+    /// - `#1` skill by `Sum_S` -> `CoreSkill(1.0)`
+    /// - `#2` skill if `Sum_S >= 0.45 * Sum_1 && Max_S >= 20.0` -> `CoreSkill(0.7)`
+    /// - Remaining skills: `Max_S >= 15.0` -> `SupportSkill`, else `OffBuildSkill`.
     pub fn classify_arch_skills(&self, hero_npc: &str, arch_id: &str) -> ArchSkillProfile {
         let mut profile = ArchSkillProfile::default();
         let aug_stats: Option<&BTreeMap<String, f32>> = if arch_id.starts_with("neutral:") {
@@ -1163,8 +1240,12 @@ impl MidwayDb {
             return profile;
         };
 
-        let mut by_target: HashMap<String, (f32, f32, u32)> = HashMap::new();
-        for (short, &delta) in stats {
+        // Per target skill: (sum_s, max_s)
+        let mut by_target: HashMap<String, (f32, f32)> = HashMap::new();
+        for (short, &s_aug) in stats {
+            if !s_aug.is_finite() || s_aug <= 0.0 {
+                continue;
+            }
             let Some(af) = self.affix(short) else {
                 continue;
             };
@@ -1180,21 +1261,18 @@ impl MidwayDb {
             if !af.hero.is_empty() && af.hero != hero_npc {
                 continue;
             }
-            let entry = by_target.entry(tgt.to_string()).or_insert((0.0, 0.0, 0));
-            if delta > 0.0 {
-                entry.0 += delta;
-            }
-            entry.1 += delta;
-            entry.2 += 1;
+            let entry = by_target.entry(tgt.to_string()).or_insert((0.0, 0.0));
+            entry.0 += s_aug;
+            entry.1 = entry.1.max(s_aug);
         }
 
         if by_target.is_empty() {
             return profile;
         }
 
-        let mut ranked: Vec<(String, f32, f32, u32)> = by_target
+        let mut ranked: Vec<(String, f32, f32)> = by_target
             .into_iter()
-            .map(|(tgt, (pos_sum, sum, n))| (tgt, pos_sum, sum / (n.max(1) as f32), n))
+            .map(|(tgt, (sum_s, max_s))| (tgt, sum_s, max_s))
             .collect();
         ranked.sort_by(|a, b| {
             b.1.total_cmp(&a.1)
@@ -1202,20 +1280,14 @@ impl MidwayDb {
                 .then_with(|| a.0.cmp(&b.0))
         });
 
-        let top_pos = ranked.first().map(|r| r.1).unwrap_or(0.0);
-        for (tgt, pos_sum, avg, _n) in ranked {
-            if avg > 0.0 && pos_sum > 0.0 {
-                if profile.core_skills.is_empty() && (avg >= 1.2 || pos_sum >= 4.0) {
-                    profile.core_skills.push((tgt, 1.0));
-                } else if profile.core_skills.len() == 1
-                    && avg >= 1.5
-                    && pos_sum >= 5.0
-                    && pos_sum >= top_pos * 0.40
-                {
-                    profile.core_skills.push((tgt, 0.7));
-                } else {
-                    profile.support_skills.push(tgt);
-                }
+        let sum1 = ranked.first().map(|r| r.1).unwrap_or(0.0);
+        for (idx, (tgt, sum_s, max_s)) in ranked.into_iter().enumerate() {
+            if idx == 0 && sum_s > 0.0 {
+                profile.core_skills.push((tgt, 1.0));
+            } else if idx == 1 && sum_s >= 0.45 * sum1 && max_s >= 20.0 {
+                profile.core_skills.push((tgt, 0.7));
+            } else if max_s >= 15.0 {
+                profile.support_skills.push(tgt);
             } else {
                 profile.off_build_skills.push(tgt);
             }
@@ -1225,6 +1297,7 @@ impl MidwayDb {
     }
 
     /// Classify an individual affix into `(SkillAffinity, core_rank_weight)` for `(hero_npc, arch_id)`.
+    /// Single hero-skill affixes with `S_aug < 5%` demote by one tier; universal pool `>= 8%` -> `SupportSkill`.
     pub fn classify_affix_affinity(
         &self,
         hero_npc: &str,
@@ -1241,29 +1314,33 @@ impl MidwayDb {
         if !af.hero.is_empty() && af.hero != hero_npc {
             return (SkillAffinity::OffBuildSkill, 0.0);
         }
+        let share_opt = self.arch_aug_clear_share(hero_npc, arch_id, &af.short);
         if !af.target.trim().is_empty()
             && !matches!(af.pool.as_str(), "Item" | "EventNPC" | "Souvenir")
         {
             let (aff, weight) = profile.classify_skill(af.target.trim());
-            // Guard: an individual negative affix on a non-core skill still counts as OffBuildSkill
-            let delta = self.arch_aug_win_points(hero_npc, arch_id, &af.short);
-            if aff == SkillAffinity::CoreSkill {
-                return if delta < -1.0 {
-                    (SkillAffinity::SupportSkill, 0.0)
-                } else {
-                    (SkillAffinity::CoreSkill, weight)
-                };
-            }
-            if aff == SkillAffinity::OffBuildSkill || delta <= -1.0 {
-                return (SkillAffinity::OffBuildSkill, 0.0);
-            }
-            return (SkillAffinity::SupportSkill, 0.0);
+            let low_single = share_opt.is_some_and(|s| s < 5.0);
+            return match aff {
+                SkillAffinity::CoreSkill => {
+                    if low_single {
+                        (SkillAffinity::SupportSkill, 0.0)
+                    } else {
+                        (SkillAffinity::CoreSkill, weight)
+                    }
+                }
+                SkillAffinity::SupportSkill => {
+                    if low_single {
+                        (SkillAffinity::OffBuildSkill, 0.0)
+                    } else {
+                        (SkillAffinity::SupportSkill, 0.0)
+                    }
+                }
+                SkillAffinity::OffBuildSkill => (SkillAffinity::OffBuildSkill, 0.0),
+            };
         }
-        let delta = self.arch_aug_win_points(hero_npc, arch_id, &af.short);
-        if delta <= -1.0 {
-            (SkillAffinity::OffBuildSkill, 0.0)
-        } else {
-            (SkillAffinity::SupportSkill, 0.0)
+        match share_opt {
+            Some(s) if s < 8.0 => (SkillAffinity::OffBuildSkill, 0.0),
+            _ => (SkillAffinity::SupportSkill, 0.0),
         }
     }
 }
@@ -1277,8 +1354,6 @@ mod tests {
         let legacy_stat_json = r#"{"score":4.2,"eq_delta":8.7,"pick_rate":0.62,"sample_n":140}"#;
         let st: ArchItemStat =
             serde_json::from_str(legacy_stat_json).expect("legacy ArchItemStat must deserialize");
-        assert!((st.score - 4.2).abs() < 1e-6);
-        assert!((st.eq_delta - 8.7).abs() < 1e-6);
         assert!((st.pick_rate - 0.62).abs() < 1e-6);
         assert_eq!(st.sample_n, 140);
         assert_eq!(st.miss_drop, 0.0);
@@ -1293,6 +1368,8 @@ mod tests {
         }"#;
         let kit: ArchKit =
             serde_json::from_str(legacy_kit_json).expect("legacy ArchKit must deserialize");
+        assert!((kit.pick_pct - 18.0).abs() < 1e-6);
+        assert_eq!(kit.sample_n, 55);
         assert!(kit.flex_items.is_empty());
         assert!(kit.slot_miss_drop.is_empty());
         let reser = serde_json::to_string(&kit).expect("serialize legacy kit");
@@ -1302,8 +1379,6 @@ mod tests {
         );
 
         let populated_stat = ArchItemStat {
-            score: 4.2,
-            eq_delta: 8.7,
             pick_rate: 0.62,
             sample_n: 140,
             miss_drop: 0.145,
@@ -1323,8 +1398,6 @@ mod tests {
                 "e".into(),
                 "f".into(),
             ],
-            win_rate: 61.5,
-            wr_delta: 4.2,
             pick_pct: 18.0,
             sample_n: 55,
             flex_items: vec!["g".into()],
@@ -1343,10 +1416,19 @@ mod tests {
         // 1. Shooter kits with high miss_drop Ballista -> T1
         for (hero, arch) in [
             ("npc_dota_hero_mirana", "mirana_phys_leap"),
-            ("npc_dota_hero_windrunner", "windrunner_windrunner_tailwind_dc"),
-            ("npc_dota_hero_windrunner", "windrunner_windrunner_focusfire_dc"),
+            ("npc_dota_hero_windrunner", "windrunner_windrunner_powershot_dc"),
+            ("npc_dota_hero_hoodwink", "hoodwink_phys_acorn"),
         ] {
-            let kit = &db.arch_kits(hero, arch)[0];
+            let kit = db
+                .arch_kits(hero, arch)
+                .iter()
+                .filter(|k| k.items.iter().any(|x| x == "item_dc_ballista"))
+                .max_by(|a, b| {
+                    let da = db.item_miss_drop(hero, arch, &a.items, "item_dc_ballista");
+                    let db_v = db.item_miss_drop(hero, arch, &b.items, "item_dc_ballista");
+                    da.total_cmp(&db_v)
+                })
+                .unwrap_or_else(|| panic!("{hero}/{arch} must retain a Ballista kit"));
             assert_eq!(kit.slot_miss_drop.len(), 6);
             let d = db.item_miss_drop(hero, arch, &kit.items, "item_dc_ballista");
             assert!(
@@ -1361,12 +1443,16 @@ mod tests {
             );
         }
 
-        // 2. Luxury Wind Waker on CM Freezing / Venomancer Noxious -> miss_drop < 0.05 -> T2/T3 (never T1)
+        // 2. Luxury Wind Waker on CM Freezing / Lina Magic -> miss_drop < 0.05 -> T2/T3 (never T1)
         for (hero, arch) in [
             ("npc_dota_hero_crystal_maiden", "crystal_maiden_crystal_maiden_freezing"),
-            ("npc_dota_hero_venomancer", "venomancer_venomancer_noxious_plague"),
+            ("npc_dota_hero_lina", "lina_magic_fiery"),
         ] {
-            let kit = &db.arch_kits(hero, arch)[0];
+            let kit = db
+                .arch_kits(hero, arch)
+                .iter()
+                .find(|k| k.items.iter().any(|x| x == "item_wind_waker"))
+                .unwrap_or_else(|| panic!("{hero}/{arch} must retain a Wind Waker kit"));
             let d = db.item_miss_drop(hero, arch, &kit.items, "item_wind_waker");
             assert!(
                 d < 0.05,

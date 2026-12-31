@@ -77,17 +77,17 @@ pub fn recommend_archetype(
     let mut best_team_note: Option<&'static str> = None;
 
     for (idx, &arch) in available.iter().enumerate() {
-        // 1. Base archetype win-point affinity for this hero (from win_model item clusters)
+        // 1. Base archetype cleared-run share affinity for this hero
         let mut item_sum = 0.0f32;
         let mut item_w = 0.0f32;
-        for (item_id, &(delta, runs)) in &hero.item_stats {
-            if runs < 60.0 {
+        for (item_id, &(share_pct, runs)) in &hero.item_stats {
+            if runs < 15.0 {
                 continue;
             }
             if let Some(it) = db.item(item_id) {
                 if it.cost >= 2000 && it.archetypes.contains(&arch) {
-                    let w = (runs / (runs + 120.0)).min(1.0);
-                    item_sum += delta * w;
+                    let w = (runs / (runs + 60.0)).min(1.0);
+                    item_sum += (share_pct * 0.10).clamp(0.0, 5.0) * w;
                     item_w += w;
                 }
             }
@@ -146,7 +146,7 @@ pub fn recommend_archetype(
         for sid in souvenirs {
             if let Some(s) = db.souvenir(sid) {
                 if s.archetypes.contains(&arch) {
-                    let bonus = 1.6 + db.souv_win_points(&hero.npc, &s.short).clamp(0.0, 2.0) * 0.5;
+                    let bonus = 1.6 + db.souv_utility(&hero.npc, &s.short).clamp(0.0, 2.0) * 0.5;
                     souv_fit += bonus;
                     if matched_souv_name.is_none() {
                         matched_souv_name = Some(s.zh.clone());

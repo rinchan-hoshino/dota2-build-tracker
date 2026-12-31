@@ -2,6 +2,15 @@
 
 All notable changes to Dota 2 Build Tracker (DBT) are documented in this file.
 
+## [0.5.2] - 2026-12-31
+
+### Changed
+- **Midway PVE pure cleared-run sample ranking**: Replaced all Midway PVE win rates, Empirical Bayes shrinkage, and signed `+/-%` deltas with high-difficulty (`d>=5 && w==1`) cleared-run sample counts (`clear_count`) and cleared-run shares (`clear_share%`) across heroes, archetypes, 6-slot kits, Core/Utility/Other items, augments, souvenirs, and skill orders.
+- **Zero red/green statistical coloring**: Removed `radiant_green`, `dire_red`, and `TEXT_CRIMSON` from all Midway statistical displays and in-game overlays; kept warm gold/ivory/muted/dim hierarchy, `<0.1%`/`<1%` low-share formatting (never `0.0%`), and `--` bottom-sinking for zero-sample `Other` items.
+- **6-slot kit card layout**: Upgraded the 44px left column inside the locked 56px kit row to show `[★ #N]`, cleared share `% ▾`, and compact cleared count `n=` (dimmed when `n < 15`); removed per-slot missing-delta `±%` badges while preserving the underlying `item_miss_drop` R4~R6 antique engine and bounded monotone utility projections.
+- **Midway favorites simplification**: Removed starring for Midway heroes, archetypes, and souvenirs (souvenir drawer chips are now static read-only references) while preserving Midway items, augments, skill priority, and Draft BP comfort heroes, with silent compatibility for legacy 5-dimension `prefs.json`.
+- **Click-through interception shell**: Replaced Window 3 D2D redrawing with a pure USER32/GDI `LWA_ALPHA=1` mouse interception shell aligned via `GetClientRect + ClientToScreen` + GPUI prepaint bounds, keeping the collapsed strip's expand button 100% click-through.
+
 ## [0.5.1] - 2026-12-31
 
 ### Fixed

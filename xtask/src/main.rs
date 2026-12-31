@@ -1,3 +1,4 @@
+mod clear_rank_verify;
 mod cos_publish;
 mod i18n_bake;
 mod meta_zh;
@@ -83,6 +84,7 @@ fn main() {
         "render-hover-audit" => midway_verify::cmd_render_hover_audit(&repo_root(), &args[1..]),
         "render-n5-ui-grid" => midway_verify::cmd_render_n5_ui_grid(&repo_root(), &args[1..]),
         "render-fix-verify" => midway_verify::cmd_render_fix_verify(&repo_root(), &args[1..]),
+        "verify-clear-rank" => clear_rank_verify::cmd_verify_clear_rank(&repo_root(), &args[1..]),
         "stitch-verify" => cmd_stitch_verify(&args[1..]),
         _ => {
             usage();
