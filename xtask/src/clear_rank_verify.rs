@@ -725,7 +725,7 @@ pub fn cmd_verify_clear_rank(repo_root: &Path, args: &[String]) -> Result<(), St
     let empty_vars = HashMap::new();
 
     for w in db.raw.heroes.windows(2) {
-        if w[0].clear_count < w[1].clear_count {
+        if w[0].clear_share < w[1].clear_share {
             mono_ok = false;
         }
     }
@@ -737,7 +737,7 @@ pub fn cmd_verify_clear_rank(repo_root: &Path, args: &[String]) -> Result<(), St
             agha_arch_cnt += 1;
         }
         for w in h.build_archetypes.windows(2) {
-            if w[0].sample_n < w[1].sample_n {
+            if w[0].clear_share < w[1].clear_share {
                 mono_ok = false;
             }
         }
@@ -747,7 +747,7 @@ pub fn cmd_verify_clear_rank(repo_root: &Path, args: &[String]) -> Result<(), St
                 zero_nan = false;
             }
             for w in arch.kits.windows(2) {
-                if w[0].sample_n < w[1].sample_n {
+                if w[0].pick_pct < w[1].pick_pct {
                     mono_ok = false;
                 }
             }
@@ -805,7 +805,7 @@ pub fn cmd_verify_clear_rank(repo_root: &Path, args: &[String]) -> Result<(), St
                 }
             }
             for w in board.other.windows(2) {
-                if w[0].clear_count < w[1].clear_count {
+                if (w[0].clear_count > 0) == (w[1].clear_count > 0) && w[0].pick_rate < w[1].pick_rate {
                     mono_ok = false;
                 }
             }

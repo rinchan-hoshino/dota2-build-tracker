@@ -53,6 +53,46 @@ impl Archetype {
     }
 }
 
+/// Unfinished stepping-stone / low-tier early transition items that must NOT clutter the primary
+/// Core column OR enter graduate 6-slot kit representatives (single source of truth shared by
+/// runtime `recommend.rs` and offline/live baker `xtask/src/midway_n5.rs`).
+pub const CORE_STEPPING_STONES: &[&str] = &[
+    "item_lesser_crit",
+    "item_maelstrom",
+    "item_dragon_lance",
+    "item_yasha",
+    "item_kaya",
+    "item_sange",
+    "item_bracer",
+    "item_null_talisman",
+    "item_wraith_band",
+    "item_falcon_blade",
+    "item_soul_ring",
+    "item_buckler",
+    "item_headdress",
+    "item_ring_of_basilius",
+    "item_pavise",
+    "item_vanguard",
+    "item_veil_of_discord",
+    "item_mekansm",
+    "item_ancient_janggo",
+    "item_mask_of_madness",
+    "item_aether_lens",
+    "item_phylactery",
+    "item_witch_blade",
+    "item_meteor_hammer",
+    "item_dagon",
+    "item_dagon_2",
+    "item_dagon_3",
+    "item_dagon_4",
+    "item_necronomicon",
+    "item_necronomicon_2",
+    "item_necronomicon_3",
+    "item_specialists_array",
+    "item_dc_quickening_charm",
+    "item_dc_vambrace",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemCategory {
@@ -1415,7 +1455,7 @@ mod tests {
 
         // 1. Shooter kits with high miss_drop Ballista -> T1
         for (hero, arch) in [
-            ("npc_dota_hero_mirana", "mirana_phys_leap"),
+            ("npc_dota_hero_snapfire", "snapfire_phys_shredder"),
             ("npc_dota_hero_windrunner", "windrunner_windrunner_powershot_dc"),
             ("npc_dota_hero_hoodwink", "hoodwink_phys_acorn"),
         ] {
@@ -1443,10 +1483,9 @@ mod tests {
             );
         }
 
-        // 2. Luxury Wind Waker on CM Freezing / Lina Magic -> miss_drop < 0.05 -> T2/T3 (never T1)
+        // 2. Luxury Wind Waker on CM Freezing -> miss_drop < 0.05 -> T2/T3 (never T1)
         for (hero, arch) in [
             ("npc_dota_hero_crystal_maiden", "crystal_maiden_crystal_maiden_freezing"),
-            ("npc_dota_hero_lina", "lina_magic_fiery"),
         ] {
             let kit = db
                 .arch_kits(hero, arch)

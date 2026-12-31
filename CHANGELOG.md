@@ -2,6 +2,17 @@
 
 All notable changes to Dota 2 Build Tracker (DBT) are documented in this file.
 
+## [0.5.3] - 2026-12-31
+
+### Changed
+- **Ecological difficulty plateau & post-12/17 live data rebake**: Replaced the legacy difficulty weighting and `diff >= 9` hard cutoff with a three-stage ecological plateau (`D5=5`, `D6=60`, `D7–13=220`, `D14–17=120`, `D18+=50`) and single-source streaming rebake over post-12/17 balance patch data (11 shards, 28,786 D5+ matches, 55,808 cleared runs, 60,940 counterfactual formed runs across 31 heroes, 63 visible archetypes, 31 Aghanim hidden archetypes, 5 neutral souvenir archetypes, and 489 6-slot kits).
+- **Supply-calibrated item reachability**: Introduced a three-stage acyclic DAG with recipe-tree-aware `OffersPool::true_reach_r8` reachability (`SUPPLY_GAMMA = 0.55`, clamped `[0.35, 1.0]`) while preserving unweighted `sample_n` clear counts and pure Mantel-Haenszel `miss_drop` values, exempting boots, zero-scroll auto-combines, and non-native items.
+
+### Fixed
+- **Endgame 6-slot kit purity & antique-axis medoid clustering**: Unified `CORE_STEPPING_STONES` to exclude all 34 stepping-stone components and unupgraded brown boots from finished kits, enforced per-kit deduplication and `<= 1` boots, and implemented `can_merge_kit` + dynamic mature medoid selection so common kits no longer swallow Ballista/antique kits.
+- **UI ranking consistency & Top-8 kit ordering**: Removed raw `sample_n / denom` overwriting in `finalize_cleared_kits` and aligned `core_cands`, `util_cands`, `cmp_by_clear_share`, and `recommend_hero_picks_with_ids` sort keys strictly to displayed `pick_rate` / `clear_share` percentages, eliminating visual order inversions.
+- **Small-sample noise filtering**: Restored raw minimum sample gating on `item_timings` under `x100` ecological weights and filtered small-sample `>= 25.0` transition spikes.
+
 ## [0.5.2] - 2026-12-31
 
 ### Changed

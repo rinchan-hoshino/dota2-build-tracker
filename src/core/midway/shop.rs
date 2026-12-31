@@ -2901,23 +2901,23 @@ mod tests {
     #[test]
     fn v05_review_p0_1_starred_attached_parts_and_stabilizer_preserve_gold_value_and_highlight() {
         let db = real_db();
-        let hero = "npc_dota_hero_kez";
-        let arch = "kez_phys_katana";
-        let profile = db.classify_arch_skills(hero, arch);
-        let off_skill = profile
-            .off_build_skills
-            .first()
-            .expect("kez_phys_katana must have an off_build skill")
-            .clone();
-        // Find a real non-shard/non-scepter affix targeting `off_skill`
-        let off_affix = db
+        let (hero, arch, profile, off_skill, off_affix) = db
             .raw
-            .affixes
+            .heroes
             .iter()
-            .find(|a| a.target == off_skill && a.pool != "Shard" && a.pool != "Scepter")
-            .expect("must have a non-shard affix targeting Kez off_build skill")
-            .id
-            .clone();
+            .find_map(|h| {
+                h.build_archetypes.iter().find_map(|a| {
+                    let profile = db.classify_arch_skills(&h.npc, &a.id);
+                    profile.off_build_skills.iter().find_map(|sk| {
+                        db.raw
+                            .affixes
+                            .iter()
+                            .find(|af| af.target == *sk && af.pool != "Shard" && af.pool != "Scepter")
+                            .map(|af| (h.npc.as_str(), a.id.as_str(), profile.clone(), sk.clone(), af.id.clone()))
+                    })
+                })
+            })
+            .expect("must find a visible archetype with an off_build skill and non-shard affix");
 
         // Pick a real starred 6-slot kit target and one of its active missing leaf parts
         let mut starred = HashSet::new();

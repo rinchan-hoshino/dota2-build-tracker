@@ -5075,9 +5075,28 @@ mod tests {
                 .map(|c| c.win_delta)
                 .collect()
         };
+        let expected_centered = |aid: &str| -> (Vec<f32>, Option<usize>) {
+            let raw = ["grow", "shrink", "gold"].map(|k| {
+                db.arch_visitor_delta("npc_dota_hero_shredder", aid, "Tubby", k)
+                    .expect("Tubby visitor delta must exist")
+            });
+            let mean = (raw[0] + raw[1] + raw[2]) / 3.0;
+            let vals: Vec<f32> = raw
+                .iter()
+                .map(|&v| ((v - mean) * 10.0).round() / 10.0)
+                .collect();
+            let pick = vals
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .map(|(i, _)| i);
+            (vals, pick)
+        };
+        let (exp_chakram, pick_chakram) =
+            expected_centered("shredder_shredder_chakram_damage");
         let first = chakram_deltas(&sess);
-        assert_eq!(first, vec![-5.4, 2.1, 3.2]);
-        assert_eq!(sess.overlay.reward.as_ref().unwrap().pick_idx, Some(2));
+        assert_eq!(first, exp_chakram);
+        assert_eq!(sess.overlay.reward.as_ref().unwrap().pick_idx, pick_chakram);
 
         // 10 consecutive GSI ticks must keep all 3 percentages bit-for-bit identical.
         for tick in 0..10 {
@@ -5090,15 +5109,16 @@ mod tests {
         }
 
         // Switching archetypes while reward overlay is open must cleanly recompute without drift:
-        // shredder_shredder_whirling_death: grow=-2.3, shrink=+5.8, gold=+0.6 -> mean=1.3667 -> [-3.7, +4.4, -0.8]
+        let (exp_whirl, pick_whirl) =
+            expected_centered("shredder_shredder_whirling_death");
         sess.select_archetype_id(&db, "shredder_shredder_whirling_death");
-        assert_eq!(chakram_deltas(&sess), vec![-3.7, 4.4, -0.8]);
-        assert_eq!(sess.overlay.reward.as_ref().unwrap().pick_idx, Some(1));
+        assert_eq!(chakram_deltas(&sess), exp_whirl);
+        assert_eq!(sess.overlay.reward.as_ref().unwrap().pick_idx, pick_whirl);
 
-        // Switching back to Chakram returns bit-for-bit to [-5.4, +2.1, +3.2].
+        // Switching back to Chakram returns bit-for-bit to `first`.
         sess.select_archetype_id(&db, "shredder_shredder_chakram_damage");
         assert_eq!(chakram_deltas(&sess), first);
-        assert_eq!(sess.overlay.reward.as_ref().unwrap().pick_idx, Some(2));
+        assert_eq!(sess.overlay.reward.as_ref().unwrap().pick_idx, pick_chakram);
     }
 
     #[test]

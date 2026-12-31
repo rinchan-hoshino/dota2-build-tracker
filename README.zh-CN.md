@@ -35,7 +35,7 @@
 
 ## 快速开始
 
-1. 前往 [GitHub Releases](https://github.com/rinchan-hoshino/dota2-build-tracker/releases) 下载 `DBT-v0.5.2-win64-portable.zip`。
+1. 前往 [GitHub Releases](https://github.com/rinchan-hoshino/dota2-build-tracker/releases) 下载 `DBT-v0.5.3-win64-portable.zip`。
 2. 解压到任意目录，双击运行 `dbt.exe`。
 3. 在 Steam 中右键 Dota 2 → 属性 → 启动选项，填入 `-gamestateintegration`（也可直接点击面板提示条一键复制）。
 4. 随时按 `Alt+B` 隐藏或唤起悬浮窗。

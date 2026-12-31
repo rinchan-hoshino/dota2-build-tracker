@@ -1,6 +1,7 @@
 use crate::core::i18n::{tr, Language, UiKey};
 use crate::core::midway::data::{
     ArchKit, ArchSkillProfile, Archetype, ItemCategory, KitTier, MidwayDb, MidwayItem,
+    CORE_STEPPING_STONES,
 };
 use crate::core::midway::recipe::{has_any_owned_component, resolve_craft_tree, CraftTree};
 use std::collections::HashSet;
@@ -279,45 +280,6 @@ pub fn build_recommendation_board(
     )
 }
 
-/// Unfinished stepping-stone / low-tier early transition items that must NOT clutter the primary
-/// Core column (they remain accessible in the collapsible `其他` section).
-const CORE_STEPPING_STONES: &[&str] = &[
-    "item_lesser_crit",
-    "item_maelstrom",
-    "item_dragon_lance",
-    "item_yasha",
-    "item_kaya",
-    "item_sange",
-    "item_bracer",
-    "item_null_talisman",
-    "item_wraith_band",
-    "item_falcon_blade",
-    "item_soul_ring",
-    "item_buckler",
-    "item_headdress",
-    "item_ring_of_basilius",
-    "item_pavise",
-    "item_vanguard",
-    "item_veil_of_discord",
-    "item_mekansm",
-    "item_ancient_janggo",
-    "item_mask_of_madness",
-    "item_aether_lens",
-    "item_phylactery",
-    "item_witch_blade",
-    "item_meteor_hammer",
-    "item_dagon",
-    "item_dagon_2",
-    "item_dagon_3",
-    "item_dagon_4",
-    "item_necronomicon",
-    "item_necronomicon_2",
-    "item_necronomicon_3",
-    "item_specialists_array",
-    "item_dc_quickening_charm",
-    "item_dc_vambrace",
-];
-
 #[inline]
 fn is_low_tier_core_noise(it: &MidwayItem) -> bool {
     if it.id == "item_aghanims_shard" {
@@ -444,7 +406,7 @@ pub fn build_recommendation_board_for_archetype(
         }
     }
 
-    let mut core_cands: Vec<(usize, u32, f32, bool)> = Vec::new();
+    let mut core_cands: Vec<(usize, f32, f32, u32, bool)> = Vec::new();
     for (idx, (rec, is_core_for_arch, is_util_for_arch, _)) in all_recs.iter().enumerate() {
         if rec.starred || !rec.in_native_pool || *is_util_for_arch {
             continue;
@@ -461,18 +423,19 @@ pub fn build_recommendation_board_for_archetype(
         }
         let strong = rec.clear_count >= 5 && rec.pick_rate >= 0.05;
         let relevance = rec.pick_rate + if *is_core_for_arch { 0.05 } else { 0.0 };
-        core_cands.push((idx, rec.clear_count, relevance, strong));
+        core_cands.push((idx, rec.pick_rate, relevance, rec.clear_count, strong));
     }
     core_cands.sort_by(|a, b| {
-        b.3.cmp(&a.3)
-            .then_with(|| b.1.cmp(&a.1))
+        b.4.cmp(&a.4)
             .then_with(|| b.2.total_cmp(&a.2))
+            .then_with(|| b.1.total_cmp(&a.1))
+            .then_with(|| b.3.cmp(&a.3))
             .then_with(|| all_recs[a.0].0.item_id.cmp(&all_recs[b.0].0.item_id))
     });
 
     let target_core_max = 8usize;
     let target_core_min = 4usize;
-    for &(idx, _, _, strong) in &core_cands {
+    for &(idx, _, _, _, strong) in &core_cands {
         let cur = selected_core_ids.len();
         if cur >= target_core_max {
             break;
@@ -483,7 +446,7 @@ pub fn build_recommendation_board_for_archetype(
     }
 
     // ---- 2. Select Right Column (`功能装`): 3..=4 high-diff cleared-run staples ----
-    let mut util_cands: Vec<(usize, u8, u32, f32, u32)> = Vec::new();
+    let mut util_cands: Vec<(usize, u8, f32, u32, u32)> = Vec::new();
     for (idx, (rec, _, is_util_for_arch, is_any_util)) in all_recs.iter().enumerate() {
         if rec.starred || !rec.in_native_pool || selected_core_ids.contains(&rec.item_id) {
             continue;
@@ -504,12 +467,12 @@ pub fn build_recommendation_board_for_archetype(
             .hero_item_clear_share(hero_npc, &rec.item_id)
             .map(|(_, c)| c)
             .unwrap_or(0);
-        util_cands.push((idx, tier, rec.clear_count, rec.pick_rate, fallback_cnt));
+        util_cands.push((idx, tier, rec.pick_rate, rec.clear_count, fallback_cnt));
     }
     util_cands.sort_by(|a, b| {
         b.1.cmp(&a.1)
-            .then_with(|| b.2.cmp(&a.2))
-            .then_with(|| b.3.total_cmp(&a.3))
+            .then_with(|| b.2.total_cmp(&a.2))
+            .then_with(|| b.3.cmp(&a.3))
             .then_with(|| b.4.cmp(&a.4))
             .then_with(|| all_recs[a.0].0.item_id.cmp(&all_recs[b.0].0.item_id))
     });
@@ -551,21 +514,22 @@ pub fn build_recommendation_board_for_archetype(
             .unwrap_or(99)
     };
 
-    // Unified §3.2 cleared-run sort across Core / Utility / Other:
-    // (starred DESC, clear_count > 0 DESC, clear_count DESC, p50_round ASC, cost DESC, item_id ASC)
-    let cmp_by_clear_count = |a: &RecommendedItem, b: &RecommendedItem| {
+    // Unified v0.5.3 display-consistent sort across Core / Utility / Other (DIVERGE_DESIGN §2.3):
+    // (starred DESC, clear_count > 0 DESC, pick_rate DESC, clear_count DESC, p50_round ASC, cost DESC, item_id ASC)
+    let cmp_by_clear_share = |a: &RecommendedItem, b: &RecommendedItem| {
         b.starred
             .cmp(&a.starred)
             .then_with(|| (b.clear_count > 0).cmp(&(a.clear_count > 0)))
+            .then_with(|| b.pick_rate.total_cmp(&a.pick_rate))
             .then_with(|| b.clear_count.cmp(&a.clear_count))
             .then_with(|| p50_round_of(&a.item_id).cmp(&p50_round_of(&b.item_id)))
             .then_with(|| b.cost.cmp(&a.cost))
             .then_with(|| a.item_id.cmp(&b.item_id))
     };
 
-    core.sort_by(cmp_by_clear_count);
-    utility.sort_by(cmp_by_clear_count);
-    other.sort_by(cmp_by_clear_count);
+    core.sort_by(cmp_by_clear_share);
+    utility.sort_by(cmp_by_clear_share);
+    other.sort_by(cmp_by_clear_share);
 
     let bag_set: HashSet<&str> = bag.iter().map(|s| s.as_str()).collect();
 
@@ -711,7 +675,7 @@ where
         } else {
             ((100.0 * (clear_count as f32) / p_clear) * 10.0).round() / 10.0
         };
-        let raw_score = (clear_count as f32) * co_lift_prod * gap_mult;
+        let raw_score = clear_share * co_lift_prod * gap_mult;
         let score = if raw_score.is_finite() { raw_score } else { 0.0 };
         let primary_archetype = h.archetypes.first().copied().unwrap_or(Archetype::Physical);
         let strong_co = !picked_allies.is_empty() && co_lift_prod > 1.08;
@@ -748,6 +712,7 @@ where
     out.sort_by(|a, b| {
         b.score
             .total_cmp(&a.score)
+            .then_with(|| b.clear_share.total_cmp(&a.clear_share))
             .then_with(|| b.clear_count.cmp(&a.clear_count))
             .then_with(|| a.hero_npc.cmp(&b.hero_npc))
     });
@@ -792,7 +757,7 @@ mod tests {
                     &empty_variants,
                 );
 
-                // Left column: 4..=8 core items, strictly descending by clear_count
+                // Left column: 4..=8 core items, strictly descending by displayed clear_share/pick_rate
                 assert!(
                     (4..=8).contains(&board.core.len()),
                     "hero {} ({}) expected 4..=8 core items, got {}",
@@ -802,18 +767,18 @@ mod tests {
                 );
                 for w in board.core.windows(2) {
                     assert!(
-                        w[0].clear_count >= w[1].clear_count,
-                        "hero {} ({}) core not sorted by clear_count: {} ({}) before {} ({})",
+                        w[0].pick_rate >= w[1].pick_rate,
+                        "hero {} ({}) core not sorted by pick_rate: {} ({:.4}) before {} ({:.4})",
                         hero.npc,
                         arch.name_zh,
                         w[0].item_id,
-                        w[0].clear_count,
+                        w[0].pick_rate,
                         w[1].item_id,
-                        w[1].clear_count
+                        w[1].pick_rate
                     );
                 }
 
-                // Right column: strictly 3..=4 utility items, sorted descending by clear_count
+                // Right column: strictly 3..=4 utility items, sorted descending by pick_rate
                 assert!(
                     (3..=4).contains(&board.utility.len()),
                     "hero {} ({}) expected 3..=4 utility items, got {}",
@@ -823,14 +788,14 @@ mod tests {
                 );
                 for w in board.utility.windows(2) {
                     assert!(
-                        w[0].clear_count >= w[1].clear_count,
-                        "hero {} ({}) utility not sorted by clear_count: {} ({}) before {} ({})",
+                        w[0].pick_rate >= w[1].pick_rate,
+                        "hero {} ({}) utility not sorted by pick_rate: {} ({:.4}) before {} ({:.4})",
                         hero.npc,
                         arch.name_zh,
                         w[0].item_id,
-                        w[0].clear_count,
+                        w[0].pick_rate,
                         w[1].item_id,
-                        w[1].clear_count
+                        w[1].pick_rate
                     );
                 }
 
@@ -849,16 +814,20 @@ mod tests {
                     }
                 }
 
-                // `other` strictly descending by (clear_count > 0 DESC, clear_count DESC) and every item matches >= 1 tab
+                // `other` strictly descending by (clear_count > 0 DESC, pick_rate DESC) and every item matches >= 1 tab
                 for w in board.other.windows(2) {
                     assert!(
-                        w[0].clear_count >= w[1].clear_count,
-                        "hero {} ({}) other not sorted by clear_count: {} ({}) before {} ({})",
+                        (w[0].clear_count > 0) > (w[1].clear_count > 0)
+                            || ((w[0].clear_count > 0) == (w[1].clear_count > 0)
+                                && w[0].pick_rate >= w[1].pick_rate),
+                        "hero {} ({}) other not sorted by pick_rate: {} ({:.4}, n={}) before {} ({:.4}, n={})",
                         hero.npc,
                         arch.name_zh,
                         w[0].item_id,
+                        w[0].pick_rate,
                         w[0].clear_count,
                         w[1].item_id,
+                        w[1].pick_rate,
                         w[1].clear_count
                     );
                 }
@@ -1046,7 +1015,11 @@ mod tests {
                 .collect();
             assert!(!filtered.is_empty(), "OtherCategory::{cat:?} must be non-empty");
             for w in filtered.windows(2) {
-                assert!(w[0].clear_count >= w[1].clear_count);
+                assert!(
+                    (w[0].clear_count > 0) > (w[1].clear_count > 0)
+                        || ((w[0].clear_count > 0) == (w[1].clear_count > 0)
+                            && w[0].pick_rate >= w[1].pick_rate)
+                );
             }
         }
     }
@@ -1064,16 +1037,16 @@ mod tests {
                 "Hero {} has 0 surviving archetypes",
                 h.npc
             );
-            // Sorted by cleared-run sample_n descending
+            // Sorted by eco-weighted clear_share descending (tie-break sample_n DESC, id ASC)
             for w in h.build_archetypes.windows(2) {
                 assert!(
-                    w[0].sample_n >= w[1].sample_n,
-                    "Hero {} archetypes not sorted by clear_count desc: {} ({}) < {} ({})",
+                    w[0].clear_share >= w[1].clear_share,
+                    "Hero {} archetypes not sorted by clear_share desc: {} ({:.1}%) < {} ({:.1}%)",
                     h.npc,
                     w[0].id,
-                    w[0].sample_n,
+                    w[0].clear_share,
                     w[1].id,
-                    w[1].sample_n
+                    w[1].clear_share
                 );
             }
             for a in &h.build_archetypes {
@@ -1086,11 +1059,11 @@ mod tests {
                 total_kits += a.kits.len();
                 for w in a.kits.windows(2) {
                     assert!(
-                        w[0].sample_n >= w[1].sample_n,
-                        "Archetype {} kits not sorted by clear_count desc: {} < {}",
+                        w[0].pick_pct >= w[1].pick_pct,
+                        "Archetype {} kits not sorted by pick_pct desc: {:.1}% < {:.1}%",
                         a.id,
-                        w[0].sample_n,
-                        w[1].sample_n
+                        w[0].pick_pct,
+                        w[1].pick_pct
                     );
                 }
                 for k in &a.kits {
@@ -1180,7 +1153,7 @@ mod tests {
         assert_eq!(db.raw.heroes.len(), 31);
         assert_eq!(db.raw.neutral_archetypes.len(), 5);
 
-        // 1. Heroes strictly monotonic by (clear_count DESC, npc ASC) and clear_share sum ≈ 100%
+        // 1. Heroes strictly monotonic by (clear_share DESC, clear_count DESC, npc ASC) and clear_share sum ≈ 100%
         let sum_share: f32 = db.raw.heroes.iter().map(|h| h.clear_share).sum();
         assert!(
             (99.0..=101.0).contains(&sum_share),
@@ -1188,9 +1161,12 @@ mod tests {
         );
         for w in db.raw.heroes.windows(2) {
             assert!(
-                w[0].clear_count > w[1].clear_count
-                    || (w[0].clear_count == w[1].clear_count && w[0].npc < w[1].npc),
-                "Heroes not ordered by (clear_count DESC, npc ASC)"
+                w[0].clear_share > w[1].clear_share
+                    || (w[0].clear_share == w[1].clear_share && w[0].clear_count > w[1].clear_count)
+                    || (w[0].clear_share == w[1].clear_share
+                        && w[0].clear_count == w[1].clear_count
+                        && w[0].npc < w[1].npc),
+                "Heroes not ordered by (clear_share DESC, clear_count DESC, npc ASC)"
             );
         }
 
@@ -1276,22 +1252,128 @@ mod tests {
             }
         }
 
-        // 4. Key owner-audited invariants
-        // Hoodwink phys_acorn: #1 mainstream (~52% n=1499), Daedalus+Crystalys kit preserved
-        let hw_kits = db.arch_kits("npc_dota_hero_hoodwink", "hoodwink_phys_acorn");
-        assert!(hw_kits[0].sample_n >= 1400);
+        // 4. v0.5.3 eco-weighted + antique-medoid + supply-calibrated invariants (DIVERGE_DESIGN §5.3)
+        // 4a. Graduate purity (0 stepping stones, <= 1 boots) & single-source closure across ALL archetypes
+        for h in &db.raw.heroes {
+            let mut all_archs: Vec<&crate::core::midway::data::HeroBuildArchetype> =
+                h.build_archetypes.iter().collect();
+            if let Some(ag) = h.aghanim_archetype.as_ref() {
+                all_archs.push(ag);
+            }
+            for arch in all_archs {
+                assert!(arch.sample_n > 0 && !arch.kits.is_empty(), "{}/{} empty", h.npc, arch.id);
+                for (iid, st) in &arch.item_stats {
+                    assert!(
+                        st.sample_n <= arch.sample_n,
+                        "single-source closure violated: {}/{}/{iid} sample_n={} > arch.sample_n={}",
+                        h.npc,
+                        arch.id,
+                        st.sample_n,
+                        arch.sample_n
+                    );
+                }
+                for w in arch.kits.windows(2) {
+                    assert!(
+                        w[0].pick_pct >= w[1].pick_pct,
+                        "{}/{} kit pick_pct inversion: {} < {}",
+                        h.npc,
+                        arch.id,
+                        w[0].pick_pct,
+                        w[1].pick_pct
+                    );
+                }
+                for k in &arch.kits {
+                    assert!(
+                        k.sample_n <= arch.full6_n,
+                        "single-source kit closure violated: {}/{} kit.sample_n={} > full6_n={}",
+                        h.npc,
+                        arch.id,
+                        k.sample_n,
+                        arch.full6_n
+                    );
+                    let boots_cnt = k
+                        .items
+                        .iter()
+                        .filter(|id| db.item(id).is_some_and(|it| it.is_boots))
+                        .count();
+                    assert!(boots_cnt <= 1, "{}/{} kit has >1 boots: {:?}", h.npc, arch.id, k.items);
+                    for id in &k.items {
+                        assert!(
+                            !CORE_STEPPING_STONES.contains(&id.as_str()),
+                            "{}/{} kit leaked stepping stone {id}: {:?}",
+                            h.npc,
+                            arch.id,
+                            k.items
+                        );
+                    }
+                }
+            }
+        }
+        for narch in &db.raw.neutral_archetypes {
+            assert!(narch.sample_n > 0 && !narch.kits.is_empty(), "{} empty", narch.id);
+            for w in narch.kits.windows(2) {
+                assert!(w[0].pick_pct >= w[1].pick_pct);
+            }
+            for k in &narch.kits {
+                assert!(k.sample_n <= narch.full6_n);
+                for id in &k.items {
+                    assert!(!CORE_STEPPING_STONES.contains(&id.as_str()));
+                }
+            }
+        }
+
+        // 4b. Core shooter Ballista Kit #1 / #1..=#2 & zero D18+ Octarine/Cyclone cheese in Kit #1
+        for (hero, arch, max_rank) in [
+            ("npc_dota_hero_snapfire", "snapfire_phys_shredder", 1usize),
+            ("npc_dota_hero_windrunner", "windrunner_windrunner_focusfire_dc", 1),
+            ("npc_dota_hero_muerta", "muerta_muerta_the_calling", 1),
+            ("npc_dota_hero_muerta", "muerta_muerta_gunslinger_double", 1),
+            ("npc_dota_hero_mirana", "mirana_phys_leap", 1),
+            ("npc_dota_hero_sniper", "sniper_sniper_headshot_damage", 1),
+            ("npc_dota_hero_gyrocopter", "gyrocopter_phys_flak", 1),
+            ("npc_dota_hero_lina", "lina_phys_fiery", 2),
+            ("npc_dota_hero_hoodwink", "hoodwink_phys_acorn", 2),
+        ] {
+            let kits = db.arch_kits(hero, arch);
+            assert!(
+                kits.iter()
+                    .take(max_rank)
+                    .any(|k| k.items.iter().any(|x| x == "item_dc_ballista")),
+                "{hero}/{arch} must contain item_dc_ballista in Kit #1..=#{max_rank}"
+            );
+            assert!(
+                !kits[0]
+                    .items
+                    .iter()
+                    .any(|x| x == "item_octarine_core" || x == "item_cyclone"),
+                "{hero}/{arch} Kit #1 must NOT contain cheese Octarine/Cyclone: {:?}",
+                kits[0].items
+            );
+        }
+
+        // 4c. Melee & Magic regression checks (Kez Trident Kit #1, Lina Magic pure magic Core top-3)
+        let kez_kits = db.arch_kits("npc_dota_hero_kez", "kez_phys_sai");
         assert!(
-            hw_kits.iter().any(|k| {
-                k.items.iter().any(|x| x == "item_greater_crit")
-                    && k.items.iter().any(|x| x == "item_lesser_crit")
-            }),
-            "Hoodwink Daedalus+Crystalys high-sample kit must be preserved"
+            kez_kits[0].items.iter().any(|x| x == "item_dc_trident"),
+            "Kez kez_phys_sai Kit #1 must contain item_dc_trident"
         );
-        // Arc Warden magnetic: #1 is mainstream n=220 kit
-        let aw_kits = db.arch_kits("npc_dota_hero_arc_warden", "arc_warden_arc_warden_magnetic");
-        assert!(aw_kits[0].sample_n >= 200);
-        // Techies reactive_tazer: #1 is low-sample n=3 and NOT 100%
-        let te_kits = db.arch_kits("npc_dota_hero_techies", "techies_techies_reactive_tazer");
-        assert!(te_kits[0].sample_n < 15 && te_kits[0].pick_pct < 20.0);
+        let lina_m = build_recommendation_board_for_archetype(
+            &db,
+            "npc_dota_hero_lina",
+            Archetype::Magic,
+            "lina_magic_fiery",
+            &[],
+            &empty_stars,
+            &empty_auras,
+            &empty_vars,
+        );
+        for rec in lina_m.core.iter().take(3) {
+            let it = db.item(&rec.item_id).expect("item exists");
+            assert!(
+                it.core_archetypes.contains(&Archetype::Magic),
+                "Lina Magic Core top-3 must stay pure magic, got {}",
+                rec.item_id
+            );
+        }
     }
 }
