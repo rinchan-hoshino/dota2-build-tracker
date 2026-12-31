@@ -355,6 +355,13 @@ pub struct MidwayHero {
     /// High-difficulty cleared-run share `S(h) = round1(100 * C(h) / P_clear)`.
     #[serde(default)]
     pub clear_share: f32,
+    /// Difficulty-stratified Mantel-Haenszel EB-shrunk winrate residual (percentage points)
+    /// blended with `win_model` team prior across ALL (win + loss) high-difficulty runs.
+    #[serde(default)]
+    pub mh_win_delta: f32,
+    /// Total high-difficulty runs (win + loss) backing `mh_win_delta`.
+    #[serde(default)]
+    pub total_runs: u32,
     /// Hero-specific cleared-run item stats: `item_id -> (clear_share_pct, clear_count)`
     pub item_stats: BTreeMap<String, (f32, f32)>,
     /// Hero-specific late completion stats: `item_id -> (clear_share_pct, weighted_share)`
@@ -700,6 +707,28 @@ impl MidwayDb {
             .map(|h| h.clear_count)
             .sum::<u32>()
             .max(1)
+    }
+
+    /// Orthogonal Mantel-Haenszel + `win_model` EB teammate synergy residual (percentage points)
+    /// between candidate `hero_npc` and picked ally `ally_npc`.
+    pub fn hero_pair_delta(&self, hero_npc: &str, ally_npc: &str) -> f32 {
+        let (a, b) = if hero_npc < ally_npc {
+            (hero_npc, ally_npc)
+        } else {
+            (ally_npc, hero_npc)
+        };
+        let key = format!("{a}|{b}");
+        let v = self
+            .raw
+            .team_pairs
+            .get(&key)
+            .map(|x| x.1)
+            .unwrap_or(0.0);
+        if v.is_finite() {
+            v.clamp(-6.0, 6.0)
+        } else {
+            0.0
+        }
     }
 
     /// Cleared-run co-occurrence lift between candidate `hero_npc` and picked ally `ally_npc`:

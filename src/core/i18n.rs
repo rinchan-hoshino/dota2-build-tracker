@@ -363,7 +363,6 @@ pub enum UiKey {
     ModeMidway,
     ClickThrough,
     PinTop,
-    Expand,
     SyncingModels,
     // Settings popover
     OpacityLabel,
@@ -406,7 +405,6 @@ pub enum UiKey {
     FlexDrawerLabel,
     AltRecipe,
     OtherPoolTitle,
-    FinalShopPill,
     CatPhysical,
     CatMagic,
     CatFrontline,
@@ -414,28 +412,10 @@ pub enum UiKey {
     CatUtility,
     // Mode 2 Overlay pills
     OverlayEmptyStar,
-    OverlayFinalShop,
     OverlaySkillUp,
     OverlayReroll,
-    OverlayFreeReroll,
-    OverlayCombinePrefix,
-    OverlayPinColumn,
-    OverlayPinForLate,
-    OverlayPinnedForLate,
-    OverlaySuggestUnpin,
-    OverlayShard,
-    OverlayLtoShard,
-    OverlayCraftable,
     OverlaySkipReward,
-    OverlayOccludedHint,
-    OverlaySaveGold,
     OverlayVisitorCustody,
-    OverlayPin,
-    OverlayPinned,
-    OverlayPreSocketInherit,
-    OverlayReserveForItem,
-    OverlayAntiqueRoll,
-    OverlayBuyLife,
     // Update messages
     UpdateAlreadyNewer,
     UpdateDownloadFailed,
@@ -456,18 +436,15 @@ pub enum UiKey {
     StatusSpectator,
     StatusUpdateFound,
     StatusModelMissing,
-    StatusModelReady,
     // Mode 1 Draft BP UI
     DraftModeAp,
     DraftModeCm,
     DraftAutoRole,
     DraftComfortOnly,
-    DraftSwitchSide,
     DraftSearchHint,
     DraftGsiOptPrefix,
     DraftCopyBtn,
     DraftCopiedBtn,
-    DraftRefreshBtn,
     DraftBansLabel,
     DraftNoMatches,
     DraftStepPrefix,
@@ -497,15 +474,9 @@ pub enum UiKey {
     // Mode 2 Midway UI & Core Augment Micro-Strip
     MidwaySearchHeroHint,
     MidwayBackToPicks,
-    MidwayCoreAugmentsTitle,
-    MidwayCoreSkillTag,
-    MidwaySupportSkillTag,
     MidwayBaseItemHint,
     MidwayOwnedTag,
-    MidwayAntiqueReadyTag,
-    MidwayGoldNeedPrefix,
     MidwayNoKitsHint,
-    MidwayRecipeTip,
     MidwayRecipeScroll,
     MidwayTeammateHasAura,
     MidwayArchSelectHero,
@@ -527,16 +498,9 @@ pub enum UiKey {
     MidwayHeroPickRoleHeal,
     MidwayHeroPickRoleMagic,
     MidwayHeroPickRoleRphys,
-    MidwaySelectHeroLabel,
-    MidwayResetBucket,
     MidwaySecAugments,
     MidwaySecSkillRoute,
     MidwaySecSouvenirs,
-    MidwayAugTabCore,
-    MidwayAugTabNeutral,
-    MidwayAugTabAllAvoid,
-    MidwayAugAvoidTag,
-    MidwayAugCoreTag,
     MidwayRarityCommon,
     MidwayRarityUncommon,
     MidwayRarityRare,
@@ -562,26 +526,16 @@ pub enum UiKey {
     MidwaySwitchBtn,
     OverlayCloseFirstSuffix,
     OverlayStarredAug,
-    OverlayDataBest,
     OverlayDataDiffPrefix,
-    OverlayDataRecPrefix,
     // About modal details
     AboutAuthorLabel,
     AboutReleaseNotes,
-    AboutCredits,
     AboutNoNotes,
-    // Floating click-through tooltip
-    ClickThroughExitTip,
     DraftClearPicks,
     MidwayMoreBuilds,
-    MidwayExpandAllItems,
     MidwayExpandAllAugments,
     MidwayCollapseList,
     MidwayExpandAllSouvenirs,
-    OverlayBuyStep,
-    OverlayFinishStep,
-    OverlayUnpinStep,
-    OverlaySaveForTargetPrefix,
     AboutAcknowledgmentsTitle,
     AboutFeedbackLabel,
 }
@@ -592,7 +546,6 @@ impl UiKey {
         UiKey::ModeMidway,
         UiKey::ClickThrough,
         UiKey::PinTop,
-        UiKey::Expand,
         UiKey::SyncingModels,
         UiKey::OpacityLabel,
         UiKey::OpacityStandard,
@@ -631,35 +584,16 @@ impl UiKey {
         UiKey::FlexDrawerLabel,
         UiKey::AltRecipe,
         UiKey::OtherPoolTitle,
-        UiKey::FinalShopPill,
         UiKey::CatPhysical,
         UiKey::CatMagic,
         UiKey::CatFrontline,
         UiKey::CatSupport,
         UiKey::CatUtility,
         UiKey::OverlayEmptyStar,
-        UiKey::OverlayFinalShop,
         UiKey::OverlaySkillUp,
         UiKey::OverlayReroll,
-        UiKey::OverlayFreeReroll,
-        UiKey::OverlayCombinePrefix,
-        UiKey::OverlayPinColumn,
-        UiKey::OverlayPinForLate,
-        UiKey::OverlayPinnedForLate,
-        UiKey::OverlaySuggestUnpin,
-        UiKey::OverlayShard,
-        UiKey::OverlayLtoShard,
-        UiKey::OverlayCraftable,
         UiKey::OverlaySkipReward,
-        UiKey::OverlayOccludedHint,
-        UiKey::OverlaySaveGold,
         UiKey::OverlayVisitorCustody,
-        UiKey::OverlayPin,
-        UiKey::OverlayPinned,
-        UiKey::OverlayPreSocketInherit,
-        UiKey::OverlayReserveForItem,
-        UiKey::OverlayAntiqueRoll,
-        UiKey::OverlayBuyLife,
         UiKey::UpdateAlreadyNewer,
         UiKey::UpdateDownloadFailed,
         UiKey::UpdateVerifyFailed,
@@ -678,17 +612,14 @@ impl UiKey {
         UiKey::StatusSpectator,
         UiKey::StatusUpdateFound,
         UiKey::StatusModelMissing,
-        UiKey::StatusModelReady,
         UiKey::DraftModeAp,
         UiKey::DraftModeCm,
         UiKey::DraftAutoRole,
         UiKey::DraftComfortOnly,
-        UiKey::DraftSwitchSide,
         UiKey::DraftSearchHint,
         UiKey::DraftGsiOptPrefix,
         UiKey::DraftCopyBtn,
         UiKey::DraftCopiedBtn,
-        UiKey::DraftRefreshBtn,
         UiKey::DraftBansLabel,
         UiKey::DraftNoMatches,
         UiKey::DraftStepPrefix,
@@ -717,15 +648,9 @@ impl UiKey {
         UiKey::DraftReasonStrongMeta,
         UiKey::MidwaySearchHeroHint,
         UiKey::MidwayBackToPicks,
-        UiKey::MidwayCoreAugmentsTitle,
-        UiKey::MidwayCoreSkillTag,
-        UiKey::MidwaySupportSkillTag,
         UiKey::MidwayBaseItemHint,
         UiKey::MidwayOwnedTag,
-        UiKey::MidwayAntiqueReadyTag,
-        UiKey::MidwayGoldNeedPrefix,
         UiKey::MidwayNoKitsHint,
-        UiKey::MidwayRecipeTip,
         UiKey::MidwayRecipeScroll,
         UiKey::MidwayTeammateHasAura,
         UiKey::MidwayArchSelectHero,
@@ -747,16 +672,9 @@ impl UiKey {
         UiKey::MidwayHeroPickRoleHeal,
         UiKey::MidwayHeroPickRoleMagic,
         UiKey::MidwayHeroPickRoleRphys,
-        UiKey::MidwaySelectHeroLabel,
-        UiKey::MidwayResetBucket,
         UiKey::MidwaySecAugments,
         UiKey::MidwaySecSkillRoute,
         UiKey::MidwaySecSouvenirs,
-        UiKey::MidwayAugTabCore,
-        UiKey::MidwayAugTabNeutral,
-        UiKey::MidwayAugTabAllAvoid,
-        UiKey::MidwayAugAvoidTag,
-        UiKey::MidwayAugCoreTag,
         UiKey::MidwayRarityCommon,
         UiKey::MidwayRarityUncommon,
         UiKey::MidwayRarityRare,
@@ -782,24 +700,15 @@ impl UiKey {
         UiKey::MidwaySwitchBtn,
         UiKey::OverlayCloseFirstSuffix,
         UiKey::OverlayStarredAug,
-        UiKey::OverlayDataBest,
         UiKey::OverlayDataDiffPrefix,
-        UiKey::OverlayDataRecPrefix,
         UiKey::AboutAuthorLabel,
         UiKey::AboutReleaseNotes,
-        UiKey::AboutCredits,
         UiKey::AboutNoNotes,
-        UiKey::ClickThroughExitTip,
         UiKey::DraftClearPicks,
         UiKey::MidwayMoreBuilds,
-        UiKey::MidwayExpandAllItems,
         UiKey::MidwayExpandAllAugments,
         UiKey::MidwayCollapseList,
         UiKey::MidwayExpandAllSouvenirs,
-        UiKey::OverlayBuyStep,
-        UiKey::OverlayFinishStep,
-        UiKey::OverlayUnpinStep,
-        UiKey::OverlaySaveForTargetPrefix,
         UiKey::AboutAcknowledgmentsTitle,
         UiKey::AboutFeedbackLabel,
     ];
@@ -822,10 +731,6 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
         UiKey::PinTop => [
             "置顶", "置頂", "Pin", "Поверх", "固定",
             "고정", "Oben", "Épingler", "Fijar", "Fixar",
-        ],
-        UiKey::Expand => [
-            "展开", "展開", "Expand", "Развернуть", "展開",
-            "펼치기", "Aufklappen", "Déplier", "Expandir", "Expandir",
         ],
         UiKey::SyncingModels => [
             "准备画面识别", "準備畫面辨識", "Preparing Vision", "Подготовка зрения", "画面認識を準備中",
@@ -928,12 +833,12 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "초기화", "Reset", "Reset", "Reset", "Reset",
         ],
         UiKey::PickRecs => [
-            "推荐选人", "推薦選角", "Recommended Picks", "Рекомендации пика", "おすすめピック",
-            "추천 픽", "Pick-Empfehlungen", "Picks conseillés", "Picks recomendados", "Picks recomendados",
+            "优选英雄", "優選英雄", "Top Picks", "Лучшие пики", "有力ピック",
+            "유력 픽", "Top-Picks", "Meilleurs picks", "Mejores picks", "Melhores picks",
         ],
         UiKey::BanRecs => [
-            "推荐禁用", "推薦禁用", "Recommended Bans", "Рекомендации бана", "おすすめバン",
-            "추천 밴", "Ban-Empfehlungen", "Bans conseillés", "Bans recomendados", "Bans recomendados",
+            "优先禁用", "優先禁用", "Top Bans", "Лучшие баны", "優先バン",
+            "우선 밴", "Top-Bans", "Meilleurs bans", "Mejores bans", "Melhores bans",
         ],
         UiKey::DraftBalance => [
             "阵容胜率", "陣容勝率", "Win Odds", "Шансы победы", "勝率予想",
@@ -941,19 +846,19 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
         ],
         UiKey::SwitchHintPrefix => [
             "可转流派", "可轉流派", "Pivot to", "Сменить на", "切替候補",
-            "전환 추천", "Wechsel zu", "Basculer vers", "Cambiar a", "Mudar para",
+            "전환 후보", "Wechsel zu", "Basculer vers", "Cambiar a", "Mudar para",
         ],
         UiKey::HeroRecsTitle => [
-            "推荐英雄", "推薦英雄", "Top Heroes", "Лучшие герои", "おすすめヒーロー",
-            "추천 영웅", "Top-Helden", "Meilleurs héros", "Mejores héroes", "Melhores heróis",
+            "英雄选择", "英雄選擇", "Hero Picks", "Выбор героя", "ヒーロー選択",
+            "영웅 선택", "Heldenwahl", "Choix héros", "Selección de héroe", "Seleção de herói",
         ],
         UiKey::EmptyStarBanner => [
             "点击 ☆ 收藏本局追踪装备", "點擊 ☆ 收藏本局追蹤裝備", "Click ☆ to star target items", "Нажмите ☆ для отслеживания предметов", "☆ を押して目標装備をお気に入り登録",
             "☆ 를 눌러 목표 아이템 즐겨찾기", "☆ klicken, um Zielgegenstände zu merken", "Cliquez sur ☆ pour suivre des objets", "Pulsa ☆ para seguir objetos objetivo", "Clique em ☆ para acompanhar itens",
         ],
         UiKey::KitsSectionTitle => [
-            "出装推荐", "出裝推薦", "Recommended Builds", "Рекомендуемые сборки", "おすすめ装備",
-            "추천 아이템 빌드", "Empfohlene Builds", "Builds recommandés", "Builds recomendados", "Builds recomendadas",
+            "出装方案", "出裝方案", "Builds", "Сборки", "ビルド",
+            "아이템 빌드", "Builds", "Builds", "Builds", "Builds",
         ],
         UiKey::LockedCountPrefix => [
             "已收藏 ", "已收藏 ", "Starred ", "Избранное ", "登録数 ",
@@ -979,10 +884,6 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "全部可选装备", "全部可選裝備", "All Items", "Все предметы", "全装備一覧",
             "전체 아이템", "Alle Gegenstände", "Tous les objets", "Todos los objetos", "Todos os itens",
         ],
-        UiKey::FinalShopPill => [
-            "终局商店", "終局商店", "Final Shop", "Финальная лавка", "最終ショップ",
-            "최종 상점", "Letzter Shop", "Dernière boutique", "Tienda final", "Loja final",
-        ],
         UiKey::CatPhysical => [
             "物理", "物理", "Physical", "Физический", "物理",
             "물리", "Physisch", "Physique", "Físico", "Físico",
@@ -1004,12 +905,8 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "유틸리티", "Nutzen", "Utilitaire", "Utilidad", "Utilidade",
         ],
         UiKey::OverlayEmptyStar => [
-            "请先在面板收藏推荐出装或目标单件", "請先在面板收藏推薦出裝或目標單件", "Star a recommended build or target items in the panel", "Выберите сборку или отметьте предметы в панели", "パネルでおすすめ装備または目標装備を登録してください",
-            "패널에서 추천 빌드나 목표 아이템을 선택하세요", "Build oder Zielgegenstände im Panel auswählen", "Sélectionnez un build ou des objets cibles dans le panneau", "Selecciona un build o marca objetos en el panel", "Selecione uma build ou marque itens no painel",
-        ],
-        UiKey::OverlayFinalShop => [
-            "终局商店", "終局商店", "Final Shop", "Финальная лавка", "最終ショップ",
-            "최종 상점", "Letzter Shop", "Dernière boutique", "Tienda final", "Loja final",
+            "请先在面板收藏出装方案或目标单件", "請先在面板收藏出裝方案或目標單件", "Star a build or target items in the panel", "Выберите сборку или отметьте предметы в панели", "パネルでビルドまたは目標装備を登録してください",
+            "패널에서 빌드나 목표 아이템을 선택하세요", "Build oder Zielgegenstände im Panel auswählen", "Sélectionnez un build ou des objets cibles dans le panneau", "Selecciona un build o marca objetos en el panel", "Selecione uma build ou marque itens no painel",
         ],
         UiKey::OverlaySkillUp => [
             "↑ 加点", "↑ 加點", "↑ Skill", "↑ Скилл", "↑ スキル",
@@ -1019,81 +916,13 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "刷新", "刷新", "Reroll", "Обновить", "リロール",
             "새로고침", "Neu würfeln", "Relancer", "Renovar", "Atualizar",
         ],
-        UiKey::OverlayFreeReroll => [
-            "免费刷新", "免費刷新", "Free Reroll", "Бесплатный реролл", "無料リロール",
-            "무료 새로고침", "Gratis-Reroll", "Relance gratuite", "Tirada gratis", "Reroll grátis",
-        ],
-        UiKey::OverlayCombinePrefix => [
-            "合成 ", "合成 ", "Craft ", "Собрать ", "合成 ",
-            "조합 ", "Bauen ", "Assembler ", "Combinar ", "Combinar ",
-        ],
-        UiKey::OverlayPinColumn => [
-            "锁定", "鎖定", "Pin", "Закрепить", "固定",
-            "고정", "Fixieren", "Épingler", "Fijar", "Fixar",
-        ],
-        UiKey::OverlayPinForLate => [
-            "锁定留后期", "鎖定留後期", "Pin for Later", "Закрепить на потом", "後半用に固定",
-            "후반용 고정", "Für später fixieren", "Épingler pour plus tard", "Fijar para después", "Fixar para depois",
-        ],
-        UiKey::OverlayPinnedForLate => [
-            "已锁定", "已鎖定", "Pinned", "Закреплено", "固定済み",
-            "고정됨", "Fixiert", "Épinglé", "Fijado", "Fixado",
-        ],
-        UiKey::OverlaySuggestUnpin => [
-            "解锁", "解鎖", "Unpin", "Открепить", "固定解除",
-            "고정 해제", "Lösen", "Désépingler", "Soltar", "Desafixar",
-        ],
-        UiKey::OverlayShard => [
-            "魔晶", "魔晶", "Shard", "Шард", "シャード",
-            "파편", "Splitter", "Éclat", "Fragmento", "Fragmento",
-        ],
-        UiKey::OverlayLtoShard => [
-            "特惠魔晶", "特惠魔晶", "Deal Shard", "Шард со скидкой", "特価シャード",
-            "특가 파편", "Angebots-Splitter", "Offre Éclat", "Oferta Fragmento", "Oferta Fragmento",
-        ],
-        UiKey::OverlayCraftable => [
-            "合成", "合成", "Finish", "Собрать", "合成",
-            "조합", "Fertigen", "Assembler", "Combinar", "Combinar",
-        ],
         UiKey::OverlaySkipReward => [
             "建议跳过", "建議跳過", "Skip Offer", "Пропустить", "スキップ推奨",
             "건너뛰기 권장", "Überspringen", "Passer", "Omitir", "Pular",
         ],
-        UiKey::OverlayOccludedHint => [
-            "部分栏目未识别，移开遮挡", "部分欄位未辨識，移開遮擋", "Some slots occluded", "Часть слотов перекрыта", "一部スロットが隠れています",
-            "일부 슬롯이 가려졌습니다", "Einige Slots verdeckt", "Emplacements masqués", "Ranuras ocultas", "Slots obstruídos",
-        ],
-        UiKey::OverlaySaveGold => [
-            "本轮无目标 · 保留金币", "本輪無目標 · 保留金幣", "No targets · Save gold", "Нет целей · Копите золото", "対象なし・温存推奨",
-            "목표 없음 · 골드 절약", "Kein Ziel · Gold sparen", "Aucune cible · Économisez", "Sin objetivos · Ahorra oro", "Sem alvos · Guarde ouro",
-        ],
         UiKey::OverlayVisitorCustody => [
             "访客寄存", "訪客寄存", "Visitor Custody", "У гостя", "訪問者預かり",
             "방문자 보관", "Gast-Verwahrung", "Garde visiteur", "Custodia visitante", "Guarda visitante",
-        ],
-        UiKey::OverlayPin => [
-            "锁定", "鎖定", "Pin", "Закрепить", "固定",
-            "고정", "Fixieren", "Épingler", "Fijar", "Fixar",
-        ],
-        UiKey::OverlayPinned => [
-            "已锁定", "已鎖定", "Pinned", "Закреплено", "固定済み",
-            "고정됨", "Fixiert", "Épinglé", "Fijado", "Fixado",
-        ],
-        UiKey::OverlayPreSocketInherit => [
-            "先装入 · 合成自动继承", "先裝入 · 合成自動繼承", "Socket now · Inherits on craft", "Вставить · Перенесётся при сборке", "先に装着・合成で自動継承",
-            "먼저 장착 · 조합 시 자동 계승", "Einsetzen · Wird beim Bau vererbt", "Insérer · Hérité à l'assemblage", "Insertar · Se hereda al combinar", "Inserir · Herdado ao combinar",
-        ],
-        UiKey::OverlayReserveForItem => [
-            "先留着 · 等目标装再装", "先留著 · 等目標裝再裝", "Hold · Wait for target item", "Придержать для целевого предмета", "温存・目標装備まで待機",
-            "보류 · 목표 장비 완성 후 장착", "Aufheben · Auf Zielgegenstand warten", "Garder pour l'objet cible", "Guardar para el objeto objetivo", "Guardar para o item alvo",
-        ],
-        UiKey::OverlayAntiqueRoll => [
-            "散件已齐，留钱等成品", "散件已齊，留錢等成品", "Parts ready, save gold for full item", "Части собраны, копите на предмет", "素材完了、完成品用に温存",
-            "재료 완료, 완제품용 골드 비축", "Teile bereit, Gold aufsparen", "Pièces prêtes, gardez l'or", "Piezas listas, ahorra oro", "Peças prontas, guarde ouro",
-        ],
-        UiKey::OverlayBuyLife => [
-            "购买生命", "購買生命", "Buy Life", "Купить жизнь", "残機を購入",
-            "생명 구매", "Leben kaufen", "Acheter une vie", "Comprar vida", "Comprar vida",
         ],
         UiKey::UpdateAlreadyNewer => [
             "当前已是更高版本", "目前已是更高版本", "Already on a newer version", "Уже установлена новее", "すでに新しいバージョンです",
@@ -1167,10 +996,6 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "缺少识别组件", "缺少辨識組件", "Vision Pack Missing", "Нет модуля зрения", "認識データ未取得",
             "인식 모듈 없음", "Erkennungspaket fehlt", "Module visuel manquant", "Falta módulo visual", "Falta módulo visual",
         ],
-        UiKey::StatusModelReady => [
-            "画面识别就绪", "畫面辨識就緒", "Vision Ready", "Распознавание готово", "画面認識準備完了",
-            "화면 인식 준비됨", "Erkennung bereit", "Vision prête", "Visión lista", "Visão pronta",
-        ],
         UiKey::DraftModeAp => [
             "全英雄选择", "全英雄選擇", "All Pick", "All Pick", "オールピック",
             "올 픽", "All Pick", "All Pick", "All Pick", "All Pick",
@@ -1187,10 +1012,6 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "常用", "常用", "Favorites", "Избранные", "得意",
             "선호", "Favoriten", "Favoris", "Favoritos", "Favoritos",
         ],
-        UiKey::DraftSwitchSide => [
-            "切换阵营", "切換陣營", "Switch Side", "Сменить сторону", "陣営切替",
-            "진영 전환", "Seite wechseln", "Changer de camp", "Cambiar bando", "Trocar lado",
-        ],
         UiKey::DraftSearchHint => [
             "输入英雄名或拼音简称...", "輸入英雄名或拼音簡稱...", "Search hero name or alias...", "Поиск героя по имени...", "ヒーロー名を検索...",
             "영웅 이름 검색...", "Helden suchen...", "Rechercher un héros...", "Buscar héroe...", "Buscar herói...",
@@ -1206,10 +1027,6 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
         UiKey::DraftCopiedBtn => [
             "已复制", "已複製", "Copied", "Скопировано", "コピー済み",
             "복사됨", "Kopiert", "Copié", "Copiado", "Copiado",
-        ],
-        UiKey::DraftRefreshBtn => [
-            "刷新数据", "更新資料", "Refresh", "Обновить", "データ更新",
-            "새로고침", "Aktualisieren", "Actualiser", "Actualizar", "Atualizar",
         ],
         UiKey::DraftBansLabel => [
             "禁用", "禁用", "Bans", "Баны", "バン",
@@ -1320,20 +1137,8 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "미드웨이 영웅 검색...", "Midway-Helden suchen...", "Rechercher un héros...", "Buscar héroe...", "Buscar herói...",
         ],
         UiKey::MidwayBackToPicks => [
-            "推荐英雄", "推薦英雄", "Hero Picks", "Выбор героя", "おすすめ英雄",
-            "추천 영웅", "Heldenwahl", "Choix héros", "Héroes", "Heróis",
-        ],
-        UiKey::MidwayCoreAugmentsTitle => [
-            "强化推荐", "強化推薦", "Recommended Augments", "Рекомендуемые усиления", "強化おすすめ",
-            "강화 추천", "Empfohlene Augments", "Améliorations conseillées", "Mejoras recomendadas", "Aprimoramentos recomendados",
-        ],
-        UiKey::MidwayCoreSkillTag => [
-            "核心技能", "核心技能", "Core Skill", "Основной навык", "主力スキル",
-            "핵심 스킬", "Kernfähigkeit", "Compétence clé", "Habilidad clave", "Habilidade principal",
-        ],
-        UiKey::MidwaySupportSkillTag => [
-            "辅助技能", "輔助技能", "Support", "Поддержка", "補助",
-            "보조", "Support", "Soutien", "Apoyo", "Suporte",
+            "英雄选择", "英雄選擇", "Hero Picks", "Выбор героя", "ヒーロー選択",
+            "영웅 선택", "Heldenwahl", "Choix héros", "Héroes", "Heróis",
         ],
         UiKey::MidwayBaseItemHint => [
             "基础装备 · 商店直购", "基礎裝備 · 商店直購", "Basic item · Buy in shop", "Базовый предмет · Прямая покупка", "基本装備・ショップ直接購入",
@@ -1343,21 +1148,9 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "已有", "已有", "Owned", "Есть", "所持",
             "보유", "Besitzt", "Acquis", "Tuyo", "Possui",
         ],
-        UiKey::MidwayAntiqueReadyTag => [
-            "散件已齐 · 等商店刷出", "散件已齊 · 等商店刷出", "Parts ready · Await shop drop", "Части собраны · Ждите в лавке", "素材完了・ショップ出現待ち",
-            "재료 완료 · 상점 등장 대기", "Teile bereit · Auf Shop warten", "Pièces prêtes · Attendre boutique", "Piezas listas · Esperar tienda", "Peças prontas · Aguardar loja",
-        ],
-        UiKey::MidwayGoldNeedPrefix => [
-            "还差 ", "還差 ", "Need ", "Нужно ", "あと ",
-            "부족 ", "Fehlt ", "Manque ", "Falta ", "Falta ",
-        ],
         UiKey::MidwayNoKitsHint => [
-            "暂无该流派推荐出装", "暫無此流派推薦出裝", "No recommended builds yet", "Рекомендуемых сборок пока нет", "この流派のおすすめ装備はありません",
-            "추천 아이템 빌드가 없습니다", "Noch keine empfohlenen Builds", "Aucun build recommandé", "Sin builds recomendados", "Sem builds recomendadas",
-        ],
-        UiKey::MidwayRecipeTip => [
-            "点击单件展开合成树", "點擊單件展開合成樹", "Click item to expand recipe", "Нажмите для рецепта", "装備を押してレシピ展開",
-            "아이템을 눌러 조합 트리 보기", "Klick für Rezept", "Cliquez pour la recette", "Pulsa para ver receta", "Clique para ver receita",
+            "暂无该流派出装方案", "暫無此流派出裝方案", "No builds available yet", "Сборок пока нет", "この流派のビルドはまだありません",
+            "이 빌드의 아이템 조합이 없습니다", "Noch keine Builds verfügbar", "Aucun build disponible", "Sin builds disponibles", "Sem builds disponíveis",
         ],
         UiKey::MidwayRecipeScroll => [
             "合成卷轴", "合成捲軸", "Recipe", "Рецепт", "レシピ",
@@ -1376,8 +1169,8 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "주류 클리어 빌드", "Mainstream-Clear", "Build principal", "Build principal", "Build principal",
         ],
         UiKey::MidwayArchBestHighDiffWr => [
-            "高难首选流派", "高難首選流派", "Top High-Difficulty Build", "Лучший билд высокой сложности", "高難度おすすめ構成",
-            "고난이도 추천 빌드", "Top-Build für hohe Schwierigkeit", "Meilleur build haute difficulté", "Mejor build de alta dificultad", "Melhor build de alta dificuldade",
+            "高难首选流派", "高難首選流派", "Top High-Difficulty Build", "Лучший билд высокой сложности", "高難度主力構成",
+            "고난이도 주력 빌드", "Top-Build für hohe Schwierigkeit", "Meilleur build haute difficulté", "Mejor build de alta dificultad", "Melhor build de alta dificuldade",
         ],
         UiKey::MidwayArchTeamFrontline => [
             "前排", "前排", "Frontline", "Танк", "前衛",
@@ -1443,45 +1236,17 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "远程物理输出", "遠程物理輸出", "Ranged physical carry", "Дальний физический урон", "遠距離物理アタッカー",
             "원거리 물리 딜러", "Fernkampf-Schadensausteiler", "Dégâts physiques à distance", "Daño físico a distancia", "Dano físico à distância",
         ],
-        UiKey::MidwaySelectHeroLabel => [
-            "选择英雄", "選擇英雄", "Select Hero", "Выбрать героя", "ヒーロー選択",
-            "영웅 선택", "Held wählen", "Choisir héros", "Elegir héroe", "Escolher herói",
-        ],
-        UiKey::MidwayResetBucket => [
-            "恢复默认推荐", "恢復預設推薦", "Restore Defaults", "Сбросить по умолчанию", "おすすめに戻す",
-            "기본 추천으로 복원", "Standard wiederherstellen", "Rétablir par défaut", "Restaurar recomendados", "Restaurar padrão",
-        ],
         UiKey::MidwaySecAugments => [
-            "强化推荐", "強化推薦", "Augments", "Усиления", "強化おすすめ",
-            "강화 추천", "Augments", "Améliorations", "Mejoras", "Aprimoramentos",
+            "强化", "強化", "Augments", "Усиления", "強化",
+            "강화", "Augments", "Améliorations", "Mejoras", "Aprimoramentos",
         ],
         UiKey::MidwaySecSkillRoute => [
             "加点路线", "加點路線", "Skill Route", "Прокачка", "スキル振り",
             "스킬 순서", "Skill-Route", "Ordre sorts", "Habilidades", "Habilidades",
         ],
         UiKey::MidwaySecSouvenirs => [
-            "纪念品推荐", "紀念品推薦", "Souvenirs", "Реликвии", "記念品おすすめ",
-            "기념품 추천", "Relikte", "Souvenirs", "Reliquias", "Relíquias",
-        ],
-        UiKey::MidwayAugTabCore => [
-            "技能强化", "技能強化", "Skill Augments", "Усиления навыков", "スキル強化",
-            "스킬 강화", "Fähigkeits-Augments", "Améliorations de sorts", "Mejoras de habilidad", "Aprimoramentos de habilidade",
-        ],
-        UiKey::MidwayAugTabNeutral => [
-            "通用强化", "通用強化", "General Augments", "Общие усиления", "汎用強化",
-            "공용 강화", "Allgemeine Augments", "Améliorations générales", "Mejoras generales", "Aprimoramentos gerais",
-        ],
-        UiKey::MidwayAugTabAllAvoid => [
-            "其他可选", "其他可選", "Other Options", "Прочие варианты", "その他候補",
-            "기타 선택지", "Weitere Optionen", "Autres options", "Otras opciones", "Outras opções",
-        ],
-        UiKey::MidwayAugAvoidTag => [
-            "避让", "避讓", "Avoid", "Избегать", "回避",
-            "회피", "Meiden", "Éviter", "Evitar", "Evitar",
-        ],
-        UiKey::MidwayAugCoreTag => [
-            "核心", "核心", "Core", "Ядро", "主力",
-            "핵심", "Kern", "Cœur", "Clave", "Essencial",
+            "纪念品", "紀念品", "Souvenirs", "Реликвии", "記念品",
+            "기념품", "Relikte", "Souvenirs", "Reliquias", "Relíquias",
         ],
         UiKey::MidwayRarityCommon => [
             "普通", "普通", "Common", "Обычный", "コモン",
@@ -1508,8 +1273,8 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "모든 슬롯", "Beliebiger Slot", "Tout emplacement", "Cualquier ranura", "Qualquer espaço",
         ],
         UiKey::MidwayAugBestPrefix => [
-            "推荐装：", "推薦裝：", "Best on: ", "Лучше в: ", "最適装備：",
-            "추천 장착: ", "Optimal in: ", "Idéal sur : ", "Mejor en: ", "Melhor em: ",
+            "适配：", "適配：", "Best on: ", "Лучше в: ", "最適装備：",
+            "최적 장착: ", "Optimal in: ", "Idéal sur : ", "Mejor en: ", "Melhor em: ",
         ],
         UiKey::MidwaySkillCustomTag => [
             "自定义", "自訂", "Custom", "Свой", "カスタム",
@@ -1583,17 +1348,9 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "★ 已收藏", "★ 已收藏", "★ Starred", "★ Избранное", "★ 登録済み",
             "★ 즐겨찾기", "★ Gemerkt", "★ Suivi", "★ Favorito", "★ Favorito",
         ],
-        UiKey::OverlayDataBest => [
-            "首选推荐", "首選推薦", "Top Choice", "Лучший выбор", "最有力候補",
-            "최우선 추천", "Beste Wahl", "Meilleur choix", "Mejor opción", "Melhor opção",
-        ],
         UiKey::OverlayDataDiffPrefix => [
             "占比", "佔比", "Pick Rate", "Доля", "採用率",
             "선택률", "Rate", "Taux", "Tasa", "Taxa",
-        ],
-        UiKey::OverlayDataRecPrefix => [
-            "通关推荐", "通關推薦", "Recommended", "Рекомендуется", "おすすめ",
-            "추천", "Empfohlen", "Recommandé", "Recomendado", "Recomendado",
         ],
         UiKey::AboutAuthorLabel => [
             "作者", "作者", "Author", "Автор", "作者",
@@ -1603,17 +1360,9 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "更新日志", "更新日誌", "Release Notes", "Изменения", "更新履歴",
             "변경 내역", "Änderungen", "Notes de version", "Notas de versión", "Notas da versão",
         ],
-        UiKey::AboutCredits => [
-            "致谢上游原版工具 Midway of Madness Plus · Umid Sodikov · MIT，数据源自 DC Build Brain · madonchik123、Midway of Madness Wiki、OpenDota 与 Valve Dota 2", "致謝上游原版工具 Midway of Madness Plus · Umid Sodikov · MIT，資料源自 DC Build Brain · madonchik123、Midway of Madness Wiki、OpenDota 與 Valve Dota 2", "Special thanks to Midway of Madness Plus · Umid Sodikov · MIT · Data from DC Build Brain · madonchik123, Midway of Madness Wiki, OpenDota & Valve Dota 2", "Благодарность Midway of Madness Plus · Umid Sodikov · MIT · Данные: DC Build Brain · madonchik123, Midway of Madness Wiki, OpenDota и Valve Dota 2", "謝辞：Midway of Madness Plus · Umid Sodikov · MIT · データ提供：DC Build Brain · madonchik123、Midway of Madness Wiki、OpenDota、Valve Dota 2",
-            "감사의 말: Midway of Madness Plus · Umid Sodikov · MIT · 데이터 출처: DC Build Brain · madonchik123, Midway of Madness Wiki, OpenDota 및 Valve Dota 2", "Dank an Midway of Madness Plus · Umid Sodikov · MIT · Daten von DC Build Brain · madonchik123, Midway of Madness Wiki, OpenDota & Valve Dota 2", "Remerciements à Midway of Madness Plus · Umid Sodikov · MIT · Données : DC Build Brain · madonchik123, Midway of Madness Wiki, OpenDota et Valve Dota 2", "Agradecimientos a Midway of Madness Plus · Umid Sodikov · MIT · Datos de DC Build Brain · madonchik123, Midway of Madness Wiki, OpenDota y Valve Dota 2", "Agradecimentos ao Midway of Madness Plus · Umid Sodikov · MIT · Dados de DC Build Brain · madonchik123, Midway of Madness Wiki, OpenDota e Valve Dota 2",
-        ],
         UiKey::AboutNoNotes => [
             "当前版本已稳定运行", "目前版本已穩定執行", "Running current stable release", "Установлена стабильная версия", "現在の安定版が稼働中です",
             "안정 버전 실행 중", "Aktuelle stabile Version aktiv", "Version stable en cours", "Versión estable activa", "Versão estável ativa",
-        ],
-        UiKey::ClickThroughExitTip => [
-            "点击取消穿透", "點擊取消穿透", "Click to exit pass-through", "Нажмите для выхода", "クリックで透過解除",
-            "클릭하여 투과 해제", "Klick zum Beenden", "Cliquer pour quitter", "Pulsa para salir", "Clique para sair",
         ],
         UiKey::DraftClearPicks => [
             "清空当前选人", "清空目前選角", "Clear Current Draft", "Очистить текущий драфт", "現在のピックをクリア",
@@ -1622,10 +1371,6 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
         UiKey::MidwayMoreBuilds => [
             "更多出装方案", "更多出裝方案", "More Builds", "Другие сборки", "他のビルド",
             "다른 빌드", "Weitere Builds", "Autres builds", "Más builds", "Mais builds",
-        ],
-        UiKey::MidwayExpandAllItems => [
-            "展开全部可选装备", "展開全部可選裝備", "Show All Items", "Показать все предметы", "すべての装備を表示",
-            "전체 아이템 펼치기", "Alle Gegenstände anzeigen", "Afficher tous les objets", "Mostrar todos los objetos", "Mostrar todos os itens",
         ],
         UiKey::MidwayExpandAllAugments => [
             "展开全部可选强化", "展開全部可選強化", "Show All Augments", "Показать все усиления", "すべての強化を表示",
@@ -1638,22 +1383,6 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
         UiKey::MidwayExpandAllSouvenirs => [
             "展开全部纪念品", "展開全部紀念品", "Show All Souvenirs", "Показать все реликвии", "すべての記念品を表示",
             "전체 기념품 펼치기", "Alle Relikte anzeigen", "Afficher tous les souvenirs", "Mostrar todas las reliquias", "Mostrar todas as relíquias",
-        ],
-        UiKey::OverlayBuyStep => [
-            "购买", "購買", "Buy", "Купить", "購入",
-            "구매", "Kaufen", "Acheter", "Comprar", "Comprar",
-        ],
-        UiKey::OverlayFinishStep => [
-            "合成", "合成", "Finish", "Собрать", "合成",
-            "조합", "Fertigen", "Assembler", "Combinar", "Combinar",
-        ],
-        UiKey::OverlayUnpinStep => [
-            "解锁", "解鎖", "Unpin", "Открепить", "固定解除",
-            "고정 해제", "Lösen", "Désépingler", "Soltar", "Desafixar",
-        ],
-        UiKey::OverlaySaveForTargetPrefix => [
-            "攒钱合 ", "攢錢合 ", "Save for ", "Копите на ", "温存：",
-            "골드 비축: ", "Sparen für ", "Économiser pour ", "Ahorrar para ", "Guardar para ",
         ],
         UiKey::AboutAcknowledgmentsTitle => [
             "致谢与数据来源", "致謝與資料來源", "Acknowledgments & Data", "Благодарности и данные", "謝辞・データ提供",
@@ -2314,7 +2043,7 @@ pub fn format_reward_pick_prefix(lang: Language) -> &'static str {
         Language::EnUs => "BEST",
         Language::RuRu => "ЛУЧШЕЕ",
         Language::JaJp => "最優先",
-        Language::KoKr => "추천",
+        Language::KoKr => "최우선",
         Language::DeDe => "BESTE",
         Language::FrFr => "MEILLEUR",
         Language::EsEs => "MEJOR",
@@ -3317,5 +3046,49 @@ mod tests {
                 "UiKey::AboutApp must reference DBT for {lang:?}"
             );
         }
+    }
+
+    #[test]
+    fn v061_section_headers_have_zero_redundant_recommended_across_10_langs() {
+        let header_keys = [
+            UiKey::KitsSectionTitle,
+            UiKey::MidwaySecAugments,
+            UiKey::MidwaySecSkillRoute,
+            UiKey::MidwaySecSouvenirs,
+            UiKey::HeroRecsTitle,
+            UiKey::MidwayBackToPicks,
+            UiKey::PickRecs,
+            UiKey::BanRecs,
+        ];
+        let banned = [
+            "推荐",
+            "推薦",
+            "recommended",
+            "おすすめ",
+            "추천",
+            "empfohlen",
+            "recommandé",
+            "conseillé",
+            "recomendad",
+        ];
+        for &lang in &Language::ALL {
+            for &key in &header_keys {
+                let s = tr(lang, key);
+                let low = s.to_lowercase();
+                for kw in &banned {
+                    assert!(
+                        !low.contains(kw),
+                        "Redundant recommendation word {kw:?} found in UiKey::{key:?} ({lang:?}): {s:?}"
+                    );
+                }
+            }
+        }
+        assert_eq!(tr(Language::ZhCn, UiKey::KitsSectionTitle), "出装方案");
+        assert_eq!(tr(Language::ZhCn, UiKey::MidwaySecAugments), "强化");
+        assert_eq!(tr(Language::ZhCn, UiKey::MidwaySecSkillRoute), "加点路线");
+        assert_eq!(tr(Language::ZhCn, UiKey::MidwaySecSouvenirs), "纪念品");
+        assert_eq!(tr(Language::ZhCn, UiKey::HeroRecsTitle), "英雄选择");
+        assert_eq!(tr(Language::ZhCn, UiKey::PickRecs), "优选英雄");
+        assert_eq!(tr(Language::ZhCn, UiKey::BanRecs), "优先禁用");
     }
 }

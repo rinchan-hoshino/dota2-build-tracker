@@ -19,12 +19,13 @@
 //!   zero `<= 9.0px` text; 100% Panorama bevel & theme primitives.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
-    div, img, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, rgba, AnyElement,
-    App, CursorStyle, ElementId, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ObjectFit, ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, Window,
+    div, ease_out_quint, img, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, rgba,
+    Animation, AnimationExt, AnyElement, App, BoxShadow, CursorStyle, ElementId, Entity,
+    FontWeight, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, Point,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
 };
 use gpui_component::input::{Input, InputState};
 
@@ -33,12 +34,12 @@ use crate::core::i18n::{
     archetype_guide, archetype_name, format_visitor_custody, hero_name, item_name, tr, Language,
     UiKey,
 };
-use crate::core::midway::data::{ItemCategory, KitTier, MidwayDb};
+use crate::core::midway::data::{ItemCategory, MidwayDb};
 use crate::core::midway::recipe::{resolve_craft_tree, CraftNode, CraftTree};
 use crate::core::midway::recommend::{
     build_midway_section_vms, format_clear_share, format_compact_sample_n, format_kit_clear_share,
-    format_share_int, item_matches_other_category, AugmentGroupTab, AugmentRarityTier,
-    MidwaySectionId, MidwaySectionVms, MidwayViewTransientState, OtherCategory,
+    format_share_int, format_win_lift, item_matches_other_category, AugmentGroupTab,
+    AugmentRarityTier, MidwaySectionId, MidwaySectionVms, MidwayViewTransientState, OtherCategory,
     RecommendedAugmentRow, RecommendedItem, RecommendedKit, RecommendedKitSlot,
 };
 use crate::core::midway::{search_midway_heroes, MidwaySession};
@@ -888,67 +889,126 @@ where
     let rank_label = format!("#{}", kit_idx + 1);
     let pct_label = format_kit_clear_share(kit.kit.pick_pct, kit.kit.sample_n);
     let kit_items = kit.kit.items.clone();
+    let ca = t.alphas.card_alpha;
+    let ba = t.alphas.border_alpha;
 
-    let rank_row = if locked {
-        div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(2.0))
-            .child(star_icon(8.0, true, t.accent_gold_coin))
-            .child(
-                div()
-                    .font_family(FONT_NUM)
-                    .font_features(tnum_features())
-                    .text_size(px(11.0))
-                    .line_height(px(14.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(t.accent_gold_coin)
-                    .child(SharedString::from(rank_label)),
-            )
+    let star_col = if locked {
+        t.accent_gold_coin
     } else {
-        div().flex().items_center().justify_center().child(
+        t.accent_gold_crown
+    };
+
+    let rank_row = div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(2.5))
+        .child(star_icon(11.0, locked, star_col))
+        .child(
             div()
                 .font_family(FONT_NUM)
                 .font_features(tnum_features())
-                .text_size(px(11.0))
-                .line_height(px(14.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.text_sand)
+                .text_size(px(10.5))
+                .line_height(px(13.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(if locked {
+                    t.accent_gold_coin
+                } else {
+                    t.text_ivory
+                })
                 .child(SharedString::from(rank_label)),
-        )
-    };
+        );
 
     let pct_row = div().flex().items_center().justify_center().child(
         div()
             .font_family(FONT_NUM)
             .font_features(tnum_features())
-            .text_size(px(10.5))
-            .line_height(px(14.0))
+            .text_size(px(9.5))
+            .line_height(px(12.0))
             .font_weight(if locked {
                 FontWeight::SEMIBOLD
             } else {
                 FontWeight::MEDIUM
             })
-            .text_color(if locked { t.text_ivory } else { t.text_ash })
+            .text_color(if locked { t.text_ivory } else { t.text_sand })
             .child(SharedString::from(pct_label)),
     );
 
-    let hover_bg = rgba_scaled(0x3B2B2C68, t.alphas.card_alpha);
-    let press_bg = rgba_scaled(0x1C1216A0, t.alphas.card_alpha);
+    let rest_bg = if locked {
+        linear_gradient(
+            180.0,
+            linear_color_stop(hex_alpha(0x523E2B, ca), 0.0),
+            linear_color_stop(hex_alpha(0x2E2219, ca), 1.0),
+        )
+    } else {
+        linear_gradient(
+            180.0,
+            linear_color_stop(hex_alpha(0x261E2C, ca), 0.0),
+            linear_color_stop(hex_alpha(0x16111C, ca), 1.0),
+        )
+    };
+    let rest_border = if locked {
+        hex_alpha(0xD8AE58, ba)
+    } else {
+        hex_alpha(0x7B603D, ba)
+    };
+    let hover_bg = if locked {
+        linear_gradient(
+            180.0,
+            linear_color_stop(hex_alpha(0x634B34, ca), 0.0),
+            linear_color_stop(hex_alpha(0x3B2B20, ca), 1.0),
+        )
+    } else {
+        linear_gradient(
+            180.0,
+            linear_color_stop(hex_alpha(0x3D2E28, ca), 0.0),
+            linear_color_stop(hex_alpha(0x241A1C, ca), 1.0),
+        )
+    };
+    let hover_border = hex_alpha(0xF2C45A, ba);
+    let press_bg = hex_alpha(0x150F16, ca);
+    let hover_shadow = vec![BoxShadow {
+        color: rgba_scaled(0xE8BC6658, ba),
+        offset: Point::new(px(0.0), px(0.0)),
+        blur_radius: px(5.5),
+        spread_radius: px(0.5),
+        inset: false,
+    }];
+    let press_shadow = vec![BoxShadow {
+        color: rgba_scaled(0x000000B4, ca),
+        offset: Point::new(px(0.0), px(1.0)),
+        blur_radius: px(2.5),
+        spread_radius: px(0.0),
+        inset: true,
+    }];
+    let locked_glow = locked.then(|| {
+        vec![BoxShadow {
+            color: rgba_scaled(0xE8BC6638, ba),
+            offset: Point::new(px(0.0), px(0.0)),
+            blur_radius: px(4.5),
+            spread_radius: px(0.0),
+            inset: false,
+        }]
+    });
+
     let mut cell = div()
         .id(ElementId::Name(SharedString::from(format!(
             "mw-kit-star-{kit_idx}"
         ))))
-        .w(px(32.0))
+        .w(px(38.0))
         .h(px(46.0))
         .flex_shrink_0()
-        .rounded(px(1.5))
+        .rounded(px(2.0))
+        .overflow_hidden()
+        .bg(rest_bg)
+        .border_1()
+        .border_color(rest_border)
+        .when_some(locked_glow, |el, sh| el.shadow(sh))
         .flex()
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(4.0))
+        .gap(px(3.5))
         .child(rank_row)
         .child(pct_row);
     if t.click_through {
@@ -956,8 +1016,17 @@ where
     } else {
         cell = cell
             .cursor(CursorStyle::PointingHand)
-            .hover(move |s| s.bg(hover_bg))
-            .active(move |s| s.bg(press_bg).pt(px(1.0)))
+            .hover(move |s| {
+                s.bg(hover_bg)
+                    .border_color(hover_border)
+                    .shadow(hover_shadow.clone())
+            })
+            .active(move |s| {
+                s.bg(press_bg)
+                    .border_color(rest_border)
+                    .shadow(press_shadow.clone())
+                    .pt(px(1.0))
+            })
             .on_click(move |_, w, cx| {
                 dispatch(MidwayAction::ToggleKitStar(kit_items.clone()), w, cx);
             });
@@ -970,7 +1039,6 @@ fn render_kit_item_slot<F>(
     kit_idx: usize,
     slot_idx: usize,
     slot: &RecommendedKitSlot,
-    is_locked_kit: bool,
     is_focused: bool,
     lang: Language,
     assets: &Arc<GpuiAssetCache>,
@@ -982,15 +1050,11 @@ where
 {
     let is_antique = slot.category == ItemCategory::Antique;
     let slot_name = item_name(lang, &slot.item_id, &slot.zh, &slot.en);
-    let single_starred = !is_locked_kit && slot.starred;
-
-    let is_primary_gold = is_focused || single_starred || (!slot.owned && slot.tier == KitTier::T0);
+    let is_primary_gold = slot.is_gold_highlighted(is_focused);
     let socket_border = if slot.owned {
         hex_alpha(0x3CA362, t.alphas.border_alpha)
     } else if is_primary_gold {
         hex_alpha(0xD8AE58, t.alphas.border_alpha)
-    } else if is_locked_kit {
-        hex_alpha(0x5E4932, t.alphas.border_alpha)
     } else {
         hex_alpha(0x413328, t.alphas.border_alpha)
     };
@@ -1015,6 +1079,16 @@ where
         None
     };
 
+    let slot_group = SharedString::from(format!("mw-kit-{kit_idx}-slot-{slot_idx}"));
+    let socket_hover_border = hex_alpha(0xF2C45A, t.alphas.border_alpha);
+    let socket_hover_glow = vec![BoxShadow {
+        color: rgba_scaled(0xF2C45A68, t.alphas.card_alpha),
+        offset: Point::new(px(0.0), px(0.0)),
+        blur_radius: px(5.5),
+        spread_radius: px(0.5),
+        inset: false,
+    }];
+
     let mut socket = div()
         .relative()
         .w(px(MIDWAY_KIT_ICON_W_PX + 2.0))
@@ -1025,6 +1099,13 @@ where
         .border_color(socket_border)
         .rounded(px(1.5))
         .when_some(socket_glow, |el, sh| el.shadow(sh))
+        .when(!t.click_through, |el| {
+            let sg = slot_group.clone();
+            let sh = socket_hover_glow.clone();
+            el.group_hover(sg, move |s| {
+                s.border_color(socket_hover_border).shadow(sh.clone())
+            })
+        })
         .flex()
         .items_center()
         .justify_center()
@@ -1080,17 +1161,20 @@ where
     let d_left = dispatch.clone();
     let d_right = dispatch;
     let iid_right = slot.item_id.clone();
-    let hover_bg = rgba_scaled(0x3A2C2A58, t.alphas.card_alpha);
-    let press_bg = rgba_scaled(0x1C121696, t.alphas.card_alpha);
+    let hover_bg = linear_gradient(
+        180.0,
+        linear_color_stop(rgba_scaled(0x46342C72, t.alphas.card_alpha), 0.0),
+        linear_color_stop(rgba_scaled(0x281D1E52, t.alphas.card_alpha), 1.0),
+    );
+    let press_bg = rgba_scaled(0x160E12B8, t.alphas.card_alpha);
 
     let mut slot_el = div()
-        .id(ElementId::Name(SharedString::from(format!(
-            "mw-kit-{kit_idx}-slot-{slot_idx}"
-        ))))
+        .id(ElementId::Name(slot_group.clone()))
+        .group(slot_group)
         .flex_1()
         .min_w(px(0.0))
         .h(px(54.0))
-        .rounded(px(1.5))
+        .rounded(px(2.0))
         .flex()
         .flex_col()
         .items_center()
@@ -1142,8 +1226,6 @@ where
                             t.text_emerald_soft
                         } else if is_primary_gold {
                             t.accent_gold_crown
-                        } else if is_locked_kit {
-                            t.text_ivory
                         } else {
                             hex_alpha(0xDDD3C4, t.alphas.foreground_alpha)
                         })
@@ -1180,7 +1262,6 @@ where
             kit_idx,
             s_idx,
             slot,
-            kit.all_starred,
             is_focused,
             props.lang,
             props.assets,
@@ -1190,16 +1271,19 @@ where
     }
 
     let d_exp = dispatch.clone();
-    let chev_hover = rgba_scaled(0x3B2B2C68, t.alphas.card_alpha);
-    let chev_press = rgba_scaled(0x1C1216A0, t.alphas.card_alpha);
+    let chev_hover = rgba_scaled(0x4A362C84, t.alphas.card_alpha);
+    let chev_press = rgba_scaled(0x180F14B8, t.alphas.card_alpha);
+    let chev_hover_rim = rgba_scaled(0xD8AE5898, t.alphas.border_alpha);
 
     let mut chev_btn = div()
         .id(ElementId::Name(SharedString::from(format!(
             "mw-kit-exp-{kit_idx}"
         ))))
-        .w(px(13.0))
-        .h_full()
-        .pl(px(2.0))
+        .w(px(14.0))
+        .h(px(46.0))
+        .rounded(px(1.5))
+        .border_1()
+        .border_color(rgba(0x00000000))
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -1215,8 +1299,12 @@ where
     } else {
         chev_btn = chev_btn
             .cursor(CursorStyle::PointingHand)
-            .hover(move |s| s.bg(chev_hover))
-            .active(move |s| s.bg(chev_press).pt(px(1.0)))
+            .hover(move |s| s.bg(chev_hover).border_color(chev_hover_rim))
+            .active(move |s| {
+                s.bg(chev_press)
+                    .border_color(rgba(0x00000000))
+                    .pt(px(1.0))
+            })
             .on_click(move |_, w, cx| {
                 d_exp(MidwayAction::ToggleExpandKit(kit_idx), w, cx);
             });
@@ -1589,6 +1677,11 @@ where
                 .h(px(2.0))
                 .bg(rgba_scaled(0x08060DE0, t.alphas.border_alpha)),
         )
+        .with_animation(
+            SharedString::from(format!("mw-kit-bay-open-{kit_idx}")),
+            Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+            |el, delta| el.opacity(0.35 + 0.65 * delta),
+        )
         .into_any_element()
 }
 
@@ -1798,7 +1891,6 @@ fn render_augment_row<F>(
 where
     F: Fn(MidwayAction, &mut Window, &mut App) + Clone + 'static,
 {
-    let is_avoid = row.avoid_reason.is_some();
     let aid = row.affix_id.clone();
 
     let (rarity_bar_col, rarity_text_col, rarity_label) = rarity_meta(row.rarity, lang, t)
@@ -1832,24 +1924,40 @@ where
 
     let sub_cue = if is_souvenir_affix && !row.carrier_badge.is_empty() {
         row.carrier_badge.clone()
-    } else if is_avoid {
-        row.avoid_reason.clone().unwrap_or_default()
     } else {
         String::new()
     };
 
-    let share_str = row
-        .clear_share_pct
-        .map(format_share_int)
+    let lift_val = row.win_lift_pp;
+    let lift_str = lift_val
+        .map(format_win_lift)
         .unwrap_or_else(|| "--".to_string());
-    let count_str = row.clear_count.map(format_compact_sample_n);
-    let hover_bg = rgba_scaled(0x3B2B2C60, t.alphas.card_alpha);
-    let press_bg = rgba_scaled(0x1C1216A0, t.alphas.card_alpha);
+    let lift_col = if row.starred {
+        t.accent_gold_coin
+    } else if lift_val.is_some_and(|v| v >= 0.05) {
+        t.text_emerald_bright
+    } else if lift_val.is_some_and(|v| v <= -0.05) {
+        t.text_dire_red
+    } else {
+        t.text_sand
+    };
+    let sub_metric = row
+        .clear_count
+        .map(format_compact_sample_n)
+        .or_else(|| row.clear_share_pct.map(format_share_int));
+    let aug_group = SharedString::from(format!("mw-aug-row-{idx}"));
+    let hover_bg = linear_gradient(
+        90.0,
+        linear_color_stop(rgba_scaled(0x4C372B78, t.alphas.card_alpha), 0.0),
+        linear_color_stop(rgba_scaled(0x2D202458, t.alphas.card_alpha), 1.0),
+    );
+    let press_bg = rgba_scaled(0x160E12BC, t.alphas.card_alpha);
+    let star_hover_ring = rgba_scaled(0xE8BC66A8, t.alphas.border_alpha);
+    let star_hover_bg = rgba_scaled(0x3B2B1E96, t.alphas.card_alpha);
 
     let mut aug_row = div()
-        .id(ElementId::Name(SharedString::from(format!(
-            "mw-aug-row-{idx}"
-        ))))
+        .id(ElementId::Name(aug_group.clone()))
+        .group(aug_group.clone())
         .relative()
         .w_full()
         .h(px(34.0))
@@ -1907,7 +2015,7 @@ where
                         } else {
                             FontWeight::MEDIUM
                         })
-                        .text_color(if is_avoid && !row.starred {
+                        .text_color(if !row.is_recommended && !row.starred {
                             t.text_ash
                         } else {
                             t.text_ivory
@@ -1950,18 +2058,14 @@ where
                                     .font_family(FONT_UI)
                                     .text_size(px(9.5))
                                     .line_height(px(12.0))
-                                    .text_color(if is_avoid {
-                                        t.text_dire_red
-                                    } else {
-                                        t.text_ash
-                                    })
+                                    .text_color(t.text_ash)
                                     .truncate()
                                     .child(SharedString::from(sub_cue)),
                             )
                         }),
                 ),
         )
-        // Right numeric metrics: tabular clear share + sample count
+        // Right numeric metrics: tabular causal win lift (+X.X%) + sample count
         .child(
             div()
                 .flex()
@@ -1976,14 +2080,10 @@ where
                         .text_size(px(11.5))
                         .line_height(px(14.0))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(if row.starred {
-                            t.accent_gold_coin
-                        } else {
-                            t.text_sand
-                        })
-                        .child(SharedString::from(share_str)),
+                        .text_color(lift_col)
+                        .child(SharedString::from(lift_str)),
                 )
-                .when_some(count_str, |el, cs| {
+                .when_some(sub_metric, |el, cs| {
                     el.child(
                         div()
                             .font_family(FONT_NUM)
@@ -1995,10 +2095,23 @@ where
                     )
                 }),
         )
-        // Far-right star / diamond collection toggle
+        // Far-right star collection toggle badge (brightens on row hover)
         .child(
             div()
-                .w(px(16.0))
+                .w(px(18.0))
+                .h(px(18.0))
+                .rounded(px(2.0))
+                .border_1()
+                .border_color(if row.starred {
+                    rgba_scaled(0xC8A05B66, t.alphas.border_alpha)
+                } else {
+                    hex_alpha(0x000000, 0.0)
+                })
+                .when(!t.click_through, |el| {
+                    el.group_hover(aug_group, move |s| {
+                        s.bg(star_hover_bg).border_color(star_hover_ring)
+                    })
+                })
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -2009,7 +2122,7 @@ where
                     if row.starred {
                         t.accent_gold_coin
                     } else {
-                        t.text_muted
+                        t.text_sand
                     },
                 )),
         )
@@ -2055,17 +2168,17 @@ where
         }
         names.join(" · ")
     } else if let Some(top) = vms.augments.first() {
-        let pct = top
-            .clear_share_pct
-            .map(format_share_int)
+        let lift = top
+            .win_lift_pp
+            .map(format_win_lift)
             .unwrap_or_default();
         if top.carrier_badge.is_empty()
             || top.group == AugmentGroupTab::NeutralPool
             || top.display_name.starts_with(&top.carrier_badge)
         {
-            format!("{} {pct}", top.display_name)
+            format!("{} {lift}", top.display_name)
         } else {
-            format!("{}·{} {pct}", top.carrier_badge, top.display_name)
+            format!("{}·{} {lift}", top.carrier_badge, top.display_name)
         }
     } else {
         String::new()
@@ -2172,7 +2285,11 @@ where
         .flex_col()
         .gap(px(4.0))
         .child(header_bar)
-        .child(well)
+        .child(well.with_animation(
+            "mw-sec-aug-well",
+            Animation::new(Duration::from_millis(150)).with_easing(ease_out_quint()),
+            |el, delta| el.opacity(0.35 + 0.65 * delta),
+        ))
         .into_any_element()
 }
 
@@ -2311,8 +2428,6 @@ where
         .child(opening_row);
 
     let total_steps = vms.skill_steps.len();
-    let row_hover = rgba_scaled(0x3B2B2C5C, t.alphas.card_alpha);
-    let row_press = rgba_scaled(0x1C1216A0, t.alphas.card_alpha);
     for (idx, step) in vms.skill_steps.iter().enumerate() {
         well = well.child(fading_hairline_divider(*t));
         let rank_key = match idx {
@@ -2327,10 +2442,8 @@ where
             _ => t.text_ash,
         };
 
-        let key_click = step.key_cap.clone();
         let key_up = step.key_cap.clone();
         let key_dn = step.key_cap.clone();
-        let d_click = dispatch.clone();
         let d_up = dispatch.clone();
         let d_dn = dispatch.clone();
 
@@ -2413,7 +2526,8 @@ where
             }),
         );
 
-        let mut click_body = div()
+        // Strictly read-only left text body (reordering goes exclusively through right [▲][▼] buttons)
+        let row_body = div()
             .id(ElementId::Name(SharedString::from(format!(
                 "mw-sk-row-body-{idx}"
             ))))
@@ -2478,22 +2592,6 @@ where
                         )
                     }),
             );
-        if idx > 0 && !t.click_through {
-            click_body = click_body
-                .cursor(CursorStyle::PointingHand)
-                .hover(move |s| s.bg(row_hover))
-                .active(move |s| s.bg(row_press).pt(px(1.0)))
-                .on_click(move |_, w, cx| {
-                    d_click(
-                        MidwayAction::MoveSkillPrio {
-                            skill_key: key_click.clone(),
-                            delta: -1,
-                        },
-                        w,
-                        cx,
-                    );
-                });
-        }
 
         let row = div()
             .w_full()
@@ -2502,7 +2600,7 @@ where
             .flex()
             .items_center()
             .gap(px(4.0))
-            .child(click_body)
+            .child(row_body)
             .child(div().flex().items_center().gap(px(3.0)).child(up_btn).child(dn_btn));
 
         well = well.child(row);
@@ -2522,7 +2620,11 @@ where
         .flex_col()
         .gap(px(4.0))
         .child(header_bar)
-        .child(well)
+        .child(well.with_animation(
+            "mw-sec-skills-well",
+            Animation::new(Duration::from_millis(150)).with_easing(ease_out_quint()),
+            |el, delta| el.opacity(0.35 + 0.65 * delta),
+        ))
         .into_any_element()
 }
 
@@ -2548,7 +2650,7 @@ where
         .souvenirs
         .iter()
         .take(2)
-        .map(|s| format!("{} {}", s.display_name, format_share_int(s.clear_share_pct)))
+        .map(|s| format!("{} {}", s.display_name, format_win_lift(s.win_lift_pp)))
         .collect::<Vec<_>>()
         .join(" · ");
 
@@ -2635,8 +2737,25 @@ where
         if idx > 0 {
             well = well.child(fading_hairline_divider(*t));
         }
-        let share_str = format_share_int(sv.clear_share_pct);
-        let count_str = sv.clear_count.map(format_compact_sample_n);
+        let lift_str = format_win_lift(sv.win_lift_pp);
+        let lift_col = if sv.owned_in_match {
+            t.text_emerald_bright
+        } else if idx < 2 && sv.win_lift_pp >= 0.05 {
+            t.accent_gold_coin
+        } else if sv.win_lift_pp >= 0.05 {
+            t.text_emerald_bright
+        } else if sv.win_lift_pp <= -0.05 {
+            t.text_dire_red
+        } else {
+            t.text_sand
+        };
+        let sub_metric = sv
+            .clear_count
+            .map(format_compact_sample_n)
+            .or_else(|| {
+                (sv.clear_share_pct.is_finite() && sv.clear_share_pct > 0.0)
+                    .then(|| format_share_int(sv.clear_share_pct))
+            });
         let rim_col = if sv.owned_in_match {
             t.text_emerald_bright
         } else if idx < 2 {
@@ -2754,33 +2873,33 @@ where
                         )
                     }),
             )
-            // Right `68.0 DIP` `tnum` share + sample count (NO star button!)
+            // Right `74.0 DIP` `tnum` causal win lift (+X.X%) + sample count (NO star button!)
             .child(
                 div()
-                    .w(px(68.0))
+                    .w(px(74.0))
                     .flex_shrink_0()
                     .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(4.0))
+                    .flex_col()
+                    .items_end()
+                    .justify_center()
                     .child(
                         div()
                             .font_family(FONT_NUM)
                             .font_features(tnum_features())
                             .text_size(px(11.5))
-                            .line_height(px(15.0))
+                            .line_height(px(14.0))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(t.accent_gold_crown)
-                            .child(SharedString::from(share_str)),
+                            .text_color(lift_col)
+                            .child(SharedString::from(lift_str)),
                     )
-                    .when_some(count_str, |el, cs| {
+                    .when_some(sub_metric, |el, cs| {
                         el.child(
                             div()
                                 .font_family(FONT_NUM)
                                 .font_features(tnum_features())
-                                .text_size(px(10.0))
-                                .line_height(px(13.0))
-                                .text_color(t.text_ash)
+                                .text_size(px(9.5))
+                                .line_height(px(11.5))
+                                .text_color(t.text_muted)
                                 .child(SharedString::from(cs)),
                         )
                     }),
@@ -2820,7 +2939,11 @@ where
         .flex_col()
         .gap(px(4.0))
         .child(header_bar)
-        .child(well)
+        .child(well.with_animation(
+            "mw-sec-souv-well",
+            Animation::new(Duration::from_millis(150)).with_easing(ease_out_quint()),
+            |el, delta| el.opacity(0.35 + 0.65 * delta),
+        ))
         .into_any_element()
 }
 
@@ -2854,6 +2977,16 @@ where
     let d_exp = dispatch.clone();
     let d_star = dispatch.clone();
 
+    let exp_group = SharedString::from(format!("mw-oth-exp-{idx}"));
+    let icon_hover_border = hex_alpha(0xF2C45A, t.alphas.border_alpha);
+    let icon_hover_glow = vec![BoxShadow {
+        color: rgba_scaled(0xE8BC6652, t.alphas.card_alpha),
+        offset: Point::new(px(0.0), px(0.0)),
+        blur_radius: px(4.5),
+        spread_radius: px(0.0),
+        inset: false,
+    }];
+
     let mut icon_box = div()
         .relative()
         .w(px(RECIPE_SUB_ICON_W_DIP + 2.0))
@@ -2871,6 +3004,13 @@ where
             hex_alpha(0x463628, t.alphas.border_alpha)
         })
         .rounded(px(1.5))
+        .when(!t.click_through, |el| {
+            let eg = exp_group.clone();
+            let ig = icon_hover_glow.clone();
+            el.group_hover(eg, move |s| {
+                s.border_color(icon_hover_border).shadow(ig.clone())
+            })
+        })
         .flex()
         .items_center()
         .justify_center()
@@ -2889,8 +3029,12 @@ where
 
     let share_str = format_clear_share(item.clear_share, item.clear_count);
     let count_str = (item.clear_count > 0).then(|| format_compact_sample_n(item.clear_count));
-    let hover_bg = rgba_scaled(0x3B2B2C5C, t.alphas.card_alpha);
-    let press_bg = rgba_scaled(0x1C1216A0, t.alphas.card_alpha);
+    let hover_bg = linear_gradient(
+        90.0,
+        linear_color_stop(rgba_scaled(0x4C372B74, t.alphas.card_alpha), 0.0),
+        linear_color_stop(rgba_scaled(0x2A1F2250, t.alphas.card_alpha), 1.0),
+    );
+    let press_bg = rgba_scaled(0x160E12BC, t.alphas.card_alpha);
 
     let row_wash = if item.starred {
         Some(linear_gradient(
@@ -2905,9 +3049,8 @@ where
     };
 
     let mut exp_body = div()
-        .id(ElementId::Name(SharedString::from(format!(
-            "mw-oth-exp-{idx}"
-        ))))
+        .id(ElementId::Name(exp_group.clone()))
+        .group(exp_group)
         .flex_1()
         .min_w(px(0.0))
         .h_full()
@@ -3200,6 +3343,11 @@ where
         .flex_col()
         .child(cat_bar)
         .child(list)
+        .with_animation(
+            "mw-other-pool-body",
+            Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+            |el, delta| el.opacity(0.35 + 0.65 * delta),
+        )
         .into_any_element()
 }
 
@@ -3224,6 +3372,14 @@ where
         && session.manual_hero_preview
         && !session.hero_pick_recs.is_empty();
 
+    let portrait_hover_border = hex_alpha(0xF2C45A, t.alphas.border_alpha);
+    let portrait_hover_glow = vec![BoxShadow {
+        color: rgba_scaled(0xE8BC6652, t.alphas.card_alpha),
+        offset: Point::new(px(0.0), px(0.0)),
+        blur_radius: px(5.0),
+        spread_radius: px(0.0),
+        inset: false,
+    }];
     let portrait_frame = div()
         .w(px(HERO_PORTRAIT_W_DIP + 4.0))
         .h(px(HERO_PORTRAIT_H_DIP + 4.0))
@@ -3231,6 +3387,13 @@ where
         .bg(t.socket_frame_black)
         .border_1()
         .border_color(hex_alpha(0x9E7D50, t.alphas.border_alpha))
+        .rounded(px(1.5))
+        .when(!t.click_through, |el| {
+            let phg = portrait_hover_glow.clone();
+            el.group_hover("mw-hero-selector", move |s| {
+                s.border_color(portrait_hover_border).shadow(phg.clone())
+            })
+        })
         .flex()
         .items_center()
         .justify_center()
@@ -3248,13 +3411,18 @@ where
         );
 
     let d_picker = dispatch.clone();
-    let hero_btn_hover = rgba_scaled(0x3B2B2C5C, t.alphas.card_alpha);
-    let hero_btn_press = rgba_scaled(0x1C1216A0, t.alphas.card_alpha);
+    let hero_btn_hover = linear_gradient(
+        90.0,
+        linear_color_stop(rgba_scaled(0x46342C70, t.alphas.card_alpha), 0.0),
+        linear_color_stop(rgba_scaled(0x2A1F2248, t.alphas.card_alpha), 1.0),
+    );
+    let hero_btn_press = rgba_scaled(0x160E12BC, t.alphas.card_alpha);
     let mut hero_plaque = div()
         .id("mw-hero-selector")
+        .group("mw-hero-selector")
         .h(px(HERO_POD_H_DIP - 2.0))
-        .px(px(2.0))
-        .rounded(px(1.5))
+        .px(px(3.0))
+        .rounded(px(2.0))
         .flex()
         .items_center()
         .gap(px(9.0))
@@ -3328,10 +3496,10 @@ where
     // Right sunken obsidian telemetry well:
     // - `R{round}` ONLY when `round_confirmed || live_match_active`
     // - `[double_gold_coins] {gold}` ONLY when `live_match_active == true` (zero fake idle gold)
-    // - When disconnected/idle, show a subtle sunken waiting-for-game pill (`未连接游戏`, zero `GSI` jargon)
+    // - When disconnected/idle, omit top pill completely (footer status bar is the single connection indicator)
     let show_round = session.round_confirmed || session.live_match_active;
     let show_gold = session.live_match_active;
-    let telemetry_el: AnyElement = if show_round || show_gold {
+    let telemetry_el: Option<AnyElement> = if show_round || show_gold {
         let mut well = div()
             .h(px(30.0))
             .px(px(10.0))
@@ -3402,40 +3570,9 @@ where
                     ),
             );
         }
-        well.into_any_element()
+        Some(well.into_any_element())
     } else {
-        div()
-            .h(px(24.0))
-            .px(px(8.0))
-            .bg(t.well_obsidian)
-            .border_1()
-            .border_color(hex_alpha(0x463628, t.alphas.border_alpha))
-            .rounded(px(2.0))
-            .shadow(t.well_inset_shadow())
-            .flex()
-            .items_center()
-            .gap(px(5.0))
-            .flex_shrink_0()
-            .child(
-                div()
-                    .w(px(5.5))
-                    .h(px(5.5))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(t.text_ash)
-                    .flex_shrink_0(),
-            )
-            .child(
-                div()
-                    .font_family(FONT_UI)
-                    .text_size(px(10.5))
-                    .line_height(px(13.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(t.text_ash)
-                    .whitespace_nowrap()
-                    .child(SharedString::from(tr(lang, UiKey::StatusWaitingGsi))),
-            )
-            .into_any_element()
+        None
     };
 
     div()
@@ -3447,7 +3584,7 @@ where
         .justify_between()
         .gap(px(6.0))
         .child(left_cluster)
-        .child(telemetry_el)
+        .when_some(telemetry_el, |el, tel| el.child(tel))
         .into_any_element()
 }
 
@@ -3730,21 +3867,12 @@ fn render_guide_inscription(props: &MidwayViewProps<'_>, t: &PanoramaTheme) -> O
             .min_h(px(18.0))
             .max_h(px(34.0))
             .overflow_hidden()
-            .flex()
-            .items_start()
-            .gap(px(7.0))
             .child(
                 div()
-                    .mt(px(2.5))
-                    .w(px(2.0))
-                    .h(px(12.0))
-                    .bg(t.accent_gold_crown)
-                    .flex_shrink_0(),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
+                    .w_full()
+                    .border_l_2()
+                    .border_color(t.accent_gold_crown)
+                    .pl(px(7.0))
                     .font_family(FONT_UI)
                     .text_size(px(11.5))
                     .line_height(px(16.0))
@@ -3930,10 +4058,14 @@ where
                             .font_weight(FontWeight::BOLD)
                             .text_color(if i == 0 {
                                 t.accent_gold_coin
+                            } else if rec.score >= 0.05 {
+                                t.text_emerald_bright
+                            } else if rec.score <= -0.05 {
+                                t.text_dire_red
                             } else {
                                 t.text_ivory
                             })
-                            .child(SharedString::from(format!("{:.1}%", rec.clear_share))),
+                            .child(SharedString::from(format_win_lift(rec.score))),
                     )
                     .child(
                         div()
@@ -3942,7 +4074,13 @@ where
                             .text_size(px(10.5))
                             .line_height(px(13.0))
                             .text_color(t.text_ash)
-                            .child(SharedString::from(format_compact_sample_n(rec.clear_count))),
+                            .child(SharedString::from(format_compact_sample_n(
+                                if rec.total_runs > 0 {
+                                    rec.total_runs
+                                } else {
+                                    rec.clear_count
+                                },
+                            ))),
                     ),
             )
             .into_any_element();
@@ -4144,7 +4282,12 @@ where
                         .child(search_bar)
                         .child(grid),
                 )
-                .child(outer_shell_molding_overlay(t)),
+                .child(outer_shell_molding_overlay(t))
+                .with_animation(
+                    "mw-hero-picker-enter",
+                    Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
+                    |el, delta| el.opacity(0.35 + 0.65 * delta),
+                ),
         )
         .into_any_element()
 }

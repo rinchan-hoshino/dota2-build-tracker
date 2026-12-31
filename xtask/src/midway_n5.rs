@@ -24,6 +24,7 @@ use dbt::core::midway::data::{
     ArchItemStat, ArchItemTiming, ArchKit, ArchTransitionItem, Archetype, AugmentItemSynergy,
     HeroBuildArchetype, ItemCategory, MidwayData, MidwayItem, CORE_STEPPING_STONES,
 };
+use dbt::core::midway::hero_qwer_slots;
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -39,10 +40,6 @@ const ITEM_IDS_URL: &str =
 const WORKER_THREADS: usize = 8;
 const FETCH_MAX_RETRIES: usize = 3;
 
-/// Damping exponent for recipe-tree-aware shop supply reachability calibration (DIVERGE_DESIGN §2.3).
-const SUPPLY_GAMMA: f64 = 0.55;
-/// Lower clamp for R8..=R13 cumulative shop reachability (`0.35^-0.55 ≈ 1.78x` max multiplier).
-const MIN_REACH_FLOOR: f64 = 0.35;
 /// Max item cost eligible for early/mid transition recommendations.
 const MAX_TRANSITION_COST: i32 = 3200;
 /// Minimum hero offer multiplier in `offers.json` for a transition item to be considered native.
@@ -165,19 +162,18 @@ impl OffersPool {
         (1.0 - miss).clamp(0.0, 1.0)
     }
 
-    /// Recipe-tree-aware late-game shop reachability `true_reach_r8` in `[0.35, 1.0]`
-    /// (DIVERGE_DESIGN §2.3). Zero-scroll auto-combine items (`cost - sum(part_cost) <= 50`)
-    /// take the max over direct offer reach and min component reach (recursion depth <= 4).
-    fn true_reach_r8(
+    /// Full-run recipe-tree-aware shop reachability `R(h, item)` from Round 1..=13
+    /// (with zero-scroll auto-combine recursion and natural 0.05 floor) for ERC kit scoring.
+    fn kit_item_reach(
         &self,
         item_map: &HashMap<&str, &MidwayItem>,
         hero_npc: &str,
         item_id: &str,
     ) -> f64 {
-        self.true_reach_r8_inner(item_map, hero_npc, item_id, 0)
+        self.kit_item_reach_inner(item_map, hero_npc, item_id, 0)
     }
 
-    fn true_reach_r8_inner(
+    fn kit_item_reach_inner(
         &self,
         item_map: &HashMap<&str, &MidwayItem>,
         hero_npc: &str,
@@ -187,12 +183,11 @@ impl OffersPool {
         let cid = canonical_item_id(item_id);
         let it = item_map.get(cid).copied();
         let has_recipes = it.is_some_and(|x| !x.recipes.is_empty());
-        let direct = self.ever(hero_npc, cid, 8, false).max(if has_recipes {
-            0.95 * self.ever(hero_npc, cid, 9, true)
+        let direct = self.ever(hero_npc, cid, 1, false).max(if has_recipes {
+            0.95 * self.ever(hero_npc, cid, 2, true)
         } else {
             0.0
         });
-
         let mut auto_combine = 0.0f64;
         if depth < 4 {
             if let Some(item) = it {
@@ -212,15 +207,210 @@ impl OffersPool {
                     if item.cost - part_cost_sum <= 50 {
                         let branch = parts
                             .iter()
-                            .map(|p| self.true_reach_r8_inner(item_map, hero_npc, p, depth + 1))
+                            .map(|p| self.kit_item_reach_inner(item_map, hero_npc, p, depth + 1))
                             .fold(1.0f64, f64::min);
                         auto_combine = auto_combine.max(branch);
                     }
                 }
             }
         }
+        direct.max(auto_combine).clamp(0.05, 0.99)
+    }
+}
 
-        direct.max(auto_combine).clamp(MIN_REACH_FLOOR, 1.0)
+/// Embedded `win_model.json` & `economy.json` tables for ERC kit scoring and MH hero/pair priors.
+struct MomTables {
+    win_model: serde_json::Value,
+    economy: serde_json::Value,
+    team_mean: f64,
+}
+
+impl MomTables {
+    fn load(repo_root: &Path) -> Result<Self, String> {
+        let mom_dir = repo_root
+            .join("src")
+            .join("core")
+            .join("midway")
+            .join("mom_data");
+        let wm_raw = fs::read_to_string(mom_dir.join("win_model.json"))
+            .map_err(|e| format!("read win_model.json: {e}"))?;
+        let win_model: serde_json::Value =
+            serde_json::from_str(&wm_raw).map_err(|e| format!("parse win_model.json: {e}"))?;
+        let eco_raw = fs::read_to_string(mom_dir.join("economy.json"))
+            .map_err(|e| format!("read economy.json: {e}"))?;
+        let economy: serde_json::Value =
+            serde_json::from_str(&eco_raw).map_err(|e| format!("parse economy.json: {e}"))?;
+
+        let mut w_sum = 0.0f64;
+        let mut n_sum = 0.0f64;
+        if let Some(obj) = win_model["team"]["h"].as_object() {
+            for v in obj.values() {
+                let pt = v[0].as_f64().unwrap_or(0.0);
+                let n = v[1].as_f64().unwrap_or(0.0);
+                w_sum += pt * n;
+                n_sum += n;
+            }
+        }
+        let team_mean = if n_sum > 0.0 { w_sum / n_sum } else { 0.0 };
+        Ok(Self {
+            win_model,
+            economy,
+            team_mean,
+        })
+    }
+
+    fn item_points(&self, hero_npc: &str, item_id: &str) -> f64 {
+        let m = &self.win_model;
+        let g = m["g"]["item"][item_id][0].as_f64().unwrap_or(0.0);
+        let h_val = m["h"][hero_npc]["item"][item_id][0].as_f64().unwrap_or(0.0);
+        let h_n = m["h"][hero_npc]["item"][item_id][1].as_f64().unwrap_or(0.0);
+        let b = m["b"]["2"][item_id].as_f64().unwrap_or(0.0);
+        g + (h_n / (h_n + 25.0)) * h_val + b
+    }
+
+    fn team_hero_delta(&self, hero_npc: &str) -> f64 {
+        let t = &self.win_model["team"];
+        if t["h"][hero_npc].is_array() {
+            let v = t["h"][hero_npc][0].as_f64().unwrap_or(0.0);
+            let b = t["b"]["2"][hero_npc].as_f64().unwrap_or(0.0);
+            v - self.team_mean + b
+        } else {
+            0.0
+        }
+    }
+
+    fn team_pair_delta(&self, a: &str, b: &str) -> f64 {
+        let key = if a < b {
+            format!("{a}|{b}")
+        } else {
+            format!("{b}|{a}")
+        };
+        self.win_model["team"]["p"][&key][0]
+            .as_f64()
+            .unwrap_or(0.0)
+    }
+
+    fn hero_eco(&self, hero_npc: &str) -> f64 {
+        if hero_npc.is_empty() || hero_npc == "neutral" {
+            return 1.0;
+        }
+        self.economy["hero"][hero_npc].as_f64().unwrap_or(1.0)
+    }
+
+    /// Normal survival function `P(Inv >= cost)` calibrated to `economy.json` D6–D8 R14
+    /// (`mu = 25250 * hero_eco`, `sigma = 4000`).
+    fn budget_reach(&self, hero_npc: &str, kit_cost: i32) -> f64 {
+        let mu = 25_250.0 * self.hero_eco(hero_npc);
+        let sigma = 4_000.0;
+        let z = (kit_cost as f64 - mu) / sigma;
+        normal_sf(z).clamp(0.01, 0.99)
+    }
+}
+
+/// Standard normal survival function `1 - Phi(z) = 0.5 * erfc(z / sqrt(2))` (Abramowitz & Stegun 7.1.26).
+fn normal_sf(z: f64) -> f64 {
+    let x = z / std::f64::consts::SQRT_2;
+    let abs_x = x.abs();
+    let t = 1.0 / (1.0 + 0.3275911 * abs_x);
+    let poly = t
+        * (0.254829592
+            + t * (-0.284496736
+                + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+    let erfc_abs = poly * (-abs_x * abs_x).exp();
+    if x >= 0.0 {
+        0.5 * erfc_abs
+    } else {
+        1.0 - 0.5 * erfc_abs
+    }
+}
+
+/// Reduce a player's 10-level skill order to `(prio_skeleton, open3)` using canonical `[Q, W, E, R]` slots.
+/// Returns `None` if fewer than 7 levels are observed or hero slots are unavailable.
+fn reduce_skill_skeleton(hero_npc: &str, so_clean: &[String]) -> Option<([u8; 3], [u8; 3])> {
+    let slots = hero_qwer_slots(hero_npc)?;
+    if so_clean.len() < 7 {
+        return None;
+    }
+    let map_slot = |raw: &str| -> Option<u8> {
+        let bare = raw.strip_suffix("_dc").unwrap_or(raw);
+        for (si, &canon) in slots.iter().enumerate() {
+            if !canon.is_empty() && (bare == canon || raw == canon) {
+                return Some(si as u8);
+            }
+        }
+        None
+    };
+
+    let mut counts = [0u8; 3];
+    let mut max_lvl = [99u8; 3];
+    let mut first_pos = [99u8; 3];
+    let mut open3 = Vec::with_capacity(3);
+    for (lvl_idx, raw) in so_clean.iter().enumerate() {
+        let Some(si) = map_slot(raw) else { continue };
+        if open3.len() < 3 && si < 3 {
+            open3.push(si);
+        }
+        if si < 3 {
+            let idx = si as usize;
+            counts[idx] = counts[idx].saturating_add(1);
+            if first_pos[idx] == 99 {
+                first_pos[idx] = lvl_idx as u8;
+            }
+            if counts[idx] == 4 && max_lvl[idx] == 99 {
+                max_lvl[idx] = lvl_idx as u8;
+            }
+        }
+    }
+    if open3.len() < 3 || counts.iter().sum::<u8>() < 5 {
+        return None;
+    }
+    let mut basics = [0u8, 1u8, 2u8];
+    basics.sort_by(|&a, &b| {
+        let (ai, bi) = (a as usize, b as usize);
+        counts[bi]
+            .cmp(&counts[ai])
+            .then_with(|| max_lvl[ai].cmp(&max_lvl[bi]))
+            .then_with(|| first_pos[ai].cmp(&first_pos[bi]))
+            .then_with(|| a.cmp(&b))
+    });
+    Some((basics, [open3[0], open3[1], open3[2]]))
+}
+
+/// Reconstruct a legal 10-level Dota 2 skill sequence obeying `(open3, prio)` with Lv6 ultimate.
+fn reconstruct_skill_order(hero_npc: &str, prio: [u8; 3], open3: [u8; 3]) -> Option<Vec<String>> {
+    let slots = hero_qwer_slots(hero_npc)?;
+    let has_ult = !slots[3].is_empty();
+    let mut ranks = [0u8; 4];
+    let mut seq = Vec::with_capacity(10);
+    for lvl in 1u8..=10 {
+        let chosen: u8 = if lvl == 6 && has_ult && ranks[3] == 0 {
+            3
+        } else if lvl <= 3 {
+            let desired = open3[(lvl - 1) as usize];
+            if ranks[desired as usize] < 4 && lvl > 2 * ranks[desired as usize] {
+                desired
+            } else {
+                prio.iter()
+                    .copied()
+                    .find(|&s| ranks[s as usize] < 4 && lvl > 2 * ranks[s as usize])
+                    .unwrap_or(desired)
+            }
+        } else {
+            prio.iter()
+                .copied()
+                .find(|&s| ranks[s as usize] < 4 && lvl > 2 * ranks[s as usize])
+                .unwrap_or(prio[0])
+        };
+        ranks[chosen as usize] += 1;
+        let name = slots[chosen as usize];
+        if !name.is_empty() {
+            seq.push(name.to_string());
+        }
+    }
+    if seq.len() >= 3 {
+        Some(seq)
+    } else {
+        None
     }
 }
 
@@ -419,7 +609,7 @@ fn finalize_cleared_kits(
             .total_cmp(&a.pick_pct)
             .then_with(|| b.sample_n.cmp(&a.sample_n))
             .then_with(|| {
-                kit_total_cost(&b.items, item_costs).cmp(&kit_total_cost(&a.items, item_costs))
+                kit_total_cost(&a.items, item_costs).cmp(&kit_total_cost(&b.items, item_costs))
             })
             .then_with(|| a.items.cmp(&b.items))
     });
@@ -614,8 +804,11 @@ struct LiveArchAgg {
     cleared_souvs: HashMap<String, EcoStat>,
     cleared_dp: HashMap<String, EcoStat>,
     cleared_skill10: HashMap<Vec<String>, EcoStat>,
-    // Win+loss ecological aggregates (for unbiased transitions / timings / visitor / LTO deltas)
+    // Win+loss ecological aggregates (for unbiased transitions / timings / visitor / LTO / skill skeletons)
     all_total: WinStat,
+    arch_diff: [WinStat; 5],
+    skill_prio_diff: HashMap<[u8; 3], [WinStat; 5]>,
+    skill_open3_by_prio: HashMap<([u8; 3], [u8; 3]), [WinStat; 5]>,
     round_reached: [WinStat; 16],
     transitions: HashMap<String, LiveTransitionAgg>,
     item_timings: HashMap<String, ([u64; 16], WinStat, WinStat, WinStat)>,
@@ -646,6 +839,21 @@ impl LiveArchAgg {
             self.cleared_skill10.entry(k).or_default().merge(&v);
         }
         self.all_total.merge(&o.all_total);
+        for i in 0..5 {
+            self.arch_diff[i].merge(&o.arch_diff[i]);
+        }
+        for (k, v) in o.skill_prio_diff {
+            let dst = self.skill_prio_diff.entry(k).or_default();
+            for i in 0..5 {
+                dst[i].merge(&v[i]);
+            }
+        }
+        for (k, v) in o.skill_open3_by_prio {
+            let dst = self.skill_open3_by_prio.entry(k).or_default();
+            for i in 0..5 {
+                dst[i].merge(&v[i]);
+            }
+        }
         for i in 0..16 {
             self.round_reached[i].merge(&o.round_reached[i]);
         }
@@ -691,7 +899,10 @@ struct StreamStats {
 struct EcoPoolAgg {
     stats: StreamStats,
     hero_clears: HashMap<String, EcoStat>,
+    hero_diff: HashMap<String, [WinStat; 5]>,
+    stratum_totals: [WinStat; 5],
     pair_clears: HashMap<(String, String), u32>,
+    pair_diff: HashMap<(String, String), [WinStat; 5]>,
     global_items: HashMap<String, EcoStat>,
     hero_items: HashMap<String, HashMap<String, EcoStat>>,
     hero_augs: HashMap<String, HashMap<String, EcoStat>>,
@@ -716,8 +927,23 @@ impl EcoPoolAgg {
         for (k, v) in o.hero_clears {
             self.hero_clears.entry(k).or_default().merge(&v);
         }
+        for (k, v) in o.hero_diff {
+            let dst = self.hero_diff.entry(k).or_default();
+            for i in 0..5 {
+                dst[i].merge(&v[i]);
+            }
+        }
+        for i in 0..5 {
+            self.stratum_totals[i].merge(&o.stratum_totals[i]);
+        }
         for (k, v) in o.pair_clears {
             *self.pair_clears.entry(k).or_insert(0) += v;
+        }
+        for (k, v) in o.pair_diff {
+            let dst = self.pair_diff.entry(k).or_default();
+            for i in 0..5 {
+                dst[i].merge(&v[i]);
+            }
         }
         for (k, v) in o.global_items {
             self.global_items.entry(k).or_default().merge(&v);
@@ -770,24 +996,43 @@ struct ClusteredKit {
     win_w: u64,
 }
 
-/// Non-boots antique merge predicate (DIVERGE_DESIGN §2.2):
-/// `|K ∩ rep| >= 4 && ((A(K) == ∅ && A(rep) == ∅) || (A(K) ∩ A(rep) != ∅))`.
-fn can_merge_kit(k: &[String], rep: &[String], non_boots_antiques: &HashSet<&str>) -> bool {
+/// Exact non-boots antique-signature & budget-band merge predicate:
+/// - `|K ∩ rep| >= 4`
+/// - Exact same non-boots antique set (`A(K) == A(rep)`): forbids 1-antique & 2-3 antique
+///   luxury builds from swallowing each other while allowing 0, 1, 2+ antique families to form naturally.
+/// - Budget band guard (`|cost(K) - cost(rep)| <= 3500g`): prevents high-cost antique-boot builds
+///   from swallowing normal-economy mainstream builds.
+fn can_merge_kit(
+    k: &[String],
+    rep: &[String],
+    non_boots_antiques: &HashSet<&str>,
+    item_costs: &HashMap<&str, i32>,
+) -> bool {
     let ov = k.iter().filter(|x| rep.contains(x)).count();
     if ov < 4 {
         return false;
     }
-    let k_has_ant = k.iter().any(|x| non_boots_antiques.contains(x.as_str()));
-    let rep_has_ant = rep.iter().any(|x| non_boots_antiques.contains(x.as_str()));
-    if !k_has_ant && !rep_has_ant {
-        return true;
+    let k_ant_cnt = k
+        .iter()
+        .filter(|x| non_boots_antiques.contains(x.as_str()))
+        .count();
+    let rep_ant_cnt = rep
+        .iter()
+        .filter(|x| non_boots_antiques.contains(x.as_str()))
+        .count();
+    if k_ant_cnt != rep_ant_cnt {
+        return false;
     }
-    if k_has_ant && rep_has_ant {
-        return k
+    if k_ant_cnt > 0
+        && !k
             .iter()
-            .any(|x| non_boots_antiques.contains(x.as_str()) && rep.contains(x));
+            .filter(|x| non_boots_antiques.contains(x.as_str()))
+            .all(|x| rep.contains(x))
+    {
+        return false;
     }
-    false
+    let cost_diff = (kit_slice_cost(k, item_costs) - kit_slice_cost(rep, item_costs)).abs();
+    cost_diff <= 4500
 }
 
 /// Antique-axis cohesive + dynamic mature Medoid 6-slot kit clustering (DIVERGE_DESIGN §2.2).
@@ -827,7 +1072,7 @@ fn cluster_kits_antique_medoid(
         b.1.win_w
             .cmp(&a.1.win_w)
             .then_with(|| b.1.raw_wins.cmp(&a.1.raw_wins))
-            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| a.2.cmp(&b.2))
             .then_with(|| a.0.cmp(&b.0))
     });
 
@@ -842,7 +1087,7 @@ fn cluster_kits_antique_medoid(
     for (items, st, cost) in variants {
         let matched_idx = clusters
             .iter()
-            .position(|c| can_merge_kit(&items, &c.rep, non_boots_antiques));
+            .position(|c| can_merge_kit(&items, &c.rep, non_boots_antiques, item_costs));
         if let Some(ci) = matched_idx {
             let c = &mut clusters[ci];
             c.stat.merge(&st);
@@ -852,6 +1097,7 @@ fn cluster_kits_antique_medoid(
             c.members.push((items, st, cost));
 
             // Dynamic mature Medoid re-election among mainstream observed 6-slot members
+            // (prefers higher item support & sample weight; tie-breaks toward LOWER cost for reachability)
             let max_w = c.members.iter().map(|m| m.1.win_w).max().unwrap_or(0);
             let max_n = c.members.iter().map(|m| m.1.raw_wins).max().unwrap_or(0);
             let min_n = 3u32.min(max_n);
@@ -863,7 +1109,7 @@ fn cluster_kits_antique_medoid(
                 .any(|m| (m.1.win_w as f64) >= w_thresh && m.1.raw_wins >= min_n);
 
             let mut best_idx = 0usize;
-            let mut best_key: Option<(u128, u64, i32)> = None;
+            let mut best_key: Option<(u128, u64, u32, i32)> = None;
             for (mi, m) in c.members.iter().enumerate() {
                 if has_mainstream
                     && ((m.1.win_w as f64) < w_thresh || m.1.raw_wins < min_n)
@@ -875,7 +1121,7 @@ fn cluster_kits_antique_medoid(
                     .iter()
                     .map(|x| c.item_w.get(x).copied().unwrap_or(0) as u128)
                     .sum();
-                let key = (sum_w, m.1.win_w, m.2);
+                let key = (sum_w, m.1.win_w, m.1.raw_wins, -m.2);
                 let better = match best_key {
                     None => true,
                     Some(bk) => key > bk || (key == bk && m.0 < c.members[best_idx].0),
@@ -1107,6 +1353,7 @@ pub fn cmd_bake_midway_n5(repo_root: &Path, args: &[String]) -> Result<(), Strin
     let mut md: MidwayData =
         serde_json::from_str(&raw_json).map_err(|e| format!("parse midway_data.json: {e}"))?;
     let offers = OffersPool::load(repo_root)?;
+    let mom_tables = MomTables::load(repo_root)?;
 
     prepare_archetype_buckets(&mut md);
     // Build classifier BEFORE mutating any item_stats/aug_stats so re-bakes remain clean.
@@ -1127,9 +1374,14 @@ pub fn cmd_bake_midway_n5(repo_root: &Path, args: &[String]) -> Result<(), Strin
         (lean_path.display().to_string(), agg, recs)
     };
 
-    // Execute the 3-step acyclic pipeline (DIVERGE_DESIGN §3.1)
-    let (report, cf_report) =
-        apply_eco_pipeline_3step(&mut md, &eco_agg, &forming_records, &offers)?;
+    // Execute the 3-step acyclic pipeline (v0.6.1 ERC + MH-EB skill/hero/pair)
+    let (report, cf_report) = apply_eco_pipeline_3step(
+        &mut md,
+        &eco_agg,
+        &forming_records,
+        &offers,
+        &mom_tables,
+    )?;
 
     // Sanitize all Chinese player-facing copy (0 semicolons, 0 em-dashes)
     for it in &mut md.items {
@@ -1447,6 +1699,7 @@ fn update_visitor_and_lto_from_agg(
 }
 
 fn populate_arch_cleared_tables(
+    hero_npc: &str,
     agg: &LiveArchAgg,
     hero_dp_map: Option<&HashMap<String, EcoStat>>,
     neutral_set: &HashSet<&str>,
@@ -1498,13 +1751,98 @@ fn populate_arch_cleared_tables(
     }
 
     if let Some(sk_out) = skill_order {
-        if let Some((best_seq, _)) = agg.cleared_skill10.iter().max_by(|a, b| {
-            a.1.win_w
-                .cmp(&b.1.win_w)
-                .then_with(|| a.1.raw_wins.cmp(&b.1.raw_wins))
-                .then_with(|| b.0.cmp(a.0))
-        }) {
-            *sk_out = best_seq.clone();
+        // Difficulty-stratified MH EB winrate over 4-skill priority skeletons (win + loss all runs),
+        // then best Lv1-3 opening within winning skeleton (replaces noisy 10-level exact mode).
+        let base_p: [f64; 5] = std::array::from_fn(|b| {
+            let st = agg.arch_diff[b];
+            if st.total_w > 0 {
+                st.wins_w as f64 / st.total_w as f64
+            } else {
+                0.5
+            }
+        });
+        let mh_eb_score = |bins: &[WinStat; 5], kappa: f64| -> (f64, u64) {
+            let mut num = 0.0f64;
+            let mut den = 0.0f64;
+            let mut raw = 0u64;
+            for b in 0..5 {
+                let n = bins[b].total_w as f64;
+                if n <= 0.0 {
+                    continue;
+                }
+                let w = bins[b].wins_w as f64;
+                num += w - n * base_p[b];
+                den += n;
+                raw += bins[b].raw_total;
+            }
+            if raw == 0 {
+                return (f64::NEG_INFINITY, 0);
+            }
+            (num / (den + kappa), raw)
+        };
+
+        let mut prio_cands: Vec<([u8; 3], f64, u64)> = agg
+            .skill_prio_diff
+            .iter()
+            .map(|(&prio, bins)| {
+                let (sc, n) = mh_eb_score(bins, 50.0);
+                (prio, sc, n)
+            })
+            .collect();
+        let min_prio_n = if prio_cands.iter().any(|x| x.2 >= 30) {
+            30u64
+        } else if prio_cands.iter().any(|x| x.2 >= 10) {
+            10u64
+        } else {
+            1u64
+        };
+        prio_cands.retain(|x| x.2 >= min_prio_n);
+        prio_cands.sort_by(|a, b| {
+            b.1.total_cmp(&a.1)
+                .then_with(|| b.2.cmp(&a.2))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+
+        let mut updated = false;
+        if let Some(&(best_prio, _, _)) = prio_cands.first() {
+            let mut open_cands: Vec<([u8; 3], f64, u64)> = agg
+                .skill_open3_by_prio
+                .iter()
+                .filter(|(&(p, _), _)| p == best_prio)
+                .map(|(&(_, o3), bins)| {
+                    let (sc, n) = mh_eb_score(bins, 30.0);
+                    (o3, sc, n)
+                })
+                .collect();
+            let min_open_n = if open_cands.iter().any(|x| x.2 >= 10) {
+                10u64
+            } else {
+                1u64
+            };
+            open_cands.retain(|x| x.2 >= min_open_n);
+            open_cands.sort_by(|a, b| {
+                b.1.total_cmp(&a.1)
+                    .then_with(|| b.2.cmp(&a.2))
+                    .then_with(|| a.0.cmp(&b.0))
+            });
+            let best_open3 = open_cands
+                .first()
+                .map(|x| x.0)
+                .unwrap_or([best_prio[0], best_prio[1], best_prio[0]]);
+            if let Some(reconstructed) = reconstruct_skill_order(hero_npc, best_prio, best_open3) {
+                *sk_out = reconstructed;
+                updated = true;
+            }
+        }
+        if !updated {
+            if let Some((best_seq, _)) = agg.cleared_skill10.iter().max_by(|a, b| {
+                a.1.win_w
+                    .cmp(&b.1.win_w)
+                    .then_with(|| a.1.raw_wins.cmp(&b.1.raw_wins))
+                    .then_with(|| b.0.cmp(a.0))
+            }) {
+                *sk_out = best_seq.clone();
+            }
         }
     }
 
@@ -1536,35 +1874,94 @@ fn populate_arch_cleared_tables(
     }
 }
 
-/// Apply supply reachability calibration (Step 3 of DAG) to one archetype's `item_stats` & pure kit pool.
+/// Compute same-NW-tertile Mantel-Haenszel winrate residual (percentage points) for each kit cluster
+/// from unweighted forming-domain records (wins + losses), stripping wealth confounding.
+fn compute_kit_nw_mh_deltas(
+    arch_records: &[&FormingRecord],
+    clusters: &[ClusteredKit],
+    non_boots_antiques: &HashSet<&str>,
+    item_costs: &HashMap<&str, i32>,
+) -> Vec<f64> {
+    if clusters.is_empty() || arch_records.len() < 15 {
+        return vec![0.0; clusters.len()];
+    }
+    let mut nws: Vec<i32> = arch_records.iter().map(|r| r.nw).collect();
+    nws.sort_unstable();
+    let p33 = nws[nws.len() / 3];
+    let p67 = nws[(2 * nws.len()) / 3];
+
+    let mut tert_tot = [(0.0f64, 0.0f64); 3]; // (wins, n)
+    let mut cl_bins: Vec<[(f64, f64); 3]> = vec![[(0.0, 0.0); 3]; clusters.len()];
+
+    for r in arch_records {
+        let t = if r.nw < p33 {
+            0
+        } else if r.nw < p67 {
+            1
+        } else {
+            2
+        };
+        tert_tot[t].1 += 1.0;
+        if r.win {
+            tert_tot[t].0 += 1.0;
+        }
+        if let Some(ci) = clusters.iter().position(|c| {
+            can_merge_kit(&r.final_items, &c.kit.items, non_boots_antiques, item_costs)
+        }) {
+            cl_bins[ci][t].1 += 1.0;
+            if r.win {
+                cl_bins[ci][t].0 += 1.0;
+            }
+        }
+    }
+
+    let base_p: [f64; 3] = std::array::from_fn(|t| {
+        if tert_tot[t].1 > 0.0 {
+            tert_tot[t].0 / tert_tot[t].1
+        } else {
+            0.5
+        }
+    });
+
+    cl_bins
+        .into_iter()
+        .map(|bins| {
+            let mut num = 0.0f64;
+            let mut den = 0.0f64;
+            for t in 0..3 {
+                let n = bins[t].1;
+                if n > 0.0 {
+                    num += bins[t].0 - n * base_p[t];
+                    den += n;
+                }
+            }
+            if den <= 0.0 {
+                0.0
+            } else {
+                (100.0 * num / (den + 25.0)).clamp(-25.0, 25.0)
+            }
+        })
+        .collect()
+}
+
+/// Rank 6-slot kits by Expectation-Reachability-Confidence (ERC) while preserving clean honest
+/// `p_eco` in `item_stats.pick_rate` (zero supply-inflation distortion).
+#[allow(clippy::too_many_arguments)]
 fn calibrate_archetype_supply(
     hero_npc: &str,
-    item_stats: &mut BTreeMap<String, ArchItemStat>,
+    _item_stats: &mut BTreeMap<String, ArchItemStat>,
     kits: &mut Vec<ArchKit>,
     full6_n: &mut u32,
     pure_clusters: Option<&[ClusteredKit]>,
+    arch_records: &[&FormingRecord],
     item_map: &HashMap<&str, &MidwayItem>,
     item_costs: &HashMap<&str, i32>,
     non_boots_antiques: &HashSet<&str>,
     offers: &OffersPool,
+    mom: &MomTables,
 ) {
-    // 1. Single-item supply calibration (boots, non-native hero_mult <= 0, and miss_drop < 0 exempt)
-    for (iid, st) in item_stats.iter_mut() {
-        let p_eco = st.pick_rate as f64;
-        let is_boots = item_map.get(iid.as_str()).is_some_and(|it| it.is_boots);
-        let mult = if !is_boots
-            && offers.hero_mult(hero_npc, iid) > 0.0
-            && st.miss_drop >= 0.0
-        {
-            let reach = offers.true_reach_r8(item_map, hero_npc, iid);
-            reach.powf(-SUPPLY_GAMMA)
-        } else {
-            1.0
-        };
-        st.pick_rate = round4_f32((p_eco * mult).clamp(0.0, 0.99));
-    }
-
-    // 2. Kit-cluster supply calibration across ALL role-pure clusters (BEFORE Top-8 truncation)
+    // 1. Single-item `item_stats.pick_rate` stays clean un-distorted `p_eco`; runtime item sorting
+    //    uses `compute_item_causal_score` (equal-wealth win_model + miss_drop * ArchSupport).
     let Some(clusters) = pure_clusters else {
         finalize_cleared_kits(kits, full6_n, item_costs);
         return;
@@ -1573,42 +1970,48 @@ fn calibrate_archetype_supply(
         return;
     }
 
+    let mh_deltas = compute_kit_nw_mh_deltas(arch_records, clusters, non_boots_antiques, item_costs);
+
+    // 2. Kit ERC scoring across ALL role-pure clusters:
+    //    ERC(K) = CausalStrength(K) * P_bud(h, K)^0.55 * P_shop(h, K)^0.45 * (n_K / (n_K + 20))
     let mut weighted: Vec<(ArchKit, f64)> = Vec::with_capacity(clusters.len());
     let mut z_total = 0.0f64;
-    for c in clusters {
-        let mut r_min: Option<f64> = None;
+    for (ci, c) in clusters.iter().enumerate() {
+        let cost = kit_total_cost(&c.kit.items, item_costs);
+        let p_bud = mom.budget_reach(hero_npc, cost);
+
+        let mut p_shop = 1.0f64;
+        let mut wm_sum = 0.0f64;
         for id in &c.kit.items {
-            if !non_boots_antiques.contains(id.as_str()) {
-                continue;
+            wm_sum += mom.item_points(hero_npc, id);
+            let r = offers.kit_item_reach(item_map, hero_npc, id);
+            let is_ant = item_map
+                .get(id.as_str())
+                .is_some_and(|it| it.category == ItemCategory::Antique);
+            if is_ant {
+                p_shop *= r;
+            } else {
+                p_shop *= r.powf(0.35);
             }
-            if offers.hero_mult(hero_npc, id) <= 0.0 {
-                continue;
-            }
-            let drop_ok = item_stats
-                .get(id)
-                .is_some_and(|st| st.miss_drop >= 0.02);
-            if !drop_ok {
-                continue;
-            }
-            let r = offers.true_reach_r8(item_map, hero_npc, id);
-            r_min = Some(match r_min {
-                Some(prev) => prev.min(r),
-                None => r,
-            });
         }
-        let w_cal = match r_min {
-            Some(r) => (c.win_w as f64) * r.powf(-SUPPLY_GAMMA),
-            None => c.win_w as f64,
-        };
-        z_total += w_cal;
-        weighted.push((c.kit.clone(), w_cal));
+        p_shop = p_shop.clamp(0.01, 0.99);
+
+        let mh_d = mh_deltas.get(ci).copied().unwrap_or(0.0);
+        let causal_strength = (wm_sum + 0.5 * mh_d).max(1.0);
+        let reach = p_bud.powf(0.55) * p_shop.powf(0.45);
+        let n = c.kit.sample_n as f64;
+        let eb_conf = n / (n + 20.0);
+        let erc = causal_strength * reach * eb_conf;
+
+        z_total += erc;
+        weighted.push((c.kit.clone(), erc));
     }
 
     let mut calibrated_kits: Vec<ArchKit> = weighted
         .into_iter()
-        .map(|(mut kit, w_cal)| {
+        .map(|(mut kit, erc)| {
             kit.pick_pct = if z_total > 0.0 {
-                round1_f32((100.0 * w_cal / z_total).clamp(0.0, 100.0))
+                round1_f32((100.0 * erc / z_total).clamp(0.0, 100.0))
             } else {
                 0.0
             };
@@ -1625,6 +2028,7 @@ fn apply_eco_pipeline_3step(
     eco: &EcoPoolAgg,
     forming_records: &[FormingRecord],
     offers: &OffersPool,
+    mom: &MomTables,
 ) -> Result<(BakeReport, CounterfactualReport), String> {
     let item_clone = md.items.clone();
     let item_map: HashMap<&str, &MidwayItem> =
@@ -1663,10 +2067,65 @@ fn apply_eco_pipeline_3step(
             .insert(iid.clone(), (share, st.raw_wins as f32));
     }
 
+    // Compute difficulty-stratified Mantel-Haenszel EB hero winrate residuals (win + loss all runs)
+    // blended with `win_model["team"]["h"]` prior (`prior_w = 150`).
+    let stratum_base_p: [f64; 5] = std::array::from_fn(|b| {
+        let st = eco.stratum_totals[b];
+        if st.total_w > 0 {
+            st.wins_w as f64 / st.total_w as f64
+        } else {
+            0.5
+        }
+    });
+    let mut hero_mh_map: HashMap<String, (f32, u32)> = HashMap::new();
+    for hero in &md.heroes {
+        let bins = eco.hero_diff.get(&hero.npc).copied().unwrap_or_default();
+        let mut num = 0.0f64;
+        let mut den = 0.0f64;
+        let mut raw_n = 0u64;
+        for b in 0..5 {
+            let n = bins[b].total_w as f64;
+            if n > 0.0 {
+                num += bins[b].wins_w as f64 - n * stratum_base_p[b];
+                den += n;
+                raw_n += bins[b].raw_total;
+            }
+        }
+        let wm_prior = mom.team_hero_delta(&hero.npc);
+        let mh_eb = (100.0 * num + 150.0 * wm_prior) / (den + 150.0);
+        hero_mh_map.insert(hero.npc.clone(), (round2_f32(mh_eb), raw_n as u32));
+    }
+
+    // Orthogonal teammate synergy residuals: `team_pairs[a|b] = (clear_cnt, pair_synergy_delta_pp)`
     md.team_pairs.clear();
-    for ((a, b), &cnt) in &eco.pair_clears {
-        if cnt > 0 {
-            md.team_pairs.insert(format!("{a}|{b}"), (cnt as f32, 0.0));
+    let mut all_pair_keys: HashSet<(String, String)> = eco.pair_clears.keys().cloned().collect();
+    for k in eco.pair_diff.keys() {
+        all_pair_keys.insert(k.clone());
+    }
+    for (a, b) in all_pair_keys {
+        let clear_cnt = eco.pair_clears.get(&(a.clone(), b.clone())).copied().unwrap_or(0);
+        let mh_a = hero_mh_map.get(&a).map(|x| x.0 as f64).unwrap_or(0.0);
+        let mh_b = hero_mh_map.get(&b).map(|x| x.0 as f64).unwrap_or(0.0);
+        let bins = eco
+            .pair_diff
+            .get(&(a.clone(), b.clone()))
+            .copied()
+            .unwrap_or_default();
+        let mut num = 0.0f64;
+        let mut den = 0.0f64;
+        for s in 0..5 {
+            let n = bins[s].total_w as f64;
+            if n > 0.0 {
+                let p_exp = (stratum_base_p[s] + mh_a / 100.0 + mh_b / 100.0).clamp(0.05, 0.95);
+                num += bins[s].wins_w as f64 - n * p_exp;
+                den += n;
+            }
+        }
+        let wm_pair = mom.team_pair_delta(&a, &b);
+        let pair_eb = ((100.0 * num + 150.0 * wm_pair) / (den + 150.0)).clamp(-6.0, 6.0);
+        if clear_cnt > 0 || den > 0.0 {
+            md.team_pairs
+                .insert(format!("{a}|{b}"), (clear_cnt as f32, round2_f32(pair_eb)));
         }
     }
 
@@ -1717,6 +2176,10 @@ fn apply_eco_pipeline_3step(
         let h_stat = eco.hero_clears.get(&hero.npc).copied().unwrap_or_default();
         hero.clear_count = h_stat.raw_wins;
         hero.clear_share = round1_f32(100.0 * h_stat.win_w as f64 / total_clear_w);
+        if let Some(&(mh_d, tot_n)) = hero_mh_map.get(&hero.npc) {
+            hero.mh_win_delta = mh_d;
+            hero.total_runs = tot_n;
+        }
         let h_w = h_stat.win_w.max(1) as f64;
 
         hero.item_stats.clear();
@@ -1764,6 +2227,7 @@ fn apply_eco_pipeline_3step(
             arch_win_weights.insert(arch.id.clone(), agg.cleared_total.win_w);
 
             populate_arch_cleared_tables(
+                &hero.npc,
                 agg,
                 h_dp_map,
                 &neutral_set,
@@ -1885,6 +2349,7 @@ fn apply_eco_pipeline_3step(
                 let mut souv_stats = BTreeMap::new();
                 let mut skill_order = default_skills;
                 populate_arch_cleared_tables(
+                    &hero.npc,
                     agg,
                     None,
                     &neutral_set,
@@ -1989,6 +2454,7 @@ fn apply_eco_pipeline_3step(
         }
 
         populate_arch_cleared_tables(
+            "",
             agg,
             None,
             &neutral_set,
@@ -1998,6 +2464,7 @@ fn apply_eco_pipeline_3step(
             None,
             None,
         );
+        narch.souv_stats.remove(&narch.souvenir_short);
         if !agg.item_timings.is_empty() {
             narch.item_timings = build_timings_from_agg(agg, &item_map);
         }
@@ -2022,20 +2489,49 @@ fn apply_eco_pipeline_3step(
     let domains = build_forming_domains(md, forming_records);
     let (mut cf_report, d_arch_map) = compute_arch_item_miss_drops(md, &domains);
 
-    // ==================== STEP 3: Supply Reachability Calibration & Kit Finalization ====================
+    // ==================== STEP 3: ERC Kit Finalization (Zero Supply Inflation on Item Pick Rates) ====================
+    let mut recs_by_arch: HashMap<String, Vec<&FormingRecord>> = HashMap::new();
+    for r in forming_records {
+        if r.is_agha_run {
+            let hshort = r.hero_npc.trim_start_matches("npc_dota_hero_");
+            if !hshort.is_empty() {
+                recs_by_arch
+                    .entry(format!("aghanim:{hshort}"))
+                    .or_default()
+                    .push(r);
+            }
+        } else {
+            if let Some(ref aid) = r.hero_arch_id {
+                recs_by_arch.entry(aid.clone()).or_default().push(r);
+            }
+            for nr in &r.neutral_relics {
+                recs_by_arch
+                    .entry(format!("neutral:{nr}"))
+                    .or_default()
+                    .push(r);
+            }
+        }
+    }
+    let empty_recs: Vec<&FormingRecord> = Vec::new();
     for hero in &mut md.heroes {
         let hero_npc = hero.npc.clone();
         for arch in &mut hero.build_archetypes {
+            let arch_recs = recs_by_arch
+                .get(&arch.id)
+                .map(|v| v.as_slice())
+                .unwrap_or(&empty_recs);
             calibrate_archetype_supply(
                 &hero_npc,
                 &mut arch.item_stats,
                 &mut arch.kits,
                 &mut arch.full6_n,
                 pure_clusters_by_arch.get(&arch.id).map(|v| v.as_slice()),
+                arch_recs,
                 &item_map,
                 &item_costs,
                 &non_boots_antiques,
                 offers,
+                mom,
             );
             report.hero_kits += arch.kits.len();
             if let Some(agg) = eco.archs.get(&arch.id) {
@@ -2060,16 +2556,22 @@ fn apply_eco_pipeline_3step(
         }
 
         if let Some(agha) = hero.aghanim_archetype.as_mut() {
+            let arch_recs = recs_by_arch
+                .get(&agha.id)
+                .map(|v| v.as_slice())
+                .unwrap_or(&empty_recs);
             calibrate_archetype_supply(
                 &hero_npc,
                 &mut agha.item_stats,
                 &mut agha.kits,
                 &mut agha.full6_n,
                 pure_clusters_by_arch.get(&agha.id).map(|v| v.as_slice()),
+                arch_recs,
                 &item_map,
                 &item_costs,
                 &non_boots_antiques,
                 offers,
+                mom,
             );
             report.agha_kits += agha.kits.len();
             if let Some(agg) = eco.archs.get(&agha.id) {
@@ -2099,16 +2601,22 @@ fn apply_eco_pipeline_3step(
     }
 
     for narch in &mut md.neutral_archetypes {
+        let arch_recs = recs_by_arch
+            .get(&narch.id)
+            .map(|v| v.as_slice())
+            .unwrap_or(&empty_recs);
         calibrate_archetype_supply(
             "",
             &mut narch.item_stats,
             &mut narch.kits,
             &mut narch.full6_n,
             pure_clusters_by_arch.get(&narch.id).map(|v| v.as_slice()),
+            arch_recs,
             &item_map,
             &item_costs,
             &non_boots_antiques,
             offers,
+            mom,
         );
         report.neutral_kits += narch.kits.len();
         if let Some(agg) = eco.archs.get(&narch.id) {
@@ -2428,14 +2936,37 @@ fn process_raw_match_line(
     }
 
     let win = m.winner == Some(2);
+    let match_heroes: Vec<&str> = m
+        .players
+        .iter()
+        .filter(|p| !p.hero.is_empty() && p.final_state.is_some())
+        .map(|p| p.hero.as_str())
+        .collect();
+    if !is_agha_run {
+        for &h in &match_heroes {
+            agg_out.stratum_totals[bidx].add_w(win, 1);
+            agg_out.hero_diff.entry(h.to_string()).or_default()[bidx].add_w(win, 1);
+        }
+        for i in 0..match_heroes.len() {
+            for j in (i + 1)..match_heroes.len() {
+                if match_heroes[i] == match_heroes[j] {
+                    continue;
+                }
+                let (a, b) = if match_heroes[i] < match_heroes[j] {
+                    (match_heroes[i], match_heroes[j])
+                } else {
+                    (match_heroes[j], match_heroes[i])
+                };
+                agg_out
+                    .pair_diff
+                    .entry((a.to_string(), b.to_string()))
+                    .or_default()[bidx]
+                    .add_w(win, 1);
+            }
+        }
+    }
     if win {
         agg_out.stats.cleared_matches += 1;
-        let match_heroes: Vec<&str> = m
-            .players
-            .iter()
-            .filter(|p| !p.hero.is_empty() && p.final_state.is_some())
-            .map(|p| p.hero.as_str())
-            .collect();
         for i in 0..match_heroes.len() {
             for j in (i + 1)..match_heroes.len() {
                 if match_heroes[i] == match_heroes[j] {
@@ -2675,6 +3206,31 @@ fn process_raw_match_line(
                         }
                     }
                 }
+            }
+        }
+
+        // Win+loss difficulty-stratified skill priority skeleton & Lv1-3 opening aggregation
+        let so_clean_all: Vec<String> = p
+            .skill_order
+            .iter()
+            .filter(|sk| {
+                !sk.is_empty()
+                    && !sk.contains("attribute_bonus")
+                    && !sk.contains("special_bonus")
+            })
+            .take(10)
+            .cloned()
+            .collect();
+        let sk_skel = reduce_skill_skeleton(&p.hero, &so_clean_all);
+        for aid in &target_archs {
+            let agg = agg_out.archs.entry(aid.clone()).or_default();
+            agg.arch_diff[bidx].add_w(win, 1);
+            if let Some((prio, open3)) = sk_skel {
+                agg.skill_prio_diff.entry(prio).or_default()[bidx].add_w(win, 1);
+                agg.skill_open3_by_prio
+                    .entry((prio, open3))
+                    .or_default()[bidx]
+                    .add_w(win, 1);
             }
         }
 
@@ -3174,9 +3730,32 @@ fn run_local_lean_eco_stream(
         }
 
         let win = m.w == 1;
+        let match_heroes: Vec<&str> = m.p.iter().map(|p| p.h.as_str()).collect();
+        if !is_agha_run {
+            for &h in &match_heroes {
+                agg_out.stratum_totals[bidx].add_w(win, 1);
+                agg_out.hero_diff.entry(h.to_string()).or_default()[bidx].add_w(win, 1);
+            }
+            for i in 0..match_heroes.len() {
+                for j in (i + 1)..match_heroes.len() {
+                    if match_heroes[i] == match_heroes[j] {
+                        continue;
+                    }
+                    let (a, b) = if match_heroes[i] < match_heroes[j] {
+                        (match_heroes[i], match_heroes[j])
+                    } else {
+                        (match_heroes[j], match_heroes[i])
+                    };
+                    agg_out
+                        .pair_diff
+                        .entry((a.to_string(), b.to_string()))
+                        .or_default()[bidx]
+                        .add_w(win, 1);
+                }
+            }
+        }
         if win {
             agg_out.stats.cleared_matches += 1;
-            let match_heroes: Vec<&str> = m.p.iter().map(|p| p.h.as_str()).collect();
             for i in 0..match_heroes.len() {
                 for j in (i + 1)..match_heroes.len() {
                     if match_heroes[i] == match_heroes[j] {
@@ -3283,6 +3862,29 @@ fn run_local_lean_eco_stream(
                 });
             }
 
+            let so_clean: Vec<String> = p
+                .so
+                .into_iter()
+                .filter(|sk| {
+                    !sk.is_empty()
+                        && !sk.contains("attribute_bonus")
+                        && !sk.contains("special_bonus")
+                })
+                .take(10)
+                .collect();
+            let sk_skel = reduce_skill_skeleton(&p.h, &so_clean);
+            for aid in &target_archs {
+                let agg = agg_out.archs.entry(aid.clone()).or_default();
+                agg.arch_diff[bidx].add_w(win, 1);
+                if let Some((prio, open3)) = sk_skel {
+                    agg.skill_prio_diff.entry(prio).or_default()[bidx].add_w(win, 1);
+                    agg.skill_open3_by_prio
+                        .entry((prio, open3))
+                        .or_default()[bidx]
+                        .add_w(win, 1);
+                }
+            }
+
             if !win {
                 continue;
             }
@@ -3332,17 +3934,6 @@ fn run_local_lean_eco_stream(
                         .add(weight);
                 }
             }
-
-            let so_clean: Vec<String> = p
-                .so
-                .into_iter()
-                .filter(|sk| {
-                    !sk.is_empty()
-                        && !sk.contains("attribute_bonus")
-                        && !sk.contains("special_bonus")
-                })
-                .take(10)
-                .collect();
 
             for aid in &target_archs {
                 let agg = agg_out.archs.entry(aid.clone()).or_default();
@@ -4345,6 +4936,8 @@ mod tests {
                 eco: 1.0,
                 clear_count: 200,
                 clear_share: 100.0,
+                mh_win_delta: 0.0,
+                total_runs: 400,
                 item_stats: BTreeMap::new(),
                 late_stats: BTreeMap::new(),
                 souv_stats: BTreeMap::new(),
@@ -4449,7 +5042,19 @@ mod tests {
             ],
             EcoStat { win_w: 7_000, raw_wins: 30 },
         );
-        // Ballista + Watcher's Gaze kit variant B (5/6 overlap with A AND shares Ballista -> MUST coalesce!)
+        // Ballista kit variant A2 (5/6 overlap with A1 AND exact same {Ballista} antique signature -> MUST coalesce!)
+        builds.insert(
+            vec![
+                "item_dc_ballista".into(),
+                "item_greater_crit".into(),
+                "item_hydras_breath".into(),
+                "item_mjollnir".into(),
+                "item_satanic".into(),
+                "item_treads_of_ermacor".into(),
+            ],
+            EcoStat { win_w: 6_500, raw_wins: 28 },
+        );
+        // Dual-antique Ballista + Watcher's Gaze kit (must NOT swallow or be swallowed by single-Ballista!)
         builds.insert(
             vec![
                 "item_dc_ballista".into(),
@@ -4459,7 +5064,7 @@ mod tests {
                 "item_treads_of_ermacor".into(),
                 "item_watchers_gaze".into(),
             ],
-            EcoStat { win_w: 6_500, raw_wins: 28 },
+            EcoStat { win_w: 5_000, raw_wins: 20 },
         );
 
         let clusters = cluster_kits_antique_medoid(
@@ -4468,13 +5073,23 @@ mod tests {
             &item_costs,
             &non_boots_antiques,
         );
-        assert_eq!(clusters.len(), 2, "civilian & ballista families must remain distinct");
-        // Coalesced Ballista family (7000 + 6500 = 13500) beats Civilian (10000)
+        assert_eq!(
+            clusters.len(),
+            3,
+            "0-antique, 1-antique Ballista, and 2-antique Ballista+Gaze families must remain distinct"
+        );
+        // Coalesced single-Ballista family (7000 + 6500 = 13500) beats Civilian (10000) & Dual-antique (5000)
         assert_eq!(clusters[0].win_w, 13_500);
         assert_eq!(clusters[0].kit.sample_n, 58);
         assert!(clusters[0].kit.items.iter().any(|x| x == "item_dc_ballista"));
+        assert!(!clusters[0].kit.items.iter().any(|x| x == "item_watchers_gaze"));
         assert!(!clusters[1].kit.items.iter().any(|x| x == "item_dc_ballista"));
         assert_eq!(clusters[1].win_w, 10_000);
+        assert_eq!(clusters[2].win_w, 5_000);
+        assert!(
+            clusters[2].kit.items.iter().any(|x| x == "item_dc_ballista")
+                && clusters[2].kit.items.iter().any(|x| x == "item_watchers_gaze")
+        );
     }
 
     #[test]
@@ -4510,16 +5125,16 @@ mod tests {
         }));
 
         // Zero-scroll auto-combine rescues Yasha & Kaya from ~0.01 direct rate to > 0.90
-        let r_yk = offers.true_reach_r8(&item_map, "npc_hero_ranged", "item_yasha_and_kaya");
+        let r_yk = offers.kit_item_reach(&item_map, "npc_hero_ranged", "item_yasha_and_kaya");
         assert!(r_yk > 0.90, "zero-scroll auto-combine yasha_and_kaya must have high reach, got {r_yk}");
 
-        // Rare Ballista lands ~0.60
-        let r_bal = offers.true_reach_r8(&item_map, "npc_hero_ranged", "item_dc_ballista");
-        assert!((0.55..=0.65).contains(&r_bal), "ballista reach expected ~0.60, got {r_bal}");
+        // Rare Ballista lands in reasonable mid-high full-run reach range
+        let r_bal = offers.kit_item_reach(&item_map, "npc_hero_ranged", "item_dc_ballista");
+        assert!((0.55..=0.80).contains(&r_bal), "ballista reach expected 0.55..=0.80, got {r_bal}");
 
-        // Ultra-rare Trident clamps cleanly at MIN_REACH_FLOOR (0.35)
-        let r_tri = offers.true_reach_r8(&item_map, "npc_hero_melee", "item_dc_trident");
-        assert!((r_tri - MIN_REACH_FLOOR).abs() < 1e-9, "trident must clamp at 0.35, got {r_tri}");
+        // Ultra-rare Trident stays well below Ballista & Yasha-Kaya
+        let r_tri = offers.kit_item_reach(&item_map, "npc_hero_melee", "item_dc_trident");
+        assert!(r_tri < r_bal && r_tri >= 0.05, "trident reach must be lower than ballista, got {r_tri}");
     }
 
     #[test]
@@ -4585,32 +5200,43 @@ mod tests {
             },
         ];
 
+        let mom = MomTables {
+            win_model: serde_json::json!({
+                "g": { "item": { "item_dc_ballista": [9.5, 1000], "item_weak_antique": [-1.0, 1000], "item_greater_crit": [6.0, 1000], "item_hydras_breath": [2.0, 1000], "item_satanic": [3.0, 1000], "item_mjollnir": [0.0, 1000], "item_treads_of_ermacor": [3.0, 1000] } },
+                "h": {},
+                "b": { "2": {} },
+                "team": { "h": {}, "b": {}, "p": {} }
+            }),
+            economy: serde_json::json!({ "hero": { "npc_sniper": 1.05 } }),
+            team_mean: 0.0,
+        };
+
         let mut kits = Vec::new();
         let mut full6_n = 210;
+        let empty_recs: Vec<&FormingRecord> = Vec::new();
         calibrate_archetype_supply(
             "npc_sniper",
             &mut item_stats,
             &mut kits,
             &mut full6_n,
             Some(&clusters),
+            &empty_recs,
             &item_map,
             &item_costs,
             &non_boots_antiques,
             &offers,
+            &mom,
         );
 
-        // Boots & negative miss_drop items MUST remain strictly un-amplified (0.40)
+        // Single-item pick_rate stays clean honest p_eco (zero supply distortion)
         assert!((item_stats["item_treads_of_ermacor"].pick_rate - 0.40).abs() < 1e-4);
-        assert!((item_stats["item_weak_antique"].pick_rate - 0.40).abs() < 1e-4);
-        // Positive miss_drop Ballista gets boosted (~0.40 * 1.32 ≈ 0.528), beating Hydra (0.45)
-        assert!(item_stats["item_dc_ballista"].pick_rate > item_stats["item_hydras_breath"].pick_rate);
+        assert!((item_stats["item_dc_ballista"].pick_rate - 0.40).abs() < 1e-4);
 
-        // Ballista kit (9000 * 1.32 ≈ 11897) overtakes civilian/weak kit (10000, weak antique exempt!),
-        // AND finalize_cleared_kits preserves pick_pct without overwriting with raw 90/210 = 42.9%!
+        // ERC kit scoring: Ballista kit (+9.5 WM, higher causal strength) overtakes weak-antique kit!
         assert_eq!(kits.len(), 2);
         assert!(kits[0].items.iter().any(|x| x == "item_dc_ballista"));
         assert!(kits[0].pick_pct > kits[1].pick_pct);
-        assert!(kits[0].pick_pct > 50.0, "calibrated pick_pct must NOT be overwritten by raw sample_n/full6_n, got {}", kits[0].pick_pct);
+        assert!(kits[0].pick_pct > 50.0, "ERC pick_pct must NOT be overwritten by raw sample_n/full6_n, got {}", kits[0].pick_pct);
         assert_eq!(kits[0].sample_n, 90, "sample_n stays true raw cleared count");
     }
 

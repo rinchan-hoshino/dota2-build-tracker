@@ -12,11 +12,12 @@
 //! - 22 DIP sunken status footer with emerald pulse dot and tabular version / click-through tip.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
-    canvas, div, img, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, rgba,
-    AnyElement, App, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, ObjectFit,
-    ParentElement, SharedString, Styled, StyledImage, Window,
+    canvas, div, ease_out_quint, img, linear_color_stop, linear_gradient, prelude::FluentBuilder,
+    px, rgba, Animation, AnimationExt, AnyElement, App, Div, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, ObjectFit, ParentElement, SharedString, Styled, StyledImage, Window,
 };
 
 use crate::core::i18n::{tr, Language, LanguagePref, UiKey};
@@ -1255,6 +1256,11 @@ where
                             true,
                             Box::new(move |_, w, cx| d_about(ChromeAction::OpenAbout, w, cx)),
                         )),
+                )
+                .with_animation(
+                    "settings-popover-enter",
+                    Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
+                    |el, delta| el.opacity(0.35 + 0.65 * delta),
                 ),
         )
         .into_any_element()
@@ -1929,23 +1935,24 @@ where
                                 .child(q4_links),
                         ),
                 )
-                .child(outer_shell_molding_overlay(pt)),
+                .child(outer_shell_molding_overlay(pt))
+                .with_animation(
+                    "about-modal-enter",
+                    Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
+                    |el, delta| el.opacity(0.35 + 0.65 * delta),
+                ),
         )
         .into_any_element()
 }
 
 /// Shared 22 DIP sunken dark-iron status footer strip (`DIVERGE_DESIGN.md` §2.1).
 pub fn render_footer_status(
-    lang: Language,
-    click_through: bool,
     live_connected: bool,
     status_left: &str,
     toast: Option<&str>,
     theme: &PanoramaTheme,
 ) -> Div {
-    let right_text = if click_through {
-        tr(lang, UiKey::ClickThroughExitTip).to_string()
-    } else if let Some(t) = toast {
+    let right_text = if let Some(t) = toast {
         t.to_string()
     } else {
         format!("v{}", env!("CARGO_PKG_VERSION"))
@@ -2004,9 +2011,7 @@ pub fn render_footer_status(
                 .text_size(px(10.5))
                 .line_height(px(14.0))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(if click_through {
-                    theme.accent_gold_coin
-                } else if toast.is_some() {
+                .text_color(if toast.is_some() {
                     theme.text_sand
                 } else {
                     theme.text_ash

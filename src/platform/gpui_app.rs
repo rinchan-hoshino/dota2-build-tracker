@@ -2321,8 +2321,6 @@ impl Render for DbtView {
             self.gsi_connected || self.draft.sync_source != SyncSource::Waiting
         };
         let footer = render_footer_status(
-            lang,
-            ct_effective,
             footer_connected,
             &status_left,
             self.status_toast.as_deref(),

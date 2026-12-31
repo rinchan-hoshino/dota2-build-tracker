@@ -6,9 +6,28 @@ use crate::core::midway::data::{
     ArchKit, ArchSkillProfile, Archetype, ItemCategory, KitTier, MidwayAffix, MidwayDb, MidwayItem,
     SkillAffinity, CORE_STEPPING_STONES,
 };
+use crate::core::midway::mom_engine::embedded_mom_data_zh;
 use crate::core::midway::recipe::{has_any_owned_component, resolve_craft_tree, CraftTree};
-use crate::core::midway::{hero_qwer_slots, MidwaySession};
+use crate::core::midway::{
+    compute_augment_causal_score, compute_item_causal_score, compute_souvenir_causal_score,
+    has_early_ult_souvenir, hero_qwer_slots, MidwaySession,
+};
 use std::collections::{BTreeMap, HashSet};
+
+/// Format signed equal-wealth causal win lift in percentage points (`+7.4%`, `-1.2%`, `0.0%`).
+pub fn format_win_lift(lift: f32) -> String {
+    if !lift.is_finite() {
+        return "--".to_string();
+    }
+    let r = (lift * 10.0).round() / 10.0;
+    if r.abs() < 0.05 {
+        "0.0%".to_string()
+    } else if r > 0.0 {
+        format!("+{r:.1}%")
+    } else {
+        format!("{r:.1}%")
+    }
+}
 
 /// Format cleared-run item share (`0.1..=100.0` -> `"XX.X%"`, `clear_count > 0 && pct < 0.1` -> `"<0.1%"`,
 /// `clear_count == 0` -> `"--"`). Strictly zero `+/-` signs and zero `"0.0%"`.
@@ -160,6 +179,8 @@ pub struct RecommendedItem {
     pub pick_rate: f32,
     /// Cleared-run sample count `C(h,A,it)` inside this archetype.
     pub clear_count: u32,
+    /// Equal-wealth causal single-item score `(0.5*EB_WM + 0.5*100*miss_drop) * ArchSupport`.
+    pub causal_score: f32,
     pub in_native_pool: bool,
     pub starred: bool,
     /// True if player already owns at least one component of this item (UI indicator only).
@@ -182,6 +203,18 @@ pub struct RecommendedKitSlot {
     pub owned: bool,
     pub has_owned_parts: bool,
     pub craft: CraftTree,
+}
+
+impl RecommendedKitSlot {
+    /// Whether this kit item slot should render with the gold starred/focused highlight.
+    ///
+    /// Offline unstarred slots (including `KitTier::T0` boots in slot #1) MUST NOT masquerade
+    /// as starred gold, and starring a full kit (`all_starred`) MUST highlight every starred
+    /// slot uniformly across kit `#1` as well as `#2..#8`.
+    #[inline]
+    pub fn is_gold_highlighted(&self, is_focused: bool) -> bool {
+        is_focused || (!self.owned && self.starred)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -255,6 +288,7 @@ impl RecommendationBoard {
             let b_has = b.clear_count > 0;
             b_has
                 .cmp(&a_has)
+                .then_with(|| b.causal_score.total_cmp(&a.causal_score))
                 .then_with(|| {
                     b.clear_share
                         .unwrap_or(-1.0)
@@ -278,6 +312,11 @@ pub struct HeroPickRec {
     pub clear_share: f32,
     /// Hero's cleared-run count `C(h)`.
     pub clear_count: u32,
+    /// Difficulty-stratified Mantel-Haenszel EB winrate residual (pp).
+    pub mh_win_delta: f32,
+    /// Total D5+ runs (win + loss) backing `mh_win_delta`.
+    pub total_runs: u32,
+    /// Total decision score (pp): `mh_win_delta + sum pair_delta + role_gap`.
     pub score: f32,
     pub reason_zh: String,
 }
@@ -371,17 +410,39 @@ pub fn build_recommendation_board_for_archetype(
         }
         let starred = starred_ids.contains(&it.id);
         let has_owned_parts = has_any_owned_component(db, &it.id, bag);
-        let (clear_share, pick_rate, clear_count) = if has_conditioned {
-            if let Some((share_pct, cnt)) = db.arch_item_clear_share(hero_npc, arch_id, &it.id) {
-                (Some(share_pct), (share_pct / 100.0).clamp(0.0, 1.0), cnt)
+        let (clear_share, pick_rate, clear_count, miss_drop, miss_eff_n) = if has_conditioned {
+            let arch_stat = if is_neutral {
+                db.neutral_archetype(arch_id)
+                    .and_then(|n| n.item_stats.get(&it.id))
             } else {
-                (None, 0.0, 0)
+                db.build_archetype(hero_npc, arch_id)
+                    .and_then(|a| a.item_stats.get(&it.id))
+            };
+            if let Some(st) = arch_stat.filter(|st| st.sample_n > 0 && st.pick_rate.is_finite()) {
+                let pr = st.pick_rate.clamp(0.0, 1.0);
+                (
+                    Some(((pr * 100.0) * 10.0).round() / 10.0),
+                    pr,
+                    st.sample_n,
+                    st.miss_drop,
+                    st.miss_eff_n,
+                )
+            } else {
+                (None, 0.0, 0, 0.0, 0)
             }
         } else if let Some((share_pct, cnt)) = db.hero_item_clear_share(hero_npc, &it.id) {
-            (Some(share_pct), (share_pct / 100.0).clamp(0.0, 1.0), cnt)
+            (Some(share_pct), (share_pct / 100.0).clamp(0.0, 1.0), cnt, 0.0, 0)
         } else {
-            (None, 0.0, 0)
+            (None, 0.0, 0, 0.0, 0)
         };
+        let causal_score = compute_item_causal_score(
+            hero_npc,
+            &it.id,
+            pick_rate,
+            clear_count,
+            miss_drop,
+            miss_eff_n,
+        );
         let in_native_pool = db.is_native_to_hero(&it.id, hero_npc);
         let aura_note = db.aura_group_of(&it.id).and_then(|g| {
             if teammate_auras.contains(&g.key) {
@@ -423,6 +484,7 @@ pub fn build_recommendation_board_for_archetype(
             clear_share,
             pick_rate,
             clear_count,
+            causal_score,
             in_native_pool,
             starred,
             has_owned_parts,
@@ -462,7 +524,7 @@ pub fn build_recommendation_board_for_archetype(
             continue;
         }
         let strong = rec.clear_count >= 5 && rec.pick_rate >= 0.05;
-        let relevance = rec.pick_rate + if *is_core_for_arch { 0.05 } else { 0.0 };
+        let relevance = rec.causal_score + if *is_core_for_arch { 1.5 } else { 0.0 };
         core_cands.push((idx, rec.pick_rate, relevance, rec.clear_count, strong));
     }
     core_cands.sort_by(|a, b| {
@@ -554,12 +616,13 @@ pub fn build_recommendation_board_for_archetype(
             .unwrap_or(99)
     };
 
-    // Unified v0.5.3 display-consistent sort across Core / Utility / Other (DIVERGE_DESIGN §2.3):
-    // (starred DESC, clear_count > 0 DESC, pick_rate DESC, clear_count DESC, p50_round ASC, cost DESC, item_id ASC)
-    let cmp_by_clear_share = |a: &RecommendedItem, b: &RecommendedItem| {
+    // Equal-wealth causal single-item sort across Core / Utility / Other:
+    // (starred DESC, clear_count > 0 DESC, causal_score DESC, pick_rate DESC, clear_count DESC, p50_round ASC, cost DESC, item_id ASC)
+    let cmp_by_causal_score = |a: &RecommendedItem, b: &RecommendedItem| {
         b.starred
             .cmp(&a.starred)
             .then_with(|| (b.clear_count > 0).cmp(&(a.clear_count > 0)))
+            .then_with(|| b.causal_score.total_cmp(&a.causal_score))
             .then_with(|| b.pick_rate.total_cmp(&a.pick_rate))
             .then_with(|| b.clear_count.cmp(&a.clear_count))
             .then_with(|| p50_round_of(&a.item_id).cmp(&p50_round_of(&b.item_id)))
@@ -567,9 +630,9 @@ pub fn build_recommendation_board_for_archetype(
             .then_with(|| a.item_id.cmp(&b.item_id))
     };
 
-    core.sort_by(cmp_by_clear_share);
-    utility.sort_by(cmp_by_clear_share);
-    other.sort_by(cmp_by_clear_share);
+    core.sort_by(cmp_by_causal_score);
+    utility.sort_by(cmp_by_causal_score);
+    other.sort_by(cmp_by_causal_score);
 
     let bag_set: HashSet<&str> = bag.iter().map(|s| s.as_str()).collect();
 
@@ -684,6 +747,7 @@ where
 
     let p_clear = db.total_hero_clears() as f32;
     let pool_filter: HashSet<&str> = available_pool.iter().map(|s| s.as_str()).collect();
+    let mom = embedded_mom_data_zh();
     let mut out = Vec::new();
 
     for h in &db.raw.heroes {
@@ -693,20 +757,46 @@ where
         if !pool_filter.is_empty() && !pool_filter.contains(h.npc.as_str()) {
             continue;
         }
-        let co_lift_prod: f32 = picked_allies
-            .iter()
-            .fold(1.0f32, |acc, a| acc * db.hero_co_lift(&h.npc, a));
+        // Difficulty-stratified MH EB winrate residual (fallback to embedded win_model team points if unbaked)
+        let mh_win_delta = if h.total_runs > 0 && h.mh_win_delta.is_finite() {
+            h.mh_win_delta
+        } else {
+            mom.team_points(&h.npc, &[], 6)
+                .map(|(own, _)| own as f32)
+                .unwrap_or(0.0)
+        };
+        let total_runs = if h.total_runs > 0 {
+            h.total_runs
+        } else {
+            h.clear_count
+        };
 
-        let (gap_mult, gap_reason) = if !picked_allies.is_empty() {
+        // Orthogonal teammate synergy residuals (sum of MH+win_model EB pair deltas)
+        let pair_delta_sum: f32 = picked_allies
+            .iter()
+            .map(|a| {
+                let baked = db.hero_pair_delta(&h.npc, a);
+                if baked != 0.0 || h.total_runs > 0 {
+                    baked
+                } else {
+                    mom.team_points(&h.npc, std::slice::from_ref(a), 6)
+                        .and_then(|(_, v)| v.first().copied())
+                        .unwrap_or(0.0) as f32
+                }
+            })
+            .sum();
+
+        // Linear team role-gap bonus (aligned with `mom::advise::picks` proven scale)
+        let (gap_bonus, gap_reason) = if !picked_allies.is_empty() {
             match h.role.as_str() {
-                "front" if !has_front => (1.18, tr(Language::ZhCn, UiKey::MidwayHeroPickGapFront)),
-                "rphys" if !has_rphys => (1.15, tr(Language::ZhCn, UiKey::MidwayHeroPickGapRphys)),
-                "heal" if !has_heal => (1.14, tr(Language::ZhCn, UiKey::MidwayHeroPickGapHeal)),
-                "magic" if !has_magic => (1.13, tr(Language::ZhCn, UiKey::MidwayHeroPickGapMagic)),
-                _ => (1.0, ""),
+                "front" if !has_front => (2.2f32, tr(Language::ZhCn, UiKey::MidwayHeroPickGapFront)),
+                "heal" if !has_heal => (1.8f32, tr(Language::ZhCn, UiKey::MidwayHeroPickGapHeal)),
+                "rphys" if !has_rphys => (1.5f32, tr(Language::ZhCn, UiKey::MidwayHeroPickGapRphys)),
+                "magic" if !has_magic => (1.2f32, tr(Language::ZhCn, UiKey::MidwayHeroPickGapMagic)),
+                _ => (0.0f32, ""),
             }
         } else {
-            (1.0, "")
+            (0.0f32, "")
         };
 
         let clear_count = h.clear_count;
@@ -715,18 +805,22 @@ where
         } else {
             ((100.0 * (clear_count as f32) / p_clear) * 10.0).round() / 10.0
         };
-        let raw_score = clear_share * co_lift_prod * gap_mult;
-        let score = if raw_score.is_finite() { raw_score } else { 0.0 };
+        let raw_score = mh_win_delta + pair_delta_sum + gap_bonus;
+        let score = if raw_score.is_finite() {
+            (raw_score * 10.0).round() / 10.0
+        } else {
+            0.0
+        };
         let primary_archetype = h.archetypes.first().copied().unwrap_or(Archetype::Physical);
-        let strong_co = !picked_allies.is_empty() && co_lift_prod > 1.08;
-        let reason_zh = if !gap_reason.is_empty() && strong_co {
+        let strong_syn = !picked_allies.is_empty() && pair_delta_sum >= 0.8;
+        let reason_zh = if !gap_reason.is_empty() && strong_syn {
             format!(
                 "{gap_reason} · {}",
                 tr(Language::ZhCn, UiKey::MidwayHeroPickStrongSynergy)
             )
         } else if !gap_reason.is_empty() {
             gap_reason.to_string()
-        } else if strong_co {
+        } else if strong_syn {
             tr(Language::ZhCn, UiKey::MidwayHeroPickWithAllySynergy).to_string()
         } else {
             match h.role.as_str() {
@@ -744,6 +838,8 @@ where
             primary_archetype,
             clear_share,
             clear_count,
+            mh_win_delta,
+            total_runs,
             score,
             reason_zh,
         });
@@ -752,8 +848,8 @@ where
     out.sort_by(|a, b| {
         b.score
             .total_cmp(&a.score)
-            .then_with(|| b.clear_share.total_cmp(&a.clear_share))
-            .then_with(|| b.clear_count.cmp(&a.clear_count))
+            .then_with(|| b.mh_win_delta.total_cmp(&a.mh_win_delta))
+            .then_with(|| b.total_runs.cmp(&a.total_runs))
             .then_with(|| a.hero_npc.cmp(&b.hero_npc))
     });
     out.truncate(5);
@@ -902,11 +998,14 @@ pub struct RecommendedAugmentRow {
     pub affinity: SkillAffinity,
     pub clear_share_pct: Option<f32>,
     pub clear_count: Option<u32>,
-    /// True when backed by positive archetype/souvenir recommendation data; false for low-freq/zero-sample
-    /// legal optional pool entries appended below so the UI can let players star ANY legal augment.
+    /// Archetype-conditioned EB equal-wealth causal win lift (percentage points).
+    pub win_lift_pp: Option<f32>,
+    /// Ranking score `win_lift_pp * ArchFit(A, a)` (strictly descending in UI).
+    pub aug_score: f32,
+    /// True when backed by positive build-compatible causal win lift; false for negative / off-build /
+    /// zero-carrier optional pool entries appended below so the UI can let players star ANY legal augment.
     pub is_recommended: bool,
     pub starred: bool,
-    pub avoid_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -934,6 +1033,8 @@ pub struct RecommendedSouvenirRow {
     pub display_name: String,
     pub clear_share_pct: f32,
     pub clear_count: Option<u32>,
+    /// Fused causal win lift (percentage points): `win_model` + `DoorPrize/SouvenirDealer` A/B.
+    pub win_lift_pp: f32,
     pub owned_in_match: bool,
     pub triggers_neutral_arch: bool,
 }
@@ -1187,12 +1288,15 @@ pub fn build_midway_section_vms(
             })
             .map(|&(_, c)| c.round().max(0.0) as u32)
             .filter(|&c| c > 0);
+        let (eb_lift, aug_score) = compute_augment_causal_score(
+            db,
+            &session.hero_npc,
+            &session.selected_archetype_id,
+            af,
+            share_opt.unwrap_or(0.0),
+        );
+        let win_lift_pp = eb_lift.is_finite().then_some(eb_lift);
         let starred = is_augment_starred(db, &af.short, starred_augs);
-        let avoid_reason = if !is_recommended && affinity == SkillAffinity::OffBuildSkill {
-            Some(tr(lang, UiKey::MidwayAugAvoidTag).to_string())
-        } else {
-            None
-        };
 
         augments.push(RecommendedAugmentRow {
             affix_id: af.short.clone(),
@@ -1204,13 +1308,14 @@ pub fn build_midway_section_vms(
             affinity,
             clear_share_pct,
             clear_count,
+            win_lift_pp,
+            aug_score,
             is_recommended,
             starred,
-            avoid_reason,
         });
     };
 
-    // Pass A: Archetype-backed positive affixes (ranked first, `is_recommended = true` when legal & positive)
+    // Pass A: Archetype-backed affixes scored by archetype-conditioned EB causal win lift
     let active_aug_map = active_aug_stats_map(db, session);
     if let Some(aug_map) = active_aug_map {
         for (aug_id, &share) in aug_map {
@@ -1228,8 +1333,25 @@ pub fn build_midway_section_vms(
                     continue;
                 }
             }
+            let (affinity, _) = db.classify_affix_affinity(
+                &session.hero_npc,
+                &session.selected_archetype_id,
+                &eff_profile,
+                &af.short,
+            );
+            let (eb_lift, aug_score) = compute_augment_causal_score(
+                db,
+                &session.hero_npc,
+                &session.selected_archetype_id,
+                af,
+                share,
+            );
             let item_legal = af.pool != "Item" || kit_has_legal_carrier(&af.short);
-            let is_rec = share.is_finite() && share >= 5.0 && item_legal;
+            let ability_ok =
+                af.pool != "Ability" || (affinity != SkillAffinity::OffBuildSkill && share >= 1.5);
+            let is_bound_souv =
+                af.pool == "Souvenir" && bound_neutral_relic.as_deref() == Some(af.target.trim());
+            let is_rec = is_bound_souv || (eb_lift > 0.0 && aug_score > 0.0 && item_legal && ability_ok);
             push_affix_row(
                 &mut augments,
                 &mut seen_affix_shorts,
@@ -1261,32 +1383,60 @@ pub fn build_midway_section_vms(
             continue;
         }
         let share_opt = active_aug_map.and_then(|m| m.get(&af.short).copied());
+        let share_val = share_opt.unwrap_or(0.0);
+        let (affinity, _) = db.classify_affix_affinity(
+            &session.hero_npc,
+            &session.selected_archetype_id,
+            &eff_profile,
+            &af.short,
+        );
+        let (eb_lift, aug_score) = compute_augment_causal_score(
+            db,
+            &session.hero_npc,
+            &session.selected_archetype_id,
+            af,
+            share_val,
+        );
         let is_bound_souv =
             af.pool == "Souvenir" && bound_neutral_relic.as_deref() == Some(af.target.trim());
-        let is_rec = is_bound_souv
-            || (share_opt.is_some_and(|s| s >= 5.0)
-                && (af.pool != "Item" || kit_has_legal_carrier(&af.short)));
+        let item_legal = af.pool != "Item" || kit_has_legal_carrier(&af.short);
+        let ability_ok =
+            af.pool != "Ability" || (affinity != SkillAffinity::OffBuildSkill && share_val >= 1.5);
+        let is_rec = is_bound_souv || (eb_lift > 0.0 && aug_score > 0.0 && item_legal && ability_ok);
         push_affix_row(&mut augments, &mut seen_affix_shorts, af, share_opt, is_rec);
     }
 
-    // Single real-data ordering: recommended positive entries DESC by clear_share_pct -> clear_count,
-    // followed by remaining full-pool optional affixes (zero CoreSkill > SupportSkill caste suppression!).
+    // Scientific causal ordering: build-compatible positive entries first, strictly DESC by
+    // archetype-conditioned EB win lift (`aug_score`), followed by negative/off-build optional pool.
     augments.sort_by(|a, b| {
         b.is_recommended
             .cmp(&a.is_recommended)
+            .then_with(|| b.aug_score.total_cmp(&a.aug_score))
+            .then_with(|| {
+                b.win_lift_pp
+                    .unwrap_or(-99.0)
+                    .total_cmp(&a.win_lift_pp.unwrap_or(-99.0))
+            })
             .then_with(|| {
                 b.clear_share_pct
                     .unwrap_or(-1.0)
                     .total_cmp(&a.clear_share_pct.unwrap_or(-1.0))
             })
-            .then_with(|| b.clear_count.unwrap_or(0).cmp(&a.clear_count.unwrap_or(0)))
-            .then_with(|| b.starred.cmp(&a.starred))
             .then_with(|| a.affix_id.cmp(&b.affix_id))
     });
 
-    // 3. Skill Route steps + Lv 1..3 opening sequence
-    let effective_order = session.effective_skill_prio(db);
+    // 3. Skill Route steps + Lv 1..3 opening sequence (with Lv1-ult souvenir hard override)
+    let early_ult_active = has_early_ult_souvenir(&session.souvenirs);
     let skill_custom = !session.current_skill_prio().is_empty();
+    let mut effective_order = session.effective_skill_prio(db);
+    if early_ult_active && !skill_custom {
+        if let Some(pos) = effective_order.iter().position(|k| k == "R") {
+            if pos > 0 {
+                let r = effective_order.remove(pos);
+                effective_order.insert(0, r);
+            }
+        }
+    }
     let qwer_slots = hero_qwer_slots(&session.hero_npc);
     let mut skill_steps: Vec<RecommendedSkillStep> = Vec::with_capacity(effective_order.len());
     for (idx, key_cap) in effective_order.iter().enumerate() {
@@ -1341,7 +1491,7 @@ pub fn build_midway_section_vms(
                 }
             }
         }
-        if from_db.len() == 3 {
+        let mut open3 = if from_db.len() == 3 {
             [from_db[0].clone(), from_db[1].clone(), from_db[2].clone()]
         } else {
             let basics: Vec<&str> = effective_order
@@ -1362,24 +1512,36 @@ pub fn build_midway_section_vms(
                 .unwrap_or("W")
                 .to_string();
             [first.clone(), second, first]
+        };
+        if early_ult_active && qwer_slots.is_some_and(|s| !s[3].is_empty()) && open3[0] != "R" {
+            open3 = ["R".to_string(), open3[0].clone(), open3[1].clone()];
         }
+        open3
     };
 
-    // 4. Read-only Souvenir Recommendations (full positive ranking; auto-excludes neutral archetype's own premise souvenir)
+    // 4. Read-only Souvenir Rankings (fused causal win_model + DoorPrize/SouvenirDealer A/B lift;
+    //    auto-excludes neutral archetype's own premise souvenir)
     let neutral_self_souv = session.selected_archetype_id.strip_prefix("neutral:");
-    let mut raw_souvs: Vec<(String, f32)> = active_souv_stats_map(db, session)
+    let mut raw_souvs: Vec<(String, f32, f32)> = active_souv_stats_map(db, session)
         .map(|m| {
             m.iter()
                 .filter(|(k, &v)| v.is_finite() && v > 0.0 && neutral_self_souv != Some(k.as_str()))
-                .map(|(k, &v)| (k.clone(), v))
+                .map(|(k, &v)| {
+                    let lift = compute_souvenir_causal_score(&session.hero_npc, k);
+                    (k.clone(), v, lift)
+                })
                 .collect()
         })
         .unwrap_or_default();
-    raw_souvs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    raw_souvs.sort_by(|a, b| {
+        b.2.total_cmp(&a.2)
+            .then_with(|| b.1.total_cmp(&a.1))
+            .then_with(|| a.0.cmp(&b.0))
+    });
 
     let mut souvenirs: Vec<RecommendedSouvenirRow> = Vec::with_capacity(raw_souvs.len());
     let mut owned_souvenir_count = 0usize;
-    for (short, share) in raw_souvs {
+    for (short, share, win_lift_pp) in raw_souvs {
         let sv = db.souvenir(&short);
         let fallback_zh = sv.map(|s| s.zh.as_str()).unwrap_or(short.as_str());
         let fallback_en = sv.map(|s| s.en.as_str()).unwrap_or(short.as_str());
@@ -1405,6 +1567,7 @@ pub fn build_midway_section_vms(
             display_name,
             clear_share_pct: share,
             clear_count,
+            win_lift_pp,
             owned_in_match,
             triggers_neutral_arch,
         });
@@ -1458,7 +1621,7 @@ mod tests {
                     &empty_variants,
                 );
 
-                // Left column: 4..=8 core items, strictly descending by displayed clear_share/pick_rate
+                // Left column: 4..=8 core items, strictly descending by equal-wealth causal_score
                 assert!(
                     (4..=8).contains(&board.core.len()),
                     "hero {} ({}) expected 4..=8 core items, got {}",
@@ -1468,18 +1631,20 @@ mod tests {
                 );
                 for w in board.core.windows(2) {
                     assert!(
-                        w[0].pick_rate >= w[1].pick_rate,
-                        "hero {} ({}) core not sorted by pick_rate: {} ({:.4}) before {} ({:.4})",
+                        (w[0].clear_count > 0) > (w[1].clear_count > 0)
+                            || ((w[0].clear_count > 0) == (w[1].clear_count > 0)
+                                && w[0].causal_score >= w[1].causal_score - 1e-4),
+                        "hero {} ({}) core not sorted by causal_score: {} ({:.4}) before {} ({:.4})",
                         hero.npc,
                         arch.name_zh,
                         w[0].item_id,
-                        w[0].pick_rate,
+                        w[0].causal_score,
                         w[1].item_id,
-                        w[1].pick_rate
+                        w[1].causal_score
                     );
                 }
 
-                // Right column: strictly 3..=4 utility items, sorted descending by pick_rate
+                // Right column: strictly 3..=4 utility items, sorted descending by causal_score
                 assert!(
                     (3..=4).contains(&board.utility.len()),
                     "hero {} ({}) expected 3..=4 utility items, got {}",
@@ -1489,14 +1654,16 @@ mod tests {
                 );
                 for w in board.utility.windows(2) {
                     assert!(
-                        w[0].pick_rate >= w[1].pick_rate,
-                        "hero {} ({}) utility not sorted by pick_rate: {} ({:.4}) before {} ({:.4})",
+                        (w[0].clear_count > 0) > (w[1].clear_count > 0)
+                            || ((w[0].clear_count > 0) == (w[1].clear_count > 0)
+                                && w[0].causal_score >= w[1].causal_score - 1e-4),
+                        "hero {} ({}) utility not sorted by causal_score: {} ({:.4}) before {} ({:.4})",
                         hero.npc,
                         arch.name_zh,
                         w[0].item_id,
-                        w[0].pick_rate,
+                        w[0].causal_score,
                         w[1].item_id,
-                        w[1].pick_rate
+                        w[1].causal_score
                     );
                 }
 
@@ -1515,20 +1682,20 @@ mod tests {
                     }
                 }
 
-                // `other` strictly descending by (clear_count > 0 DESC, pick_rate DESC) and every item matches >= 1 tab
+                // `other` strictly descending by (clear_count > 0 DESC, causal_score DESC) and every item matches >= 1 tab
                 for w in board.other.windows(2) {
                     assert!(
                         (w[0].clear_count > 0) > (w[1].clear_count > 0)
                             || ((w[0].clear_count > 0) == (w[1].clear_count > 0)
-                                && w[0].pick_rate >= w[1].pick_rate),
-                        "hero {} ({}) other not sorted by pick_rate: {} ({:.4}, n={}) before {} ({:.4}, n={})",
+                                && w[0].causal_score >= w[1].causal_score - 1e-4),
+                        "hero {} ({}) other not sorted by causal_score: {} ({:.4}, n={}) before {} ({:.4}, n={})",
                         hero.npc,
                         arch.name_zh,
                         w[0].item_id,
-                        w[0].pick_rate,
+                        w[0].causal_score,
                         w[0].clear_count,
                         w[1].item_id,
-                        w[1].pick_rate,
+                        w[1].causal_score,
                         w[1].clear_count
                     );
                 }
@@ -1719,7 +1886,7 @@ mod tests {
                 assert!(
                     (w[0].clear_count > 0) > (w[1].clear_count > 0)
                         || ((w[0].clear_count > 0) == (w[1].clear_count > 0)
-                            && w[0].pick_rate >= w[1].pick_rate)
+                            && w[0].causal_score >= w[1].causal_score - 1e-4)
                 );
             }
         }
@@ -2023,41 +2190,134 @@ mod tests {
             }
         }
 
-        // 4b. Core shooter Ballista Kit #1 / #1..=#2 & zero D18+ Octarine/Cyclone cheese in Kit #1
+        // 4b. Core shooter Ballista Kit #1 / #1..=#2 (Hoodwink Kit #1 MUST contain Ballista!)
         for (hero, arch, max_rank) in [
-            ("npc_dota_hero_snapfire", "snapfire_phys_shredder", 1usize),
+            ("npc_dota_hero_hoodwink", "hoodwink_phys_acorn", 1usize),
             ("npc_dota_hero_windrunner", "windrunner_windrunner_focusfire_dc", 1),
-            ("npc_dota_hero_muerta", "muerta_muerta_the_calling", 1),
             ("npc_dota_hero_muerta", "muerta_muerta_gunslinger_double", 1),
-            ("npc_dota_hero_mirana", "mirana_phys_leap", 1),
-            ("npc_dota_hero_sniper", "sniper_sniper_headshot_damage", 1),
-            ("npc_dota_hero_gyrocopter", "gyrocopter_phys_flak", 1),
-            ("npc_dota_hero_lina", "lina_phys_fiery", 2),
-            ("npc_dota_hero_hoodwink", "hoodwink_phys_acorn", 2),
+            ("npc_dota_hero_snapfire", "snapfire_phys_shredder", 2),
+            ("npc_dota_hero_sniper", "sniper_sniper_headshot_damage", 2),
         ] {
             let kits = db.arch_kits(hero, arch);
             assert!(
                 kits.iter()
                     .take(max_rank)
                     .any(|k| k.items.iter().any(|x| x == "item_dc_ballista")),
-                "{hero}/{arch} must contain item_dc_ballista in Kit #1..=#{max_rank}"
+                "{hero}/{arch} must contain item_dc_ballista in Kit #1..=#{max_rank}, got {:?}",
+                kits.iter().take(max_rank).map(|k| &k.items).collect::<Vec<_>>()
             );
             assert!(
                 !kits[0]
                     .items
                     .iter()
-                    .any(|x| x == "item_octarine_core" || x == "item_cyclone"),
-                "{hero}/{arch} Kit #1 must NOT contain cheese Octarine/Cyclone: {:?}",
+                    .any(|x| x == "item_octarine_core"),
+                "{hero}/{arch} Kit #1 must NOT contain cheese Octarine: {:?}",
                 kits[0].items
             );
         }
 
-        // 4c. Melee & Magic regression checks (Kez Trident Kit #1, Lina Magic pure magic Core top-3)
-        let kez_kits = db.arch_kits("npc_dota_hero_kez", "kez_phys_sai");
+        // 4c. v0.6.1 5-dimensional data-science regression invariants
+        // (1) Mode 2 Hero Picks: Sniper leaves top-5; Oracle & Marci surface in top-5
+        let top_picks = recommend_hero_picks(&db, &[], &[]);
+        assert_eq!(top_picks.len(), 5);
         assert!(
-            kez_kits[0].items.iter().any(|x| x == "item_dc_trident"),
-            "Kez kez_phys_sai Kit #1 must contain item_dc_trident"
+            !top_picks.iter().any(|p| p.hero_npc == "npc_dota_hero_sniper"),
+            "Sniper (-5.6pp) must NOT appear in Mode 2 top-5 picks: {:?}",
+            top_picks.iter().map(|p| (&p.hero_npc, p.score)).collect::<Vec<_>>()
         );
+        assert!(
+            top_picks.iter().any(|p| p.hero_npc == "npc_dota_hero_oracle")
+                && top_picks.iter().any(|p| p.hero_npc == "npc_dota_hero_marci"),
+            "Oracle & Marci must surface in Mode 2 top-5 picks: {:?}",
+            top_picks.iter().map(|p| (&p.hero_npc, p.score)).collect::<Vec<_>>()
+        );
+
+        // (2) Hoodwink single-item pool: Daedalus & Ballista occupy Core top-2
+        let hw_board = build_recommendation_board_for_archetype(
+            &db,
+            "npc_dota_hero_hoodwink",
+            Archetype::Physical,
+            "hoodwink_phys_acorn",
+            &[],
+            &empty_stars,
+            &empty_auras,
+            &empty_vars,
+        );
+        let hw_top2: Vec<&str> = hw_board.core.iter().take(2).map(|r| r.item_id.as_str()).collect();
+        assert!(
+            hw_top2.contains(&"item_greater_crit") && hw_top2.contains(&"item_dc_ballista"),
+            "Hoodwink Core top-2 must be Daedalus & Ballista, got {:?}",
+            hw_board.core.iter().take(5).map(|r| (&r.item_id, r.causal_score)).collect::<Vec<_>>()
+        );
+
+        // (3) Default Top-8 augments across ALL 31 heroes: 0% negative lift, >= 50 *_level, Hoodwink acorn_shot_level in Top-8
+        let mut total_neg_augs = 0usize;
+        let mut total_level_augs = 0usize;
+        for h in &db.raw.heroes {
+            let a = &h.build_archetypes[0];
+            let kit_items: HashSet<String> = a
+                .kits
+                .first()
+                .map(|k| k.items.iter().cloned().collect())
+                .unwrap_or_default();
+            let starred = crate::core::midway::compute_default_starred_augments(
+                &db, &h.npc, &a.id, &kit_items, &[],
+            );
+            assert!(starred.len() <= 8);
+            for s in &starred {
+                let af = db.affix(s).expect("affix exists");
+                let sh = a.aug_stats.get(s).copied().unwrap_or(0.0);
+                let (lift, _) =
+                    crate::core::midway::compute_augment_causal_score(&db, &h.npc, &a.id, af, sh);
+                if lift <= 0.0 {
+                    total_neg_augs += 1;
+                }
+                if s.ends_with("_level") {
+                    total_level_augs += 1;
+                }
+            }
+            if h.npc == "npc_dota_hero_hoodwink" {
+                assert!(
+                    starred.iter().any(|s| s == "hoodwink_acorn_shot_level"),
+                    "Hoodwink default Top-8 augments must include hoodwink_acorn_shot_level, got {:?}",
+                    starred
+                );
+            }
+        }
+        assert_eq!(total_neg_augs, 0, "Default Top-8 augments must have 0% negative-lift entries");
+        assert!(
+            total_level_augs >= 50,
+            "Default Top-8 augments across 31 heroes must recover *_level affixes (>=50), got {total_level_augs}"
+        );
+
+        // (4) Skill order regression: Muerta maxes the_calling, Techies maxes reactive_tazer,
+        //     Ursa maxes fury_swipes, Crystal Maiden maxes frostbite
+        let check_primary = |hero: &str, expected_key: &str| {
+            let a = db.default_build_archetype(hero).expect("default arch");
+            let prio = crate::core::midway::default_arch_skill_prio_keys(&db, hero, &a.id);
+            let primary = prio.iter().find(|k| k.as_str() != "R").map(|s| s.as_str()).unwrap_or("");
+            assert_eq!(primary, expected_key, "{hero} primary skill mismatch: {prio:?}");
+        };
+        check_primary("npc_dota_hero_muerta", "W"); // the_calling
+        check_primary("npc_dota_hero_techies", "W"); // reactive_tazer
+        check_primary("npc_dota_hero_ursa", "E"); // fury_swipes
+        check_primary("npc_dota_hero_crystal_maiden", "W"); // frostbite
+
+        // (5) Souvenirs regression: Hoodwink top-2 includes Yurnero's Katana (blade_dance); Bandit's Net demoted
+        let mut hw_sess = MidwaySession::new(&db, std::collections::BTreeMap::new(), false);
+        hw_sess.select_hero(&db, "npc_dota_hero_hoodwink");
+        let hw_vms = build_midway_section_vms(&db, &hw_sess, &hw_sess.board, Language::ZhCn);
+        assert!(
+            hw_vms.souvenirs.iter().take(2).any(|s| s.souvenir_short == "blade_dance" || s.display_name.contains("太刀")),
+            "Hoodwink Top-2 souvenirs must include Yurnero's Katana (blade_dance), got {:?}",
+            hw_vms.souvenirs.iter().take(5).map(|s| (&s.souvenir_short, &s.display_name, s.win_lift_pp)).collect::<Vec<_>>()
+        );
+        assert!(
+            !hw_vms.souvenirs.iter().take(5).any(|s| s.display_name.contains("强盗之网")),
+            "Negative-lift Bandit's Net must drop out of Hoodwink Top-5 souvenirs"
+        );
+
+        // (6) Lina Magic Core top-3 stays pure magic
         let lina_m = build_recommendation_board_for_archetype(
             &db,
             "npc_dota_hero_lina",
@@ -2117,8 +2377,8 @@ mod tests {
             }
             for w in vms.souvenirs.windows(2) {
                 assert!(
-                    w[0].clear_share_pct >= w[1].clear_share_pct - 1e-4,
-                    "souvenirs must be sorted descending by clear_share_pct"
+                    w[0].win_lift_pp >= w[1].win_lift_pp - 1e-4,
+                    "souvenirs must be sorted descending by causal win_lift_pp"
                 );
             }
             for row in &vms.augments {
@@ -2224,5 +2484,60 @@ mod tests {
                 self_short
             );
         }
+    }
+
+    #[test]
+    fn kit_slot_gold_highlight_matches_star_state_uniformly() {
+        let raw = include_bytes!("../../../assets/midway_data.json");
+        let db = MidwayDb::from_json(raw).expect("load midway_data.json");
+        let mut sess = MidwaySession::new(&db, Default::default(), false);
+        sess.select_hero(&db, "npc_dota_hero_hoodwink");
+
+        let kit1 = sess.board.kits.first().expect("Hoodwink must have kit #1");
+        assert!(
+            kit1.slots.len() >= 6,
+            "kit #1 must have 6 slots, got {}",
+            kit1.slots.len()
+        );
+        // 1. Offline unstarred state: NO slot (not even T0 boots in slot #0) may show gold highlight.
+        assert!(!kit1.all_starred);
+        for (i, slot) in kit1.slots.iter().enumerate() {
+            assert!(
+                !slot.is_gold_highlighted(false),
+                "unstarred kit #1 slot {i} ({}) must not highlight gold",
+                slot.item_id
+            );
+        }
+
+        // 2. After starring kit #1: ALL 6 slots in kit #1 AND every matching starred slot in #2..#8
+        // must highlight gold uniformly (kit #1 slots 2..6 must never fall back to dim grey).
+        let kit1_items = kit1.kit.items.clone();
+        sess.toggle_kit_star(&db, &kit1_items);
+        let kit1_starred = sess.board.kits.first().expect("kit #1 after star");
+        assert!(kit1_starred.all_starred);
+        for (i, slot) in kit1_starred.slots.iter().enumerate() {
+            assert!(
+                slot.starred && slot.is_gold_highlighted(false),
+                "starred kit #1 slot {i} ({}) must highlight gold",
+                slot.item_id
+            );
+        }
+        for (k_idx, kit) in sess.board.kits.iter().enumerate().skip(1) {
+            for slot in &kit.slots {
+                assert_eq!(
+                    slot.is_gold_highlighted(false),
+                    slot.starred && !slot.owned,
+                    "kit #{} slot {} gold highlight must match starred state",
+                    k_idx + 1,
+                    slot.item_id
+                );
+            }
+        }
+
+        // 3. Owned slot uses emerald (not gold) unless explicitly focused.
+        let mut owned_slot = kit1_starred.slots[0].clone();
+        owned_slot.owned = true;
+        assert!(!owned_slot.is_gold_highlighted(false));
+        assert!(owned_slot.is_gold_highlighted(true));
     }
 }

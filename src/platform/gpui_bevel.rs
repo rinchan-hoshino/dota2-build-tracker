@@ -14,10 +14,11 @@
 use std::sync::Arc;
 
 use gpui::{
-    canvas, div, fill, img, linear_color_stop, linear_gradient, point, px, rgb, rgba, size,
-    AnyElement, App, Background, Bounds, ClickEvent, CursorStyle, ElementId, Hsla, Image,
-    InteractiveElement, IntoElement, ObjectFit, ParentElement, PathBuilder, Pixels, Point,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
+    canvas, div, fill, img, linear_color_stop, linear_gradient, point, prelude::FluentBuilder, px,
+    rgb, rgba, size, AnyElement, App, Background, Bounds, BoxShadow, ClickEvent, CursorStyle,
+    ElementId, Hsla, Image, InteractiveElement, IntoElement, ObjectFit, ParentElement, PathBuilder,
+    Pixels, Point, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage,
+    Window,
 };
 
 use crate::platform::gpui_theme::{
@@ -707,7 +708,50 @@ where
             .opacity(spec.disabled_opacity)
             .cursor(CursorStyle::Arrow);
     } else {
-        outer = outer.cursor(CursorStyle::PointingHand);
+        let hover_glow_col = match spec.tone {
+            BevelTone::Danger | BevelTone::DangerCrimson => {
+                rgba_scaled(0xE04F4F52, theme.alphas.border_alpha)
+            }
+            BevelTone::OwnedEmerald => rgba_scaled(0x4EC97648, theme.alphas.border_alpha),
+            BevelTone::BuyableGold | BevelTone::CrimsonVelvetGold => {
+                rgba_scaled(0xF3C35A56, theme.alphas.border_alpha)
+            }
+            _ if theme.is_draft_slate() => {
+                if spec.active {
+                    rgba_scaled(0xDFBA6848, theme.alphas.border_alpha)
+                } else {
+                    rgba_scaled(0x7DA8D440, theme.alphas.border_alpha)
+                }
+            }
+            _ => rgba_scaled(0xE8BC664C, theme.alphas.border_alpha),
+        };
+        let hover_shadow = vec![BoxShadow {
+            color: hover_glow_col,
+            offset: Point::new(px(0.0), px(0.0)),
+            blur_radius: px(5.0),
+            spread_radius: px(0.5),
+            inset: false,
+        }];
+        let active_shadow = vec![BoxShadow {
+            color: rgba_scaled(0x000000B0, theme.alphas.card_alpha),
+            offset: Point::new(px(0.0), px(1.0)),
+            blur_radius: px(2.0),
+            spread_radius: px(0.0),
+            inset: true,
+        }];
+        outer = outer
+            .cursor(CursorStyle::PointingHand)
+            .hover(move |s| s.shadow(hover_shadow.clone()))
+            .active(move |s| s.shadow(active_shadow.clone()));
+        if ext_hovered {
+            outer = outer.shadow(vec![BoxShadow {
+                color: hover_glow_col,
+                offset: Point::new(px(0.0), px(0.0)),
+                blur_radius: px(5.0),
+                spread_radius: px(0.5),
+                inset: false,
+            }]);
+        }
         if let Some(cb) = on_click {
             outer = outer.on_click(cb);
         }
@@ -926,13 +970,11 @@ pub fn wood_stage_backdrop(theme: PanoramaTheme) -> AnyElement {
                     linear_color_stop(rgba_scaled(0x3A141E00, bg_a), 1.0),
                 ),
             ));
-            // Subtle warm backstage velvet drape center glow near top hero header
+            // Subtle warm backstage velvet drape glow spanning full top hero banner width
+            // (naturally framed by the soft horizontal edge vignettes below, zero vertical hard seam)
             let lamp_h = h.min(118.0);
             window.paint_quad(fill(
-                Bounds::new(
-                    point(px(x0 + w * 0.08), px(y0)),
-                    size(px(w * 0.84), px(lamp_h)),
-                ),
+                Bounds::new(point(px(x0), px(y0)), size(px(w), px(lamp_h))),
                 linear_gradient(
                     180.0,
                     linear_color_stop(rgba_scaled(0x78243642, bg_a), 0.0),
@@ -2362,25 +2404,58 @@ where
     F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 {
     let id_str: SharedString = id.into();
-    let hover_wash = rgba_scaled(0xE8BC6618, theme.alphas.card_alpha);
-    let press_wash = rgba_scaled(0x0A060E44, theme.alphas.card_alpha);
+    let hover_wash = linear_gradient(
+        180.0,
+        linear_color_stop(rgba_scaled(0xF5CE7A28, theme.alphas.card_alpha), 0.0),
+        linear_color_stop(rgba_scaled(0xE8BC660E, theme.alphas.card_alpha), 1.0),
+    );
+    let press_wash = rgba_scaled(0x0A060E52, theme.alphas.card_alpha);
+    let hover_rim = rgba_scaled(0xE8BC66A8, theme.alphas.border_alpha);
+    let press_rim = rgba_scaled(0x181018C0, theme.alphas.border_alpha);
+    let hover_shadow = vec![BoxShadow {
+        color: rgba_scaled(0xE8BC6642, theme.alphas.border_alpha),
+        offset: Point::new(px(0.0), px(0.0)),
+        blur_radius: px(5.5),
+        spread_radius: px(0.0),
+        inset: false,
+    }];
+    let press_shadow = vec![BoxShadow {
+        color: rgba_scaled(0x000000B8, theme.alphas.card_alpha),
+        offset: Point::new(px(0.0), px(1.0)),
+        blur_radius: px(2.5),
+        spread_radius: px(0.0),
+        inset: true,
+    }];
 
     let mut outer = div()
-        .id(ElementId::Name(id_str))
+        .id(ElementId::Name(id_str.clone()))
+        .group(id_str.clone())
         .relative()
         .h(height)
+        .rounded(px(1.5))
         .flex()
         .items_center()
         .justify_center()
         .child(scalloped_theater_plaque_bg(active, with_rivets, *theme))
         .child(
             div()
+                .id((id_str.clone(), 1usize))
                 .relative()
                 .w_full()
                 .h_full()
+                .border_t_1()
+                .border_color(rgba(0x00000000))
                 .flex()
                 .items_center()
                 .justify_center()
+                .when(!theme.click_through, |el| {
+                    el.group_hover(id_str.clone(), move |s| {
+                        s.bg(hover_wash).border_color(hover_rim)
+                    })
+                    .group_active(id_str.clone(), move |s| {
+                        s.bg(press_wash).border_color(press_rim).pt(px(1.0))
+                    })
+                })
                 .child(content),
         );
 
@@ -2394,8 +2469,8 @@ where
     } else {
         outer = outer
             .cursor(CursorStyle::PointingHand)
-            .hover(move |s| s.bg(hover_wash))
-            .active(move |s| s.bg(press_wash).pt(px(1.0)));
+            .hover(move |s| s.shadow(hover_shadow.clone()))
+            .active(move |s| s.shadow(press_shadow.clone()));
         if let Some(cb) = on_click {
             outer = outer.on_click(cb);
         }
@@ -2419,15 +2494,46 @@ where
     let id_str: SharedString = id.into();
     let label_str: SharedString = label.into();
     let hover_bg = if theme.is_draft_slate() {
-        rgba_scaled(0x22314266, theme.alphas.card_alpha)
+        linear_gradient(
+            180.0,
+            linear_color_stop(rgba_scaled(0x283A4E7A, theme.alphas.card_alpha), 0.0),
+            linear_color_stop(rgba_scaled(0x18253466, theme.alphas.card_alpha), 1.0),
+        )
     } else {
-        rgba_scaled(0x3B2B2C5C, theme.alphas.card_alpha)
+        linear_gradient(
+            180.0,
+            linear_color_stop(rgba_scaled(0x4A362C78, theme.alphas.card_alpha), 0.0),
+            linear_color_stop(rgba_scaled(0x2B1E1F64, theme.alphas.card_alpha), 1.0),
+        )
     };
     let press_bg = if theme.is_draft_slate() {
-        rgba_scaled(0x0D151FA0, theme.alphas.card_alpha)
+        rgba_scaled(0x0B131DB8, theme.alphas.card_alpha)
     } else {
-        rgba_scaled(0x1C1216A0, theme.alphas.card_alpha)
+        rgba_scaled(0x160E12BC, theme.alphas.card_alpha)
     };
+    let hover_border = if theme.is_draft_slate() {
+        rgba_scaled(0x6C8FB388, theme.alphas.border_alpha)
+    } else {
+        rgba_scaled(0xD8AE5892, theme.alphas.border_alpha)
+    };
+    let hover_shadow = vec![BoxShadow {
+        color: if theme.is_draft_slate() {
+            rgba_scaled(0x6C8FB330, theme.alphas.border_alpha)
+        } else {
+            rgba_scaled(0xE8BC6638, theme.alphas.border_alpha)
+        },
+        offset: Point::new(px(0.0), px(0.0)),
+        blur_radius: px(4.0),
+        spread_radius: px(0.0),
+        inset: true,
+    }];
+    let press_shadow = vec![BoxShadow {
+        color: rgba_scaled(0x000000A8, theme.alphas.card_alpha),
+        offset: Point::new(px(0.0), px(1.0)),
+        blur_radius: px(2.5),
+        spread_radius: px(0.0),
+        inset: true,
+    }];
 
     let mut slot = div()
         .id(ElementId::Name(id_str))
@@ -2435,6 +2541,8 @@ where
         .min_w(px(0.0))
         .h(px(24.0))
         .px(px(6.0))
+        .border_t_1()
+        .border_color(rgba(0x00000000))
         .flex()
         .items_center()
         .justify_center()
@@ -2470,8 +2578,17 @@ where
     } else {
         slot = slot
             .cursor(CursorStyle::PointingHand)
-            .hover(move |s| s.bg(hover_bg))
-            .active(move |s| s.bg(press_bg).pt(px(1.0)))
+            .hover(move |s| {
+                s.bg(hover_bg)
+                    .border_color(hover_border)
+                    .shadow(hover_shadow.clone())
+            })
+            .active(move |s| {
+                s.bg(press_bg)
+                    .border_color(rgba(0x00000000))
+                    .shadow(press_shadow.clone())
+                    .pt(px(1.0))
+            })
             .on_click(on_click);
     }
     slot.into_any_element()

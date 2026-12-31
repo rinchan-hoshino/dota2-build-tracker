@@ -18,19 +18,20 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
-    div, img, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, rgba,
-    AnyElement, App, CursorStyle, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, Window,
+    div, ease_out_quint, img, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, rgba,
+    Animation, AnimationExt, AnyElement, App, BoxShadow, CursorStyle, ElementId, Entity,
+    FontWeight, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, Point,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
 };
 use gpui_component::input::{Input, InputState};
 
 use crate::core::engine::{DraftReport, Recommendation};
 use crate::core::i18n::{format_cm_step_label, role_name_i18n, tr, Language, UiKey};
 use crate::core::model::{
-    DraftAction, DraftMode, DraftState, HeroDb, Side, SlotTarget, SyncSource, CM_SEQUENCE_24,
+    DraftAction, DraftMode, DraftState, HeroDb, Side, SlotTarget, CM_SEQUENCE_24,
 };
 use crate::core::search::SearchHit;
 use crate::core::ui_nav::GSI_LAUNCH_OPTION;
@@ -79,15 +80,6 @@ pub struct DraftViewProps<'a> {
     pub selected_hit_idx: usize,
     pub rec_tab: DraftAction,
     pub draft_search_input: &'a Entity<InputState>,
-}
-
-fn sync_badge_meta(lang: Language, src: SyncSource, t: &PanoramaTheme) -> (&'static str, gpui::Hsla, bool) {
-    match src {
-        SyncSource::GsiSpectator => (tr(lang, UiKey::StatusSpectator), t.tier_t0, true),
-        SyncSource::GsiPlayer => (tr(lang, UiKey::StatusGsiLive), t.online_emerald, true),
-        SyncSource::VisionAuto => (tr(lang, UiKey::StatusVisionLive), t.accent_gold_coin, true),
-        SyncSource::Waiting => (tr(lang, UiKey::StatusWaitingGsi), t.text_ash, false),
-    }
 }
 
 fn render_pick_slot<F>(
@@ -139,8 +131,22 @@ where
         } else {
             hex_alpha(0x324252, ba)
         };
-        let hover_border = t.accent_gold_rim;
-        let press_border = t.accent_gold_coin;
+        let hover_border = t.accent_gold_coin;
+        let press_border = t.accent_gold_rim;
+        let hover_shadow = vec![BoxShadow {
+            color: rgba_scaled(0xDFBA6858, ba),
+            offset: Point::new(px(0.0), px(0.0)),
+            blur_radius: px(6.0),
+            spread_radius: px(0.5),
+            inset: false,
+        }];
+        let press_shadow = vec![BoxShadow {
+            color: rgba_scaled(0x000000B0, ca),
+            offset: Point::new(px(0.0), px(1.0)),
+            blur_radius: px(3.0),
+            spread_radius: px(0.0),
+            inset: true,
+        }];
 
         let mut card = div()
             .id(ElementId::Name(SharedString::from(format!(
@@ -160,8 +166,13 @@ where
         } else {
             card = card
                 .cursor(CursorStyle::PointingHand)
-                .hover(move |s| s.border_color(hover_border))
-                .active(move |s| s.border_color(press_border).opacity(0.88))
+                .hover(move |s| s.border_color(hover_border).shadow(hover_shadow.clone()))
+                .active(move |s| {
+                    s.border_color(press_border)
+                        .shadow(press_shadow.clone())
+                        .opacity(0.88)
+                        .pt(px(1.0))
+                })
                 .on_click(move |_, w, cx| d_open(DraftUiAction::OpenSlotSearch(target), w, cx))
                 .on_mouse_down(MouseButton::Right, move |_, w, cx| {
                     d_clear(DraftUiAction::ClearSlot(target), w, cx);
@@ -257,8 +268,15 @@ where
     } else {
         rgba_scaled(0x222E3B62, ba)
     };
-    let hover_border = t.accent_gold_rim;
+    let hover_border = t.accent_gold_coin;
     let press_bg = hex_alpha(0x090F16, ca);
+    let empty_hover_shadow = vec![BoxShadow {
+        color: rgba_scaled(0xDFBA6844, ba),
+        offset: Point::new(px(0.0), px(0.0)),
+        blur_radius: px(5.0),
+        spread_radius: px(0.0),
+        inset: false,
+    }];
 
     let mut empty_card = div()
         .id(ElementId::Name(SharedString::from(format!(
@@ -281,7 +299,11 @@ where
     } else {
         empty_card = empty_card
             .cursor(CursorStyle::PointingHand)
-            .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+            .hover(move |s| {
+                s.bg(hover_bg)
+                    .border_color(hover_border)
+                    .shadow(empty_hover_shadow.clone())
+            })
             .active(move |s| s.bg(press_bg).pt(px(1.0)))
             .on_click(move |_, w, cx| d_open(DraftUiAction::OpenSlotSearch(target), w, cx))
             .on_mouse_down(MouseButton::Right, move |_, w, cx| {
@@ -389,7 +411,14 @@ where
     let ba = t.alphas.border_alpha;
     let d_open = dispatch.clone();
     let d_clear = dispatch;
-    let hover_border = t.accent_gold_rim;
+    let hover_border = t.accent_gold_coin;
+    let ban_hover_shadow = vec![BoxShadow {
+        color: rgba_scaled(0xE0483848, ba),
+        offset: Point::new(px(0.0), px(0.0)),
+        blur_radius: px(4.5),
+        spread_radius: px(0.0),
+        inset: false,
+    }];
 
     let inner_w = (chip_w - 2.0).max(16.0);
     let inner_h = (chip_h - 2.0).max(9.0);
@@ -421,8 +450,11 @@ where
     } else {
         chip = chip
             .cursor(CursorStyle::PointingHand)
-            .hover(move |s| s.border_color(hover_border))
-            .active(move |s| s.opacity(0.84))
+            .hover(move |s| {
+                s.border_color(hover_border)
+                    .shadow(ban_hover_shadow.clone())
+            })
+            .active(move |s| s.opacity(0.82).pt(px(1.0)))
             .on_click(move |_, w, cx| d_open(DraftUiAction::OpenSlotSearch(target), w, cx))
             .on_mouse_down(MouseButton::Right, move |_, w, cx| {
                 d_clear(DraftUiAction::ClearSlot(target), w, cx);
@@ -506,15 +538,28 @@ where
     } else {
         None
     };
-    let hover_bg = rgba_scaled(0x22314266, ca);
-    let press_bg = rgba_scaled(0x0D1622A0, ca);
-    let star_hover = rgba_scaled(0x2E3F5290, ca);
-    let star_press = rgba_scaled(0x162230B8, ca);
+    let hover_bg = linear_gradient(
+        90.0,
+        linear_color_stop(rgba_scaled(0x2B3F5480, ca), 0.0),
+        linear_color_stop(rgba_scaled(0x18253448, ca), 1.0),
+    );
+    let press_bg = rgba_scaled(0x0B131EB8, ca);
+    let star_hover = rgba_scaled(0x2E3F52A4, ca);
+    let star_press = rgba_scaled(0x141F2DC8, ca);
+    let star_hover_border = t.accent_gold_rim;
+    let rec_group = SharedString::from(format!("bp-rec-{action:?}-{idx}"));
+    let portrait_hover_border = t.accent_gold_coin;
+    let portrait_hover_shadow = vec![BoxShadow {
+        color: rgba_scaled(0xDFBA6848, ba),
+        offset: Point::new(px(0.0), px(0.0)),
+        blur_radius: px(4.5),
+        spread_radius: px(0.0),
+        inset: false,
+    }];
 
     let mut rec_body = div()
-        .id(ElementId::Name(SharedString::from(format!(
-            "bp-rec-{action:?}-{idx}"
-        ))))
+        .id(ElementId::Name(rec_group.clone()))
+        .group(rec_group.clone())
         .flex_1()
         .min_w(px(0.0))
         .h_full()
@@ -541,7 +586,13 @@ where
         ))))
         .w(px(22.0))
         .h(px(22.0))
-        .rounded(px(1.5))
+        .rounded(px(2.0))
+        .border_1()
+        .border_color(if is_comfort {
+            rgba_scaled(0xC9A45C66, ba)
+        } else {
+            hex_alpha(0x000000, 0.0)
+        })
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -558,9 +609,20 @@ where
     if t.click_through {
         star_btn = star_btn.cursor(CursorStyle::Arrow);
     } else {
+        let star_glow = vec![BoxShadow {
+            color: rgba_scaled(0xDFBA6844, ba),
+            offset: Point::new(px(0.0), px(0.0)),
+            blur_radius: px(4.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }];
         star_btn = star_btn
             .cursor(CursorStyle::PointingHand)
-            .hover(move |s| s.bg(star_hover))
+            .hover(move |s| {
+                s.bg(star_hover)
+                    .border_color(star_hover_border)
+                    .shadow(star_glow.clone())
+            })
             .active(move |s| s.bg(star_press).pt(px(1.0)))
             .on_click(move |_, w, cx| {
                 d_star(DraftUiAction::ToggleComfortHero(hid), w, cx);
@@ -607,6 +669,8 @@ where
                 )
                 // Embedded 54x30 DIP (16:9) Valve official hero portrait in brushed dark-steel bezel
                 .when_some(props.assets.hero_portrait(rec.hero_id), |el, im| {
+                    let rg = rec_group.clone();
+                    let phs = portrait_hover_shadow.clone();
                     el.child(
                         div()
                             .w(px(56.0))
@@ -624,6 +688,11 @@ where
                             .flex()
                             .items_center()
                             .justify_center()
+                            .when(!t.click_through, |pel| {
+                                pel.group_hover(rg, move |s| {
+                                    s.border_color(portrait_hover_border).shadow(phs.clone())
+                                })
+                            })
                             .child(
                                 img(im)
                                     .w(px(54.0))
@@ -1056,7 +1125,12 @@ where
                         .child(search_bar)
                         .child(hit_list),
                 )
-                .child(outer_shell_molding_overlay(t)),
+                .child(outer_shell_molding_overlay(t))
+                .with_animation(
+                    "bp-search-modal-enter",
+                    Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
+                    |el, delta| el.opacity(0.35 + 0.65 * delta),
+                ),
         )
         .into_any_element()
 }
@@ -1088,7 +1162,6 @@ where
     // 1. Tactical Control Sub-Bar (28.0 DIP)
     let is_ap = draft.mode == DraftMode::AllPick;
     let persp = draft.perspective_side();
-    let (sync_label, sync_col, sync_solid) = sync_badge_meta(lang, draft.sync_source, t);
 
     let mode_well = div()
         .h(px(24.0))
@@ -1211,35 +1284,6 @@ where
         }),
     );
 
-    let sync_badge = div()
-        .h(px(20.0))
-        .px(px(6.0))
-        .bg(t.well_obsidian)
-        .border_1()
-        .border_color(hex_alpha(0x26323E, ba))
-        .rounded(px(1.5))
-        .shadow(t.well_inset_shadow())
-        .flex()
-        .items_center()
-        .gap(px(4.0))
-        .child(
-            div()
-                .w(px(5.5))
-                .h(px(5.5))
-                .rounded(px(3.0))
-                .when(sync_solid, |el| el.bg(sync_col))
-                .when(!sync_solid, |el| el.border_1().border_color(sync_col))
-                .flex_shrink_0(),
-        )
-        .child(
-            div()
-                .font_family(FONT_UI)
-                .text_size(px(10.0))
-                .line_height(px(12.0))
-                .text_color(t.text_sand)
-                .child(SharedString::from(sync_label)),
-        );
-
     let reset_btn = panorama_bevel_control(
         "bp-reset",
         BevelSpec::new(px(24.0), BevelTone::Danger),
@@ -1276,8 +1320,7 @@ where
                 .items_center()
                 .gap(px(5.0))
                 .child(mode_well)
-                .child(persp_btn)
-                .child(sync_badge),
+                .child(persp_btn),
         )
         .child(reset_btn);
 

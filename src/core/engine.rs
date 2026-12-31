@@ -177,8 +177,14 @@ fn open_roles(db: &HeroDb, team: &[u16]) -> [f64; 5] {
     open
 }
 
+fn eb_meta_logit(h: &HeroData) -> f64 {
+    let n = h.picks as f64;
+    let shrink = n / (n + 300.0);
+    logit(h.winrate as f64) * shrink
+}
+
 fn meta_role_score(h: &HeroData, role: usize, role_open_weight: f64) -> f64 {
-    let base = logit(h.winrate as f64);
+    let base = eb_meta_logit(h);
     let fit = h.roles_w[role] as f64;
     let role_penalty = if fit >= 0.45 {
         (fit - 0.5) * 0.14
@@ -254,7 +260,7 @@ pub fn compute_draft_balance_i18n(
 
     for &rid in radiant {
         if let Some(r) = db.hero(rid) {
-            z_meta += logit(r.winrate as f64) * 0.28;
+            z_meta += eb_meta_logit(r) * 0.28;
             for &did in dire {
                 if let Some(d) = db.hero(did) {
                     z_cnt += counter_residual(db, r, d) * 0.34;
@@ -264,7 +270,7 @@ pub fn compute_draft_balance_i18n(
     }
     for &did in dire {
         if let Some(d) = db.hero(did) {
-            z_meta -= logit(d.winrate as f64) * 0.28;
+            z_meta -= eb_meta_logit(d) * 0.28;
         }
     }
 
@@ -399,9 +405,18 @@ pub fn recommend_bans_i18n(
         let syn_term = syn_sum / norm_enemy;
         let (comp_term, _, _) = comp_marginal_gain(&enemy_dims, h);
         let role_fill = meta_role_score(h, best_role, enemy_open[best_role]) * 0.55;
-        let pick_threat = ((h.picks as f64 / 2000.0).ln_1p() * 0.07).min(0.18);
 
-        let z = cnt_term * 1.15 + syn_term * 0.85 + comp_term * 0.55 + role_fill + pick_threat;
+        // Decision-theoretic Ban Expected Value:
+        // BanEV(h) = P(EnemyPicks h | OpenRoles) * max(0, z_threat(h)) (+ negative floor if non-threat).
+        let z_threat = cnt_term * 1.15 + syn_term * 0.85 + comp_term * 0.55 + role_fill;
+        let p_pop = (h.picks as f64) / (h.picks as f64 + 8000.0);
+        let role_match = best_fit.clamp(0.15, 1.0);
+        let p_enemy_picks = (p_pop * (0.35 + 0.65 * role_match)).clamp(0.05, 1.0);
+        let z = if z_threat > 0.0 {
+            p_enemy_picks * z_threat * 1.45
+        } else {
+            z_threat
+        };
         let threat_prob = sigmoid(z);
         let delta_pct = (threat_prob - 0.5) * 100.0;
 
@@ -849,5 +864,55 @@ mod tests {
                 assert!(!r.reasons.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn v061_ban_ev_multiplicative_discounts_obscure_low_pick_threats() {
+        let db = HeroDb::from_matrix(MetaMatrix {
+            schema_version: 1,
+            updated_at: "test".into(),
+            source: "test".into(),
+            heroes: vec![
+                HeroData {
+                    id: 1,
+                    npc: "npc_dota_hero_antimage".into(),
+                    zh: "敌法师".into(),
+                    en: "Anti-Mage".into(),
+                    aliases: vec![],
+                    winrate: 0.50,
+                    picks: 20_000,
+                    roles_w: [1.0, 0.0, 0.0, 0.0, 0.0],
+                    dims: [0.2, 0.3, 0.8, 0.4, 0.9, 0.2],
+                    matchups: vec![[2, 500, 200], [3, 500, 200]],
+                },
+                HeroData {
+                    id: 2,
+                    npc: "npc_dota_hero_axe".into(),
+                    zh: "斧王".into(),
+                    en: "Axe".into(),
+                    aliases: vec![],
+                    winrate: 0.52,
+                    picks: 45_000,
+                    roles_w: [0.0, 0.0, 1.0, 0.0, 0.0],
+                    dims: [0.9, 0.9, 0.3, 0.5, 0.3, 0.4],
+                    matchups: vec![[1, 500, 300]],
+                },
+                HeroData {
+                    id: 3,
+                    npc: "npc_dota_hero_obscure".into(),
+                    zh: "冷门克星".into(),
+                    en: "Obscure Counter".into(),
+                    aliases: vec![],
+                    winrate: 0.52,
+                    picks: 400,
+                    roles_w: [0.0, 0.0, 1.0, 0.0, 0.0],
+                    dims: [0.9, 0.9, 0.3, 0.5, 0.3, 0.4],
+                    matchups: vec![[1, 500, 300]],
+                },
+            ],
+        });
+        let bans = recommend_bans(&db, &[1], &[], &HashSet::from([1]), 5);
+        assert_eq!(bans[0].hero_id, 2, "Popular counter must beat identical obscure low-pick counter");
+        assert!(bans[0].z_score > bans[1].z_score * 2.0);
     }
 }

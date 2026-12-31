@@ -940,6 +940,8 @@ pub fn cmd_build_midway(repo_root: &Path, args: &[String]) -> Result<(), String>
             eco,
             clear_count: 0,
             clear_share: 0.0,
+            mh_win_delta: 0.0,
+            total_runs: 0,
             item_stats,
             late_stats,
             souv_stats,

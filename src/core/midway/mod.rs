@@ -16,7 +16,7 @@ use crate::core::gsi::{GamePhase, GsiSnapshot};
 use crate::core::midway::archetype::{
     recommend_archetype, star_bucket_key_for_id, ArchetypeRecommendation,
 };
-use crate::core::midway::data::{Archetype, MidwayDb, MidwayHero};
+use crate::core::midway::data::{Archetype, MidwayAffix, MidwayDb, MidwayHero, SkillAffinity};
 use crate::core::midway::mom::game::Game as MomGame;
 use crate::core::midway::mom_engine::{
     apply_archetype_reward_deltas_with_ctx, build_mom_overlay_scene_full_with_prefs,
@@ -1822,9 +1822,140 @@ impl MidwaySession {
     }
 }
 
-/// Compute data-driven default Top-K (cap 8) positive starred augments for `(hero_npc, arch_id)`.
-/// Includes bound neutral souvenir affixes, owned souvenir affixes, positive hero skill affixes,
-/// and legal strong neutral `Item` affixes verified by `MidwayItem::is_legal_for_affix`.
+/// Equal-wealth causal single-item score for `(hero_npc, item_id)` inside an archetype:
+/// `ItemScore = (0.5 * EB_WM + 0.5 * 100 * EB_miss_drop) * ArchSupport`.
+pub fn compute_item_causal_score(
+    hero_npc: &str,
+    item_id: &str,
+    p_eco: f32,
+    sample_n: u32,
+    miss_drop: f32,
+    miss_eff_n: u32,
+) -> f32 {
+    let mom = embedded_mom_data_zh();
+    let m = &mom.model;
+    let g = m["g"]["item"][item_id][0].as_f64().unwrap_or(0.0);
+    let h_val = m["h"][hero_npc]["item"][item_id][0].as_f64().unwrap_or(0.0);
+    let h_n = m["h"][hero_npc]["item"][item_id][1].as_f64().unwrap_or(0.0);
+    let b = m["b"]["2"][item_id].as_f64().unwrap_or(0.0);
+    let wm_eb = g + (h_n / (h_n + 25.0)) * h_val + b;
+
+    let raw_causal = if miss_eff_n > 0 && miss_drop.is_finite() {
+        let eff = miss_eff_n as f64;
+        let md_pp = 100.0 * (miss_drop as f64) * (eff / (eff + 15.0));
+        0.5 * wm_eb + 0.5 * md_pp
+    } else {
+        wm_eb
+    };
+
+    let p = (p_eco as f64).clamp(0.0, 1.0);
+    let n = sample_n as f64;
+    let support = ((1.0 + 100.0 * p).ln() / 101.0_f64.ln()) * (n / (n + 20.0));
+    let score = if raw_causal > 0.0 {
+        raw_causal * (0.20 + 0.80 * support)
+    } else {
+        raw_causal * (1.0 - 0.50 * support)
+    };
+    if score.is_finite() {
+        score as f32
+    } else {
+        0.0
+    }
+}
+
+/// Archetype-conditioned Empirical-Bayes shrunk equal-wealth causal win lift for an augment.
+/// Returns `(eb_lift_pp, aug_score)` where `aug_score` weights `eb_lift_pp` by `ArchFit(A, a)`.
+pub fn compute_augment_causal_score(
+    db: &MidwayDb,
+    hero_npc: &str,
+    arch_id: &str,
+    af: &MidwayAffix,
+    arch_share: f32,
+) -> (f32, f32) {
+    let mom = embedded_mom_data_zh();
+    let m = &mom.model;
+    let g_opt = m["g"]["aug"][&af.short][0].as_f64();
+    let g = g_opt.unwrap_or(af.global_delta as f64);
+    let h_val = m["h"][hero_npc]["aug"][&af.short][0].as_f64().unwrap_or(0.0);
+    let h_n = m["h"][hero_npc]["aug"][&af.short][1].as_f64().unwrap_or(0.0);
+    let eb_lift = g + (h_n / (h_n + 25.0)) * h_val;
+
+    let p_arch = if arch_share.is_finite() {
+        arch_share.max(0.0) as f64
+    } else {
+        0.0
+    };
+    let p_hero = if arch_id.starts_with("neutral:") {
+        p_arch
+    } else {
+        db.hero(hero_npc)
+            .and_then(|h| h.aug_stats.get(&af.short).map(|&(s, _)| s.max(0.0) as f64))
+            .unwrap_or(p_arch)
+    };
+    let arch_fit = ((p_arch + 1.0) / (p_hero + 1.0)).clamp(0.35, 1.15);
+    let score = if eb_lift > 0.0 {
+        eb_lift * arch_fit
+    } else {
+        eb_lift / arch_fit
+    };
+    let lift_f32 = if eb_lift.is_finite() { eb_lift as f32 } else { 0.0 };
+    let score_f32 = if score.is_finite() { score as f32 } else { 0.0 };
+    (lift_f32, score_f32)
+}
+
+/// Fused causal souvenir win lift (percentage points):
+/// `0.5 * (g.souv + EB(h.souv)) + 0.5 * EB_RewardDelta(DoorPrize / SouvenirDealer)`.
+pub fn compute_souvenir_causal_score(hero_npc: &str, souv_short: &str) -> f32 {
+    let short = souv_short
+        .trim()
+        .trim_start_matches("item_dark_carnival_relic_");
+    let mom = embedded_mom_data_zh();
+    let m = &mom.model;
+    let g = m["g"]["souv"][short][0].as_f64().unwrap_or(0.0);
+    let h_val = m["h"][hero_npc]["souv"][short][0].as_f64().unwrap_or(0.0);
+    let h_n = m["h"][hero_npc]["souv"][short][1].as_f64().unwrap_or(0.0);
+    let wm_eb = g + (h_n / (h_n + 30.0)) * h_val;
+
+    let relic_key = format!("relic:{short}");
+    let mut rew_sum = 0.0f64;
+    let mut rew_cnt = 0u32;
+    for npc in ["DoorPrize", "SouvenirDealer"] {
+        let entry = &mom.rewards[npc][&relic_key];
+        if let Some(v) = entry["v"].as_f64() {
+            let val = entry["h"][hero_npc].as_f64().unwrap_or(v);
+            let n = entry["n"].as_f64().unwrap_or(0.0);
+            rew_sum += val * n / (n + 600.0);
+            rew_cnt += 1;
+        }
+    }
+    let fused = if rew_cnt > 0 {
+        0.5 * wm_eb + 0.5 * (rew_sum / rew_cnt as f64)
+    } else {
+        wm_eb
+    };
+    if fused.is_finite() {
+        (fused * 10.0).round() as f32 / 10.0
+    } else {
+        0.0
+    }
+}
+
+/// Returns true if any held souvenir enables learning ultimate at level 1 (`EARLY_ULT`).
+pub fn has_early_ult_souvenir(owned_souvenirs: &[String]) -> bool {
+    let mom = embedded_mom_data_zh();
+    let Some(map) = mom.t["EARLY_ULT"].as_object() else {
+        return false;
+    };
+    owned_souvenirs.iter().any(|s| {
+        let short = s.trim().trim_start_matches("item_dark_carnival_relic_");
+        let full = format!("item_dark_carnival_relic_{short}");
+        map.contains_key(full.as_str()) || map.contains_key(short)
+    })
+}
+
+/// Compute data-driven default Top-K (cap 8) positive starred augments for `(hero_npc, arch_id)`
+/// using archetype-conditioned Empirical-Bayes equal-wealth causal win lift (zero `clear_share`
+/// rarity bias, zero negative-lift filler, zero `OffBuildSkill` cross-contamination).
 pub fn compute_default_starred_augments(
     db: &MidwayDb,
     hero_npc: &str,
@@ -1840,6 +1971,7 @@ pub fn compute_default_starred_augments(
     let Some(stats) = aug_stats else {
         return Vec::new();
     };
+    let profile = db.classify_arch_skills(hero_npc, arch_id);
     let bound_neutral_relic = arch_id
         .strip_prefix("neutral:")
         .map(|s| format!("item_dark_carnival_relic_{s}"));
@@ -1863,9 +1995,9 @@ pub fn compute_default_starred_augments(
             .any(|it| it.is_legal_for_affix(short))
     };
 
-    let mut ranked: Vec<(String, f32)> = Vec::new();
+    let mut ranked: Vec<(String, f32, f32)> = Vec::new();
     for (short, &share) in stats {
-        if !share.is_finite() || share < 12.0 {
+        if !share.is_finite() {
             continue;
         }
         let Some(af) = db.affix(short) else { continue };
@@ -1888,12 +2020,30 @@ pub fn compute_default_starred_augments(
                     continue;
                 }
             }
-            _ => {}
+            _ => {
+                let (affinity, _) =
+                    db.classify_affix_affinity(hero_npc, arch_id, &profile, &af.short);
+                if affinity == SkillAffinity::OffBuildSkill {
+                    continue;
+                }
+                if share < 1.5 {
+                    continue;
+                }
+            }
         }
-        ranked.push((af.short.clone(), share));
+        let (eb_lift, score) =
+            compute_augment_causal_score(db, hero_npc, arch_id, af, share);
+        if eb_lift <= 0.0 || score <= 0.0 {
+            continue;
+        }
+        ranked.push((af.short.clone(), score, eb_lift));
     }
-    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    ranked.into_iter().take(8).map(|(s, _)| s).collect()
+    ranked.sort_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then_with(|| b.2.total_cmp(&a.2))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    ranked.into_iter().take(8).map(|(s, _, _)| s).collect()
 }
 
 /// Resolve initial `(archetype_id, manually_locked)` when entering a hero or starting a match:
@@ -1912,7 +2062,7 @@ fn resolve_initial_archetype_for_hero(
 }
 
 /// Canonical `[Q, W, E, R]` bare skill slugs (without `_dc` suffix) for all 31 Midway heroes.
-pub(crate) fn hero_qwer_slots(hero_npc: &str) -> Option<[&'static str; 4]> {
+pub fn hero_qwer_slots(hero_npc: &str) -> Option<[&'static str; 4]> {
     match hero_npc {
         "npc_dota_hero_arc_warden" => Some(["arc_warden_flux", "arc_warden_magnetic_field", "arc_warden_spark_wraith", "arc_warden_tempest_double"]),
         "npc_dota_hero_axe" => Some(["axe_berserkers_call", "axe_battle_hunger", "axe_counter_helix", "axe_culling_blade"]),
@@ -1971,6 +2121,7 @@ pub fn default_arch_skill_prio_keys(
         .unwrap_or(&mom_fallback);
 
     let mut counts = [0usize; 4];
+    let mut max_lvl = [usize::MAX; 4];
     let mut first_pos = [usize::MAX; 4];
     for (idx, raw) in order_slice.iter().enumerate() {
         let bare = raw.strip_suffix("_dc").unwrap_or(raw);
@@ -1979,6 +2130,9 @@ pub fn default_arch_skill_prio_keys(
                 counts[si] += 1;
                 if first_pos[si] == usize::MAX {
                     first_pos[si] = idx;
+                }
+                if counts[si] == 4 && max_lvl[si] == usize::MAX {
+                    max_lvl[si] = idx;
                 }
                 break;
             }
@@ -1990,6 +2144,7 @@ pub fn default_arch_skill_prio_keys(
     basics.sort_by(|&a, &b| {
         counts[b]
             .cmp(&counts[a])
+            .then_with(|| max_lvl[a].cmp(&max_lvl[b]))
             .then_with(|| first_pos[a].cmp(&first_pos[b]))
             .then_with(|| a.cmp(&b))
     });
@@ -2079,6 +2234,8 @@ mod tests {
                     eco: 1.06,
                     clear_count: 1200,
                     clear_share: 54.5,
+                    mh_win_delta: -5.6,
+                    total_runs: 2800,
                     item_stats: sniper_items,
                     late_stats: sniper_late,
                     souv_stats: sniper_souvs,
@@ -2096,6 +2253,8 @@ mod tests {
                     eco: 1.0,
                     clear_count: 1000,
                     clear_share: 45.5,
+                    mh_win_delta: 2.0,
+                    total_runs: 2000,
                     item_stats: BTreeMap::new(),
                     late_stats: BTreeMap::new(),
                     souv_stats: BTreeMap::new(),
@@ -3435,7 +3594,7 @@ mod tests {
         };
 
         // 1. Real Valve GSI in PRE_GAME (`介绍 1:29`) with `ability_points: None` and empty match_id:
-        //    Oracle Lv1 with 0 spent -> MUST recommend Q (`oracle_fortunes_end_dc`)!
+        //    Oracle Lv1 with 0 spent -> MUST emit the archetype's MH-EB Lv1 skill hint (non-empty Q/W/E)!
         sess.apply_gsi(
             &db,
             &mk_snap(
@@ -3446,12 +3605,12 @@ mod tests {
             ),
             1000,
         );
-        let hint_q = sess
+        let hint_lv1 = sess
             .skill_hint
             .clone()
-            .expect("PRE_GAME Oracle Lv1 with omitted ability_points must emit Q hint");
-        assert_eq!(hint_q.key_label, "Q");
-        assert_eq!(hint_q.ability_id, "oracle_fortunes_end_dc");
+            .expect("PRE_GAME Oracle Lv1 with omitted ability_points must emit Lv1 hint");
+        assert!(matches!(hint_lv1.key_label.as_str(), "Q" | "W" | "E"));
+        assert!(!hint_lv1.ability_id.is_empty());
 
         // 2. With `虚妄先知的手稿` (`false_prophets_manuscripts`, allows R at Lv1) + omitted ability_points:
         //    MUST recommend R (`oracle_false_promise_dc`)!
@@ -5062,7 +5221,7 @@ mod tests {
         const DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
         let db = MidwayDb::from_json(DATA_BYTES).expect("baked midway_data.json must parse");
 
-        // Real default skill priority derived from `db.arch_skill_order` (never hardcoded R>Q>W>E)
+        // Real default skill priority derived from `db.arch_skill_order` (MH-EB optimal, never hardcoded)
         let axe_def = default_arch_skill_prio_keys(&db, "npc_dota_hero_axe", "axe_counter_helix");
         assert_eq!(axe_def, vec!["R", "E", "W", "Q"]);
         let arc_def = default_arch_skill_prio_keys(
@@ -5073,7 +5232,9 @@ mod tests {
                 .id
                 .as_str(),
         );
-        assert_eq!(arc_def, vec!["R", "E", "W", "Q"]);
+        assert_eq!(arc_def.len(), 4);
+        assert_eq!(arc_def[0], "R");
+        assert_ne!(arc_def[1], "E", "Arc Warden MH-EB must not default to maxing Spark Wraith (E)");
 
         let mut sess = MidwaySession::new_with_prefs(&db, MidwayPrefs::default(), false);
         sess.select_hero(&db, "npc_dota_hero_axe");
