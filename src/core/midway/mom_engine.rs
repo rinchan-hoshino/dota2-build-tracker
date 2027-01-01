@@ -190,6 +190,14 @@ pub struct SkillUpHint {
     pub data_diff_key: Option<String>,
 }
 
+impl SkillUpHint {
+    /// Structured slot check for the ultimate ability (always the last visible HUD slot).
+    #[inline]
+    pub fn is_ultimate_slot(&self) -> bool {
+        self.total_slots > 0 && self.slot_index + 1 >= self.total_slots
+    }
+}
+
 /// Live run context shared between the Win32 main thread (GSI + session) and the Mode 2 WGC scanner.
 /// Eliminates hardcoded defaults (`gold = 0`, `round = 1`, `diff = 6`, empty souvenirs/teammates)
 /// when invoking `MomVisionEngine::analyze_shot`.

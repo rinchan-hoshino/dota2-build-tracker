@@ -1595,14 +1595,6 @@ impl DbtView {
                     !self.midway_transient.show_all_souvenirs;
                 cx.notify();
             }
-            MidwayAction::ToggleExpandSouvenir(short) => {
-                if self.midway_transient.expanded_souvenir_short.as_deref() == Some(short.as_str()) {
-                    self.midway_transient.expanded_souvenir_short = None;
-                } else {
-                    self.midway_transient.expanded_souvenir_short = Some(short);
-                }
-                cx.notify();
-            }
             MidwayAction::ToggleAugmentStar(aug_key) => {
                 self.midway_session
                     .toggle_augment_star(&self.midway_db, &aug_key);

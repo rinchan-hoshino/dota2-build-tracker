@@ -1006,39 +1006,6 @@ impl MidwayDb {
             .collect()
     }
 
-    /// Evaluate whether a souvenir's exclusive augments are worth upgrading in D5-D8.
-    /// Returns `None` when the souvenir has 0 exclusive augments (`!souvenir_has_augments`),
-    /// `Some(true)` for Upgrade, and `Some(false)` for Base Only.
-    pub fn souvenir_upgrade_recommended(
-        &self,
-        hero_npc: &str,
-        arch_id: &str,
-        souv_id_or_short: &str,
-    ) -> Option<bool> {
-        let affixes = self.souvenir_affixes(souv_id_or_short);
-        if affixes.is_empty() {
-            return None;
-        }
-        let ev_pts = self
-            .owned_souvenir_augment_ev(hero_npc, arch_id, &[souv_id_or_short.to_string()])
-            .map(|(mean_ev, max_ev, _)| mean_ev * 0.65 + max_ev * 0.35)
-            .unwrap_or(0.0);
-        if ev_pts >= 0.8 {
-            return Some(true);
-        }
-        let mut gd_sum = 0.0f32;
-        let mut gd_max = f32::NEG_INFINITY;
-        for af in &affixes {
-            gd_sum += af.global_delta;
-            if af.global_delta > gd_max {
-                gd_max = af.global_delta;
-            }
-        }
-        let gd_mean = gd_sum / affixes.len() as f32;
-        let gd_pts = gd_mean * 0.65 + gd_max * 0.35;
-        Some(gd_pts >= 0.8)
-    }
-
     /// Dynamic expected value of rolling a souvenir augment given the player's currently owned souvenirs.
     /// Returns `Some((mean_delta, max_delta, count))` across all `pool == "Souvenir"` affixes belonging to
     /// `owned_souvenirs`, or `None` when the player owns 0 augmentable souvenirs (e.g. empty or only

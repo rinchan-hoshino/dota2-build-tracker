@@ -22,9 +22,7 @@ use dbt::core::engine::recommend_i18n;
 use dbt::core::i18n::{tr, Language, UiKey};
 use dbt::core::midway::data::MidwayDb;
 use dbt::core::midway::models_sync::ModelSyncStatus;
-use dbt::core::midway::recommend::{
-    build_midway_section_vms, MidwayViewTransientState, OtherCategory,
-};
+use dbt::core::midway::recommend::{MidwayViewTransientState, OtherCategory};
 use dbt::core::midway::MidwaySession;
 use dbt::core::model::{AppMode, DraftAction, DraftMode, DraftState, HeroDb, OpacityPreset, SyncSource};
 use dbt::core::updater::UpdateState;
@@ -40,7 +38,7 @@ use dbt::platform::{load_hero_db, load_midway_db};
 enum PreviewScenario {
     MidwayMainCollapsed,
     MidwayOtherPoolExpanded,
-    MidwaySouvenirDrawerExpanded,
+    MidwaySkillAndSouvenirsExpanded,
     MidwayEnLocale,
     RankedBpParity,
 }
@@ -50,7 +48,7 @@ impl PreviewScenario {
         match s {
             "midway-main" => Self::MidwayMainCollapsed,
             "midway-other-pool" => Self::MidwayOtherPoolExpanded,
-            "midway-souvenir-drawer" => Self::MidwaySouvenirDrawerExpanded,
+            "midway-skill-souvenirs" => Self::MidwaySkillAndSouvenirsExpanded,
             "midway-en" => Self::MidwayEnLocale,
             "ranked-bp" => Self::RankedBpParity,
             other => {
@@ -80,7 +78,7 @@ struct PreviewView {
 impl PreviewView {
     fn new(scenario: PreviewScenario, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hero_db = Arc::new(load_hero_db());
-        let mut midway_db_val = load_midway_db();
+        let midway_db = Arc::new(load_midway_db());
         let assets = Arc::new(GpuiAssetCache::load_embedded());
 
         let (lang, mode) = match scenario {
@@ -89,53 +87,8 @@ impl PreviewView {
             _ => (Language::ZhCn, AppMode::Midway),
         };
 
-        // In the souvenir drawer verification scenario, include a non-augmentable souvenir
-        // (`monkeys_paw`) in Invoker's active archetype preview stats so the single viewport
-        // simultaneously exercises Upgrade badge, Base Only badge, expanded exclusive augments
-        // drawer, and plain non-augmentable souvenir row (no badge, no fold chevron).
-        if matches!(scenario, PreviewScenario::MidwaySouvenirDrawerExpanded) {
-            if let Some(hero) = midway_db_val
-                .raw
-                .heroes
-                .iter_mut()
-                .find(|h| h.npc == "npc_dota_hero_invoker")
-            {
-                if let Some(arch) = hero.build_archetypes.first_mut() {
-                    arch.souv_stats.retain(|k, _| {
-                        matches!(
-                            k.as_str(),
-                            "gorgons_gem" | "side_gunner" | "arcane_bolt" | "lightning_hands"
-                        )
-                    });
-                    arch.souv_stats.insert("monkeys_paw".to_string(), 14.2);
-                }
-            }
-        }
-        let midway_db = Arc::new(midway_db_val);
-
         let mut session = MidwaySession::new(&midway_db, BTreeMap::new(), false);
         session.select_hero(&midway_db, "npc_dota_hero_invoker");
-
-        let vms = build_midway_section_vms(&midway_db, &session, &session.board, lang);
-        if matches!(scenario, PreviewScenario::MidwaySouvenirDrawerExpanded) {
-            for (i, sv) in vms.souvenirs.iter().take(6).enumerate() {
-                println!(
-                    "[souv-top6] #{i} short={} name={} has_aug={} rec_upg={} augs={}",
-                    sv.souvenir_short,
-                    sv.display_name,
-                    sv.has_augments,
-                    sv.recommend_upgrade,
-                    sv.exclusive_augments.len()
-                );
-            }
-        }
-        let featured_souv = vms
-            .souvenirs
-            .iter()
-            .take(6)
-            .find(|s| s.has_augments && s.exclusive_augments.len() >= 2)
-            .or_else(|| vms.souvenirs.iter().take(6).find(|s| s.has_augments))
-            .map(|s| s.souvenir_short.clone());
 
         let mut transient = MidwayViewTransientState::default();
         match scenario {
@@ -145,7 +98,6 @@ impl PreviewView {
                 transient.skill_route_open = false;
                 transient.souvenirs_open = false;
                 transient.other_pool_open = false;
-                transient.expanded_souvenir_short = None;
             }
             PreviewScenario::MidwayOtherPoolExpanded => {
                 session.other_category = OtherCategory::Physical;
@@ -155,19 +107,17 @@ impl PreviewView {
                 transient.skill_route_open = false;
                 transient.souvenirs_open = false;
             }
-            PreviewScenario::MidwaySouvenirDrawerExpanded => {
+            PreviewScenario::MidwaySkillAndSouvenirsExpanded => {
                 transient.kits_open = false;
                 transient.augments_open = false;
-                transient.skill_route_open = false;
+                transient.skill_route_open = true;
                 transient.souvenirs_open = true;
-                transient.expanded_souvenir_short = featured_souv;
             }
             PreviewScenario::MidwayEnLocale => {
-                transient.kits_open = true;
+                transient.kits_open = false;
                 transient.augments_open = false;
-                transient.skill_route_open = false;
+                transient.skill_route_open = true;
                 transient.souvenirs_open = true;
-                transient.expanded_souvenir_short = featured_souv;
             }
             PreviewScenario::RankedBpParity => {}
         }

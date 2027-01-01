@@ -986,7 +986,6 @@ pub struct MidwayViewTransientState {
     pub skill_route_open: bool,
     pub souvenirs_open: bool,
     pub show_all_souvenirs: bool,
-    pub expanded_souvenir_short: Option<String>,
     pub other_pool_open: bool,
     pub focused_slot_idx: usize,
     pub preview_flex_item_id: Option<String>,
@@ -1008,7 +1007,6 @@ impl Default for MidwayViewTransientState {
             skill_route_open: false,
             souvenirs_open: false,
             show_all_souvenirs: false,
-            expanded_souvenir_short: None,
             other_pool_open: false,
             focused_slot_idx: 0,
             preview_flex_item_id: None,
@@ -1030,7 +1028,6 @@ impl MidwayViewTransientState {
         self.show_all_kits = false;
         self.show_all_augments = false;
         self.show_all_souvenirs = false;
-        self.expanded_souvenir_short = None;
         self.other_pool_open = false;
         self.focused_slot_idx = 0;
         self.preview_flex_item_id = None;
@@ -1119,21 +1116,13 @@ pub struct RecommendedSkillChip {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecommendedSkillStep {
     pub rank: usize,
-    pub key_cap: String,
+    /// Internal slot identifier (`"Q"/"W"/"E"/"R"`) used only for `MoveSkillPrio` & config persistence;
+    /// NEVER rendered to the user.
+    pub slot_id: String,
     pub skill_id: String,
     pub icon_id: Option<u16>,
     pub display_name: String,
     pub is_ultimate: bool,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct SouvenirExclusiveAugmentRow {
-    pub affix_id: String,
-    pub display_name: String,
-    pub icon_id: Option<u16>,
-    pub rarity: AugmentRarityTier,
-    pub clear_share_pct: Option<f32>,
-    pub clear_count: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1147,12 +1136,6 @@ pub struct RecommendedSouvenirRow {
     pub win_lift_pp: f32,
     pub owned_in_match: bool,
     pub triggers_neutral_arch: bool,
-    /// True when the souvenir has at least one official `pool == "Souvenir"` augment.
-    pub has_augments: bool,
-    /// True when D5-D8 empirical evidence recommends upgrading this souvenir's exclusive augments.
-    pub recommend_upgrade: bool,
-    /// Official exclusive augments for this souvenir sorted descending by D5-D8 clear performance.
-    pub exclusive_augments: Vec<SouvenirExclusiveAugmentRow>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1160,7 +1143,8 @@ pub struct MidwaySectionVms {
     pub augments: Vec<RecommendedAugmentRow>,
     pub skill_chips: Vec<RecommendedSkillChip>,
     pub skill_steps: Vec<RecommendedSkillStep>,
-    pub opening_three_levels: [String; 3],
+    /// First 3 hero levels' recommended abilities as `(official_icon_id, localized_official_name)`.
+    pub opening_three_levels: [(Option<u16>, String); 3],
     pub skill_custom: bool,
     pub souvenirs: Vec<RecommendedSouvenirRow>,
     pub owned_souvenir_count: usize,
@@ -1554,8 +1538,8 @@ pub fn build_midway_section_vms(
     }
     let qwer_slots = hero_qwer_slots(&session.hero_npc);
     let mut skill_steps: Vec<RecommendedSkillStep> = Vec::with_capacity(effective_order.len());
-    for (idx, key_cap) in effective_order.iter().enumerate() {
-        let slot_i = match key_cap.as_str() {
+    for (idx, slot_id) in effective_order.iter().enumerate() {
+        let slot_i = match slot_id.as_str() {
             "Q" => Some(0usize),
             "W" => Some(1usize),
             "E" => Some(2usize),
@@ -1569,7 +1553,7 @@ pub fn build_midway_section_vms(
         let display_name = if !skill_id.is_empty() {
             skill_target_display_name(lang, db, &skill_id)
         } else {
-            key_cap.clone()
+            String::new()
         };
         let icon_id = if !skill_id.is_empty() {
             db.aug_icon_id(&skill_id, &skill_id)
@@ -1578,15 +1562,15 @@ pub fn build_midway_section_vms(
         };
         skill_steps.push(RecommendedSkillStep {
             rank: idx + 1,
-            key_cap: key_cap.clone(),
+            slot_id: slot_id.clone(),
             skill_id,
             icon_id,
             display_name,
-            is_ultimate: key_cap == "R",
+            is_ultimate: slot_id == "R",
         });
     }
 
-    let opening_three_levels = {
+    let opening_three_levels: [(Option<u16>, String); 3] = {
         let mut from_db: Vec<String> = Vec::with_capacity(3);
         if !skill_custom {
             if let (Some(slots), Some(order_slice)) = (
@@ -1608,7 +1592,7 @@ pub fn build_midway_section_vms(
                 }
             }
         }
-        let mut open3 = if !skill_custom && from_db.len() == 3 {
+        let mut open3_slots = if !skill_custom && from_db.len() == 3 {
             [from_db[0].clone(), from_db[1].clone(), from_db[2].clone()]
         } else {
             let basics: Vec<&str> = effective_order
@@ -1633,11 +1617,35 @@ pub fn build_midway_section_vms(
         if !skill_custom
             && early_ult_active
             && qwer_slots.is_some_and(|s| !s[3].is_empty())
-            && open3[0] != "R"
+            && open3_slots[0] != "R"
         {
-            open3 = ["R".to_string(), open3[0].clone(), open3[1].clone()];
+            open3_slots = ["R".to_string(), open3_slots[0].clone(), open3_slots[1].clone()];
         }
-        open3
+        let resolve_slot = |slot_key: &str| -> (Option<u16>, String) {
+            if let Some(step) = skill_steps.iter().find(|s| s.slot_id == slot_key) {
+                return (step.icon_id, step.display_name.clone());
+            }
+            let slot_i = match slot_key {
+                "Q" => Some(0usize),
+                "W" => Some(1usize),
+                "E" => Some(2usize),
+                "R" => Some(3usize),
+                _ => None,
+            };
+            let sid = slot_i
+                .and_then(|si| qwer_slots.map(|arr| arr[si]))
+                .unwrap_or("");
+            if sid.is_empty() {
+                (None, String::new())
+            } else {
+                (db.aug_icon_id(sid, sid), skill_target_display_name(lang, db, sid))
+            }
+        };
+        [
+            resolve_slot(&open3_slots[0]),
+            resolve_slot(&open3_slots[1]),
+            resolve_slot(&open3_slots[2]),
+        ]
     };
 
     // 4. Read-only Souvenir Rankings (fused causal win_model + DoorPrize/SouvenirDealer A/B lift;
@@ -1660,7 +1668,6 @@ pub fn build_midway_section_vms(
             .then_with(|| a.0.cmp(&b.0))
     });
 
-    let arch_aug_map = active_aug_stats_map(db, session);
     let mut souvenirs: Vec<RecommendedSouvenirRow> = Vec::with_capacity(raw_souvs.len());
     let mut owned_souvenir_count = 0usize;
     for (short, share, win_lift_pp) in raw_souvs {
@@ -1683,64 +1690,6 @@ pub fn build_midway_section_vms(
         let icon_id = sv
             .and_then(|s| db.souvenir_icon_id(&s.id))
             .or_else(|| db.souvenir_icon_id(&short));
-        let upgrade_opt =
-            db.souvenir_upgrade_recommended(&session.hero_npc, &session.selected_archetype_id, &short);
-        let has_augments = upgrade_opt.is_some();
-        let recommend_upgrade = upgrade_opt.unwrap_or(false);
-        let mut exclusive_augments: Vec<SouvenirExclusiveAugmentRow> = if has_augments {
-            db.souvenir_affixes(&short)
-                .into_iter()
-                .map(|af| {
-                    let rarity = af
-                        .starting_tier_idx()
-                        .map(|t| match t {
-                            0 => AugmentRarityTier::Common,
-                            1 => AugmentRarityTier::Uncommon,
-                            2 => AugmentRarityTier::Rare,
-                            3 => AugmentRarityTier::Legendary,
-                            _ => AugmentRarityTier::Unknown,
-                        })
-                        .unwrap_or(AugmentRarityTier::Unknown);
-                    let aug_icon = db
-                        .aug_icon_id(&af.id, &af.target)
-                        .or_else(|| db.aug_icon_id(&af.short, ""))
-                        .or(icon_id);
-                    let raw_name = affix_name_by_id(lang, &af.id);
-                    let aug_name = strip_redundant_carrier_prefix(&raw_name, &display_name);
-                    let arch_share = arch_aug_map
-                        .and_then(|m| m.get(&af.short).or_else(|| m.get(&af.id)).copied());
-                    let hero_stat = hero_rec.and_then(|h| {
-                        h.aug_stats
-                            .get(&af.short)
-                            .or_else(|| h.aug_stats.get(&af.id))
-                            .copied()
-                    });
-                    let clear_share_pct = arch_share
-                        .or_else(|| hero_stat.map(|(s, _)| s))
-                        .filter(|s| s.is_finite() && *s > 0.0);
-                    let clear_count = hero_stat
-                        .map(|(_, c)| c.round().max(0.0) as u32)
-                        .filter(|&c| c > 0);
-                    SouvenirExclusiveAugmentRow {
-                        affix_id: af.short.clone(),
-                        display_name: aug_name,
-                        icon_id: aug_icon,
-                        rarity,
-                        clear_share_pct,
-                        clear_count,
-                    }
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        exclusive_augments.sort_by(|a, b| {
-            b.clear_share_pct
-                .unwrap_or(-1.0)
-                .total_cmp(&a.clear_share_pct.unwrap_or(-1.0))
-                .then_with(|| b.clear_count.unwrap_or(0).cmp(&a.clear_count.unwrap_or(0)))
-                .then_with(|| a.affix_id.cmp(&b.affix_id))
-        });
         souvenirs.push(RecommendedSouvenirRow {
             souvenir_short: short,
             icon_id,
@@ -1750,9 +1699,6 @@ pub fn build_midway_section_vms(
             win_lift_pp,
             owned_in_match,
             triggers_neutral_arch,
-            has_augments,
-            recommend_upgrade,
-            exclusive_augments,
         });
     }
 
@@ -2543,7 +2489,7 @@ mod tests {
                     !step.display_name.is_empty(),
                     "hero {} skill {} must resolve a localized display name",
                     hero.npc,
-                    step.key_cap
+                    step.slot_id
                 );
                 if !step.skill_id.is_empty() {
                     let has_cjk = step
@@ -2554,7 +2500,7 @@ mod tests {
                         has_cjk,
                         "hero {} skill {} ({}) leaked non-CJK fallback '{}'",
                         hero.npc,
-                        step.key_cap,
+                        step.slot_id,
                         step.skill_id,
                         step.display_name
                     );
@@ -2953,83 +2899,205 @@ mod tests {
     }
 
     #[test]
-    fn v063_souvenir_upgrade_badge_and_exclusive_augments_drawer() {
+    fn v064_zero_qwer_skill_ui_and_clean_souvenirs_with_backend_shop_eval() {
+        use crate::core::i18n::format_skill_up_label;
+        use crate::core::midway::mom_engine::SkillUpHint;
+        use crate::core::midway::shop::{
+            derive_active_targets, plan_shop_overlay, HighlightKind, NormRect, ShopPlanInput,
+            ShopPlanOffer,
+        };
+
         let db = real_db();
-
-        // 1. Non-augmentable souvenirs must return None and 0 exclusive affixes.
-        for non_aug in ["monkeys_paw", "riftshadow_crystal"] {
-            assert!(!db.souvenir_has_augments(non_aug));
-            assert!(db.souvenir_affixes(non_aug).is_empty());
-            assert_eq!(
-                db.souvenir_upgrade_recommended("npc_dota_hero_invoker", "invoker_magic_alacrity", non_aug),
-                None
-            );
-        }
-
-        // 2. All 238 official pool=="Souvenir" affixes are reachable via souvenir_affixes.
-        let total_souv_affixes: usize = db
-            .raw
-            .souvenirs
-            .iter()
-            .map(|sv| db.souvenir_affixes(&sv.short).len())
-            .sum();
-        assert_eq!(total_souv_affixes, 238, "all 238 official souvenir affixes must be indexed");
-
-        // 3. Invoker Section 4 VMs populate upgrade flags, sorted exclusive augments, and clean EN copy.
         let mut sess = MidwaySession::new(&db, std::collections::BTreeMap::new(), false);
         sess.select_hero(&db, "npc_dota_hero_invoker");
-        let vms_zh = build_midway_section_vms(&db, &sess, &sess.board, Language::ZhCn);
-        let vms_en = build_midway_section_vms(&db, &sess, &sess.board, Language::EnUs);
 
-        assert!(!vms_zh.souvenirs.is_empty());
-        let has_upgrade = vms_zh.souvenirs.iter().any(|s| s.has_augments && s.recommend_upgrade);
-        let has_base_only = vms_zh.souvenirs.iter().any(|s| s.has_augments && !s.recommend_upgrade);
-        assert!(has_upgrade, "Invoker souvenirs must include at least one Upgrade recommendation");
-        assert!(has_base_only, "Invoker souvenirs must include at least one Base Only souvenir");
-
-        for sv in &vms_en.souvenirs {
-            if sv.has_augments {
-                assert!(
-                    !sv.exclusive_augments.is_empty(),
-                    "augmentable souvenir {} must list exclusive augments",
-                    sv.souvenir_short
-                );
-                for w in sv.exclusive_augments.windows(2) {
+        // 1. All 10 languages: RecommendedSkillStep, opening_three_levels, and format_skill_up_label
+        //    must NEVER expose bare "Q"/"W"/"E"/"R" hotkey labels (checked on 3-skill Invoker & 4-skill Kunkka).
+        let bare_hotkeys = ["Q", "W", "E", "R"];
+        for (hero_npc, expected_steps) in [
+            ("npc_dota_hero_invoker", 3usize),
+            ("npc_dota_hero_kunkka", 4usize),
+        ] {
+            sess.select_hero(&db, hero_npc);
+            for lang in Language::ALL {
+                let vms = build_midway_section_vms(&db, &sess, &sess.board, lang);
+                assert_eq!(vms.skill_steps.len(), expected_steps);
+                for step in &vms.skill_steps {
                     assert!(
-                        w[0].clear_share_pct.unwrap_or(-1.0) >= w[1].clear_share_pct.unwrap_or(-1.0) - 1e-6,
-                        "exclusive augments must be sorted descending by D5-D8 clear share"
+                        !step.display_name.trim().is_empty(),
+                        "empty skill display_name for {hero_npc} {lang:?}"
+                    );
+                    assert!(
+                        !bare_hotkeys.contains(&step.display_name.trim()),
+                        "RecommendedSkillStep leaked bare hotkey '{}' for {hero_npc} {lang:?}",
+                        step.display_name
+                    );
+                    assert!(
+                        step.icon_id.is_some(),
+                        "{hero_npc} skill {} must resolve official icon_id",
+                        step.skill_id
                     );
                 }
-                for aug in &sv.exclusive_augments {
+                for (lvl_idx, (icon_id, name)) in vms.opening_three_levels.iter().enumerate() {
                     assert!(
-                        !aug.display_name.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
-                        "EN exclusive augment name must contain zero CJK: {}",
-                        aug.display_name
+                        icon_id.is_some(),
+                        "opening_three_levels[{lvl_idx}] must carry official icon_id for {hero_npc}"
+                    );
+                    assert!(
+                        !name.trim().is_empty() && !bare_hotkeys.contains(&name.trim()),
+                        "opening_three_levels[{lvl_idx}] leaked bare hotkey '{name}' for {hero_npc} {lang:?}"
                     );
                 }
-            } else {
-                assert!(!sv.recommend_upgrade);
-                assert!(sv.exclusive_augments.is_empty());
+            }
+        }
+        sess.select_hero(&db, "npc_dota_hero_invoker");
+
+        for lang in Language::ALL {
+            let hint_default = SkillUpHint {
+                key_label: "E".to_string(),
+                ability_id: "invoker_exort".to_string(),
+                ability_zh: "火".to_string(),
+                ready_now: true,
+                next_level: 1,
+                slot_index: 2,
+                total_slots: 4,
+                is_starred_prio: false,
+                data_diff_key: None,
+            };
+            let hint_starred = SkillUpHint {
+                is_starred_prio: true,
+                data_diff_key: Some("Q".to_string()),
+                ..hint_default.clone()
+            };
+            let lbl_def = format_skill_up_label(lang, &hint_default);
+            let lbl_star = format_skill_up_label(lang, &hint_starred);
+            assert_eq!(lbl_def, tr(lang, UiKey::OverlaySkillUp));
+            assert_eq!(lbl_star, format!("★ {}", tr(lang, UiKey::OverlaySkillUp)));
+            for forbidden in ["Q+", "W+", "E+", "R+", ":Q)", ":W)", ":E)", ":R)"] {
+                assert!(!lbl_def.contains(forbidden));
+                assert!(!lbl_star.contains(forbidden));
             }
         }
 
-        // 4. All 10 languages have non-empty Upgrade / Base Only labels with exact ZH/EN copy.
-        assert_eq!(tr(Language::ZhCn, UiKey::MidwaySouvUpgradeRec), "推荐强化");
-        assert_eq!(tr(Language::ZhCn, UiKey::MidwaySouvBaseOnly), "仅本体");
-        assert_eq!(tr(Language::EnUs, UiKey::MidwaySouvUpgradeRec), "Upgrade");
-        assert_eq!(tr(Language::EnUs, UiKey::MidwaySouvBaseOnly), "Base Only");
-        for lang in Language::ALL {
-            assert!(!tr(lang, UiKey::MidwaySouvUpgradeRec).trim().is_empty());
-            assert!(!tr(lang, UiKey::MidwaySouvBaseOnly).trim().is_empty());
+        // 2. Section 4 Souvenir VM is clean (zero upgrade-badge / sub-drawer fields) and sorted by win_lift_pp.
+        let vms_en = build_midway_section_vms(&db, &sess, &sess.board, Language::EnUs);
+        assert!(!vms_en.souvenirs.is_empty());
+        for w in vms_en.souvenirs.windows(2) {
+            assert!(w[0].win_lift_pp >= w[1].win_lift_pp - 1e-4);
         }
 
-        // 5. Expanded souvenir transient state resets atomically on archetype/hero switch.
-        let mut st = MidwayViewTransientState::default();
-        st.expanded_souvenir_short = Some("emberfall_gauntlets".to_string());
-        st.reset_for_archetype();
-        assert_eq!(st.expanded_souvenir_short, None);
-        st.expanded_souvenir_short = Some("emberfall_gauntlets".to_string());
-        st.reset_for_hero();
-        assert_eq!(st.expanded_souvenir_short, None);
+        // 3. Backend shop souvenir-augment recommendation remains 100% intact:
+        //    - holding only non-augmentable souvenir (`monkeys_paw`) skips `souvenir_augment`
+        //    - holding a high-EV augmentable souvenir under the active archetype highlights it.
+        let souv_rect = NormRect { x: 0.72, y: 0.32, w: 0.142, h: 0.124 };
+        let kit_targets: Vec<String> = sess
+            .board
+            .kits
+            .first()
+            .map(|k| k.slots.iter().map(|s| s.item_id.clone()).collect())
+            .unwrap_or_default();
+        let targets = derive_active_targets(&sess.board, &db, 8);
+        let bag: Vec<String> = Vec::new();
+        let non_aug_souvs = vec!["item_dark_carnival_relic_monkeys_paw".to_string()];
+        assert!(db
+            .owned_souvenir_augment_ev(&sess.board.hero_npc, &sess.board.archetype_id, &non_aug_souvs)
+            .is_none());
+        let scene_skip = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &sess.board,
+            targets: &targets,
+            bag: &bag,
+            starred_targets: &kit_targets,
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: 6000,
+            round: 8,
+            lives: 3,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &non_aug_souvs,
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            columns: vec![],
+            crafts: vec![],
+            offers: vec![ShopPlanOffer {
+                item_id: "souvenir_augment".into(),
+                price: 800,
+                was_price: 800,
+                lto: false,
+                tier: 3,
+                has_penalty: false,
+                rect: souv_rect,
+            }],
+            aug_pinned: Some(false),
+            first_aug_rect: Some(souv_rect),
+            life_offer: None,
+            reroll: None,
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+        assert!(
+            scene_skip.boxes.is_empty(),
+            "monkeys_paw must NOT trigger souvenir_augment highlight: {:?}",
+            scene_skip.boxes
+        );
+
+        let high_ev_souv = db
+            .raw
+            .souvenirs
+            .iter()
+            .find(|sv| {
+                db.owned_souvenir_augment_ev(
+                    &sess.board.hero_npc,
+                    &sess.board.archetype_id,
+                    std::slice::from_ref(&sv.id),
+                )
+                .is_some_and(|(mean_ev, max_ev, _)| mean_ev * 0.65 + max_ev * 0.35 >= 0.8)
+            })
+            .expect("Invoker active archetype must have at least one high-EV augmentable souvenir");
+        let high_ev_owned = vec![high_ev_souv.id.clone()];
+        let scene_buy = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &sess.board,
+            targets: &targets,
+            bag: &bag,
+            starred_targets: &kit_targets,
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: 6000,
+            round: 8,
+            lives: 3,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &high_ev_owned,
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            columns: vec![],
+            crafts: vec![],
+            offers: vec![ShopPlanOffer {
+                item_id: "souvenir_augment".into(),
+                price: 800,
+                was_price: 800,
+                lto: false,
+                tier: 3,
+                has_penalty: false,
+                rect: souv_rect,
+            }],
+            aug_pinned: Some(false),
+            first_aug_rect: Some(souv_rect),
+            life_offer: None,
+            reroll: None,
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+        assert!(
+            scene_buy
+                .boxes
+                .iter()
+                .any(|b| b.rect == souv_rect && b.kind == HighlightKind::PrimaryBuy),
+            "high-EV owned souvenir {} must still highlight souvenir_augment in shop: {:?}",
+            high_ev_souv.short,
+            scene_buy.boxes
+        );
     }
 }

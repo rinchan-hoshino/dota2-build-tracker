@@ -517,8 +517,6 @@ pub enum UiKey {
     MidwaySkillUltTag,
     MidwaySouvOwnedCountPrefix,
     MidwaySouvNeutralArchTag,
-    MidwaySouvUpgradeRec,
-    MidwaySouvBaseOnly,
     MidwayGoldBuyable,
     MidwayGoldRemaining,
     MidwayAntiqueDropHint,
@@ -693,8 +691,6 @@ impl UiKey {
         UiKey::MidwaySkillUltTag,
         UiKey::MidwaySouvOwnedCountPrefix,
         UiKey::MidwaySouvNeutralArchTag,
-        UiKey::MidwaySouvUpgradeRec,
-        UiKey::MidwaySouvBaseOnly,
         UiKey::MidwayGoldBuyable,
         UiKey::MidwayGoldRemaining,
         UiKey::MidwayAntiqueDropHint,
@@ -1316,14 +1312,6 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "体系核心", "體系核心", "Build Core", "Ядро ветки", "軸コア",
             "빌드 핵심", "Build-Kern", "Cœur build", "Núcleo", "Núcleo",
         ],
-        UiKey::MidwaySouvUpgradeRec => [
-            "推荐强化", "推薦強化", "Upgrade", "Усилить", "強化推奨",
-            "강화 추천", "Aufwerten", "Améliorer", "Mejorar", "Aprimorar",
-        ],
-        UiKey::MidwaySouvBaseOnly => [
-            "仅本体", "僅本體", "Base Only", "Только база", "本体のみ",
-            "본체만", "Nur Basis", "Base seule", "Solo base", "Só base",
-        ],
         UiKey::MidwayGoldBuyable => [
             "可购买", "可購買", "Affordable", "Доступно", "購入可能",
             "구매 가능", "Kaufbar", "Achetable", "Comprable", "Comprável",
@@ -1845,22 +1833,15 @@ pub fn format_held_visitor_note(lang: Language, item_id: &str) -> String {
     }
 }
 
-/// Format bottom-HUD `+` skill-up label, showing amber-gold `★` + `(数据:X)` when custom `skill_prio` differs from data.
+/// Format bottom-HUD `+` skill-up pill label without exposing raw hotkey letters (`Q/W/E/R`).
+/// Anchored directly above the target skill's `+` button: default recommendation uses
+/// `UiKey::OverlaySkillUp`, while custom `skill_prio` adds a leading `★ `.
 pub fn format_skill_up_label(
     lang: Language,
     hint: &crate::core::midway::mom_engine::SkillUpHint,
 ) -> String {
     if hint.is_starred_prio {
-        if let Some(ref dk) = hint.data_diff_key {
-            format!(
-                "★ {}+ ({}:{})",
-                hint.key_label,
-                tr(lang, UiKey::OverlayDataDiffPrefix),
-                dk
-            )
-        } else {
-            format!("★ {}+", hint.key_label)
-        }
+        format!("★ {}", tr(lang, UiKey::OverlaySkillUp))
     } else {
         tr(lang, UiKey::OverlaySkillUp).to_string()
     }
@@ -3361,10 +3342,22 @@ mod tests {
             }
             assert!(!format_save_gold_note(lang, "item_dc_ballista").trim().is_empty());
             let sk_s = format_skill_up_label(lang, &skill_diff);
-            assert!(
-                sk_s.contains("★") && sk_s.contains("W+") && sk_s.contains(":Q)"),
-                "format_skill_up_label invalid for {lang:?}: {sk_s}"
+            let expected_star = format!("★ {}", tr(lang, UiKey::OverlaySkillUp));
+            assert_eq!(
+                sk_s, expected_star,
+                "starred format_skill_up_label mismatch for {lang:?}: {sk_s}"
             );
+            for forbidden in ["Q+", "W+", "E+", "R+", ":Q)", ":W)", ":E)", ":R)"] {
+                assert!(
+                    !sk_s.contains(forbidden),
+                    "format_skill_up_label leaked hotkey '{forbidden}' for {lang:?}: {sk_s}"
+                );
+            }
+            let mut skill_default = skill_diff.clone();
+            skill_default.is_starred_prio = false;
+            skill_default.data_diff_key = None;
+            let sk_def = format_skill_up_label(lang, &skill_default);
+            assert_eq!(sk_def, tr(lang, UiKey::OverlaySkillUp));
         }
     }
 

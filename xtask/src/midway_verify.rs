@@ -1343,7 +1343,7 @@ fn render_midway_overlay_exact(
             &place,
             hint.slot_index,
             hint.total_slots,
-            hint.key_label == "R",
+            hint.is_ultimate_slot(),
             &scene.hud_plus_buttons,
         ) else {
             return;
@@ -1355,14 +1355,18 @@ fn render_midway_overlay_exact(
         c.fill_rect(pl_b - 1, pt_b - 1, pw_b + 2, ph_b + 2, bright_gold_wash);
         c.stroke_rect(pl_b - 2, pt_b - 2, pw_b + 4, ph_b + 4, 2, bright_gold);
 
-        let pill_w = 50i32;
+        let skill_lbl = dbt::core::i18n::format_skill_up_label(
+            dbt::core::i18n::Language::ZhCn,
+            hint,
+        );
+        let pill_w = if hint.is_starred_prio { 64i32 } else { 50i32 };
         let pill_h = 18i32;
         let cx = pl_b + pw_b / 2;
         let pl = (cx - pill_w / 2).clamp(4, (w_dip as i32 - pill_w - 4).max(4));
         let pt = (pt_b - pill_h - 4).max(4);
         c.fill_rect(pl, pt, pill_w, pill_h, reward_card_bg);
         c.stroke_rect(pl, pt, pill_w, pill_h, 1, bright_gold);
-        c.draw_text_centered("↑ 加点", pl, pt, pill_w, pill_h, 10.0, bright_gold);
+        c.draw_text_centered(&skill_lbl, pl, pt, pill_w, pill_h, 10.0, bright_gold);
     };
 
     // 1. Reward / Visitor Overlay when shop is closed
@@ -1973,7 +1977,7 @@ pub fn cmd_render_v026_3x4k(repo_root: &Path, args: &[String]) -> Result<(), Str
         shop_analysis.shop.offers.len(),
         shop_skill_hint
             .as_ref()
-            .map(|h| format!("[{}] {}", h.key_label, h.ability_zh))
+            .map(|h| h.ability_zh.clone())
     );
     let s2 = format!(
         "[2/3] 拉比克访客 4K (昆卡 Lv3 · 893g) | npc={} pick={:?} skip={} cards={}",
@@ -4756,7 +4760,7 @@ pub fn cmd_render_v0212_verify(root: &Path, args: &[String]) -> Result<(), Strin
         &place,
         hint.slot_index,
         hint.total_slots,
-        hint.key_label == "R",
+        hint.is_ultimate_slot(),
         &sess.overlay.hud_plus_buttons,
     )
     .ok_or("resolve_hud_skill_rects returned None for oracle verify")?;

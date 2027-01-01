@@ -629,7 +629,7 @@ fn render_socket_picker_overlay(
     }
 }
 
-/// Direct bottom-HUD Q/W/E/R skill-up highlight (`ability_points > 0` ONLY; 0 points = zero drawing).
+/// Direct bottom-HUD skill-up highlight (`ability_points > 0` ONLY; 0 points = zero drawing).
 #[allow(clippy::too_many_arguments)]
 fn render_skill_up_direct(
     dc: &ID2D1DeviceContext,
@@ -649,7 +649,7 @@ fn render_skill_up_direct(
         place,
         hint.slot_index,
         hint.total_slots,
-        hint.key_label == "R",
+        hint.is_ultimate_slot(),
         hud_plus_buttons,
     ) else {
         return;

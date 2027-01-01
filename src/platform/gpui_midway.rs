@@ -78,7 +78,6 @@ pub enum MidwayAction {
     ToggleShowAllKits,
     ToggleShowAllAugments,
     ToggleShowAllSouvenirs,
-    ToggleExpandSouvenir(String),
     ToggleAugmentStar(String),
     MoveSkillPrio { skill_key: String, delta: i8 },
     ResetSkillPrio,
@@ -2279,7 +2278,8 @@ where
     let lang = props.lang;
     let open = props.transient.skill_route_open;
 
-    // Right-aligned sequence summary: `E ▸ Q ▸ R ▸ W` (`R` in imperial gold)
+    // Right-aligned collapsed sequence summary: 4 circular official skill icons (`18×18 DIP`)
+    // separated by brass chevrons; ultimate icon carries a 1px antique-gold border.
     let mut seq_summary = div().flex().items_center().gap(px(3.5));
     for (si, step) in vms.skill_steps.iter().enumerate() {
         if si > 0 {
@@ -2290,19 +2290,41 @@ where
                 t.accent_brass_line,
             ));
         }
-        seq_summary = seq_summary.child(
-            div()
-                .font_family(FONT_NUM)
-                .text_size(px(11.5))
-                .line_height(px(15.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(if step.is_ultimate {
-                    t.accent_gold_coin
-                } else {
-                    t.text_ivory
-                })
-                .child(SharedString::from(step.key_cap.clone())),
-        );
+        if let Some(icon_img) = step.icon_id.and_then(|id| props.assets.aug_icon(id)) {
+            let rim = if step.is_ultimate {
+                t.accent_gold_coin
+            } else {
+                t.accent_brass_line
+            };
+            seq_summary = seq_summary.child(
+                div()
+                    .w(px(18.0))
+                    .h(px(18.0))
+                    .rounded_full()
+                    .overflow_hidden()
+                    .flex_shrink_0()
+                    .bg(rgba_scaled(0x140E14EC, t.alphas.card_alpha))
+                    .border_1()
+                    .border_color(rim)
+                    .child(img(icon_img).w_full().h_full().object_fit(ObjectFit::Cover)),
+            );
+        } else {
+            seq_summary = seq_summary.child(
+                div()
+                    .max_w(px(56.0))
+                    .font_family(FONT_UI)
+                    .text_size(px(10.5))
+                    .line_height(px(14.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if step.is_ultimate {
+                        t.accent_gold_coin
+                    } else {
+                        t.text_ivory
+                    })
+                    .truncate()
+                    .child(SharedString::from(step.display_name.clone())),
+            );
+        }
     }
 
     let custom_pill = vms.skill_custom.then(|| {
@@ -2330,7 +2352,7 @@ where
         tr(lang, UiKey::MidwaySecSkillRoute),
         None,
         custom_pill,
-        Some(seq_summary.into_any_element()),
+        (!open).then(|| seq_summary.into_any_element()),
         open,
         t,
         move |_, w, cx| {
@@ -2346,34 +2368,88 @@ where
         return header_bar;
     }
 
-    // Top Lv 1-3 opening strip (`28.0 DIP`) + `[↺]` reset button inside recessed wood well
-    let open3_str = format!(
-        "{}1: {} ▸ 2: {} ▸ 3: {}",
-        tr(lang, UiKey::MidwaySkillFirst3Prefix),
-        vms.opening_three_levels[0],
-        vms.opening_three_levels[1],
-        vms.opening_three_levels[2]
-    );
+    // Top Lv 1-3 opening strip (wrapping flex with 16×16 circular icons + localized skill names)
+    // + `[↺]` reset button inside recessed wood well.
+    let mut open3_flow = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(4.5))
+        .gap_y(px(2.0))
+        .child(
+            div()
+                .font_family(FONT_UI)
+                .text_size(px(10.5))
+                .line_height(px(15.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.text_sand)
+                .flex_shrink_0()
+                .child(SharedString::from(tr(lang, UiKey::MidwaySkillFirst3Prefix))),
+        );
+    for (lvl_idx, (icon_opt, name)) in vms.opening_three_levels.iter().enumerate() {
+        if lvl_idx > 0 {
+            open3_flow = open3_flow.child(chevron_icon(
+                5.0,
+                7.5,
+                ChevronDir::Right,
+                t.accent_brass_line,
+            ));
+        }
+        let icon_img = icon_opt.and_then(|id| props.assets.aug_icon(id));
+        let mut step_chip = div()
+            .flex()
+            .items_center()
+            .gap(px(3.0))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .font_family(FONT_NUM)
+                    .font_features(tnum_features())
+                    .text_size(px(10.5))
+                    .line_height(px(15.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.text_sand)
+                    .child(SharedString::from(format!("{}:", lvl_idx + 1))),
+            );
+        if let Some(img_arc) = icon_img {
+            step_chip = step_chip.child(
+                div()
+                    .w(px(16.0))
+                    .h(px(16.0))
+                    .rounded_full()
+                    .overflow_hidden()
+                    .flex_shrink_0()
+                    .bg(rgba_scaled(0x140E14EC, t.alphas.card_alpha))
+                    .border_1()
+                    .border_color(t.accent_brass_line)
+                    .child(img(img_arc).w_full().h_full().object_fit(ObjectFit::Cover)),
+            );
+        }
+        step_chip = step_chip.child(
+            div()
+                .font_family(FONT_UI)
+                .text_size(px(11.0))
+                .line_height(px(15.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.text_ivory)
+                .child(SharedString::from(name.clone())),
+        );
+        open3_flow = open3_flow.child(step_chip);
+    }
+
     let d_rst = dispatch.clone();
     let opening_row = div()
         .w_full()
-        .h(px(28.0))
+        .min_h(px(28.0))
         .px(px(8.0))
+        .py(px(4.5))
         .flex()
         .items_center()
         .justify_between()
         .gap(px(6.0))
-        .child(
-            div()
-                .font_family(FONT_UI)
-                .font_features(tnum_features())
-                .text_size(px(11.0))
-                .line_height(px(15.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(t.text_sand)
-                .truncate()
-                .child(SharedString::from(open3_str)),
-        )
+        .child(open3_flow)
         .when(vms.skill_custom, |el| {
             el.child(panorama_bevel_control(
                 "mw-sk-dim-reset",
@@ -2414,8 +2490,8 @@ where
             _ => t.text_ash,
         };
 
-        let key_up = step.key_cap.clone();
-        let key_dn = step.key_cap.clone();
+        let key_up = step.slot_id.clone();
+        let key_dn = step.slot_id.clone();
         let d_up = dispatch.clone();
         let d_dn = dispatch.clone();
 
@@ -2428,35 +2504,6 @@ where
         };
         let skill_icon_img = step.icon_id.and_then(|id| props.assets.aug_icon(id));
         let skill_medallion = circular_augment_medallion(skill_icon_img, skill_rim, 24.0, *t);
-
-        let keycap = div()
-            .w(px(20.0))
-            .h(px(18.0))
-            .bg(rgba_scaled(0x1C1414E0, t.alphas.card_alpha))
-            .border_1()
-            .border_color(if step.is_ultimate {
-                t.accent_gold_rim
-            } else {
-                hex_alpha(0x523F2E, t.alphas.border_alpha)
-            })
-            .rounded(px(2.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_shrink_0()
-            .child(
-                div()
-                    .font_family(FONT_NUM)
-                    .text_size(px(11.0))
-                    .line_height(px(13.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(if step.is_ultimate {
-                        t.accent_gold_coin
-                    } else {
-                        t.text_ivory
-                    })
-                    .child(SharedString::from(step.key_cap.clone())),
-            );
 
         let up_btn = panorama_bevel_control(
             SharedString::from(format!("mw-sk-up-{idx}")),
@@ -2523,7 +2570,6 @@ where
                     .child(SharedString::from(tr(lang, rank_key))),
             )
             .child(skill_medallion)
-            .child(keycap)
             .child(
                 div()
                     .flex_1()
@@ -2693,10 +2739,8 @@ where
         return header_bar;
     }
 
-    // Non-augmentable souvenirs (`!sv.has_augments`, e.g. Monkey's Paw, Riftshadow Crystal) remain
-    // strictly plain read-only rows (no badge, no chevron, non-clickable).
-    // Augmentable souvenirs (`sv.has_augments`) show a compact Upgrade / Base Only micro-badge and
-    // smoothly expand an inline sub-drawer listing their official exclusive augments (clear share & count only).
+    // Clean read-only souvenir ranking rows: [#rank] [circular icon] [official name] ... [clear share %].
+    // Backend shop/augment smart evaluation for owned souvenirs runs independently in `shop.rs` & `data.rs`.
     let default_limit = 6usize;
     let visible_limit = if show_all {
         total_souvs
@@ -2734,21 +2778,12 @@ where
         };
         let souv_img = sv.icon_id.and_then(|id| props.assets.aug_icon(id));
         let medallion = circular_augment_medallion(souv_img, rim_col, 24.0, *t);
-        let is_expanded = sv.has_augments
-            && props.transient.expanded_souvenir_short.as_deref()
-                == Some(sv.souvenir_short.as_str());
 
         let row_wash = if sv.owned_in_match {
             Some(linear_gradient(
                 90.0,
                 linear_color_stop(rgba_scaled(0x2ECC711E, t.alphas.card_alpha), 0.0),
                 linear_color_stop(rgba_scaled(0x2ECC7100, t.alphas.card_alpha), 0.48),
-            ))
-        } else if is_expanded {
-            Some(linear_gradient(
-                90.0,
-                linear_color_stop(rgba_scaled(0x46332238, t.alphas.card_alpha), 0.0),
-                linear_color_stop(rgba_scaled(0x24191818, t.alphas.card_alpha), 1.0),
             ))
         } else if idx < 2 {
             Some(linear_gradient(
@@ -2760,57 +2795,14 @@ where
             None
         };
 
-        let upgrade_badge = sv.has_augments.then(|| {
-            let (badge_bg, badge_border, badge_text_col, badge_key) = if sv.recommend_upgrade {
-                (
-                    rgba_scaled(0x3D2D18D8, t.alphas.card_alpha),
-                    rgba_scaled(0xD8AE5898, t.alphas.border_alpha),
-                    t.accent_gold_coin,
-                    UiKey::MidwaySouvUpgradeRec,
-                )
-            } else {
-                (
-                    rgba_scaled(0x1E1B24CC, t.alphas.card_alpha),
-                    rgba_scaled(0x6E615472, t.alphas.border_alpha),
-                    t.text_ash,
-                    UiKey::MidwaySouvBaseOnly,
-                )
-            };
-            div()
-                .h(px(16.0))
-                .px(px(5.5))
-                .rounded(px(2.0))
-                .bg(badge_bg)
-                .border_1()
-                .border_color(badge_border)
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .child(
-                    div()
-                        .font_family(FONT_UI)
-                        .text_size(px(9.5))
-                        .line_height(px(11.0))
-                        .font_weight(if sv.recommend_upgrade {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(badge_text_col)
-                        .whitespace_nowrap()
-                        .child(SharedString::from(tr(lang, badge_key))),
-                )
-                .into_any_element()
-        });
-
-        let mut row = div()
+        let row = div()
             .id(ElementId::Name(SharedString::from(format!(
                 "mw-souv-row-{idx}"
             ))))
             .w_full()
             .h(px(34.0))
-            .pr(px(8.0))
+            .pr(px(10.0))
+            .cursor(CursorStyle::Arrow)
             .when_some(row_wash, |el, bg| el.bg(bg))
             .flex()
             .items_center()
@@ -2822,7 +2814,7 @@ where
                     .rounded_r(px(1.0))
                     .flex_shrink_0()
                     .when(sv.owned_in_match, |el| el.bg(t.text_emerald_bright))
-                    .when(!sv.owned_in_match && (idx < 2 || is_expanded), |el| {
+                    .when(!sv.owned_in_match && idx < 2, |el| {
                         el.bg(t.accent_gold_crown)
                     }),
             )
@@ -2869,11 +2861,7 @@ where
                             .font_family(FONT_UI)
                             .text_size(px(11.5))
                             .line_height(px(15.0))
-                            .font_weight(if is_expanded {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(if sv.owned_in_match {
                                 t.text_emerald_soft
                             } else {
@@ -2883,12 +2871,10 @@ where
                             .child(SharedString::from(sv.display_name.clone())),
                     ),
             )
-            // Compact Upgrade / Base Only micro-badge (omitted when `!sv.has_augments`)
-            .when_some(upgrade_badge, |el, badge| el.child(badge))
-            // Right tabular D5-D8 clear share (strictly zero red/green win-rate delta)
+            // Right tabular D5-D8 clear share (strictly right-aligned across all rows)
             .child(
                 div()
-                    .w(px(40.0))
+                    .w(px(44.0))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -2903,133 +2889,9 @@ where
                             .text_color(share_col)
                             .child(SharedString::from(share_str)),
                     ),
-            )
-            // Far-right fold chevron slot (fixed 12 DIP spacer kept for `!sv.has_augments` so percentage columns stay pixel-aligned)
-            .child(
-                div()
-                    .w(px(12.0))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(sv.has_augments, |el| {
-                        el.child(fold_chevron_icon(
-                            8.5,
-                            8.5,
-                            is_expanded,
-                            if is_expanded {
-                                t.accent_gold_rim
-                            } else {
-                                t.text_ash
-                            },
-                        ))
-                    }),
             );
-
-        if sv.has_augments && !t.click_through {
-            let short_key = sv.souvenir_short.clone();
-            let d_exp = dispatch.clone();
-            let hover_bg = linear_gradient(
-                90.0,
-                linear_color_stop(rgba_scaled(0x4C372B74, t.alphas.card_alpha), 0.0),
-                linear_color_stop(rgba_scaled(0x2A1F2250, t.alphas.card_alpha), 1.0),
-            );
-            let press_bg = rgba_scaled(0x160E12BC, t.alphas.card_alpha);
-            row = row
-                .cursor(CursorStyle::PointingHand)
-                .hover(move |s| s.bg(hover_bg))
-                .active(move |s| s.bg(press_bg).pt(px(1.0)))
-                .on_click(move |_, w, cx| {
-                    d_exp(MidwayAction::ToggleExpandSouvenir(short_key.clone()), w, cx);
-                });
-        } else {
-            row = row.cursor(CursorStyle::Arrow);
-        }
 
         well = well.child(row);
-
-        // Smooth inline sub-drawer listing official exclusive augments for this souvenir
-        // (strictly clear share + clear count only, zero red/green win-rate delta).
-        if is_expanded && !sv.exclusive_augments.is_empty() {
-            let mut drawer = div()
-                .w_full()
-                .bg(rgba_scaled(0x09060CD8, t.alphas.card_alpha))
-                .border_t_1()
-                .border_color(rgba_scaled(0x523F2B58, t.alphas.border_alpha))
-                .pl(px(34.0))
-                .pr(px(10.0))
-                .py(px(4.0))
-                .flex()
-                .flex_col()
-                .gap(px(2.0));
-
-            for (ai, aug) in sv.exclusive_augments.iter().enumerate() {
-                if ai > 0 {
-                    drawer = drawer.child(fading_hairline_divider(*t));
-                }
-                let (rarity_bar_col, _, _) = rarity_meta(aug.rarity, lang, t)
-                    .unwrap_or((t.accent_brass_line, t.text_ash, ""));
-                let aug_img = aug.icon_id.and_then(|id| props.assets.aug_icon(id));
-                let aug_medallion = circular_augment_medallion(aug_img, rarity_bar_col, 18.0, *t);
-                let aug_share_str =
-                    format_clear_share(aug.clear_share_pct, aug.clear_count.unwrap_or(0));
-                let stat_str = match aug.clear_count {
-                    Some(c) if c > 0 => format!("{aug_share_str} · {c}"),
-                    _ => aug_share_str,
-                };
-
-                drawer = drawer.child(
-                    div()
-                        .w_full()
-                        .h(px(24.0))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .w(px(2.0))
-                                .h(px(16.0))
-                                .rounded_r(px(1.0))
-                                .bg(rarity_bar_col)
-                                .flex_shrink_0(),
-                        )
-                        .child(aug_medallion)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .font_family(FONT_UI)
-                                .text_size(px(10.5))
-                                .line_height(px(14.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(t.text_ivory)
-                                .truncate()
-                                .child(SharedString::from(aug.display_name.clone())),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .font_family(FONT_NUM)
-                                .font_features(tnum_features())
-                                .text_size(px(10.0))
-                                .line_height(px(13.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(if aug.clear_count.unwrap_or(0) > 0 {
-                                    t.text_sand
-                                } else {
-                                    t.text_ash
-                                })
-                                .child(SharedString::from(stat_str)),
-                        ),
-                );
-            }
-
-            well = well.child(drawer.with_animation(
-                ElementId::Name(SharedString::from(format!("mw-souv-drawer-{idx}"))),
-                Animation::new(Duration::from_millis(150)).with_easing(ease_out_quint()),
-                |el, delta| el.opacity(0.25 + 0.75 * delta),
-            ));
-        }
     }
 
     if total_souvs > default_limit || show_all {
