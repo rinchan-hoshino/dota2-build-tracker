@@ -2731,7 +2731,7 @@ pub fn build_mom_overlay_scene_full_with_prefs_and_stacks(
     unread_elapsed_ms: u64,
     skill_hint: Option<SkillUpHint>,
     session_round: i32,
-    _diff: i32,
+    diff: i32,
     used_sockets: &[(String, i32)],
     session_lives: Option<i32>,
     midway_prefs: Option<&crate::core::model::MidwayPrefs>,
@@ -3087,6 +3087,8 @@ pub fn build_mom_overlay_scene_full_with_prefs_and_stacks(
             starred_augments,
             gold: eff_gold,
             round: eff_round,
+            diff,
+            shop_factor: shop.factor,
             lives: eff_lives,
             has_shard,
             has_scepter,
@@ -4078,7 +4080,7 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let board = build_recommendation_board(
+        let mut board = build_recommendation_board(
             &db,
             "npc_dota_hero_legion_commander",
             Archetype::Physical,
@@ -4087,6 +4089,9 @@ mod tests {
             &HashSet::new(),
             &HashMap::new(),
         );
+        // Synthetic v0.2.8 test exercises explicit `stars` (`spell_prism`, `ristuls_devotion`, `greater_crit`)
+        // as active targets rather than LC's baked Physical kit.
+        board.kits.clear();
 
         let analysis = MomFrameAnalysis {
             shop: ShopRead {
@@ -4232,7 +4237,7 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let board = build_recommendation_board(
+        let mut board = build_recommendation_board(
             &db,
             "npc_dota_hero_legion_commander",
             Archetype::Physical,
@@ -4241,6 +4246,9 @@ mod tests {
             &HashSet::new(),
             &HashMap::new(),
         );
+        // Synthetic v0.2.8 test exercises explicit `stars` (`spell_prism`, `ristuls_devotion`, `greater_crit`)
+        // as active targets rather than LC's baked Physical kit.
+        board.kits.clear();
 
         let analysis = MomFrameAnalysis {
             shop: ShopRead {

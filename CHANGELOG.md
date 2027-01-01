@@ -2,6 +2,13 @@
 
 All notable changes to Dota 2 Build Tracker (DBT) are documented in this file.
 
+## [0.6.6] - 2027-01-01
+
+### Fixed
+- **Strict Kit-Only Shop Targeting (Zero Out-of-Kit Sunk-Cost Hijacking)**: Disabled out-of-kit sunk-cost item promotion whenever an active build kit or starred target is present, preventing shared components claimed by starred kit targets (such as Blade of Alacrity reserved for Aghanim's Scepter) from triggering false highlights on unrelated shelf items like Dragon Lance.
+- **Aligned Shop Reserve (`keep_gold`), Reroll Gating, and Live `shop.factor` Economy**: Scoped `keep_gold` strictly to unfinished targets actually present or pinned on the current shop shelf, recomputed post-purchase remaining gold from live `bag_counts` scaled by `shop.factor` and conservative difficulty-aware round income (`mom.held(diff, r, 1)`), and removed the blanket `keep_gold > 0` reroll block so surplus free gold `g_free = (sim_gold - keep_gold).max(0)` properly triggers Shop Reroll instead of falsely displaying Save Gold.
+- **Hero-Specialized Neutral Souvenir Builds (`by_hero` for All 31 Heroes × 5 Neutrals)**: Added per-hero overrides (`HeroNeutralOverride`) inside all 5 neutral souvenir archetypes, combining direct clustering on sample-sufficient `(hero, neutral)` runs with Empirical Bayes hero-prior fusion and cross-role support-item filtering so carry/caster heroes (such as Mirana and Lina on Keen Turrets or Arcane Bolt) always receive authentic hero-legal builds with zero support-item pollution.
+
 ## [0.6.5] - 2027-01-01
 
 ### Fixed

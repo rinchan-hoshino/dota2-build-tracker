@@ -501,13 +501,7 @@ pub fn build_recommendation_board_for_archetype_with_kit(
         let starred = starred_ids.contains(&it.id);
         let has_owned_parts = has_any_owned_component(db, &it.id, bag);
         let (clear_share, pick_rate, clear_count, miss_drop, miss_eff_n) = if has_conditioned {
-            let arch_stat = if is_neutral {
-                db.neutral_archetype(arch_id)
-                    .and_then(|n| n.item_stats.get(&it.id))
-            } else {
-                db.build_archetype(hero_npc, arch_id)
-                    .and_then(|a| a.item_stats.get(&it.id))
-            };
+            let arch_stat = db.arch_item_stat(hero_npc, arch_id, &it.id);
             if let Some(st) = arch_stat.filter(|st| st.sample_n > 0 && st.pick_rate.is_finite()) {
                 let pr = st.pick_rate.clamp(0.0, 1.0);
                 (
@@ -1155,6 +1149,12 @@ fn active_aug_stats_map<'a>(
     session: &MidwaySession,
 ) -> Option<&'a BTreeMap<String, f32>> {
     if session.selected_archetype_id.starts_with("neutral:") {
+        if let Some(ov) = db.neutral_hero_override(&session.selected_archetype_id, &session.hero_npc)
+        {
+            if !ov.aug_stats.is_empty() {
+                return Some(&ov.aug_stats);
+            }
+        }
         db.neutral_archetype(&session.selected_archetype_id)
             .map(|n| &n.aug_stats)
     } else {
@@ -1168,6 +1168,12 @@ fn active_souv_stats_map<'a>(
     session: &MidwaySession,
 ) -> Option<&'a BTreeMap<String, f32>> {
     if session.selected_archetype_id.starts_with("neutral:") {
+        if let Some(ov) = db.neutral_hero_override(&session.selected_archetype_id, &session.hero_npc)
+        {
+            if !ov.souv_stats.is_empty() {
+                return Some(&ov.souv_stats);
+            }
+        }
         db.neutral_archetype(&session.selected_archetype_id)
             .map(|n| &n.souv_stats)
     } else {
@@ -3012,6 +3018,8 @@ mod tests {
             starred_augments: &[],
             gold: 6000,
             round: 8,
+            diff: 6,
+            shop_factor: 1.0,
             lives: 3,
             has_shard: false,
             has_scepter: false,
@@ -3066,6 +3074,8 @@ mod tests {
             starred_augments: &[],
             gold: 6000,
             round: 8,
+            diff: 6,
+            shop_factor: 1.0,
             lives: 3,
             has_shard: false,
             has_scepter: false,

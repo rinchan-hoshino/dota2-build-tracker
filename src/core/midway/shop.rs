@@ -31,7 +31,8 @@ use std::collections::{HashMap, HashSet};
 /// 2. Free reroll (`cost == 0 || free > 0`): `sim_gold >= 450` (250 in R14+ final shop) and `free_cols >= 1`.
 /// 3. Paid reroll (`cost > 0`):
 ///    - Hard-banned if `free_cols <= 1 && round <= 12` (effective cost explodes `3x`).
-///    - Requires `keep_gold == 0`, `g_free - cost >= 600`, and `c_eff <= g_free * share`
+///    - Uses surplus free gold `g_free = (sim_gold - keep_gold).max(0)` directly:
+///      requires `g_free - cost >= 600` (300 in R14+) and `c_eff <= g_free * share`
 ///      where `c_eff = cost * K / free_cols` and `share = 0.16` (`r <= 12`) or `0.32` (`r >= 13`).
 #[allow(clippy::too_many_arguments)]
 pub fn should_prompt_reroll_with_pins(
@@ -65,11 +66,8 @@ pub fn should_prompt_reroll_with_pins(
         };
         return sim_gold >= min_gold;
     }
-    // Paid reroll
+    // Paid reroll: deduct `keep_gold` first and evaluate purely on surplus `g_free`.
     if round <= 12 && free_cols <= 1 {
-        return false;
-    }
-    if keep_gold > 0 {
         return false;
     }
     let g_free = (sim_gold - keep_gold).max(0);
@@ -78,7 +76,11 @@ pub fn should_prompt_reroll_with_pins(
         return false;
     }
     let c_eff = (cost as f64) * (k as f64) / (free_cols as f64);
-    let share = if round <= 12 { 0.16 } else { 0.32 };
+    let share = if round <= 12 {
+        tune::REROLL_SHARE
+    } else {
+        tune::REROLL_SHARE * 2.0
+    };
     c_eff <= (g_free as f64) * share
 }
 
@@ -363,6 +365,12 @@ impl SharedBagLedger {
         Self { counts }
     }
 
+    fn from_counts(counts: &HashMap<String, usize>) -> Self {
+        Self {
+            counts: counts.clone(),
+        }
+    }
+
     fn to_bag_vec(&self) -> Vec<String> {
         let mut out = Vec::new();
         for (id, &c) in &self.counts {
@@ -502,232 +510,238 @@ fn derive_targets_internal(
             }
         }
     }
-    if raw_ids.is_empty() {
+    let has_active_targets = !board_has_no_stars(board) || !raw_ids.is_empty();
+    if raw_ids.is_empty() && has_active_targets {
         return out;
     }
 
-    let all_ids: Vec<String> = raw_ids.iter().map(|(id, _)| id.clone()).collect();
-    out.item_tiers = db.compute_kit_tiers(&board.hero_npc, &board.archetype_id, &all_ids);
-
-    // 1. Pre-compute `p50_round` & minimum unfinished `p50` for smooth early-opportunity discount
-    let mut min_p50 = i32::MAX;
-    for (id, _) in &raw_ids {
-        let p50 = item_p50_round(db, &board.hero_npc, &board.archetype_id, id);
-        out.item_p50_round.insert(id.clone(), p50);
-        min_p50 = min_p50.min(p50);
-    }
-
-    let tier_base = |tier: KitTier, r: i32| -> f32 {
-        match tier {
-            KitTier::T0 => {
-                if r <= 3 {
-                    4000.0
-                } else {
-                    2500.0
-                }
-            }
-            KitTier::T1 => 3000.0,
-            KitTier::T2 => 2000.0,
-            KitTier::T3 => 1000.0,
-        }
-    };
-
-    // 2. Compute timing-adjusted urgency `U(I, r)` with smooth continuous early-buy opportunity-cost
-    // discount (`phi * opp_disc`) so early transitions naturally outrank late items when `r < p25`,
-    // without hard-banning `B_pin` or high-discount closures.
-    let mut order_entries: Vec<(String, ItemCategory, f32)> = raw_ids
-        .into_iter()
-        .map(|(id, cat)| {
-            let tier = out.item_tiers.get(&id).copied().unwrap_or(KitTier::T2);
-            let d = db
-                .item_miss_drop(&board.hero_npc, &board.archetype_id, &all_ids, &id)
-                .clamp(-0.05, 0.35);
-            let p50 = out.item_p50_round.get(&id).copied().unwrap_or(8);
-            let phi = early_maturity_discount(p50, eff_round, min_p50);
-            let opp_disc = if p50 > min_p50 {
-                db.early_opportunity_discount(&board.hero_npc, &board.archetype_id, &id, eff_round)
-            } else {
-                1.0
-            };
-            let u = (tier_base(tier, eff_round) + 2400.0 * d) * (phi * opp_disc).clamp(0.25, 1.0);
-            (id, cat, u)
-        })
-        .collect();
-    order_entries.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
-
-    // 3. Exclusive `SharedBagLedger`: resolve each target in descending `U(I, r)` order,
-    // claiming owned shared parts so lower-priority targets never double-count them.
     let mut ledger = SharedBagLedger::from_bag(bag);
-    let mut scored: Vec<(String, f32)> = Vec::with_capacity(order_entries.len());
+    let mut scored: Vec<(String, f32)> = Vec::with_capacity(raw_ids.len());
 
-    for (item_id, cat, base_u) in order_entries {
-        let cur_bag = ledger.to_bag_vec();
-        let resolved = if let Some(shop_avail) = shop_available {
-            crate::core::midway::recipe::resolve_craft_tree_for_shop(
-                db,
-                &item_id,
-                &cur_bag,
-                None,
-                shop_avail,
-            )
-        } else {
-            crate::core::midway::recipe::resolve_craft_tree(db, &item_id, &cur_bag, None)
-        };
-        let Some(craft) = resolved else {
-            continue;
-        };
-        if craft.completed {
-            ledger.claim_for_item(db, &item_id);
-            continue;
-        }
-        // Claim shared parts exclusively for this target
-        ledger.claim_for_item(db, &item_id);
+    if !raw_ids.is_empty() {
+        let all_ids: Vec<String> = raw_ids.iter().map(|(id, _)| id.clone()).collect();
+        out.item_tiers = db.compute_kit_tiers(&board.hero_npc, &board.archetype_id, &all_ids);
 
-        let is_antique = cat == ItemCategory::Antique;
-        out.finished.insert(item_id.clone(), is_antique);
-        if craft.antique_wait_shop_roll {
-            out.antique_ready_to_roll.push(item_id.clone());
+        // 1. Pre-compute `p50_round` & minimum unfinished `p50` for smooth early-opportunity discount
+        let mut min_p50 = i32::MAX;
+        for (id, _) in &raw_ids {
+            let p50 = item_p50_round(db, &board.hero_npc, &board.archetype_id, id);
+            out.item_p50_round.insert(id.clone(), p50);
+            min_p50 = min_p50.min(p50);
         }
-        let total = craft.total_cost.max(1);
-        let rem = craft.remaining_gold_needed.max(0);
-        out.remaining_gold.insert(item_id.clone(), rem);
-        let ratio = if craft.antique_wait_shop_roll {
-            1.0f32
-        } else {
-            ((total - rem) as f32 / total as f32).clamp(0.0, 1.0)
-        };
-        if ratio >= 0.65 || craft.antique_wait_shop_roll {
-            out.almost_done_ids.insert(item_id.clone());
-            out.primary_targets.insert(item_id.clone());
-        }
-        let final_u = base_u + ratio * 280.0 + if craft.antique_wait_shop_roll { 150.0 } else { 0.0 };
-        out.goal_priority.insert(item_id.clone(), final_u);
-        scored.push((item_id.clone(), final_u));
 
-        for inter_id in &craft.intermediate_ids {
-            let entry = out.intermediate_finished.entry(inter_id.clone()).or_default();
-            if !entry.iter().any(|p| p == &item_id) {
-                entry.push(item_id.clone());
-            }
-        }
-        for part_id in &craft.missing_any_ids {
-            let entry = out.missing_parts.entry(part_id.clone()).or_default();
-            if !entry.iter().any(|p| p == &item_id) {
-                entry.push(item_id.clone());
-            }
-        }
-    }
-
-    scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-
-    // 4. Sunk-cost half-built item closure promotion:
-    // Whenever an unstarred finished item currently on the shop shelf already has >= 50% of its cost
-    // OR >= 2 distinct independent recipe components owned in `bag` (e.g. Mithril Hammer + Blight Stone
-    // facing Desolator 1600g), promote it into `ActiveTargets` so Step 1 / Step 3A / Step 3D can close
-    // or pin it instead of going blind!
-    if let Some(shop_avail) = shop_available {
-        fn count_owned_subnodes(node: &crate::core::midway::recipe::CraftNode) -> usize {
-            if node.owned {
-                return 1;
-            }
-            node.children.iter().map(count_owned_subnodes).sum()
-        }
-        struct SunkCand {
-            id: String,
-            prio: f32,
-            is_ant: bool,
-            rem: i32,
-            p50: i32,
-            inter_ids: HashSet<String>,
-            missing_ids: HashSet<String>,
-        }
-        let bag_set_local: HashSet<&str> = bag.iter().map(|s| s.as_str()).collect();
-        let mut sunk_cands: Vec<SunkCand> = Vec::new();
-        for cand_id in shop_avail {
-            if out.finished.contains_key(cand_id) || bag_set_local.contains(cand_id.as_str()) {
-                continue;
-            }
-            let Some(it) = db.item(cand_id) else {
-                continue;
-            };
-            if it.recipes.is_empty()
-                || it.cost < 2000
-                || it.is_boots
-                || it.category == ItemCategory::Special
-            {
-                continue;
-            }
-            // Reject known negative-EV off-role junk if archetype stats explicitly show negative miss_drop
-            if let Some(st) = db.arch_item_stat(&board.hero_npc, &board.archetype_id, cand_id) {
-                if st.miss_eff_n >= 15 && st.miss_drop < -0.05 {
-                    continue;
+        let tier_base = |tier: KitTier, r: i32| -> f32 {
+            match tier {
+                KitTier::T0 => {
+                    if r <= 3 {
+                        4000.0
+                    } else {
+                        2500.0
+                    }
                 }
+                KitTier::T1 => 3000.0,
+                KitTier::T2 => 2000.0,
+                KitTier::T3 => 1000.0,
             }
-            let Some(craft) = crate::core::midway::recipe::resolve_craft_tree_for_shop(
-                db,
-                cand_id,
-                bag,
-                None,
-                shop_avail,
-            ) else {
+        };
+
+        // 2. Compute timing-adjusted urgency `U(I, r)` with smooth continuous early-buy opportunity-cost
+        // discount (`phi * opp_disc`) so early transitions naturally outrank late items when `r < p25`,
+        // without hard-banning `B_pin` or high-discount closures.
+        let mut order_entries: Vec<(String, ItemCategory, f32)> = raw_ids
+            .into_iter()
+            .map(|(id, cat)| {
+                let tier = out.item_tiers.get(&id).copied().unwrap_or(KitTier::T2);
+                let d = db
+                    .item_miss_drop(&board.hero_npc, &board.archetype_id, &all_ids, &id)
+                    .clamp(-0.05, 0.35);
+                let p50 = out.item_p50_round.get(&id).copied().unwrap_or(8);
+                let phi = early_maturity_discount(p50, eff_round, min_p50);
+                let opp_disc = if p50 > min_p50 {
+                    db.early_opportunity_discount(&board.hero_npc, &board.archetype_id, &id, eff_round)
+                } else {
+                    1.0
+                };
+                let u = (tier_base(tier, eff_round) + 2400.0 * d) * (phi * opp_disc).clamp(0.25, 1.0);
+                (id, cat, u)
+            })
+            .collect();
+        order_entries.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+
+        // 3. Exclusive `SharedBagLedger`: resolve each target in descending `U(I, r)` order,
+        // claiming owned shared parts so lower-priority targets never double-count them.
+        for (item_id, cat, base_u) in order_entries {
+            let cur_bag = ledger.to_bag_vec();
+            let resolved = if let Some(shop_avail) = shop_available {
+                crate::core::midway::recipe::resolve_craft_tree_for_shop(
+                    db,
+                    &item_id,
+                    &cur_bag,
+                    None,
+                    shop_avail,
+                )
+            } else {
+                crate::core::midway::recipe::resolve_craft_tree(db, &item_id, &cur_bag, None)
+            };
+            let Some(craft) = resolved else {
                 continue;
             };
             if craft.completed {
+                ledger.claim_for_item(db, &item_id);
                 continue;
+            }
+            // Claim shared parts exclusively for this target
+            ledger.claim_for_item(db, &item_id);
+
+            let is_antique = cat == ItemCategory::Antique;
+            out.finished.insert(item_id.clone(), is_antique);
+            if craft.antique_wait_shop_roll {
+                out.antique_ready_to_roll.push(item_id.clone());
             }
             let total = craft.total_cost.max(1);
             let rem = craft.remaining_gold_needed.max(0);
-            let sunk_gold = (total - rem).max(0);
-            let sunk_ratio = (sunk_gold as f32 / total as f32).clamp(0.0, 1.0);
-            let owned_parts = count_owned_subnodes(&craft.root);
-            if sunk_ratio >= 0.50 || owned_parts >= 2 {
-                let p50 = item_p50_round(db, &board.hero_npc, &board.archetype_id, cand_id);
-                let prio = 1850.0 + sunk_ratio * 1200.0 + (owned_parts.min(4) as f32) * 140.0;
-                sunk_cands.push(SunkCand {
-                    id: cand_id.clone(),
+            out.remaining_gold.insert(item_id.clone(), rem);
+            let ratio = if craft.antique_wait_shop_roll {
+                1.0f32
+            } else {
+                ((total - rem) as f32 / total as f32).clamp(0.0, 1.0)
+            };
+            if ratio >= 0.65 || craft.antique_wait_shop_roll {
+                out.almost_done_ids.insert(item_id.clone());
+                out.primary_targets.insert(item_id.clone());
+            }
+            let final_u = base_u + ratio * 280.0 + if craft.antique_wait_shop_roll { 150.0 } else { 0.0 };
+            out.goal_priority.insert(item_id.clone(), final_u);
+            scored.push((item_id.clone(), final_u));
+
+            for inter_id in &craft.intermediate_ids {
+                let entry = out.intermediate_finished.entry(inter_id.clone()).or_default();
+                if !entry.iter().any(|p| p == &item_id) {
+                    entry.push(item_id.clone());
+                }
+            }
+            for part_id in &craft.missing_any_ids {
+                let entry = out.missing_parts.entry(part_id.clone()).or_default();
+                if !entry.iter().any(|p| p == &item_id) {
+                    entry.push(item_id.clone());
+                }
+            }
+        }
+
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    }
+
+    // 4. Bare zero-star fallback ONLY (`!has_active_targets`):
+    // Strict invariant: whenever the player has an active kit or any starred targets
+    // (`has_active_targets == true`), NEVER inject out-of-kit shelf items into `ActiveTargets`
+    // and NEVER steal `SharedBagLedger`-claimed components (e.g. Mirana Scepter's Blade of Alacrity
+    // hijacked into Dragon Lance!).
+    if !has_active_targets {
+        if let Some(shop_avail) = shop_available {
+            fn count_owned_subnodes(node: &crate::core::midway::recipe::CraftNode) -> usize {
+                if node.owned {
+                    return 1;
+                }
+                node.children.iter().map(count_owned_subnodes).sum()
+            }
+            struct SunkCand {
+                id: String,
+                prio: f32,
+                is_ant: bool,
+                rem: i32,
+                p50: i32,
+                inter_ids: HashSet<String>,
+                missing_ids: HashSet<String>,
+            }
+            let free_bag = ledger.to_bag_vec();
+            let bag_set_local: HashSet<&str> = bag.iter().map(|s| s.as_str()).collect();
+            let mut sunk_cands: Vec<SunkCand> = Vec::new();
+            for cand_id in shop_avail {
+                if out.finished.contains_key(cand_id) || bag_set_local.contains(cand_id.as_str()) {
+                    continue;
+                }
+                let Some(it) = db.item(cand_id) else {
+                    continue;
+                };
+                if it.recipes.is_empty()
+                    || it.cost < 3500
+                    || it.is_boots
+                    || it.category == ItemCategory::Special
+                    || !db.is_native_to_hero(cand_id, &board.hero_npc)
+                {
+                    continue;
+                }
+                if let Some(st) = db.arch_item_stat(&board.hero_npc, &board.archetype_id, cand_id) {
+                    if st.miss_eff_n >= 15 && st.miss_drop < -0.05 {
+                        continue;
+                    }
+                }
+                let Some(craft) = crate::core::midway::recipe::resolve_craft_tree_for_shop(
+                    db,
+                    cand_id,
+                    &free_bag,
+                    None,
+                    shop_avail,
+                ) else {
+                    continue;
+                };
+                if craft.completed {
+                    continue;
+                }
+                let total = craft.total_cost.max(1);
+                let rem = craft.remaining_gold_needed.max(0);
+                let sunk_gold = (total - rem).max(0);
+                let sunk_ratio = (sunk_gold as f32 / total as f32).clamp(0.0, 1.0);
+                let owned_parts = count_owned_subnodes(&craft.root);
+                if sunk_ratio >= 0.50 || owned_parts >= 2 {
+                    let p50 = item_p50_round(db, &board.hero_npc, &board.archetype_id, cand_id);
+                    let prio = 1850.0 + sunk_ratio * 1200.0 + (owned_parts.min(4) as f32) * 140.0;
+                    sunk_cands.push(SunkCand {
+                        id: cand_id.clone(),
+                        prio,
+                        is_ant: it.category == ItemCategory::Antique,
+                        rem,
+                        p50,
+                        inter_ids: craft.intermediate_ids,
+                        missing_ids: craft.missing_any_ids,
+                    });
+                }
+            }
+            sunk_cands.sort_by(|a, b| b.prio.total_cmp(&a.prio).then_with(|| a.id.cmp(&b.id)));
+            for sc in sunk_cands {
+                let SunkCand {
+                    id: cand_id,
                     prio,
-                    is_ant: it.category == ItemCategory::Antique,
+                    is_ant,
                     rem,
                     p50,
-                    inter_ids: craft.intermediate_ids,
-                    missing_ids: craft.missing_any_ids,
-                });
-            }
-        }
-        sunk_cands.sort_by(|a, b| b.prio.total_cmp(&a.prio).then_with(|| a.id.cmp(&b.id)));
-        for sc in sunk_cands {
-            let SunkCand {
-                id: cand_id,
-                prio,
-                is_ant,
-                rem,
-                p50,
-                inter_ids,
-                missing_ids,
-            } = sc;
-            out.finished.insert(cand_id.clone(), is_ant);
-            out.sunk_closure_ids.insert(cand_id.clone());
-            out.remaining_gold.insert(cand_id.clone(), rem);
-            out.item_p50_round.insert(cand_id.clone(), p50);
-            out.goal_priority.insert(cand_id.clone(), prio);
-            if rem <= 1600 {
-                out.almost_done_ids.insert(cand_id.clone());
-            }
-            for inter_id in inter_ids {
-                let entry = out.intermediate_finished.entry(inter_id).or_default();
-                if !entry.iter().any(|p| p == &cand_id) {
-                    entry.push(cand_id.clone());
+                    inter_ids,
+                    missing_ids,
+                } = sc;
+                out.finished.insert(cand_id.clone(), is_ant);
+                out.sunk_closure_ids.insert(cand_id.clone());
+                out.remaining_gold.insert(cand_id.clone(), rem);
+                out.item_p50_round.insert(cand_id.clone(), p50);
+                out.goal_priority.insert(cand_id.clone(), prio);
+                if rem <= 1600 {
+                    out.almost_done_ids.insert(cand_id.clone());
                 }
-            }
-            for part_id in missing_ids {
-                let entry = out.missing_parts.entry(part_id).or_default();
-                if !entry.iter().any(|p| p == &cand_id) {
-                    entry.push(cand_id.clone());
+                for inter_id in inter_ids {
+                    let entry = out.intermediate_finished.entry(inter_id).or_default();
+                    if !entry.iter().any(|p| p == &cand_id) {
+                        entry.push(cand_id.clone());
+                    }
                 }
+                for part_id in missing_ids {
+                    let entry = out.missing_parts.entry(part_id).or_default();
+                    if !entry.iter().any(|p| p == &cand_id) {
+                        entry.push(cand_id.clone());
+                    }
+                }
+                scored.push((cand_id, prio));
             }
-            scored.push((cand_id, prio));
+            scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         }
-        scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     }
 
     if let Some((top_id, _)) = scored.first() {
@@ -818,6 +832,10 @@ pub struct ShopPlanInput<'a> {
     pub starred_augments: &'a [String],
     pub gold: i32,
     pub round: i32,
+    /// Active run difficulty (`1..=8`, defaults to Diff 6 Insanity when `<= 0`).
+    pub diff: i32,
+    /// Live shop price factor read from the shop (`shop.factor`, defaults to `1.0` when `<= 0.2`).
+    pub shop_factor: f64,
     pub lives: usize,
     pub has_shard: bool,
     pub has_scepter: bool,
@@ -835,20 +853,19 @@ pub struct ShopPlanInput<'a> {
     pub unread_elapsed_ms: u64,
 }
 
-/// Real per-round gold income `Δg_round(r)` backed by `mom_data/economy.json` (Difficulty 6 Insanity median).
-fn expected_round_income(round: i32) -> i32 {
+/// Conservative per-round gold income `Δg_round(r)` aligned with `midway-of-madness-cn/src/core/src/plan.rs:98`:
+/// uses lower-quartile `mom.held(diff, r + 1, 1) - mom.held(diff, r, 1)` scaled by live `shop_factor`.
+fn expected_round_income(round: i32, diff: i32, shop_factor: f64) -> i32 {
     let r = round.clamp(1, 13);
+    let eff_diff = if diff > 0 { diff.clamp(1, 8) } else { 6 };
+    let eff_factor = if shop_factor.is_finite() && shop_factor > 0.2 {
+        shop_factor
+    } else {
+        1.0
+    };
     let mom = embedded_mom_data_zh();
-    let delta = mom.held(6, r + 1, 2) - mom.held(6, r, 2);
-    if delta.is_finite() && delta >= 600.0 {
-        return delta.round() as i32;
-    }
-    match r {
-        ..=3 => 1000,
-        4..=5 => 2250,
-        6..=9 => 2100,
-        _ => 2600,
-    }
+    let delta = (mom.held(eff_diff, r + 1, 1) - mom.held(eff_diff, r, 1)).max(500.0);
+    (delta * eff_factor).round() as i32
 }
 
 /// True on Boss / pre-Boss spikes (R4, R9, R13, R14).
@@ -879,6 +896,8 @@ fn compute_pin_benefit_and_wait(
     starred_targets: &[String],
     item_id: &str,
     round: i32,
+    diff: i32,
+    shop_factor: f64,
     need_gold: i32,
     free_gold: i32,
     p50_round: i32,
@@ -886,7 +905,7 @@ fn compute_pin_benefit_and_wait(
     is_sunk_closure: bool,
 ) -> (f32, f32) {
     let r = round.clamp(1, 13);
-    let delta_g = expected_round_income(r).max(600) as f32;
+    let delta_g = expected_round_income(r, diff, shop_factor).max(500) as f32;
     let gold_gap = (need_gold - free_gold).max(0) as f32;
     let gold_wait = (gold_gap / delta_g).ceil().max(1.0);
     let time_wait = (p50_round - 2 - r).max(0) as f32;
@@ -1063,6 +1082,8 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
         starred_augments,
         gold,
         round,
+        diff,
+        shop_factor,
         lives,
         has_shard,
         has_scepter,
@@ -1081,6 +1102,12 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
     } = input;
 
     let eff_round = round.clamp(1, 15);
+    let eff_diff = if diff > 0 { diff.clamp(1, 8) } else { 6 };
+    let eff_factor = if shop_factor.is_finite() && shop_factor > 0.2 {
+        shop_factor
+    } else {
+        1.0
+    };
     let is_final_shop = eff_round >= 14;
     let no_starred_targets = board_has_no_stars(board);
     let bag_set: HashSet<&str> = bag.iter().map(|s| s.as_str()).collect();
@@ -1559,6 +1586,7 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
     }
 
     let mut part_cands: Vec<PartCand> = Vec::new();
+    let mut shelf_missing_part_parents: HashSet<String> = HashSet::new();
 
     for (ci, col) in columns.iter().enumerate() {
         if col_bought[ci] {
@@ -1580,6 +1608,7 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                 if bought_items.contains(&parent_id) {
                     continue;
                 }
+                shelf_missing_part_parents.insert(parent_id.clone());
                 if part.price > 0 && part.price > sim_gold {
                     continue;
                 }
@@ -1676,25 +1705,63 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
     }
 
     // ------------------------------------------------------------------------
-    // Step 3B: `keep` Next-Round Craft Reserve (Original-tool `keep` formula)
+    // Step 3B: `keep` Next-Round Craft Reserve (Aligned with `plan.rs:73-99`)
+    // Strictly scoped to an unfinished target ACTUALLY PRESENT on the current shelf
+    // (pinned/on-shelf column or missing part on shelf), recomputed from post-buy `bag_counts`
+    // scaled by live `eff_factor`. If target is NOT on shelf or `sim_gold >= need`, `keep_gold = 0`!
     // ------------------------------------------------------------------------
-    let next_income = expected_round_income(eff_round);
-    let top_unfinished = targets
-        .goal_order
-        .iter()
-        .find(|id| !bought_items.contains(*id) && targets.finished.contains_key(*id));
-    let keep_gold = if is_final_shop {
-        0
-    } else if let Some(top_id) = top_unfinished {
-        let need = targets.remaining_gold.get(top_id).copied().unwrap_or(0);
-        if need > 0 && need <= sim_gold + next_income {
-            (need - next_income).clamp(0, sim_gold)
-        } else {
-            0
-        }
-    } else {
-        0
-    };
+    let next_income = expected_round_income(eff_round, eff_diff, eff_factor);
+    let compute_shelf_later_and_keep =
+        |kept_pins_filter: Option<&HashSet<usize>>, cur_gold: i32| -> (Option<String>, i32) {
+            if is_final_shop {
+                return (None, 0);
+            }
+            let mut post_ledger = SharedBagLedger::from_counts(&bag_counts);
+            for id in &targets.goal_order {
+                if bought_items.contains(id) || !targets.finished.contains_key(id) {
+                    continue;
+                }
+                let cur_bag = post_ledger.to_bag_vec();
+                let craft_opt = crate::core::midway::recipe::resolve_craft_tree(db, id, &cur_bag, None);
+                post_ledger.claim_for_item(db, id);
+                let Some(craft) = craft_opt else {
+                    continue;
+                };
+                if craft.completed {
+                    continue;
+                }
+                let col_on_shelf = columns.iter().enumerate().any(|(ci, col)| {
+                    if col_bought[ci] {
+                        return false;
+                    }
+                    let matches_id = col.item_id == *id
+                        || targets
+                            .intermediate_finished
+                            .get(&col.item_id)
+                            .is_some_and(|ps| ps.iter().any(|p| p == id));
+                    if !matches_id {
+                        return false;
+                    }
+                    match kept_pins_filter {
+                        Some(kept) => kept.contains(&ci),
+                        None => true,
+                    }
+                });
+                let part_on_shelf = shelf_missing_part_parents.contains(id);
+                if !(col_on_shelf || part_on_shelf) {
+                    continue;
+                }
+                let need = (craft.remaining_gold_needed.max(0) as f64 * eff_factor).round() as i32;
+                if need > 0 && cur_gold < need {
+                    let keep = (need - next_income).clamp(0, cur_gold);
+                    return (Some(id.clone()), keep);
+                }
+                // Target is on shelf and already affordable (`cur_gold >= need`) -> keep = 0
+                return (None, 0);
+            }
+            (None, 0)
+        };
+    let (_pre_later_target, keep_gold) = compute_shelf_later_and_keep(None, sim_gold);
     let mut spendable_extra = (sim_gold - keep_gold).max(0);
 
     // ------------------------------------------------------------------------
@@ -1929,6 +1996,8 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                 starred_targets,
                 &col.item_id,
                 eff_round,
+                eff_diff,
+                eff_factor,
                 need_gold,
                 sim_gold,
                 p50,
@@ -2095,7 +2164,11 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
 
     // ------------------------------------------------------------------------
     // Step 4: Reroll Gating + Hide `刷新` While Any Unbought Item Remains
+    // Re-evaluate `keep_gold` against actually-kept/pinned columns after Step 3D so any
+    // unpinned/unkept column never holds back surplus rerolls or emits false `攒钱合`.
     // ------------------------------------------------------------------------
+    let (later_target_id, final_keep_gold) =
+        compute_shelf_later_and_keep(Some(&keep_pinned_cols), sim_gold);
     let has_any_buy = boxes.iter().any(|b| b.kind == HighlightKind::PrimaryBuy);
     let has_any_action = boxes
         .iter()
@@ -2112,7 +2185,7 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
             is_final_shop,
             eff_round,
             sim_gold,
-            keep_gold,
+            final_keep_gold,
             total_cols,
             effective_pinned_cols,
             reroll_tuple,
@@ -2131,15 +2204,17 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
         None => RerollTag::None,
     };
 
-    // Only show `攒钱合 XXX` when `keep_gold > 0`, 0 buy/pin actions exist, no reroll, and not final shop!
+    // Only show `攒钱合 XXX` when a target is actually on-shelf/pinned, unaffordable this turn
+    // (`final_keep_gold > 0`), 0 buy/pin actions exist, surplus `g_free` cannot afford reroll
+    // (`!show_reroll_hint`), and not final shop!
     let save_for_item_id = if unread == 0
         && !no_starred_targets
         && !has_any_action
         && !show_reroll_hint
         && !is_final_shop
-        && keep_gold > 0
+        && final_keep_gold > 0
     {
-        top_unfinished.cloned()
+        later_target_id
     } else {
         None
     };
@@ -2384,6 +2459,8 @@ mod tests {
             starred_augments: &[],
             gold: 2191,
             round: 7,
+            diff: 6,
+            shop_factor: 1.0,
             lives: 0,
             has_shard: false,
             has_scepter: false,
@@ -2443,6 +2520,8 @@ mod tests {
             starred_augments: &[],
             gold: 1200,
             round: 7,
+            diff: 6,
+            shop_factor: 1.0,
             lives: 0,
             has_shard: false,
             has_scepter: false,
@@ -2502,6 +2581,8 @@ mod tests {
             starred_augments: &[],
             gold: 900,
             round: 7,
+            diff: 6,
+            shop_factor: 1.0,
             lives: 3,
             has_shard: false,
             has_scepter: false,
@@ -2552,6 +2633,8 @@ mod tests {
             starred_augments: &[],
             gold: 900,
             round: 7,
+            diff: 6,
+            shop_factor: 1.0,
             lives: 3,
             has_shard: false,
             has_scepter: false,
@@ -2607,6 +2690,8 @@ mod tests {
             starred_augments: &["item_stat_bonus".to_string()],
             gold: 2500,
             round: 9,
+            diff: 6,
+            shop_factor: 1.0,
             lives: 3,
             has_shard: false,
             has_scepter: false,
@@ -2653,6 +2738,8 @@ mod tests {
             starred_augments: &[],
             gold: 2500,
             round: 9,
+            diff: 6,
+            shop_factor: 1.0,
             lives: 3,
             has_shard: false,
             has_scepter: false,
@@ -2696,6 +2783,8 @@ mod tests {
             starred_augments: &["item_extra_charge".to_string()],
             gold: 2500,
             round: 9,
+            diff: 6,
+            shop_factor: 1.0,
             lives: 3,
             has_shard: false,
             has_scepter: false,
@@ -2747,6 +2836,8 @@ mod tests {
             starred_augments: &[],
             gold: 1000,
             round: 8,
+            diff: 6,
+            shop_factor: 1.0,
             lives: 3,
             has_shard: false,
             has_scepter: false,
@@ -2853,6 +2944,8 @@ mod tests {
             starred_augments: &[],
             gold: 5052,
             round: 6,
+            diff: 6,
+            shop_factor: 1.0,
             lives: 3,
             has_shard: false,
             has_scepter: false,
@@ -2925,6 +3018,8 @@ mod tests {
             starred_augments: &[],
             gold: 522,
             round: 6,
+            diff: 6,
+            shop_factor: 1.0,
             lives: 3,
             has_shard: false,
             has_scepter: false,
@@ -2983,8 +3078,9 @@ mod tests {
         .collect();
         let targets_r7 = derive_active_targets_for_shop(&board_r7, &db, &bag_r7, &avail_r7, 7);
         assert!(
-            targets_r7.sunk_closure_ids.contains("item_desolator"),
-            "Mithril Hammer + Blight Stone (>=50% cost & 2 parts) MUST auto-promote Desolator into sunk_closure_ids"
+            !targets_r7.sunk_closure_ids.contains("item_desolator")
+                && !targets_r7.finished.contains_key("item_desolator"),
+            "With an active kit selected, unstarred out-of-kit Desolator MUST NOT be injected into ActiveTargets"
         );
         let deso_rect = NormRect { x: 0.18, y: 0.14, w: 0.136, h: 0.102 };
         let blades_rect = NormRect { x: 0.52, y: 0.30, w: 0.136, h: 0.056 };
@@ -2998,6 +3094,8 @@ mod tests {
             starred_augments: &[],
             gold: 531,
             round: 7,
+            diff: 6,
+            shop_factor: 1.0,
             lives: 3,
             has_shard: false,
             has_scepter: false,
@@ -3054,11 +3152,8 @@ mod tests {
             scene_r7.boxes
         );
         assert!(
-            scene_r7
-                .boxes
-                .iter()
-                .any(|b| b.rect == deso_rect && b.kind == HighlightKind::SuggestPin),
-            "R7 2-2 MUST pin half-built 1600g Desolator: {:?}",
+            !scene_r7.boxes.iter().any(|b| b.rect == deso_rect),
+            "R7 2-2 MUST NOT highlight or pin out-of-kit Desolator: {:?}",
             scene_r7.boxes
         );
         assert!(scene_r7.save_for_item_id.is_none());
@@ -3290,6 +3385,8 @@ mod tests {
             starred_augments: &[extra_aug.clone()],
             gold: 3000,
             round: 9,
+            diff: 6,
+            shop_factor: 1.0,
             lives: 3,
             has_shard: false,
             has_scepter: false,
@@ -3419,6 +3516,8 @@ mod tests {
             starred_augments: &[],
             gold: 3000,
             round: 8,
+            diff: 6,
+            shop_factor: 1.0,
             lives: 3,
             has_shard: false,
             has_scepter: false,
@@ -3472,6 +3571,8 @@ mod tests {
             starred_augments: &[],
             gold: 3000,
             round: 8,
+            diff: 6,
+            shop_factor: 1.0,
             lives: 3,
             has_shard: false,
             has_scepter: false,
@@ -3505,5 +3606,328 @@ mod tests {
             high_ev_souv.id,
             scene_high_ev_souv.boxes
         );
+    }
+
+    #[test]
+    fn v066_regression_mirana_sunk_cost_reroll_keep_and_neutral_by_hero_gate() {
+        let db = real_db();
+
+        // ------------------------------------------------------------------
+        // Regression 1: Mirana R11 1,974g, active neutral:deploy_turrets #1 kit,
+        // bag = [Blade of Alacrity, Staff of Wizardry, Point Booster] (parts of Scepter),
+        // shelf shows Dragon Lance -> MUST NEVER highlight or mark Dragon Lance as Finish/Buy!
+        // ------------------------------------------------------------------
+        let mirana = "npc_dota_hero_mirana";
+        let turrets = "neutral:deploy_turrets";
+        let mirana_kits = db.arch_kits(mirana, turrets);
+        assert!(
+            !mirana_kits.is_empty(),
+            "Mirana neutral:deploy_turrets must have baked hero-specialized kits"
+        );
+        let mirana_kit1 = &mirana_kits[0].items;
+        let bag_mirana = vec![
+            "item_blade_of_alacrity".to_string(),
+            "item_staff_of_wizardry".to_string(),
+            "item_point_booster".to_string(),
+        ];
+        let stars_mirana: HashSet<String> = mirana_kit1.iter().cloned().collect();
+        let board_mirana = build_recommendation_board_for_archetype(
+            &db,
+            mirana,
+            Archetype::Magic,
+            turrets,
+            &bag_mirana,
+            &stars_mirana,
+            &HashSet::new(),
+            &HashMap::new(),
+        );
+        let avail_mirana: HashSet<String> = ["item_dragon_lance", "item_vanguard", "item_solar_crest"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let targets_mirana =
+            derive_active_targets_for_shop(&board_mirana, &db, &bag_mirana, &avail_mirana, 11);
+        assert!(
+            !targets_mirana.finished.contains_key("item_dragon_lance")
+                && !targets_mirana.sunk_closure_ids.contains("item_dragon_lance"),
+            "Dragon Lance MUST NOT be promoted into ActiveTargets when Mirana has an active kit: {:?}",
+            targets_mirana.finished
+        );
+        let dl_rect = NormRect { x: 0.18, y: 0.14, w: 0.136, h: 0.102 };
+        let reroll_rect = NormRect { x: 0.535, y: 0.824, w: 0.102, h: 0.040 };
+        let scene_mirana = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &board_mirana,
+            targets: &targets_mirana,
+            bag: &bag_mirana,
+            starred_targets: mirana_kit1,
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: 1974,
+            round: 11,
+            diff: 6,
+            shop_factor: 1.0,
+            lives: 3,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &["item_dark_carnival_relic_deploy_turrets".to_string()],
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            columns: vec![
+                ShopPlanColumn {
+                    item_id: "item_dragon_lance".into(),
+                    total_price: 900,
+                    pinned: Some(false),
+                    header_rect: dl_rect,
+                    parts: vec![],
+                },
+                ShopPlanColumn {
+                    item_id: "item_vanguard".into(),
+                    total_price: 1700,
+                    pinned: Some(false),
+                    header_rect: NormRect { x: 0.35, y: 0.14, w: 0.136, h: 0.102 },
+                    parts: vec![],
+                },
+                ShopPlanColumn {
+                    item_id: "item_solar_crest".into(),
+                    total_price: 2700,
+                    pinned: Some(false),
+                    header_rect: NormRect { x: 0.52, y: 0.14, w: 0.136, h: 0.102 },
+                    parts: vec![],
+                },
+            ],
+            crafts: vec![],
+            offers: vec![],
+            aug_pinned: Some(false),
+            first_aug_rect: None,
+            life_offer: None,
+            reroll: Some((125, 0, reroll_rect)),
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+        assert!(
+            !scene_mirana.boxes.iter().any(|b| b.rect == dl_rect),
+            "Dragon Lance MUST NEVER be highlighted or marked Finish/Buy: {:?}",
+            scene_mirana.boxes
+        );
+
+        // ------------------------------------------------------------------
+        // Regression 2: 3,269g, reroll=125, unfinished ~3,800g-4,800g target NOT on shelf
+        // -> keep_gold == 0, show_reroll_hint == true, save_for_item_id == None!
+        // When target IS pinned on shelf:
+        //   - with surplus g_free >= reroll threshold (3,269g vs pinned Octarine/Scepter) -> still rerolls!
+        //   - when g_free < reroll threshold (e.g. 1,900g vs pinned 4,200g Scepter, income 2,250g -> keep=1,900, g_free=0) -> save_for_item_id == Some!
+        // ------------------------------------------------------------------
+        let bag_r11_empty: Vec<String> = Vec::new();
+        let target_item = mirana_kit1
+            .iter()
+            .find(|id| db.item(id).is_some_and(|it| (3800..=5200).contains(&it.cost)))
+            .cloned()
+            .unwrap_or_else(|| "item_ultimate_scepter".to_string());
+        let target_cost = db.item(&target_item).map(|i| i.cost).unwrap_or(4200);
+        // Pick a non-kit junk shelf
+        let junk_cols = vec![
+            ShopPlanColumn {
+                item_id: "item_vanguard".into(),
+                total_price: 1700,
+                pinned: Some(false),
+                header_rect: NormRect { x: 0.18, y: 0.14, w: 0.136, h: 0.102 },
+                parts: vec![],
+            },
+            ShopPlanColumn {
+                item_id: "item_crimson_guard".into(),
+                total_price: 3725,
+                pinned: Some(false),
+                header_rect: NormRect { x: 0.35, y: 0.14, w: 0.136, h: 0.102 },
+                parts: vec![],
+            },
+            ShopPlanColumn {
+                item_id: "item_solar_crest".into(),
+                total_price: 2700,
+                pinned: Some(false),
+                header_rect: NormRect { x: 0.52, y: 0.14, w: 0.136, h: 0.102 },
+                parts: vec![],
+            },
+        ];
+        let board_r11 = build_recommendation_board_for_archetype(
+            &db,
+            mirana,
+            Archetype::Magic,
+            turrets,
+            &bag_r11_empty,
+            &stars_mirana,
+            &HashSet::new(),
+            &HashMap::new(),
+        );
+        let avail_off_shelf: HashSet<String> =
+            ["item_vanguard", "item_crimson_guard", "item_solar_crest"]
+                .into_iter()
+                .map(String::from)
+                .collect();
+        let targets_off_shelf =
+            derive_active_targets_for_shop(&board_r11, &db, &bag_r11_empty, &avail_off_shelf, 11);
+        let scene_off_shelf = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &board_r11,
+            targets: &targets_off_shelf,
+            bag: &bag_r11_empty,
+            starred_targets: mirana_kit1,
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: 3269,
+            round: 11,
+            diff: 6,
+            shop_factor: 1.0,
+            lives: 3,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &["item_dark_carnival_relic_deploy_turrets".to_string()],
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            columns: junk_cols.clone(),
+            crafts: vec![],
+            offers: vec![],
+            aug_pinned: Some(false),
+            first_aug_rect: None,
+            life_offer: None,
+            reroll: Some((125, 0, reroll_rect)),
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+        assert!(
+            scene_off_shelf.show_reroll_hint,
+            "3,269g with off-shelf targets MUST highlight Reroll Shop!"
+        );
+        assert!(
+            scene_off_shelf.save_for_item_id.is_none(),
+            "3,269g with off-shelf targets MUST NEVER show save_for_item_id: {:?}",
+            scene_off_shelf.save_for_item_id
+        );
+
+        // Case 2b: Target IS pinned on shelf, short of buying (3,269g < ~3,800-4,200g),
+        // with R11 income=2,250g -> keep = (need - 2250) <= 1,950g, g_free >= 1,319g >= reroll budget -> STILL rerolls!
+        let pinned_target = targets_off_shelf
+            .goal_order
+            .iter()
+            .find(|id| db.item(id).is_some_and(|it| it.cost >= 3800 && it.cost <= 4500))
+            .cloned()
+            .unwrap_or(target_item);
+        let pinned_cost = db.item(&pinned_target).map(|i| i.cost).unwrap_or(target_cost);
+        let mut avail_pinned = avail_off_shelf.clone();
+        avail_pinned.insert(pinned_target.clone());
+        let targets_pinned =
+            derive_active_targets_for_shop(&board_r11, &db, &bag_r11_empty, &avail_pinned, 11);
+        let mut cols_pinned = junk_cols.clone();
+        cols_pinned[0] = ShopPlanColumn {
+            item_id: pinned_target.clone(),
+            total_price: pinned_cost,
+            pinned: Some(true),
+            header_rect: NormRect { x: 0.18, y: 0.14, w: 0.136, h: 0.102 },
+            parts: vec![],
+        };
+        // With 3,800g-4,200g pinned target and sim_gold = pinned_cost - 300 (can't finish now, plenty of g_free)
+        let rich_short_gold = (pinned_cost - 300).max(3269);
+        let scene_pinned_reroll = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &board_r11,
+            targets: &targets_pinned,
+            bag: &bag_r11_empty,
+            starred_targets: mirana_kit1,
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: rich_short_gold,
+            round: 11,
+            diff: 6,
+            shop_factor: 1.0,
+            lives: 3,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &["item_dark_carnival_relic_deploy_turrets".to_string()],
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            columns: cols_pinned.clone(),
+            crafts: vec![],
+            offers: vec![],
+            aug_pinned: Some(false),
+            first_aug_rect: None,
+            life_offer: None,
+            reroll: Some((125, 0, reroll_rect)),
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+        assert!(
+            scene_pinned_reroll.show_reroll_hint,
+            "Pinned {pinned_target} ({pinned_cost}g) with gold={rich_short_gold}g has ample g_free and MUST allow reroll!"
+        );
+        assert!(scene_pinned_reroll.save_for_item_id.is_none());
+
+        // Case 2c: Same pinned target, tight gold where g_free < 125 (cannot reroll after reserving keep_gold)
+        let next_inc = expected_round_income(11, 6, 1.0);
+        let tight_gold = (pinned_cost - next_inc + 50).clamp(400, pinned_cost - 100);
+        let scene_pinned_save = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &board_r11,
+            targets: &targets_pinned,
+            bag: &bag_r11_empty,
+            starred_targets: mirana_kit1,
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: tight_gold,
+            round: 11,
+            diff: 6,
+            shop_factor: 1.0,
+            lives: 3,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &["item_dark_carnival_relic_deploy_turrets".to_string()],
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            columns: cols_pinned,
+            crafts: vec![],
+            offers: vec![],
+            aug_pinned: Some(false),
+            first_aug_rect: None,
+            life_offer: None,
+            reroll: Some((125, 0, reroll_rect)),
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+        assert!(
+            !scene_pinned_save.show_reroll_hint,
+            "Tight gold={tight_gold}g with pinned {pinned_target} ({pinned_cost}g, inc={next_inc}g) must NOT reroll"
+        );
+        assert_eq!(
+            scene_pinned_save.save_for_item_id.as_deref(),
+            Some(pinned_target.as_str()),
+            "Tight gold with pinned target MUST show save_for_item_id for {pinned_target}"
+        );
+
+        // ------------------------------------------------------------------
+        // Regression 3: Mirana & Lina under neutral:deploy_turrets and neutral:arcane_bolt
+        // MUST have hero-specialized kits with ZERO cross-role support item `item_ristuls_devotion`!
+        // ------------------------------------------------------------------
+        for hero_npc in ["npc_dota_hero_mirana", "npc_dota_hero_lina"] {
+            for neut_id in ["neutral:deploy_turrets", "neutral:arcane_bolt"] {
+                let ov = db
+                    .neutral_hero_override(neut_id, hero_npc)
+                    .unwrap_or_else(|| panic!("missing by_hero override for ({hero_npc}, {neut_id})"));
+                assert!(
+                    !ov.kits.is_empty(),
+                    "({hero_npc}, {neut_id}) must have >= 1 hero-specialized kit"
+                );
+                for (ki, kit) in ov.kits.iter().enumerate() {
+                    assert!(
+                        !kit.items.iter().any(|id| id == "item_ristuls_devotion"),
+                        "({hero_npc}, {neut_id}) kit #{ki} leaked cross-role item_ristuls_devotion: {:?}",
+                        kit.items
+                    );
+                    assert!(
+                        !kit.items.iter().any(|id| id == "item_glimmer_cape" || id == "item_guardian_greaves"),
+                        "({hero_npc}, {neut_id}) kit #{ki} leaked cross-role support item: {:?}",
+                        kit.items
+                    );
+                }
+            }
+        }
     }
 }

@@ -3965,8 +3965,10 @@ mod tests {
         assert!(!should_prompt_reroll(true, false, false, false, 3, 700, Some((125, 0))));
         // `free_cols <= 1` (e.g. 2 of 3 cols pinned) hard-blocks paid reroll for `r <= 12`!
         assert!(!should_prompt_reroll_with_pins(true, false, false, false, 3, 2500, 0, 3, 2, Some((125, 0))));
-        // `keep_gold > 0` suppresses paid reroll!
-        assert!(!should_prompt_reroll_with_pins(true, false, false, false, 3, 2500, 800, 3, 0, Some((125, 0))));
+        // `keep_gold > 0` deducts reserved gold into `g_free = (sim_gold - keep_gold).max(0)`:
+        // ample surplus (`2500 - 800 = 1700`) still allows paid reroll; tight surplus (`1500 - 800 = 700`) blocks it!
+        assert!(should_prompt_reroll_with_pins(true, false, false, false, 3, 2500, 800, 3, 0, Some((125, 0))));
+        assert!(!should_prompt_reroll_with_pins(true, false, false, false, 3, 1500, 800, 3, 0, Some((125, 0))));
         // Any hit or unread > 0 still suppresses reroll
         assert!(!should_prompt_reroll(true, true, false, false, 3, 2500, Some((125, 0))));
         assert!(!should_prompt_reroll(false, false, false, false, 3, 2500, Some((125, 0))));

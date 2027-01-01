@@ -401,6 +401,36 @@ pub struct HeroBuildArchetype {
     pub guide_zh: String,
 }
 
+/// Per-hero specialized override inside a neutral souvenir archetype (`hero_npc × neutral_souvenir`).
+/// Eliminates cross-role support-kit hijacking (e.g. Mirana/Lina receiving KotL/Oracle Ristul's Devotion).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HeroNeutralOverride {
+    /// Cleared-run sample count `C(hero, neutral)`.
+    #[serde(default)]
+    pub sample_n: u32,
+    /// Full-6-slot cleared-run sample count `C6(hero, neutral)`.
+    #[serde(default)]
+    pub full6_n: u32,
+    /// Hero-specific complete 6-slot kits (`1..=5`, sorted by ERC / `pick_pct` DESC).
+    #[serde(default)]
+    pub kits: Vec<ArchKit>,
+    /// Hero-specific item stats (`item_id -> ArchItemStat`).
+    #[serde(default)]
+    pub item_stats: BTreeMap<String, ArchItemStat>,
+    /// Hero-specific augment cleared-run share (`aug_short -> S_aug in 0..=100`).
+    #[serde(default)]
+    pub aug_stats: BTreeMap<String, f32>,
+    /// Hero-specific souvenir cleared-run share (`souv_short -> S_souv in 0..=100`).
+    #[serde(default)]
+    pub souv_stats: BTreeMap<String, f32>,
+    /// Hero-specific silent item completion timings (`item_id -> ArchItemTiming`).
+    #[serde(default)]
+    pub item_timings: BTreeMap<String, ArchItemTiming>,
+    /// Hero-specific top skill order (first 10 non-attribute abilities).
+    #[serde(default)]
+    pub skill_order: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NeutralBuildArchetype {
     /// Stable slug ID: `"neutral:<souvenir_short>"` (e.g. `"neutral:deploy_turrets"`).
@@ -452,6 +482,9 @@ pub struct NeutralBuildArchetype {
     /// Concise, mechanism-grounded Chinese combat playstyle guide (38-68 chars, shown expanded & collapsed).
     #[serde(default)]
     pub guide_zh: String,
+    /// Per-hero specialized kits, stats, timings, and skill order (`hero_npc -> HeroNeutralOverride`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub by_hero: BTreeMap<String, HeroNeutralOverride>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1250,6 +1283,18 @@ impl MidwayDb {
             .find(|n| n.id == arch_id || n.souvenir_short == short)
     }
 
+    pub fn neutral_hero_override(
+        &self,
+        arch_id: &str,
+        hero_npc: &str,
+    ) -> Option<&HeroNeutralOverride> {
+        if hero_npc.is_empty() {
+            return None;
+        }
+        self.neutral_archetype(arch_id)
+            .and_then(|n| n.by_hero.get(hero_npc))
+    }
+
     pub fn match_neutral_souvenir_archetype(&self, souv_short: &str) -> Option<&NeutralBuildArchetype> {
         let short = souv_short
             .trim()
@@ -1301,9 +1346,15 @@ impl MidwayDb {
             .map(|a| a.id.as_str())
     }
 
-    /// Archetype-conditioned full item stat (supports both hero & `neutral:<short>` archetypes).
+    /// Archetype-conditioned full item stat (supports both hero & `neutral:<short>` archetypes,
+    /// prioritizing hero-specialized `by_hero` overrides for neutral archetypes).
     pub fn arch_item_stat(&self, hero_npc: &str, arch_id: &str, item_id: &str) -> Option<&ArchItemStat> {
         if arch_id.starts_with("neutral:") {
+            if let Some(ov) = self.neutral_hero_override(arch_id, hero_npc) {
+                if !ov.item_stats.is_empty() {
+                    return ov.item_stats.get(item_id);
+                }
+            }
             return self
                 .neutral_archetype(arch_id)
                 .and_then(|n| n.item_stats.get(item_id));
@@ -1340,6 +1391,11 @@ impl MidwayDb {
             .trim()
             .trim_start_matches("item_dark_carnival_affix_");
         if arch_id.starts_with("neutral:") {
+            if let Some(ov) = self.neutral_hero_override(arch_id, hero_npc) {
+                if !ov.aug_stats.is_empty() {
+                    return ov.aug_stats.get(short).copied().filter(|v| v.is_finite());
+                }
+            }
             if let Some(n) = self.neutral_archetype(arch_id) {
                 return n.aug_stats.get(short).copied().filter(|v| v.is_finite());
             }
@@ -1377,6 +1433,11 @@ impl MidwayDb {
             .trim()
             .trim_start_matches("item_dark_carnival_relic_");
         if arch_id.starts_with("neutral:") {
+            if let Some(ov) = self.neutral_hero_override(arch_id, hero_npc) {
+                if !ov.souv_stats.is_empty() {
+                    return ov.souv_stats.get(short).copied().filter(|v| v.is_finite());
+                }
+            }
             if let Some(n) = self.neutral_archetype(arch_id) {
                 return n.souv_stats.get(short).copied().filter(|v| v.is_finite());
             }
@@ -1405,11 +1466,20 @@ impl MidwayDb {
 
     /// Archetype-conditioned top skill order (first 10 non-attribute abilities).
     pub fn arch_skill_order(&self, hero_npc: &str, arch_id: &str) -> Option<&[String]> {
-        let arch = if arch_id.starts_with("neutral:") {
-            self.default_build_archetype(hero_npc)?
-        } else {
-            self.build_archetype(hero_npc, arch_id)?
-        };
+        if arch_id.starts_with("neutral:") {
+            if let Some(ov) = self.neutral_hero_override(arch_id, hero_npc) {
+                if !ov.skill_order.is_empty() {
+                    return Some(&ov.skill_order);
+                }
+            }
+            let arch = self.default_build_archetype(hero_npc)?;
+            return if arch.skill_order.is_empty() {
+                None
+            } else {
+                Some(&arch.skill_order)
+            };
+        }
+        let arch = self.build_archetype(hero_npc, arch_id)?;
         if arch.skill_order.is_empty() {
             None
         } else {
@@ -1433,6 +1503,11 @@ impl MidwayDb {
     /// Adaptive trap-filtered Diff-5 complete 6-slot kits for `(hero_npc, arch_id)`.
     pub fn arch_kits(&self, hero_npc: &str, arch_id: &str) -> &[ArchKit] {
         if arch_id.starts_with("neutral:") {
+            if let Some(ov) = self.neutral_hero_override(arch_id, hero_npc) {
+                if !ov.kits.is_empty() {
+                    return ov.kits.as_slice();
+                }
+            }
             return self
                 .neutral_archetype(arch_id)
                 .map(|n| n.kits.as_slice())
@@ -1451,6 +1526,18 @@ impl MidwayDb {
         item_id: &str,
     ) -> Option<&ArchItemTiming> {
         if arch_id.starts_with("neutral:") {
+            if let Some(t) = self
+                .neutral_hero_override(arch_id, hero_npc)
+                .and_then(|ov| ov.item_timings.get(item_id))
+            {
+                return Some(t);
+            }
+            if let Some(t) = self
+                .default_build_archetype(hero_npc)
+                .and_then(|a| a.item_timings.get(item_id))
+            {
+                return Some(t);
+            }
             return self
                 .neutral_archetype(arch_id)
                 .and_then(|n| n.item_timings.get(item_id));
@@ -1873,7 +1960,10 @@ impl MidwayDb {
     pub fn classify_arch_skills(&self, hero_npc: &str, arch_id: &str) -> ArchSkillProfile {
         let mut profile = ArchSkillProfile::default();
         let aug_stats: Option<&BTreeMap<String, f32>> = if arch_id.starts_with("neutral:") {
-            self.neutral_archetype(arch_id).map(|n| &n.aug_stats)
+            self.neutral_hero_override(arch_id, hero_npc)
+                .filter(|ov| !ov.aug_stats.is_empty())
+                .map(|ov| &ov.aug_stats)
+                .or_else(|| self.neutral_archetype(arch_id).map(|n| &n.aug_stats))
         } else {
             self.build_archetype(hero_npc, arch_id).map(|a| &a.aug_stats)
         };

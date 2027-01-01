@@ -22,8 +22,8 @@ use std::time::Duration;
 
 use dbt::core::midway::data::{
     apply_splashy_sanity_gate, hero_primary_attr, AffixStackStat, ArchItemStat, ArchItemTiming,
-    ArchKit, ArchTransitionItem, Archetype, AugmentItemSynergy, HeroBuildArchetype, ItemCategory,
-    MidwayData, MidwayItem, CORE_STEPPING_STONES,
+    ArchKit, ArchTransitionItem, Archetype, AugmentItemSynergy, HeroBuildArchetype,
+    HeroNeutralOverride, ItemCategory, MidwayData, MidwayHero, MidwayItem, CORE_STEPPING_STONES,
 };
 use dbt::core::midway::hero_qwer_slots;
 use flate2::read::GzDecoder;
@@ -1565,6 +1565,7 @@ pub fn cmd_bake_midway_n5(repo_root: &Path, args: &[String]) -> Result<(), Strin
     let mut cache_dir: Option<PathBuf> = Some(repo_root.join(DEFAULT_CACHE_DIR));
     let mut live_fetch = false;
     let mut local_lean = false;
+    let mut neutral_by_hero_only = false;
     let mut local_lean_path: Option<PathBuf> = None;
     let mut since_date: Option<u32> = Some(DEFAULT_LIVE_SINCE_DATE);
     let mut half_life_days: Option<f64> = None;
@@ -1624,6 +1625,10 @@ pub fn cmd_bake_midway_n5(repo_root: &Path, args: &[String]) -> Result<(), Strin
                 live_fetch = true;
                 i += 1;
             }
+            "--neutral-by-hero-only" => {
+                neutral_by_hero_only = true;
+                i += 1;
+            }
             "--local-lean" => {
                 local_lean = true;
                 if let Some(next) = args.get(i + 1) {
@@ -1674,14 +1679,25 @@ pub fn cmd_bake_midway_n5(repo_root: &Path, args: &[String]) -> Result<(), Strin
         (lean_path.display().to_string(), agg, recs)
     };
 
-    // Execute the 3-step acyclic pipeline (v0.6.1 ERC + MH-EB skill/hero/pair)
-    let (report, cf_report) = apply_eco_pipeline_3step(
-        &mut md,
-        &eco_agg,
-        &forming_records,
-        &offers,
-        &mom_tables,
-    )?;
+    // Execute the 3-step acyclic pipeline (v0.6.1 ERC + MH-EB skill/hero/pair),
+    // or preserve existing live-baked hero/aghanim/global tables and only bake `neutral_archetypes[*].by_hero`.
+    let (report, cf_report) = if neutral_by_hero_only {
+        apply_neutral_by_hero_only_pipeline(
+            &mut md,
+            &eco_agg,
+            &forming_records,
+            &offers,
+            &mom_tables,
+        )?
+    } else {
+        apply_eco_pipeline_3step(
+            &mut md,
+            &eco_agg,
+            &forming_records,
+            &offers,
+            &mom_tables,
+        )?
+    };
 
     // Sanitize all Chinese player-facing copy (official Dota 2 terminology, 0 semicolons, 0 em-dashes)
     for it in &mut md.items {
@@ -2053,24 +2069,34 @@ fn update_visitor_and_lto_from_agg(
         .flatten();
     let primary_attr = hero_primary_attr(hero_npc);
 
-    visitor_stats.clear();
+    // Offline `--local-lean` does not include visitor dialogs; preserve existing baked `visitor_stats`.
+    let has_dialog_source = !eco.global_dialogs.is_empty() || !agg.dialogs.is_empty();
+    if has_dialog_source {
+        visitor_stats.clear();
+    }
 
     // Candidate (npc, opt) keys: union of archetype dialogs and hero-level optional service dialogs
-    let mut keys: HashSet<(String, String)> = agg.dialogs.keys().cloned().collect();
-    if let Some(hm) = hero_dlg {
-        for (npc, opt) in hm.keys() {
-            if matches!(
-                npc.as_str(),
-                "Ditto"
-                    | "AugmentSmith"
-                    | "AugmentTuner"
-                    | "Scrappy"
-                    | "LifeBroker"
-                    | "Rubick"
-                    | "EggKeeper"
-                    | "Doozy"
-            ) {
-                keys.insert((npc.clone(), opt.clone()));
+    let mut keys: HashSet<(String, String)> = if has_dialog_source {
+        agg.dialogs.keys().cloned().collect()
+    } else {
+        HashSet::new()
+    };
+    if has_dialog_source {
+        if let Some(hm) = hero_dlg {
+            for (npc, opt) in hm.keys() {
+                if matches!(
+                    npc.as_str(),
+                    "Ditto"
+                        | "AugmentSmith"
+                        | "AugmentTuner"
+                        | "Scrappy"
+                        | "LifeBroker"
+                        | "Rubick"
+                        | "EggKeeper"
+                        | "Doozy"
+                ) {
+                    keys.insert((npc.clone(), opt.clone()));
+                }
             }
         }
     }
@@ -2646,7 +2672,7 @@ fn apply_eco_pipeline_3step(
     }
 
     // Export empirical augment stacking decay / cap stats (`affix_stack_stats`)
-    {
+    if !eco.affix_1x.is_empty() || !eco.affix_2plus.is_empty() {
         let mut stack_map: BTreeMap<String, AffixStackStat> = BTreeMap::new();
         for (aug_short, st1) in &eco.affix_1x {
             let c1 = eco.affix_1x_clear.get(aug_short).copied().unwrap_or(0);
@@ -2885,9 +2911,19 @@ fn apply_eco_pipeline_3step(
                     None,
                     Some(&mut skill_order),
                 );
-                let item_timings = build_timings_from_agg(agg, &item_map);
-                let mut visitor_stats = BTreeMap::new();
-                let mut lto_stats = BTreeMap::new();
+                let prev_agha = hero.aghanim_archetype.as_ref();
+                let item_timings = if !agg.item_timings.is_empty() {
+                    build_timings_from_agg(agg, &item_map)
+                } else {
+                    prev_agha
+                        .map(|a| a.item_timings.clone())
+                        .unwrap_or_default()
+                };
+                let mut visitor_stats = prev_agha
+                    .map(|a| a.visitor_stats.clone())
+                    .unwrap_or_default();
+                let mut lto_stats = prev_agha.map(|a| a.lto_stats.clone()).unwrap_or_default();
+                let prev_guide = prev_agha.map(|a| a.guide_zh.clone()).unwrap_or_default();
                 update_visitor_and_lto_from_agg(
                     &hero.npc,
                     default_role,
@@ -2941,7 +2977,7 @@ fn apply_eco_pipeline_3step(
                     visitor_stats,
                     lto_stats,
                     skill_order,
-                    guide_zh: String::new(),
+                    guide_zh: prev_guide,
                 });
             }
         }
@@ -3019,6 +3055,367 @@ fn apply_eco_pipeline_3step(
         pure_clusters_by_arch.insert(narch.id.clone(), all_clusters);
     }
 
+    // ==================== STEP 1b: Hero-Specialized `by_hero` Overrides for All 5 Neutral Archetypes ====================
+    // For every `(hero_npc × neutral_souvenir)` pair (31 × 5 = 155):
+    // - Sample-sufficient (`full6 >= 12 || clears >= 20`): cluster real hero-specific `(hero, neutral)` 6-slot clears,
+    //   strictly filtered by hero-legal non-off-role items;
+    // - Small-sample fallback: Empirical Bayes fusion anchored on the hero's role-matched native archetype prior,
+    //   strictly rejecting cross-role support items (`item_ristuls_devotion`, `item_glimmer_cape`, `item_guardian_greaves`)
+    //   for non-Support heroes.
+    let affix_by_short: HashMap<&str, &dbt::core::midway::data::MidwayAffix> = md
+        .affixes
+        .iter()
+        .map(|a| (a.short.as_str(), a))
+        .collect();
+    let heroes_snapshot: Vec<MidwayHero> = md.heroes.clone();
+
+    let hero_allows_neutral_item = |hero: &MidwayHero, item_id: &str| -> bool {
+        let cid = canonical_item_id(item_id);
+        let Some(it) = item_map.get(cid) else {
+            return false;
+        };
+        if !it.heroes.is_empty() && !it.heroes.iter().any(|h| h == &hero.npc) {
+            return false;
+        }
+        let is_support_hero = hero.archetypes.contains(&Archetype::Support)
+            || hero
+                .build_archetypes
+                .iter()
+                .any(|a| a.role_archetype == Archetype::Support);
+        if !is_support_hero {
+            const DEDICATED_SUPPORT_ITEMS: &[&str] = &[
+                "item_ristuls_devotion",
+                "item_glimmer_cape",
+                "item_guardian_greaves",
+                "item_mekansm",
+                "item_pipe",
+                "item_solar_crest",
+                "item_pavise",
+                "item_vladmir",
+                "item_dc_boots_of_bearing",
+                "item_dc_tranquil_boots",
+                "item_wand_of_the_brine",
+                "item_dc_telescope",
+                "item_ancient_janggo",
+            ];
+            let is_support_only = DEDICATED_SUPPORT_ITEMS.contains(&cid)
+                || (it.core_archetypes.contains(&Archetype::Support)
+                    && !it
+                        .core_archetypes
+                        .iter()
+                        .any(|r| hero.archetypes.contains(r)));
+            if is_support_only {
+                let own_share = hero.item_stats.get(cid).map(|&(sh, _)| sh).unwrap_or(0.0);
+                if own_share < 8.0 {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+
+    for narch in &mut md.neutral_archetypes {
+        narch.by_hero.clear();
+        let bound_relic_target = format!("item_dark_carnival_relic_{}", narch.souvenir_short);
+        for hero in &heroes_snapshot {
+            let Some(prior_arch) = hero
+                .build_archetypes
+                .iter()
+                .find(|a| a.role_archetype == narch.role_archetype)
+                .or_else(|| hero.build_archetypes.first())
+            else {
+                continue;
+            };
+            let pair_key = format!("{}@{}", narch.id, hero.npc);
+            let agg_opt = eco.archs.get(&pair_key);
+            let raw_clears = agg_opt.map(|a| a.cleared_total.raw_wins).unwrap_or(0);
+            let raw_full6 = agg_opt.map(|a| a.cleared_six_slot.raw_wins).unwrap_or(0);
+            let sufficient_kits = raw_full6 >= 12;
+
+            // Empirical Bayes weight for observed `(hero, neutral)` samples vs hero native prior
+            const EB_PRIOR_K: f64 = 15.0;
+            let alpha = (raw_clears as f64) / (raw_clears as f64 + EB_PRIOR_K);
+
+            // 1. Fused `item_stats` (hero-legal items only, zero off-role support pollution)
+            let mut obs_items: BTreeMap<String, ArchItemStat> = BTreeMap::new();
+            let mut obs_augs: BTreeMap<String, f32> = BTreeMap::new();
+            let mut obs_souvs: BTreeMap<String, f32> = BTreeMap::new();
+            let mut obs_skill_order: Vec<String> = Vec::new();
+            let mut obs_timings: BTreeMap<String, ArchItemTiming> = BTreeMap::new();
+
+            if let Some(agg) = agg_opt {
+                if agg.cleared_total.raw_wins > 0 {
+                    populate_arch_cleared_tables(
+                        &hero.npc,
+                        agg,
+                        None,
+                        &neutral_set,
+                        &mut obs_items,
+                        &mut obs_augs,
+                        &mut obs_souvs,
+                        None,
+                        if raw_clears >= 20 {
+                            Some(&mut obs_skill_order)
+                        } else {
+                            None
+                        },
+                    );
+                    if !agg.item_timings.is_empty() {
+                        obs_timings = build_timings_from_agg(agg, &item_map);
+                    }
+                }
+            }
+
+            let mut cand_items: HashSet<String> = HashSet::new();
+            for k in obs_items.keys() {
+                cand_items.insert(k.clone());
+            }
+            for k in prior_arch.item_stats.keys() {
+                cand_items.insert(k.clone());
+            }
+            for (k, st) in &narch.item_stats {
+                if st.pick_rate >= 0.15 {
+                    cand_items.insert(k.clone());
+                }
+            }
+
+            let mut fused_item_rows: Vec<(String, ArchItemStat)> = Vec::new();
+            for iid in cand_items {
+                if !hero_allows_neutral_item(hero, &iid) {
+                    continue;
+                }
+                let obs_st = obs_items.get(&iid);
+                let prior_st = prior_arch.item_stats.get(&iid);
+                let neut_pr = narch
+                    .item_stats
+                    .get(&iid)
+                    .map(|s| s.pick_rate as f64)
+                    .unwrap_or(0.0);
+                let p_obs = obs_st.map(|s| s.pick_rate as f64).unwrap_or(0.0);
+                let p_prior = prior_st.map(|s| s.pick_rate as f64).unwrap_or(0.0);
+                // Blend observed `(hero, neutral)` with hero's native prior + modest legal neutral synergy
+                let p_prior_with_syn = (p_prior * 0.88 + neut_pr * 0.12).clamp(0.0, 1.0);
+                let p_fused = (alpha * p_obs + (1.0 - alpha) * p_prior_with_syn).clamp(0.0, 1.0);
+                let obs_n = obs_st.map(|s| s.sample_n).unwrap_or(0);
+                let prior_n = prior_st.map(|s| s.sample_n).unwrap_or(0);
+                let eff_n = if obs_n > 0 { obs_n } else { prior_n };
+                if p_fused >= 0.015 || obs_n >= 2 {
+                    fused_item_rows.push((
+                        iid,
+                        ArchItemStat {
+                            pick_rate: round4_f32(p_fused),
+                            sample_n: eff_n.max(1),
+                            miss_drop: prior_st.map(|s| s.miss_drop).unwrap_or(0.0),
+                            miss_eff_n: prior_st.map(|s| s.miss_eff_n).unwrap_or(0),
+                        },
+                    ));
+                }
+            }
+            fused_item_rows.sort_by(|a, b| {
+                b.1.pick_rate
+                    .total_cmp(&a.1.pick_rate)
+                    .then_with(|| b.1.sample_n.cmp(&a.1.sample_n))
+                    .then_with(|| a.0.cmp(&b.0))
+            });
+            fused_item_rows.truncate(45);
+            let item_stats: BTreeMap<String, ArchItemStat> = fused_item_rows.into_iter().collect();
+
+            // 2. Hero-specific `aug_stats` (hero's own skills + Item pool + bound neutral souvenir's affixes)
+            let mut cand_augs: HashSet<String> = HashSet::new();
+            for k in obs_augs.keys() {
+                cand_augs.insert(k.clone());
+            }
+            for k in prior_arch.aug_stats.keys() {
+                cand_augs.insert(k.clone());
+            }
+            for k in narch.aug_stats.keys() {
+                if affix_by_short
+                    .get(k.as_str())
+                    .is_some_and(|af| af.pool == "Souvenir" && af.target == bound_relic_target)
+                {
+                    cand_augs.insert(k.clone());
+                }
+            }
+            let mut aug_rows: Vec<(String, f32)> = Vec::new();
+            for ak in cand_augs {
+                let Some(af) = affix_by_short.get(ak.as_str()) else {
+                    continue;
+                };
+                let is_bound_souv =
+                    af.pool == "Souvenir" && af.target == bound_relic_target;
+                let allowed = is_bound_souv
+                    || af.pool == "Item"
+                    || (!af.hero.is_empty() && af.hero == hero.npc);
+                if !allowed {
+                    continue;
+                }
+                let v_obs = obs_augs.get(&ak).copied().unwrap_or(0.0) as f64;
+                let v_prior = if is_bound_souv {
+                    narch.aug_stats.get(&ak).copied().unwrap_or(0.0) as f64
+                } else {
+                    prior_arch.aug_stats.get(&ak).copied().unwrap_or(0.0) as f64
+                };
+                let v_fused = if is_bound_souv && raw_clears < 20 {
+                    v_prior.max(v_obs)
+                } else {
+                    alpha * v_obs + (1.0 - alpha) * v_prior
+                };
+                if v_fused >= 1.0 {
+                    aug_rows.push((ak, round1_f32(v_fused.clamp(0.1, 100.0))));
+                }
+            }
+            aug_rows.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            aug_rows.truncate(40);
+            let aug_stats: BTreeMap<String, f32> = aug_rows.into_iter().collect();
+
+            // 3. Hero-specific `souv_stats` (excluding the neutral archetype's own souvenir)
+            let mut cand_souvs: HashSet<String> = HashSet::new();
+            for k in obs_souvs.keys() {
+                cand_souvs.insert(k.clone());
+            }
+            for k in prior_arch.souv_stats.keys() {
+                cand_souvs.insert(k.clone());
+            }
+            let mut souv_rows: Vec<(String, f32)> = Vec::new();
+            for sk in cand_souvs {
+                if sk == narch.souvenir_short {
+                    continue;
+                }
+                let v_obs = obs_souvs.get(&sk).copied().unwrap_or(0.0) as f64;
+                let v_prior = prior_arch.souv_stats.get(&sk).copied().unwrap_or(0.0) as f64;
+                let v_fused = alpha * v_obs + (1.0 - alpha) * v_prior;
+                if v_fused >= 1.5 {
+                    souv_rows.push((sk, round1_f32(v_fused.clamp(0.1, 100.0))));
+                }
+            }
+            souv_rows.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            souv_rows.truncate(25);
+            let souv_stats: BTreeMap<String, f32> = souv_rows.into_iter().collect();
+
+            // 4. Hero-specific `skill_order`
+            let skill_order = if obs_skill_order.len() >= 3 {
+                obs_skill_order
+            } else {
+                prior_arch.skill_order.clone()
+            };
+
+            // 5. Hero-specific `item_timings` (real observed merged with hero prior)
+            let mut item_timings: BTreeMap<String, ArchItemTiming> = BTreeMap::new();
+            for (k, v) in &prior_arch.item_timings {
+                if item_stats.contains_key(k) {
+                    item_timings.insert(k.clone(), v.clone());
+                }
+            }
+            for (k, v) in obs_timings {
+                if item_stats.contains_key(&k) {
+                    item_timings.insert(k, v);
+                }
+            }
+
+            // 6. Hero-specific 6-slot `kits`:
+            //    - Sample-sufficient: cluster real hero-legal `(hero, neutral)` 6-slot clears;
+            //    - Small-sample / sparse: anchor on hero's `prior_arch.kits` filtered strictly by `hero_allows_neutral_item`
+            //      and re-ranked by affinity with fused `item_stats`.
+            let mut kits: Vec<ArchKit> = Vec::new();
+            let mut effective_full6 = raw_full6;
+            if sufficient_kits {
+                if let Some(agg) = agg_opt {
+                    let filtered_6slot: HashMap<Vec<String>, EcoStat> = agg
+                        .cleared_builds_6slot
+                        .iter()
+                        .filter(|(items, _)| {
+                            items.iter().all(|id| hero_allows_neutral_item(hero, id))
+                        })
+                        .map(|(k, v)| (k.clone(), *v))
+                        .collect();
+                    if !filtered_6slot.is_empty() {
+                        let role_key = prior_arch.role_archetype.key();
+                        let all_cl = cluster_kits_antique_medoid(
+                            &filtered_6slot,
+                            &item_map,
+                            &item_costs,
+                            &non_boots_antiques,
+                            &item_timings,
+                        );
+                        let mut pure: Vec<ClusteredKit> = all_cl
+                            .iter()
+                            .filter(|c| kit_is_role_pure(role_key, &c.kit.items))
+                            .cloned()
+                            .collect();
+                        if pure.is_empty() {
+                            pure = all_cl;
+                        }
+                        if !pure.is_empty() {
+                            kits = pure.iter().take(5).map(|c| c.kit.clone()).collect();
+                            pure_clusters_by_arch.insert(pair_key.clone(), pure);
+                        }
+                    }
+                }
+            }
+
+            if kits.is_empty() {
+                let mut prior_kits: Vec<(ArchKit, f64)> = prior_arch
+                    .kits
+                    .iter()
+                    .filter(|k| k.items.iter().all(|id| hero_allows_neutral_item(hero, id)))
+                    .map(|k| {
+                        let mut k2 = k.clone();
+                        k2.flex_items
+                            .retain(|fid| hero_allows_neutral_item(hero, fid));
+                        // Score prior kit by alignment with fused `(hero, neutral)` item probabilities
+                        let aff: f64 = k2
+                            .items
+                            .iter()
+                            .map(|id| {
+                                item_stats
+                                    .get(id)
+                                    .map(|s| s.pick_rate as f64)
+                                    .unwrap_or(0.0)
+                            })
+                            .sum();
+                        let sc = (k2.pick_pct as f64) * (0.65 + 0.35 * (aff / 3.0).clamp(0.0, 2.0));
+                        (k2, sc)
+                    })
+                    .collect();
+                prior_kits.sort_by(|a, b| b.1.total_cmp(&a.1));
+                prior_kits.truncate(5);
+                let tot_sc: f64 = prior_kits.iter().map(|x| x.1).sum::<f64>().max(1e-6);
+                kits = prior_kits
+                    .into_iter()
+                    .map(|(mut k, sc)| {
+                        k.pick_pct = round1_f32((100.0 * sc / tot_sc).clamp(0.0, 100.0));
+                        k
+                    })
+                    .collect();
+                effective_full6 = prior_arch.full6_n;
+            }
+            // Ensure timings cover every item appearing in the selected kits
+            for k in &kits {
+                for iid in &k.items {
+                    if !item_timings.contains_key(iid) {
+                        if let Some(t) = prior_arch.item_timings.get(iid) {
+                            item_timings.insert(iid.clone(), t.clone());
+                        }
+                    }
+                }
+            }
+
+            narch.by_hero.insert(
+                hero.npc.clone(),
+                HeroNeutralOverride {
+                    sample_n: raw_clears,
+                    full6_n: effective_full6,
+                    kits,
+                    item_stats,
+                    aug_stats,
+                    souv_stats,
+                    item_timings,
+                    skill_order,
+                },
+            );
+        }
+    }
+
     // ==================== STEP 2: Pure Counterfactual `miss_drop` (Zero Supply Feedback) ====================
     let domains = build_forming_domains(md, forming_records);
     let (mut cf_report, d_arch_map) = compute_arch_item_miss_drops(md, &domains);
@@ -3041,6 +3438,10 @@ fn apply_eco_pipeline_3step(
             for nr in &r.neutral_relics {
                 recs_by_arch
                     .entry(format!("neutral:{nr}"))
+                    .or_default()
+                    .push(r);
+                recs_by_arch
+                    .entry(format!("neutral:{nr}@{}", r.hero_npc))
                     .or_default()
                     .push(r);
             }
@@ -3172,11 +3573,539 @@ fn apply_eco_pipeline_3step(
             }
         }
         report.total_transitions += narch.transitions.len();
+
+        // ERC-calibrate sample-sufficient `by_hero` neutral kit clusters (keeping top 5)
+        for (hero_npc, ov) in &mut narch.by_hero {
+            let pair_key = format!("{}@{hero_npc}", narch.id);
+            if let Some(clusters) = pure_clusters_by_arch.get(&pair_key) {
+                let pair_recs = recs_by_arch
+                    .get(&pair_key)
+                    .map(|v| v.as_slice())
+                    .unwrap_or(&empty_recs);
+                calibrate_archetype_supply(
+                    hero_npc,
+                    &mut ov.item_stats,
+                    &mut ov.kits,
+                    &mut ov.full6_n,
+                    Some(clusters.as_slice()),
+                    pair_recs,
+                    &item_map,
+                    &item_costs,
+                    &non_boots_antiques,
+                    offers,
+                    mom,
+                );
+                ov.kits.truncate(5);
+            }
+        }
     }
 
     // ==================== STEP 3b: Refresh `slot_miss_drop` on Finalized Top-8 Kits ====================
     refresh_final_kit_slot_miss_drops(md, &domains, &d_arch_map, &mut cf_report);
 
+    Ok((report, cf_report))
+}
+
+/// Lossless offline bake of `neutral_archetypes[*].by_hero` (31 heroes × 5 neutral souvenirs)
+/// preserving existing full live-baked `md.heroes`, `aghanim_archetype`, and global tables.
+fn apply_neutral_by_hero_only_pipeline(
+    md: &mut MidwayData,
+    eco: &EcoPoolAgg,
+    forming_records: &[FormingRecord],
+    offers: &OffersPool,
+    mom: &MomTables,
+) -> Result<(BakeReport, CounterfactualReport), String> {
+    let item_clone = md.items.clone();
+    let item_map: HashMap<&str, &MidwayItem> =
+        item_clone.iter().map(|i| (i.id.as_str(), i)).collect();
+    let item_costs: HashMap<&str, i32> = item_clone
+        .iter()
+        .map(|i| (i.id.as_str(), i.cost))
+        .collect();
+    let non_boots_antiques: HashSet<&str> = item_clone
+        .iter()
+        .filter(|i| i.category == ItemCategory::Antique && !i.is_boots)
+        .map(|i| i.id.as_str())
+        .collect();
+    let neutral_set: HashSet<&str> = NEUTRAL_ARCHS.iter().map(|(s, _)| *s).collect();
+    let affix_by_short: HashMap<&str, &dbt::core::midway::data::MidwayAffix> = md
+        .affixes
+        .iter()
+        .map(|a| (a.short.as_str(), a))
+        .collect();
+    let heroes_snapshot: Vec<MidwayHero> = md.heroes.clone();
+
+    let hero_allows_neutral_item = |hero: &MidwayHero, item_id: &str| -> bool {
+        let cid = canonical_item_id(item_id);
+        let Some(it) = item_map.get(cid) else {
+            return false;
+        };
+        if !it.heroes.is_empty() && !it.heroes.iter().any(|h| h == &hero.npc) {
+            return false;
+        }
+        let is_support_hero = hero.archetypes.contains(&Archetype::Support)
+            || hero
+                .build_archetypes
+                .iter()
+                .any(|a| a.role_archetype == Archetype::Support);
+        if !is_support_hero {
+            const DEDICATED_SUPPORT_ITEMS: &[&str] = &[
+                "item_ristuls_devotion",
+                "item_glimmer_cape",
+                "item_guardian_greaves",
+                "item_mekansm",
+                "item_pipe",
+                "item_solar_crest",
+                "item_pavise",
+                "item_vladmir",
+                "item_dc_boots_of_bearing",
+                "item_dc_tranquil_boots",
+                "item_wand_of_the_brine",
+                "item_dc_telescope",
+                "item_ancient_janggo",
+            ];
+            let is_support_only = DEDICATED_SUPPORT_ITEMS.contains(&cid)
+                || (it.core_archetypes.contains(&Archetype::Support)
+                    && !it
+                        .core_archetypes
+                        .iter()
+                        .any(|r| hero.archetypes.contains(r)));
+            if is_support_only {
+                let own_share = hero.item_stats.get(cid).map(|&(sh, _)| sh).unwrap_or(0.0);
+                if own_share < 8.0 {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+
+    let mut pure_clusters_by_arch: HashMap<String, Vec<ClusteredKit>> = HashMap::new();
+    for narch in &mut md.neutral_archetypes {
+        narch.by_hero.clear();
+        let bound_relic_target = format!("item_dark_carnival_relic_{}", narch.souvenir_short);
+        for hero in &heroes_snapshot {
+            let Some(prior_arch) = hero
+                .build_archetypes
+                .iter()
+                .find(|a| a.role_archetype == narch.role_archetype)
+                .or_else(|| hero.build_archetypes.first())
+            else {
+                continue;
+            };
+            let pair_key = format!("{}@{}", narch.id, hero.npc);
+            let agg_opt = eco.archs.get(&pair_key);
+            let raw_clears = agg_opt.map(|a| a.cleared_total.raw_wins).unwrap_or(0);
+            let raw_full6 = agg_opt.map(|a| a.cleared_six_slot.raw_wins).unwrap_or(0);
+            let sufficient_kits = raw_full6 >= 12;
+
+            const EB_PRIOR_K: f64 = 15.0;
+            let alpha = (raw_clears as f64) / (raw_clears as f64 + EB_PRIOR_K);
+
+            let mut obs_items: BTreeMap<String, ArchItemStat> = BTreeMap::new();
+            let mut obs_augs: BTreeMap<String, f32> = BTreeMap::new();
+            let mut obs_souvs: BTreeMap<String, f32> = BTreeMap::new();
+            let mut obs_skill_order: Vec<String> = Vec::new();
+            let mut obs_timings: BTreeMap<String, ArchItemTiming> = BTreeMap::new();
+
+            if let Some(agg) = agg_opt {
+                if agg.cleared_total.raw_wins > 0 {
+                    populate_arch_cleared_tables(
+                        &hero.npc,
+                        agg,
+                        None,
+                        &neutral_set,
+                        &mut obs_items,
+                        &mut obs_augs,
+                        &mut obs_souvs,
+                        None,
+                        if raw_clears >= 20 {
+                            Some(&mut obs_skill_order)
+                        } else {
+                            None
+                        },
+                    );
+                    if !agg.item_timings.is_empty() {
+                        obs_timings = build_timings_from_agg(agg, &item_map);
+                    }
+                }
+            }
+
+            let mut cand_items: HashSet<String> = HashSet::new();
+            for k in obs_items.keys() {
+                cand_items.insert(k.clone());
+            }
+            for k in prior_arch.item_stats.keys() {
+                cand_items.insert(k.clone());
+            }
+            for (k, st) in &narch.item_stats {
+                if st.pick_rate >= 0.15 {
+                    cand_items.insert(k.clone());
+                }
+            }
+
+            let mut fused_item_rows: Vec<(String, ArchItemStat)> = Vec::new();
+            for iid in cand_items {
+                if !hero_allows_neutral_item(hero, &iid) {
+                    continue;
+                }
+                let obs_st = obs_items.get(&iid);
+                let prior_st = prior_arch.item_stats.get(&iid);
+                let neut_pr = narch
+                    .item_stats
+                    .get(&iid)
+                    .map(|s| s.pick_rate as f64)
+                    .unwrap_or(0.0);
+                let p_obs = obs_st.map(|s| s.pick_rate as f64).unwrap_or(0.0);
+                let p_prior = prior_st.map(|s| s.pick_rate as f64).unwrap_or(0.0);
+                let p_prior_with_syn = (p_prior * 0.88 + neut_pr * 0.12).clamp(0.0, 1.0);
+                let p_fused = (alpha * p_obs + (1.0 - alpha) * p_prior_with_syn).clamp(0.0, 1.0);
+                let obs_n = obs_st.map(|s| s.sample_n).unwrap_or(0);
+                let prior_n = prior_st.map(|s| s.sample_n).unwrap_or(0);
+                let eff_n = if obs_n > 0 { obs_n } else { prior_n };
+                if p_fused >= 0.015 || obs_n >= 2 {
+                    fused_item_rows.push((
+                        iid,
+                        ArchItemStat {
+                            pick_rate: round4_f32(p_fused),
+                            sample_n: eff_n.max(1),
+                            miss_drop: prior_st.map(|s| s.miss_drop).unwrap_or(0.0),
+                            miss_eff_n: prior_st.map(|s| s.miss_eff_n).unwrap_or(0),
+                        },
+                    ));
+                }
+            }
+            fused_item_rows.sort_by(|a, b| {
+                b.1.pick_rate
+                    .total_cmp(&a.1.pick_rate)
+                    .then_with(|| b.1.sample_n.cmp(&a.1.sample_n))
+                    .then_with(|| a.0.cmp(&b.0))
+            });
+            fused_item_rows.truncate(45);
+            let item_stats: BTreeMap<String, ArchItemStat> = fused_item_rows.into_iter().collect();
+
+            let mut cand_augs: HashSet<String> = HashSet::new();
+            for k in obs_augs.keys() {
+                cand_augs.insert(k.clone());
+            }
+            for k in prior_arch.aug_stats.keys() {
+                cand_augs.insert(k.clone());
+            }
+            for k in narch.aug_stats.keys() {
+                if affix_by_short
+                    .get(k.as_str())
+                    .is_some_and(|af| af.pool == "Souvenir" && af.target == bound_relic_target)
+                {
+                    cand_augs.insert(k.clone());
+                }
+            }
+            let mut aug_rows: Vec<(String, f32)> = Vec::new();
+            for ak in cand_augs {
+                let Some(af) = affix_by_short.get(ak.as_str()) else {
+                    continue;
+                };
+                let is_bound_souv = af.pool == "Souvenir" && af.target == bound_relic_target;
+                let allowed = is_bound_souv
+                    || af.pool == "Item"
+                    || (!af.hero.is_empty() && af.hero == hero.npc);
+                if !allowed {
+                    continue;
+                }
+                let v_obs = obs_augs.get(&ak).copied().unwrap_or(0.0) as f64;
+                let v_prior = if is_bound_souv {
+                    narch.aug_stats.get(&ak).copied().unwrap_or(0.0) as f64
+                } else {
+                    prior_arch.aug_stats.get(&ak).copied().unwrap_or(0.0) as f64
+                };
+                let v_fused = if is_bound_souv && raw_clears < 20 {
+                    v_prior.max(v_obs)
+                } else {
+                    alpha * v_obs + (1.0 - alpha) * v_prior
+                };
+                if v_fused >= 1.0 {
+                    aug_rows.push((ak, round1_f32(v_fused.clamp(0.1, 100.0))));
+                }
+            }
+            aug_rows.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            aug_rows.truncate(40);
+            let aug_stats: BTreeMap<String, f32> = aug_rows.into_iter().collect();
+
+            let mut cand_souvs: HashSet<String> = HashSet::new();
+            for k in obs_souvs.keys() {
+                cand_souvs.insert(k.clone());
+            }
+            for k in prior_arch.souv_stats.keys() {
+                cand_souvs.insert(k.clone());
+            }
+            let mut souv_rows: Vec<(String, f32)> = Vec::new();
+            for sk in cand_souvs {
+                if sk == narch.souvenir_short {
+                    continue;
+                }
+                let v_obs = obs_souvs.get(&sk).copied().unwrap_or(0.0) as f64;
+                let v_prior = prior_arch.souv_stats.get(&sk).copied().unwrap_or(0.0) as f64;
+                let v_fused = alpha * v_obs + (1.0 - alpha) * v_prior;
+                if v_fused >= 1.5 {
+                    souv_rows.push((sk, round1_f32(v_fused.clamp(0.1, 100.0))));
+                }
+            }
+            souv_rows.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            souv_rows.truncate(25);
+            let souv_stats: BTreeMap<String, f32> = souv_rows.into_iter().collect();
+
+            let skill_order = if obs_skill_order.len() >= 3 {
+                obs_skill_order
+            } else {
+                prior_arch.skill_order.clone()
+            };
+
+            let mut item_timings: BTreeMap<String, ArchItemTiming> = BTreeMap::new();
+            for (k, v) in &prior_arch.item_timings {
+                if item_stats.contains_key(k) {
+                    item_timings.insert(k.clone(), v.clone());
+                }
+            }
+            for (k, v) in obs_timings {
+                if item_stats.contains_key(&k) {
+                    item_timings.insert(k, v);
+                }
+            }
+
+            let mut kits: Vec<ArchKit> = Vec::new();
+            let mut effective_full6 = raw_full6;
+            if sufficient_kits {
+                if let Some(agg) = agg_opt {
+                    let filtered_6slot: HashMap<Vec<String>, EcoStat> = agg
+                        .cleared_builds_6slot
+                        .iter()
+                        .filter(|(items, _)| {
+                            items.iter().all(|id| hero_allows_neutral_item(hero, id))
+                        })
+                        .map(|(k, v)| (k.clone(), *v))
+                        .collect();
+                    if !filtered_6slot.is_empty() {
+                        let role_key = prior_arch.role_archetype.key();
+                        let all_cl = cluster_kits_antique_medoid(
+                            &filtered_6slot,
+                            &item_map,
+                            &item_costs,
+                            &non_boots_antiques,
+                            &item_timings,
+                        );
+                        let mut pure: Vec<ClusteredKit> = all_cl
+                            .iter()
+                            .filter(|c| kit_is_role_pure(role_key, &c.kit.items))
+                            .cloned()
+                            .collect();
+                        if pure.is_empty() {
+                            pure = all_cl;
+                        }
+                        if !pure.is_empty() {
+                            kits = pure.iter().take(5).map(|c| c.kit.clone()).collect();
+                            pure_clusters_by_arch.insert(pair_key.clone(), pure);
+                        }
+                    }
+                }
+            }
+
+            if kits.is_empty() {
+                let mut prior_kits: Vec<(ArchKit, f64)> = prior_arch
+                    .kits
+                    .iter()
+                    .filter(|k| k.items.iter().all(|id| hero_allows_neutral_item(hero, id)))
+                    .map(|k| {
+                        let mut k2 = k.clone();
+                        k2.flex_items
+                            .retain(|fid| hero_allows_neutral_item(hero, fid));
+                        let aff: f64 = k2
+                            .items
+                            .iter()
+                            .map(|id| {
+                                item_stats
+                                    .get(id)
+                                    .map(|s| s.pick_rate as f64)
+                                    .unwrap_or(0.0)
+                            })
+                            .sum();
+                        let sc = (k2.pick_pct as f64) * (0.65 + 0.35 * (aff / 3.0).clamp(0.0, 2.0));
+                        (k2, sc)
+                    })
+                    .collect();
+                prior_kits.sort_by(|a, b| b.1.total_cmp(&a.1));
+                prior_kits.truncate(5);
+                let tot_sc: f64 = prior_kits.iter().map(|x| x.1).sum::<f64>().max(1e-6);
+                kits = prior_kits
+                    .into_iter()
+                    .map(|(mut k, sc)| {
+                        k.pick_pct = round1_f32((100.0 * sc / tot_sc).clamp(0.0, 100.0));
+                        k
+                    })
+                    .collect();
+                effective_full6 = prior_arch.full6_n;
+            }
+            for k in &kits {
+                for iid in &k.items {
+                    if !item_timings.contains_key(iid) {
+                        if let Some(t) = prior_arch.item_timings.get(iid) {
+                            item_timings.insert(iid.clone(), t.clone());
+                        }
+                    }
+                }
+            }
+
+            narch.by_hero.insert(
+                hero.npc.clone(),
+                HeroNeutralOverride {
+                    sample_n: raw_clears,
+                    full6_n: effective_full6,
+                    kits,
+                    item_stats,
+                    aug_stats,
+                    souv_stats,
+                    item_timings,
+                    skill_order,
+                },
+            );
+        }
+    }
+
+    // ERC-calibrate sample-sufficient `by_hero` clusters & refresh counterfactual `miss_drop` / `slot_miss_drop`
+    let domains = build_forming_domains(md, forming_records);
+    let mut recs_by_pair: HashMap<String, Vec<&FormingRecord>> = HashMap::new();
+    for r in forming_records {
+        if !r.is_agha_run {
+            for nr in &r.neutral_relics {
+                recs_by_pair
+                    .entry(format!("neutral:{nr}@{}", r.hero_npc))
+                    .or_default()
+                    .push(r);
+            }
+        }
+    }
+    let empty_recs: Vec<&FormingRecord> = Vec::new();
+    let mut cf_report = CounterfactualReport {
+        forming_rows: domains.forming_rows,
+        ..Default::default()
+    };
+    let mut d_arch_map: HashMap<(String, String), f64> = HashMap::new();
+    for narch in &mut md.neutral_archetypes {
+        let narch_id = narch.id.clone();
+        for (hero_npc, ov) in &mut narch.by_hero {
+            let pair_key = format!("{narch_id}@{hero_npc}");
+            if let Some(clusters) = pure_clusters_by_arch.get(&pair_key) {
+                let pair_recs = recs_by_pair
+                    .get(&pair_key)
+                    .map(|v| v.as_slice())
+                    .unwrap_or(&empty_recs);
+                calibrate_archetype_supply(
+                    hero_npc,
+                    &mut ov.item_stats,
+                    &mut ov.kits,
+                    &mut ov.full6_n,
+                    Some(clusters.as_slice()),
+                    pair_recs,
+                    &item_map,
+                    &item_costs,
+                    &non_boots_antiques,
+                    offers,
+                    mom,
+                );
+                ov.kits.truncate(5);
+            }
+            let nh_dom = domains
+                .neutral_hero_domains
+                .get(&(narch.souvenir_short.clone(), hero_npc.clone()))
+                .filter(|v| v.len() >= 25);
+            let (h_domain, h_mean_wr) = if let Some(v) = nh_dom {
+                let m = v.iter().map(|r| r.win).sum::<f64>() / v.len() as f64;
+                (v.as_slice(), m)
+            } else {
+                domains
+                    .hero_domains
+                    .get(hero_npc)
+                    .map(|(v, m)| (v.as_slice(), *m))
+                    .unwrap_or((&[], 0.5))
+            };
+            let ov_top_kit_ids: Vec<u16> = ov
+                .kits
+                .first()
+                .map(|k| {
+                    k.items
+                        .iter()
+                        .filter_map(|id| domains.interner.get(id))
+                        .collect()
+                })
+                .unwrap_or_default();
+            for (item_id, st) in &mut ov.item_stats {
+                let x_id = domains.interner.get(item_id).unwrap_or(u16::MAX);
+                let (raw_a, u_a, pu) = if x_id != u16::MAX && !h_domain.is_empty() {
+                    eval_arch_drop(h_domain, h_mean_wr, None, x_id, &ov_top_kit_ids)
+                } else {
+                    (0.0, 0.0, false)
+                };
+                if pu {
+                    cf_report.extreme_prior_triggers += 1;
+                }
+                let mu0 = compute_mu0(Some(st));
+                let d_arch = shrink_d_arch(u_a, raw_a, mu0);
+                st.miss_drop = round_drop(d_arch);
+                st.miss_eff_n = u_a.floor().max(0.0) as u32;
+                d_arch_map.insert((pair_key.clone(), item_id.clone()), d_arch);
+                cf_report.neutral_item_stats_updated += 1;
+            }
+            for kit in &mut ov.kits {
+                let mut kit_ids = [u16::MAX; 6];
+                for (idx, id) in kit.items.iter().enumerate() {
+                    kit_ids[idx] = domains.interner.get(id).unwrap_or(u16::MAX);
+                }
+                let mut slot_drops = Vec::with_capacity(6);
+                for (idx, item_id) in kit.items.iter().enumerate() {
+                    let x_id = kit_ids[idx];
+                    let d_arch = d_arch_map
+                        .get(&(pair_key.clone(), item_id.clone()))
+                        .copied()
+                        .unwrap_or(0.0);
+                    let (raw_kit, u_kit, _) = if x_id != u16::MAX && !h_domain.is_empty() {
+                        eval_kit_loo_drop(h_domain, h_mean_wr, x_id, &kit_ids)
+                    } else {
+                        (0.0, 0.0, false)
+                    };
+                    slot_drops.push(round_drop(shrink_d_kit(u_kit, raw_kit, d_arch)));
+                }
+                kit.slot_miss_drop = slot_drops;
+                cf_report.neutral_kits_updated += 1;
+            }
+        }
+    }
+
+    let report = BakeReport {
+        hero_archs_kept: md.heroes.iter().map(|h| h.build_archetypes.len()).sum(),
+        hidden_archs: Vec::new(),
+        hero_kits: md
+            .heroes
+            .iter()
+            .flat_map(|h| h.build_archetypes.iter())
+            .map(|a| a.kits.len())
+            .sum(),
+        agha_kits: md
+            .heroes
+            .iter()
+            .filter_map(|h| h.aghanim_archetype.as_ref())
+            .map(|a| a.kits.len())
+            .sum(),
+        neutral_kits: md
+            .neutral_archetypes
+            .iter()
+            .map(|n| n.kits.len() + n.by_hero.values().map(|o| o.kits.len()).sum::<usize>())
+            .sum(),
+        fallback_kits: 0,
+        total_transitions: md
+            .heroes
+            .iter()
+            .flat_map(|h| h.build_archetypes.iter())
+            .map(|a| a.transitions.len())
+            .sum(),
+    };
     Ok((report, cf_report))
 }
 
@@ -3682,6 +4611,7 @@ fn process_raw_match_line(
                 if souvs_dedup.iter().any(|s| s == short) {
                     neutral_relics.push(short.to_string());
                     target_archs.push(format!("neutral:{short}"));
+                    target_archs.push(format!("neutral:{short}@{}", p.hero));
                 }
             }
         }
@@ -4556,6 +5486,7 @@ fn run_local_lean_eco_stream(
                     if souvs_dedup.iter().any(|s| s == short) {
                         neutral_relics.push(short.to_string());
                         target_archs.push(format!("neutral:{short}"));
+                        target_archs.push(format!("neutral:{short}@{}", p.h));
                     }
                 }
             }
@@ -4922,6 +5853,7 @@ struct FormingDomains {
     hero_domains: HashMap<String, (Vec<InternedFormingRec>, f64)>,
     hero_agha_domains: HashMap<String, (Vec<InternedFormingRec>, f64)>,
     neutral_domains: HashMap<String, Vec<InternedFormingRec>>,
+    neutral_hero_domains: HashMap<(String, String), Vec<InternedFormingRec>>,
 }
 
 fn assign_tertile_bucket(nw: i32, t1: i32, t2: i32) -> usize {
@@ -5133,6 +6065,16 @@ fn build_forming_domains(md: &MidwayData, records: &[FormingRecord]) -> FormingD
                 interner.intern(id);
             }
         }
+        for ov in narch.by_hero.values() {
+            for k in ov.item_stats.keys() {
+                interner.intern(k);
+            }
+            for kit in &ov.kits {
+                for id in &kit.items {
+                    interner.intern(id);
+                }
+            }
+        }
     }
 
     let mut raw_by_hero: HashMap<&str, Vec<&FormingRecord>> = HashMap::new();
@@ -5148,6 +6090,8 @@ fn build_forming_domains(md: &MidwayData, records: &[FormingRecord]) -> FormingD
     let mut hero_domains: HashMap<String, (Vec<InternedFormingRec>, f64)> = HashMap::new();
     let mut hero_agha_domains: HashMap<String, (Vec<InternedFormingRec>, f64)> = HashMap::new();
     let mut neutral_domains: HashMap<String, Vec<InternedFormingRec>> = HashMap::new();
+    let mut neutral_hero_domains: HashMap<(String, String), Vec<InternedFormingRec>> =
+        HashMap::new();
 
     for (hero_npc, hrecs) in raw_by_hero {
         let mut nws: Vec<i32> = hrecs.iter().map(|r| r.nw).collect();
@@ -5196,15 +6140,17 @@ fn build_forming_domains(md: &MidwayData, records: &[FormingRecord]) -> FormingD
                     arch_id: r.hero_arch_id.clone(),
                 };
                 for nr in &r.neutral_relics {
-                    neutral_domains
-                        .entry(nr.clone())
+                    let nrec = InternedFormingRec {
+                        win: rec.win,
+                        bucket: rec.bucket,
+                        items: rec.items.clone(),
+                        arch_id: None,
+                    };
+                    neutral_hero_domains
+                        .entry((nr.clone(), hero_npc.to_string()))
                         .or_default()
-                        .push(InternedFormingRec {
-                            win: rec.win,
-                            bucket: rec.bucket,
-                            items: rec.items.clone(),
-                            arch_id: None,
-                        });
+                        .push(nrec.clone());
+                    neutral_domains.entry(nr.clone()).or_default().push(nrec);
                 }
                 regular_wins += win;
                 regular.push(rec);
@@ -5231,6 +6177,7 @@ fn build_forming_domains(md: &MidwayData, records: &[FormingRecord]) -> FormingD
         hero_domains,
         hero_agha_domains,
         neutral_domains,
+        neutral_hero_domains,
     }
 }
 
@@ -5363,6 +6310,52 @@ fn compute_arch_item_miss_drops(
             d_arch_map.insert((narch_id.clone(), item_id.clone()), d_arch);
             report.neutral_item_stats_updated += 1;
         }
+
+        // Update hero-specialized `by_hero` item `miss_drop` using `(neutral, hero)` forming domain
+        // (falling back to the hero's full regular forming domain when small-sample).
+        for (hero_npc, ov) in &mut narch.by_hero {
+            let nh_dom = domains
+                .neutral_hero_domains
+                .get(&(narch.souvenir_short.clone(), hero_npc.clone()))
+                .filter(|v| v.len() >= 25);
+            let (h_domain, h_mean_wr) = if let Some(v) = nh_dom {
+                let m = v.iter().map(|r| r.win).sum::<f64>() / v.len() as f64;
+                (v.as_slice(), m)
+            } else {
+                domains
+                    .hero_domains
+                    .get(hero_npc)
+                    .map(|(v, m)| (v.as_slice(), *m))
+                    .unwrap_or((&[], 0.5))
+            };
+            let ov_top_kit_ids: Vec<u16> = ov
+                .kits
+                .first()
+                .map(|k| {
+                    k.items
+                        .iter()
+                        .filter_map(|id| domains.interner.get(id))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let pair_key = format!("{narch_id}@{hero_npc}");
+            for (item_id, st) in &mut ov.item_stats {
+                let x_id = domains.interner.get(item_id).unwrap_or(u16::MAX);
+                let (raw_a, u_a, pu) = if x_id != u16::MAX && !h_domain.is_empty() {
+                    eval_arch_drop(h_domain, h_mean_wr, None, x_id, &ov_top_kit_ids)
+                } else {
+                    (0.0, 0.0, false)
+                };
+                if pu {
+                    report.extreme_prior_triggers += 1;
+                }
+                let mu0 = compute_mu0(Some(st));
+                let d_arch = shrink_d_arch(u_a, raw_a, mu0);
+                st.miss_drop = round_drop(d_arch);
+                st.miss_eff_n = u_a.floor().max(0.0) as u32;
+                d_arch_map.insert((pair_key.clone(), item_id.clone()), d_arch);
+            }
+        }
     }
 
     (report, d_arch_map)
@@ -5471,6 +6464,25 @@ fn refresh_final_kit_slot_miss_drops(
         };
         let nid = narch.id.clone();
         report.neutral_kits_updated += fill_kits(&mut narch.kits, &nid, None, domain, mean_wr);
+
+        for (hero_npc, ov) in &mut narch.by_hero {
+            let nh_dom = domains
+                .neutral_hero_domains
+                .get(&(narch.souvenir_short.clone(), hero_npc.clone()))
+                .filter(|v| v.len() >= 25);
+            let (h_domain, h_mean_wr) = if let Some(v) = nh_dom {
+                let m = v.iter().map(|r| r.win).sum::<f64>() / v.len() as f64;
+                (v.as_slice(), m)
+            } else {
+                domains
+                    .hero_domains
+                    .get(hero_npc)
+                    .map(|(v, m)| (v.as_slice(), *m))
+                    .unwrap_or((&[], 0.5))
+            };
+            let pair_key = format!("{nid}@{hero_npc}");
+            let _ = fill_kits(&mut ov.kits, &pair_key, None, h_domain, h_mean_wr);
+        }
     }
 }
 
@@ -6130,6 +7142,7 @@ mod tests {
             visitor_stats: BTreeMap::new(),
             lto_stats: BTreeMap::new(),
             guide_zh: String::new(),
+            by_hero: BTreeMap::new(),
         });
 
         let mut recs = Vec::new();

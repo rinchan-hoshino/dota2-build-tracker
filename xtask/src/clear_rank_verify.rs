@@ -889,6 +889,8 @@ pub fn cmd_verify_clear_rank(repo_root: &Path, args: &[String]) -> Result<(), St
         starred_augments: &[],
         gold: 2200,
         round: 5,
+        diff: 6,
+        shop_factor: 1.0,
         lives: 3,
         has_shard: false,
         has_scepter: false,
