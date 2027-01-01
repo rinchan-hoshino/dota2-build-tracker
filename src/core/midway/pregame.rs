@@ -1308,7 +1308,7 @@ pub struct SocketPickerOverlay {
 pub struct ScannedSocketGear {
     /// Socket index `0..7` left-to-right inside the cell.
     pub socket_k: u8,
-    /// Rarity tier (`1=Common/White, 2=Uncommon/Green, 3=Rare/Blue, 4=Legendary/Gold`; `0` = pure Eldritch).
+    /// Rarity tier (`1=Common/Green, 2=Uncommon/Blue, 3=Rare/Purple, 4=Legendary/Orange`; `0` = pure Eldritch).
     pub tier: u8,
     /// True for standalone pure Eldritch curse (giant red eye, no rarity gear; cleansable, NOT upgradeable).
     pub is_pure_eldritch: bool,
@@ -1332,6 +1332,98 @@ impl SocketSlotVisual {
     }
 }
 
+/// Per-socket occupancy state scanned from a single circular socket inside a 3×3 cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RawSocketSlotState {
+    None,
+    Empty,
+    Filled,
+}
+
+/// Classify all 7 candidate socket positions `k = 0..7` inside a single 3×3 modal cell rect
+/// into `Filled`, `Empty`, or `None` (past the item's socket count).
+/// Preserves exact per-socket index `k` even when an earlier socket (e.g. `k = 0`) was extracted.
+fn classify_socket_picker_cell_slots(shot: &Shot, rect: PixelRect) -> [RawSocketSlotState; 7] {
+    let mut states = [RawSocketSlotState::None; 7];
+    if shot.w <= 0 || shot.h <= 0 {
+        return states;
+    }
+    let rw = rect.right - rect.left;
+    let rh = rect.bottom - rect.top;
+    if rw <= 0 || rh <= 0 {
+        return states;
+    }
+    let cw = rw as f64;
+    let ch = rh as f64;
+    let rx = (0.030f64 * cw).max(1.0);
+    let ry = (0.22f64 * ch).max(1.0);
+    let cy = rect.top as f64 + 0.50 * ch;
+    // Measure this cell's own blank right-edge interior luminance (`x_rel ≈ 0.94`) so empty
+    // sockets are distinguished accurately across both main-bag rows, darker backpack row 2,
+    // and dimmed Upgrade/Cleanse modals without a single fragile fixed threshold.
+    let bg_x = (rect.left as f64 + 0.94 * cw)
+        .round()
+        .clamp(0.0, (shot.w - 1) as f64) as i32;
+    let bg_y = cy.round().clamp(0.0, (shot.h - 1) as f64) as i32;
+    let (bgr, bgg, bgb) = shot.px(bg_x, bg_y);
+    let cell_bg_lum = 0.299 * bgr as f64 + 0.587 * bgg as f64 + 0.114 * bgb as f64;
+    let empty_lum_thresh = (cell_bg_lum - 3.5).clamp(13.0, 24.0);
+
+    for (k, slot_state) in states.iter_mut().enumerate() {
+        let cx = rect.left as f64 + (0.298 + k as f64 * 0.106) * cw;
+        let x0 = ((cx - rx).floor() as i32).clamp(0, shot.w - 1);
+        let x1 = ((cx + rx).ceil() as i32).clamp(0, shot.w - 1);
+        let y0 = ((cy - ry).floor() as i32).clamp(0, shot.h - 1);
+        let y1 = ((cy + ry).ceil() as i32).clamp(0, shot.h - 1);
+
+        let mut total = 0u32;
+        let mut black_cnt = 0u32;
+        let mut filled_cnt = 0u32;
+        let mut lum_sum = 0.0f64;
+
+        for yy in y0..=y1 {
+            let dy = (yy as f64 - cy) / ry;
+            let dy2 = dy * dy;
+            if dy2 > 1.0 {
+                continue;
+            }
+            for xx in x0..=x1 {
+                let dx = (xx as f64 - cx) / rx;
+                if dx * dx + dy2 > 1.0 {
+                    continue;
+                }
+                let (r, g, b) = shot.px(xx, yy);
+                let rf = r as f64;
+                let gf = g as f64;
+                let bf = b as f64;
+                let lum = 0.299 * rf + 0.587 * gf + 0.114 * bf;
+                let sat = rf.max(gf).max(bf) - rf.min(gf).min(bf);
+                total += 1;
+                lum_sum += lum;
+                if lum < empty_lum_thresh && sat < 12.0 {
+                    black_cnt += 1;
+                }
+                if lum > 55.0 || sat > 32.0 || (rf - bf) > 18.0 {
+                    filled_cnt += 1;
+                }
+            }
+        }
+        if total == 0 {
+            continue;
+        }
+        let total_f = total as f64;
+        let black_frac = black_cnt as f64 / total_f;
+        let filled_frac = filled_cnt as f64 / total_f;
+        let mean_lum = lum_sum / total_f;
+        if filled_frac >= 0.28 || mean_lum > 56.0 {
+            *slot_state = RawSocketSlotState::Filled;
+        } else if black_frac >= 0.40 && filled_frac < 0.15 {
+            *slot_state = RawSocketSlotState::Empty;
+        }
+    }
+    states
+}
+
 /// Scan the 7 candidate augment gear slots inside each of the 9 given pixel cell rects of Dota 2's
 /// 3×3 socket-picker modal, distinguishing visually filled gears from empty black sockets.
 ///
@@ -1349,77 +1441,14 @@ pub fn scan_socket_picker_gears_in_rects(
         return out;
     }
     for (idx, rect) in rects.iter().enumerate() {
-        let rw = rect.right - rect.left;
-        let rh = rect.bottom - rect.top;
-        if rw <= 0 || rh <= 0 {
-            continue;
-        }
-        let cw = rw as f64;
-        let ch = rh as f64;
-        let rx = (0.030f64 * cw).max(1.0);
-        let ry = (0.22f64 * ch).max(1.0);
-        let cy = rect.top as f64 + 0.50 * ch;
-        // Measure this cell's own blank right-edge interior luminance (`x_rel ≈ 0.94`) so empty
-        // sockets are distinguished accurately across both main-bag rows, darker backpack row 2,
-        // and dimmed Upgrade/Cleanse modals without a single fragile fixed threshold.
-        let bg_x = (rect.left as f64 + 0.94 * cw).round().clamp(0.0, (shot.w - 1) as f64) as i32;
-        let bg_y = cy.round().clamp(0.0, (shot.h - 1) as f64) as i32;
-        let (bgr, bgg, bgb) = shot.px(bg_x, bg_y);
-        let cell_bg_lum = 0.299 * bgr as f64 + 0.587 * bgg as f64 + 0.114 * bgb as f64;
-        let empty_lum_thresh = (cell_bg_lum - 3.5).clamp(13.0, 24.0);
+        let states = classify_socket_picker_cell_slots(shot, *rect);
         let mut filled: u8 = 0;
         let mut empty: u8 = 0;
-
-        for k in 0..7 {
-            let cx = rect.left as f64 + (0.298 + k as f64 * 0.106) * cw;
-            let x0 = ((cx - rx).floor() as i32).clamp(0, shot.w - 1);
-            let x1 = ((cx + rx).ceil() as i32).clamp(0, shot.w - 1);
-            let y0 = ((cy - ry).floor() as i32).clamp(0, shot.h - 1);
-            let y1 = ((cy + ry).ceil() as i32).clamp(0, shot.h - 1);
-
-            let mut total = 0u32;
-            let mut black_cnt = 0u32;
-            let mut filled_cnt = 0u32;
-            let mut lum_sum = 0.0f64;
-
-            for yy in y0..=y1 {
-                let dy = (yy as f64 - cy) / ry;
-                let dy2 = dy * dy;
-                if dy2 > 1.0 {
-                    continue;
-                }
-                for xx in x0..=x1 {
-                    let dx = (xx as f64 - cx) / rx;
-                    if dx * dx + dy2 > 1.0 {
-                        continue;
-                    }
-                    let (r, g, b) = shot.px(xx, yy);
-                    let rf = r as f64;
-                    let gf = g as f64;
-                    let bf = b as f64;
-                    let lum = 0.299 * rf + 0.587 * gf + 0.114 * bf;
-                    let sat = rf.max(gf).max(bf) - rf.min(gf).min(bf);
-                    total += 1;
-                    lum_sum += lum;
-                    if lum < empty_lum_thresh && sat < 12.0 {
-                        black_cnt += 1;
-                    }
-                    if lum > 55.0 || sat > 32.0 || (rf - bf) > 18.0 {
-                        filled_cnt += 1;
-                    }
-                }
-            }
-            if total == 0 {
-                continue;
-            }
-            let total_f = total as f64;
-            let black_frac = black_cnt as f64 / total_f;
-            let filled_frac = filled_cnt as f64 / total_f;
-            let mean_lum = lum_sum / total_f;
-            if filled_frac >= 0.28 || mean_lum > 56.0 {
-                filled = filled.saturating_add(1);
-            } else if black_frac >= 0.40 && filled_frac < 0.15 {
-                empty = empty.saturating_add(1);
+        for st in states {
+            match st {
+                RawSocketSlotState::Filled => filled = filled.saturating_add(1),
+                RawSocketSlotState::Empty => empty = empty.saturating_add(1),
+                RawSocketSlotState::None => {}
             }
         }
         out[idx] = SocketSlotVisual { filled, empty };
@@ -1516,16 +1545,24 @@ pub fn scan_socket_picker_detailed(
     }
     let candidate_icon_ids: Vec<u16> = cand_set.into_iter().collect();
 
-    let x_shift = detect_socket_picker_x_shift(shot, place) as f64;
+    let x_shift_i = detect_socket_picker_x_shift(shot, place);
+    let x_shift = x_shift_i as f64;
     let sw = shot.w as f64;
     let sh = shot.h as f64;
 
-    for slot_idx in 0..9 {
-        let filled_cnt = summary[slot_idx].filled.min(7) as usize;
-        if filled_cnt == 0 {
-            continue;
-        }
-        for k in 0..filled_cnt {
+    for (slot_idx, slot_gears_out) in detailed.iter_mut().enumerate() {
+        let nr = socket_picker_cell_rect(place, slot_idx);
+        let cx0 = ((nr.x as f64 * sw).round() as i32 + x_shift_i).clamp(0, shot.w - 1);
+        let cy0 = (nr.y as f64 * sh).round() as i32;
+        let cw = (nr.w as f64 * sw).round().max(0.0) as i32;
+        let ch = (nr.h as f64 * sh).round().max(0.0) as i32;
+        let cell_rect = PixelRect::new(cx0, cy0, (cx0 + cw).min(shot.w), (cy0 + ch).min(shot.h));
+        let slot_states = classify_socket_picker_cell_slots(shot, cell_rect);
+
+        for (k, &st) in slot_states.iter().enumerate() {
+            if st != RawSocketSlotState::Filled {
+                continue;
+            }
             let gr = socket_picker_gear_rect(place, slot_idx, k);
             let cx = (gr.x as f64 + gr.w as f64 * 0.5) * sw + x_shift;
             let cy = (gr.y as f64 + gr.h as f64 * 0.5) * sh;
@@ -1534,12 +1571,17 @@ pub fn scan_socket_picker_detailed(
 
             // 1. Sample unoccluded outer gear rim (right half + bottom-left quadrant, skipping top-left
             //    where the small red Eldritch eye badge sits on cursed positive augments) AND inner disc.
+            //    Calibrated on real 4K Dota 2 Midway of Madness captures:
+            //    - T1 Common:    Green  (e.g. RGB ~ 68, 172, 38)
+            //    - T2 Uncommon:  Blue   (e.g. RGB ~ 87, 139, 209 or cursed 63, 91, 132)
+            //    - T3 Rare:      Purple (e.g. RGB ~ 118, 51, 86 or bright magenta)
+            //    - T4 Legendary: Orange (e.g. RGB ~ 246, 86, 34)
             let x0 = ((cx - rx * 1.10).floor() as i32).clamp(0, shot.w - 1);
             let x1 = ((cx + rx * 1.10).ceil() as i32).clamp(0, shot.w - 1);
             let y0 = ((cy - ry * 1.10).floor() as i32).clamp(0, shot.h - 1);
             let y1 = ((cy + ry * 1.10).ceil() as i32).clamp(0, shot.h - 1);
 
-            let (mut rim_n, mut grn_n, mut blu_n, mut gld_n, mut wht_n, mut eld_rim_n) =
+            let (mut rim_n, mut grn_n, mut blu_n, mut pur_n, mut org_n, mut eld_rim_n) =
                 (0u32, 0u32, 0u32, 0u32, 0u32, 0u32);
             let (mut inner_n, mut inner_red_n) = (0u32, 0u32);
             let (mut tl_n, mut tl_red_n) = (0u32, 0u32);
@@ -1550,12 +1592,10 @@ pub fn scan_socket_picker_detailed(
                     let nx = (xx as f64 - cx) / rx;
                     let dist = (nx * nx + ny * ny).sqrt();
                     let (r, g, b) = shot.px(xx, yy);
-                    let sat = r.max(g).max(b) - r.min(g).min(b);
-                    let lum = 0.299 * r + 0.587 * g + 0.114 * b;
 
                     if dist <= 0.55 {
                         inner_n += 1;
-                        if r > 145.0 && (r - g) > 65.0 && (r - b) > 55.0 {
+                        if r > 95.0 && (r - g) > 45.0 && (r - b) > 35.0 {
                             inner_red_n += 1;
                         }
                     }
@@ -1571,20 +1611,25 @@ pub fn scan_socket_picker_detailed(
                     // Unoccluded outer rarity gear rim (exclude top-left quadrant)
                     if (0.72..=1.10).contains(&dist) && !(nx < 0.0 && ny < 0.0) {
                         rim_n += 1;
-                        if g > 110.0 && (g - r) > 30.0 && (g - b) > 30.0 {
+                        if g > 95.0 && (g - r) > 15.0 && (g - b) > 25.0 {
                             grn_n += 1;
-                        } else if b > 120.0 && (b - r) > 30.0 && g > 60.0 {
+                        } else if b > 110.0 && (b - r) > 25.0 && (b - g) > 15.0 {
                             blu_n += 1;
-                        } else if r > 160.0
-                            && g > 100.0
-                            && b < 85.0
-                            && (r - b) > 65.0
-                            && (r - g) < 85.0
+                        } else if r > 165.0
+                            && g > 50.0
+                            && b < 80.0
+                            && (r - b) > 95.0
+                            && (r - g) > 35.0
                         {
-                            gld_n += 1;
-                        } else if lum > 120.0 && sat < 26.0 {
-                            wht_n += 1;
-                        } else if (r > 65.0 && b > 65.0 && g < 62.0 && (r + b) > g * 2.3)
+                            org_n += 1;
+                        } else if r > 95.0
+                            && b > 70.0
+                            && g < 85.0
+                            && (r - g) > 35.0
+                            && (b - g) > 20.0
+                        {
+                            pur_n += 1;
+                        } else if (r > 55.0 && b > 55.0 && g < 55.0 && (r + b) > g * 2.1)
                             || (r > 115.0 && (r - g) > 50.0 && (r - b) > 40.0)
                         {
                             eld_rim_n += 1;
@@ -1597,7 +1642,7 @@ pub fn scan_socket_picker_detailed(
             let inner_f = inner_n.max(1) as f64;
             let tl_f = tl_n.max(1) as f64;
 
-            let max_tier_votes = grn_n.max(blu_n).max(gld_n).max(wht_n);
+            let max_tier_votes = grn_n.max(blu_n).max(pur_n).max(org_n);
             let inner_red_frac = inner_red_n as f64 / inner_f;
             let eld_rim_frac = eld_rim_n as f64 / rim_f;
             let tl_red_frac = tl_red_n as f64 / tl_f;
@@ -1608,12 +1653,13 @@ pub fn scan_socket_picker_detailed(
             let (tier, is_cursed, matched_icon_id) = if is_pure_eldritch {
                 (0u8, true, None)
             } else {
-                let tier = if grn_n == max_tier_votes && grn_n >= (rim_f * 0.08) as u32 {
-                    2
-                } else if blu_n == max_tier_votes && blu_n >= (rim_f * 0.08) as u32 {
-                    3
-                } else if gld_n == max_tier_votes && gld_n >= (rim_f * 0.08) as u32 {
+                let min_votes = (rim_f * 0.06) as u32;
+                let tier = if org_n == max_tier_votes && org_n >= min_votes {
                     4
+                } else if pur_n == max_tier_votes && pur_n >= min_votes {
+                    3
+                } else if blu_n == max_tier_votes && blu_n >= min_votes {
+                    2
                 } else {
                     1
                 };
@@ -1630,7 +1676,7 @@ pub fn scan_socket_picker_detailed(
                 (tier, is_cursed, matched_icon_id)
             };
 
-            detailed[slot_idx].push(ScannedSocketGear {
+            slot_gears_out.push(ScannedSocketGear {
                 socket_k: k as u8,
                 tier,
                 is_pure_eldritch,
@@ -1947,6 +1993,56 @@ pub fn resolve_socket_picker_overlay_with_stacks(
     used_sockets: &[(String, i32)],
     slot_gears: Option<&[SocketSlotVisual; 9]>,
     affix_id: &str,
+    affix_hint: &str,
+    starred_augments: &[String],
+    owned_skill_stacks: &[(String, u32)],
+) -> SocketPickerOverlay {
+    resolve_socket_picker_overlay_full(
+        place,
+        db,
+        board,
+        hero_npc,
+        round,
+        item_slots,
+        bag_fallback,
+        has_shard,
+        has_scepter,
+        souvenirs,
+        used_sockets,
+        slot_gears,
+        None,
+        &[],
+        affix_id,
+        3,
+        affix_hint,
+        starred_augments,
+        owned_skill_stacks,
+    )
+}
+
+/// Full visual-gear & tracked-augment 3×3 `Apply` resolver:
+/// passes `detailed_gears`, `owned_augs`, and `affix_tier` so `support_all` evaluates the real
+/// excess WR lift of every socketed augment + remaining-round fillable empty sockets, and
+/// `support_adjacent` enumerates each empty socket `k` to highlight the exact single circular
+/// socket `socket_picker_gear_rect(place, best_slot, best_k)`.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_socket_picker_overlay_full(
+    place: &Place,
+    db: &MidwayDb,
+    board: &RecommendationBoard,
+    hero_npc: &str,
+    round: i32,
+    item_slots: &[Option<String>; 9],
+    bag_fallback: &[String],
+    has_shard: bool,
+    has_scepter: bool,
+    souvenirs: &[String],
+    used_sockets: &[(String, i32)],
+    slot_gears: Option<&[SocketSlotVisual; 9]>,
+    detailed_gears: Option<&[Vec<ScannedSocketGear>; 9]>,
+    owned_augs: &[crate::core::midway::OwnAug],
+    affix_id: &str,
+    affix_tier: u8,
     _affix_hint: &str,
     starred_augments: &[String],
     owned_skill_stacks: &[(String, u32)],
@@ -2029,9 +2125,61 @@ pub fn resolve_socket_picker_overlay_with_stacks(
         used_sockets,
         slot_filled_counts: visual_slot_counts.as_deref(),
         owned_skill_stacks,
+        owned_augs,
+        detailed_gears,
+        item_slots: Some(&eff_slots),
+        slot_visuals: slot_gears,
     };
     let is_starred =
         crate::core::midway::augment::is_augment_starred(db, affix_id, starred_augments);
+
+    // First-principles physical multiplier path for `support_all` and `support_adjacent` in 3×3 Apply:
+    // - `support_adjacent`: enumerates every empty socket `k` on every open-socket carrier and directly
+    //   highlights the exact optimal single circular socket via `socket_picker_gear_rect(place, slot, k)`.
+    // - `support_all`: ranks open-socket high-retention carriers by real socketed augment excess lift
+    //   plus remaining-round expected fills of empty sockets.
+    let eff_tier = affix_tier.clamp(1, 4);
+    if aff_short == "support_adjacent" {
+        if let Some((Some(slot_idx), Some(best_k), item_id, _gain)) =
+            crate::core::midway::augment::evaluate_support_adjacent_best_socket(
+                db, &aug_ctx, eff_tier,
+            )
+        {
+            return SocketPickerOverlay {
+                affix_id: affix_id.to_string(),
+                kind: SocketPickerKind::BestItem,
+                target_slot: Some(slot_idx as u8),
+                target_socket_k: Some(best_k),
+                target_item_id: Some(item_id),
+                rect: socket_picker_gear_rect(place, slot_idx, best_k as usize),
+                tag: SocketHintTag::Socket {
+                    reason: crate::core::midway::augment::PlacementReason::AmplifyExisting,
+                },
+                is_starred,
+            };
+        }
+    } else if aff_short == "support_all" {
+        if let Some((Some(slot_idx), item_id, _gain)) =
+            crate::core::midway::augment::evaluate_support_all_best_carrier(
+                db,
+                &aug_ctx,
+                eff_tier.max(2),
+            )
+        {
+            return SocketPickerOverlay {
+                affix_id: affix_id.to_string(),
+                kind: SocketPickerKind::BestItem,
+                target_slot: Some(slot_idx as u8),
+                target_socket_k: None,
+                target_item_id: Some(item_id),
+                rect: socket_picker_cell_rect(place, slot_idx),
+                tag: SocketHintTag::Socket {
+                    reason: crate::core::midway::augment::PlacementReason::AmplifyExisting,
+                },
+                is_starred,
+            };
+        }
+    }
 
     let slot_has_free_socket = |slot_idx: usize, item_id: &str| -> bool {
         if let Some(gears) = slot_gears {
@@ -2203,7 +2351,7 @@ pub fn resolve_socket_picker_overlay_with_stacks(
                 let profile = db.classify_arch_skills(hero_npc, &board.archetype_id);
                 let (affinity, _) =
                     db.classify_affix_affinity(hero_npc, &board.archetype_id, &profile, short);
-                let delta = db.arch_aug_utility(hero_npc, &board.archetype_id, short);
+                let delta = db.arch_aug_excess_utility(hero_npc, &board.archetype_id, short);
                 let pos_lock = round < 13
                     && (affinity == crate::core::midway::data::SkillAffinity::CoreSkill
                         || (affinity == crate::core::midway::data::SkillAffinity::SupportSkill

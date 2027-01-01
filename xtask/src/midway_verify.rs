@@ -7780,8 +7780,8 @@ mod tests {
             detailed[0][0]
         );
         assert!(
-            !detailed[0][1].is_pure_eldritch && detailed[0][1].tier == 2 && detailed[0][1].is_cursed,
-            "Slot 0 k=1 must be classified as T2 cursed positive augment: {:?}",
+            !detailed[0][1].is_pure_eldritch && detailed[0][1].tier == 1 && detailed[0][1].is_cursed,
+            "Slot 0 k=1 must be classified as T1 (Green) cursed positive augment: {:?}",
             detailed[0][1]
         );
         assert!(
@@ -7790,8 +7790,8 @@ mod tests {
             detailed[0][1]
         );
         assert!(
-            !detailed[1][0].is_pure_eldritch && detailed[1][0].tier == 2 && detailed[1][0].is_cursed,
-            "Slot 1 k=0 must be classified as T2 cursed positive augment: {:?}",
+            !detailed[1][0].is_pure_eldritch && detailed[1][0].tier == 1 && detailed[1][0].is_cursed,
+            "Slot 1 k=0 must be classified as T1 (Green) cursed positive augment: {:?}",
             detailed[1][0]
         );
 
@@ -7927,6 +7927,199 @@ mod tests {
         assert!(
             sess.overlay.socket_picker.is_none(),
             "Augments Custom mode must suppress AugmentUpgrade 3×3 overlay"
+        );
+    }
+
+    #[test]
+    fn v070_real4k_mars_support_all_picks_6socket_consecration() {
+        let crop_path = std::path::Path::new(
+            "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1588583778685550622/input/0-image.png",
+        );
+        if !crop_path.is_file() {
+            return;
+        }
+        let crop = image::open(crop_path)
+            .expect("open Mars support_all 4K crop")
+            .to_rgba8();
+        // Composite the 2030×859 4K crop onto its calibrated 3836×2156 full-frame origin `(1658, 1065)`
+        // so full-frame OCR (`选择槽孔应用这个强化至` + `强化增幅` T3 Rare) and 3×3 geometry run identically to live 4K.
+        let mut canvas = image::RgbaImage::from_pixel(3836, 2156, image::Rgba([12, 14, 18, 255]));
+        image::imageops::overlay(&mut canvas, &crop, 1658, 1065);
+        let shot = dbt::core::midway::mom_place::Shot::from_rgba_scaled(
+            canvas.width(),
+            canvas.height(),
+            canvas.as_raw(),
+            0,
+        );
+        let place = dbt::core::midway::mom_place::Place::of(
+            dbt::core::midway::mom_place::PixelRect::new(0, 0, shot.w, shot.h),
+        );
+        let db = dbt::core::midway::data::MidwayDb::from_json(include_bytes!(
+            "../../assets/midway_data.json"
+        ))
+        .expect("embedded midway_data.json");
+
+        let gsi_slots: [Option<String>; 9] = [
+            Some("item_phase_boots".into()),
+            Some("item_ultimate_scepter".into()),
+            Some("item_pipe".into()),
+            Some("item_wind_waker".into()),
+            Some("item_ristuls_devotion".into()),
+            Some("item_dc_fairy_trinket".into()),
+            None,
+            None,
+            None,
+        ];
+        let bag: Vec<String> = gsi_slots.iter().flatten().cloned().collect();
+
+        // 1. Verify true per-socket visual scanning & 4-tier color mapping (Green=T1, Blue=T2, Purple=T3, Orange=T4):
+        //    - Slot 0 (Phase Boots): k=0 EMPTY, k=1 Blue(T2) cursed Arena, k=2 Orange(T4) Dauntless
+        //    - Slot 3 (Wind Waker): 3 filled + 1 empty
+        //    - Slot 4 (Ristul's Devotion): k=0 Green(T1) Spear, k=1 Pure Eldritch eye, 4 empty (k=2..5)
+        //    - Slot 5 (Fairy Trinket): k=0 Orange(T4), k=1 Purple(T3) cursed Arena
+        let (summary, detailed) = dbt::core::midway::pregame::scan_socket_picker_detailed(
+            &shot,
+            &place,
+            &db,
+            "npc_dota_hero_mars",
+            &[],
+        );
+        assert_eq!(summary[0].filled, 2, "Phase Boots must scan 2 filled: {:?}", summary[0]);
+        assert_eq!(summary[0].empty, 1, "Phase Boots must scan 1 empty (k=0): {:?}", summary[0]);
+        assert_eq!(
+            detailed[0].iter().map(|g| g.socket_k).collect::<Vec<_>>(),
+            vec![1, 2],
+            "Phase Boots filled sockets must preserve true indices [1, 2] (k=0 is empty!): {:?}",
+            detailed[0]
+        );
+        assert_eq!(detailed[0][0].tier, 2, "Phase Boots k=1 Blue rim must classify as T2: {:?}", detailed[0][0]);
+        assert_eq!(detailed[0][1].tier, 4, "Phase Boots k=2 Orange rim must classify as T4: {:?}", detailed[0][1]);
+        assert_eq!(summary[3].filled, 3, "Wind Waker must scan 3 filled: {:?}", summary[3]);
+        assert_eq!(summary[3].empty, 1, "Wind Waker must scan 1 empty: {:?}", summary[3]);
+        assert_eq!(summary[4].filled, 2, "Ristul's Devotion must scan 2 filled: {:?}", summary[4]);
+        assert_eq!(summary[4].empty, 4, "Ristul's Devotion must scan 4 empty: {:?}", summary[4]);
+        assert_eq!(detailed[4][0].tier, 1, "Ristul's k=0 Green rim must classify as T1: {:?}", detailed[4][0]);
+        assert!(
+            detailed[4][1].is_pure_eldritch && detailed[4][1].tier == 0,
+            "Ristul's k=1 red eye must classify as pure Eldritch curse: {:?}",
+            detailed[4][1]
+        );
+        assert_eq!(detailed[5][0].tier, 4, "Fairy Trinket k=0 Orange rim must classify as T4: {:?}", detailed[5][0]);
+        assert_eq!(detailed[5][1].tier, 3, "Fairy Trinket k=1 Purple rim must classify as T3: {:?}", detailed[5][1]);
+
+        // 2. End-to-end OCR + modal detection + session overlay at midgame (R8):
+        let mut sess =
+            dbt::core::midway::MidwaySession::new_with_prefs(&db, Default::default(), false);
+        sess.select_hero(&db, "npc_dota_hero_mars");
+        sess.round = 8;
+        sess.round_confirmed = true;
+        sess.item_slots = gsi_slots.clone();
+        sess.bag = bag.clone();
+
+        let models_dir = super::default_models_dir();
+        let analysis = if dbt::core::midway::ocr_nn::has_all_models(&models_dir) {
+            let engine = dbt::core::midway::mom_engine::MomVisionEngine::load_from_dir(&models_dir)
+                .expect("load local OCR models");
+            let ctx = dbt::core::midway::mom::build::Ctx {
+                hero: "npc_dota_hero_mars".into(),
+                round: 8,
+                bag: bag.clone(),
+                ..Default::default()
+            };
+            let a = engine
+                .analyze_shot(&shot, &ctx, 1.0)
+                .expect("analyze Mars support_all 4K frame");
+            let sp = a
+                .socket_picker_scan
+                .as_ref()
+                .expect("Real 4K OCR must detect `选择槽孔应用这个强化至` + `强化增幅`");
+            assert_eq!(sp.mode, dbt::core::midway::pregame::SocketPickerMode::Apply);
+            assert_eq!(sp.affix_id, "item_dark_carnival_affix_support_all");
+            assert_eq!(sp.tier, 3, "Preview card `稀有 +25%` must parse as tier 3");
+            a
+        } else {
+            dbt::core::midway::mom_engine::MomFrameAnalysis {
+                shop: Default::default(),
+                raw_reward: None,
+                reward: None,
+                hero_pick_scan: None,
+                perk_modal_scan: None,
+                socket_picker_scan: Some(dbt::core::midway::mom_engine::RawSocketPickerScan {
+                    mode: dbt::core::midway::pregame::SocketPickerMode::Apply,
+                    affix_id: "item_dark_carnival_affix_support_all".into(),
+                    affix_zh: "强化增幅".into(),
+                    tier: 3,
+                    frame_rect: dbt::core::midway::mom_place::PixelRect::new(0, 0, shot.w, shot.h),
+                    slot_gears: Some(summary),
+                    detailed_gears: Some(detailed.clone()),
+                }),
+                item_slots: gsi_slots.clone(),
+                has_shard: false,
+                has_scepter: true,
+                has_live_frame: true,
+                souvenirs: Vec::new(),
+                mates: Vec::new(),
+                lives: Some(3),
+                teammate_inv: Vec::new(),
+                bar_item_sockets: Vec::new(),
+                bar_slot_dots: [(0, 0); 6],
+                round: Some((8, true)),
+                in_combat: false,
+                combat_signal: dbt::core::midway::mom_engine::CombatSignal::ExplicitSafe,
+                hero_from_screen: None,
+                screen_lines: Vec::new(),
+                hud_plus_buttons: Vec::new(),
+            }
+        };
+
+        sess.apply_mom_analysis(&db, analysis, 2000);
+        let sp_ov = sess
+            .overlay
+            .socket_picker
+            .as_ref()
+            .expect("Apply overlay must be emitted for support_all");
+        assert_eq!(sp_ov.kind, dbt::core::midway::pregame::SocketPickerKind::BestItem);
+        assert_eq!(
+            sp_ov.target_slot,
+            Some(4),
+            "Must recommend Row 2 Col 2 (slot 4) 6-socket Ristul's Devotion, NOT slot 3 Wind Waker or slot 0 Phase Boots: {:?}",
+            sp_ov
+        );
+        assert_eq!(
+            sp_ov.target_item_id.as_deref(),
+            Some("item_ristuls_devotion")
+        );
+
+        // 3. Shop consistency on the EXACT same 6-item board: T3 `support_all` (1600g) must NOT be bought!
+        let kit_items: Vec<String> = sess.board.kits[0].kit.items.to_vec();
+        let shop_ctx = dbt::core::midway::augment::AugmentCtx {
+            hero_npc: "npc_dota_hero_mars",
+            archetype_id: &sess.selected_archetype_id,
+            round: 8,
+            bag: &bag,
+            starred_targets: &kit_items,
+            has_scepter: true,
+            detailed_gears: Some(&detailed),
+            item_slots: Some(&gsi_slots),
+            slot_visuals: Some(&summary),
+            ..Default::default()
+        };
+        let prof = db.classify_arch_skills("npc_dota_hero_mars", &sess.selected_archetype_id);
+        let gv = dbt::core::midway::augment::evaluate_augment_gold_value(
+            &db,
+            &shop_ctx,
+            &prof,
+            "item_dark_carnival_affix_support_all",
+            3,
+            false,
+            1600,
+        );
+        let occ = dbt::core::midway::augment::permanent_socket_occ_cost(&db, &shop_ctx);
+        assert!(
+            gv.total_gold < 1600.0 + occ,
+            "On this weak-socket board, T3 support_all EV ({:.0}g) must stay well below 1600g + {:.0}g occ cost: {gv:?}",
+            gv.total_gold,
+            occ
         );
     }
 }

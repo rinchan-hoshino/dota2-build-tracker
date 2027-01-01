@@ -3356,15 +3356,7 @@ mod tests {
             hero_npc: "npc_dota_hero_sniper",
             archetype_id: "",
             round: 4,
-            bag: &[],
-            starred_targets: &[],
-            starred_augments: &[],
-            has_shard: false,
-            has_scepter: false,
-            souvenirs: &[],
-            used_sockets: &[],
-            slot_filled_counts: None,
-            owned_skill_stacks: &[],
+            ..Default::default()
         };
         let eval = evaluate_augment(
             &db,
@@ -3440,14 +3432,8 @@ mod tests {
             archetype_id: &sess.selected_archetype_id,
             round: sess.round,
             bag: &sess.bag,
-            starred_targets: &[],
-            starred_augments: &[],
-            has_shard: false,
-            has_scepter: false,
-            souvenirs: &[],
             used_sockets: &sess.estimated_used_sockets,
-            slot_filled_counts: None,
-            owned_skill_stacks: &[],
+            ..Default::default()
         };
         assert_eq!(
             evaluate_placement(&db, &ctx_before, "affix_headshot_crit"),
@@ -3461,14 +3447,8 @@ mod tests {
             archetype_id: &sess.selected_archetype_id,
             round: sess.round,
             bag: &sess.bag,
-            starred_targets: &[],
-            starred_augments: &[],
-            has_shard: false,
-            has_scepter: false,
-            souvenirs: &[],
             used_sockets: &sess.estimated_used_sockets,
-            slot_filled_counts: None,
-            owned_skill_stacks: &[],
+            ..Default::default()
         };
         assert_eq!(
             evaluate_placement(&db, &ctx_after, "affix_headshot_crit"),
@@ -4495,14 +4475,7 @@ mod tests {
                                     archetype_id: &a.id,
                                     round: 6,
                                     bag: &bag,
-                                    starred_targets: &[],
-                                    starred_augments: &[],
-                                    has_shard: false,
-                                    has_scepter: false,
-                                    souvenirs: &[],
-                                    used_sockets: &[],
-                                    slot_filled_counts: None,
-                                    owned_skill_stacks: &[],
+                                    ..Default::default()
                                 };
                                 let ctx_b = crate::core::midway::augment::AugmentCtx {
                                     archetype_id: &b.id,
@@ -4999,14 +4972,7 @@ mod tests {
             archetype_id: "lina_phys_fiery",
             round: 2,
             bag: &bag,
-            starred_targets: &[],
-            starred_augments: &[],
-            has_shard: false,
-            has_scepter: false,
-            souvenirs: &[],
-            used_sockets: &[],
-            slot_filled_counts: None,
-            owned_skill_stacks: &[],
+            ..Default::default()
         };
         let blue_eldritch = evaluate_augment(
             &db, &actx, "lina_dragon_slave_AbilityCooldown", 2, true, 750, true, false,
@@ -5124,13 +5090,7 @@ mod tests {
             round: 4,
             bag: &bag_with_comp,
             starred_targets: &starred,
-            starred_augments: &[],
-            has_shard: false,
-            has_scepter: false,
-            souvenirs: &[],
-            used_sockets: &[],
-            slot_filled_counts: None,
-            owned_skill_stacks: &[],
+            ..Default::default()
         };
 
         // 1a. item_extra_charge -> Tier 1 BestItem on Echo Sabre
@@ -5328,13 +5288,7 @@ mod tests {
                 round: 7,
                 bag: &vbag,
                 starred_targets: &vsess.board.kits[0].kit.items,
-                starred_augments: &[],
-                has_shard: false,
-                has_scepter: false,
-                souvenirs: &[],
-                used_sockets: &[],
-                slot_filled_counts: None,
-                owned_skill_stacks: &[],
+                ..Default::default()
             },
             "item_active_bonus",
             4,

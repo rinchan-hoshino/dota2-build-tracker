@@ -1607,6 +1607,10 @@ pub fn plan_shop_overlay_with_modes(
         used_sockets,
         slot_filled_counts: None,
         owned_skill_stacks,
+        owned_augs,
+        detailed_gears: None,
+        item_slots: None,
+        slot_visuals: None,
     };
 
     let mut col_preferred_parents: Vec<Vec<String>> = vec![Vec::new(); columns.len()];
@@ -2494,11 +2498,12 @@ pub fn plan_shop_overlay_with_modes(
         }
 
         // Pure data-driven economic EV (zero arbitrary tier>=3 or CoreSkill-only walls!):
-        // `total_gold = direct_gold (arch_aug_utility + tier + stack_decay) + snowball_gold (Valve +0.25 weight curve)`.
-        // Buy whenever real data expected value strictly exceeds gold price (`net_ev_gold > 0`);
-        // Pin when unaffordable and expected value clears 1.5× price (covering 1-round right-slot pin cost).
+        // `total_gold = direct_gold (baseline-centered excess_delta * T_rel(tier) * stack_decay) + snowball_gold`.
+        // Socketing a standalone scroll consumes both `offer.price` AND one scarce permanent socket
+        // (`SOCKET_EXTRACT_COST = 500g` scaled by remaining free-socket scarcity; 0g at R13+).
         let price_f = offer.price.max(250) as f32;
-        let net_ev_gold = eval.gold_value.total_gold - price_f;
+        let socket_occ_cost = crate::core::midway::augment::permanent_socket_occ_cost(db, &aug_ctx);
+        let net_ev_gold = eval.gold_value.total_gold - (price_f + socket_occ_cost);
         let souvenir_high_ev = is_souvenir_affix
             && owned_souv_aug_ev.is_some_and(|(mean_ev, max_ev, _)| {
                 eval.points >= 1.5 && (mean_ev >= 0.4 || max_ev >= 1.2)
@@ -4004,8 +4009,8 @@ mod tests {
             targets: &targets,
             bag: &bag,
             starred_targets: &kit_targets,
-            pinned_extra_items: &[extra_item.clone()],
-            starred_augments: &[extra_aug.clone()],
+            pinned_extra_items: std::slice::from_ref(&extra_item),
+            starred_augments: std::slice::from_ref(&extra_aug),
             gold: 3000,
             round: 9,
             diff: 6,
@@ -4744,7 +4749,7 @@ mod tests {
             .souvenirs
             .iter()
             .find(|sv| {
-                db.owned_souvenir_augment_ev(hero, arch, &[sv.short.clone()])
+                db.owned_souvenir_augment_ev(hero, arch, std::slice::from_ref(&sv.short))
                     .is_some_and(|(m, mx, _)| m * 0.65 + mx * 0.35 >= 0.8)
             })
             .map(|sv| sv.short.clone())
@@ -4766,7 +4771,7 @@ mod tests {
                 lives: 2,
                 has_shard: false,
                 has_scepter: false,
-                souvenirs: &[high_ev_souv.clone()],
+                souvenirs: std::slice::from_ref(&high_ev_souv),
                 used_sockets: &[],
                 owned_skill_stacks: &[],
                 owned_augs: &[],
@@ -5832,6 +5837,370 @@ mod tests {
             scene_empty_custom.boxes.iter().any(|b| b.rect == rect_life && b.kind == HighlightKind::PrimaryBuy),
             "0-life survival buy must stay active even with empty Custom build: {:?}",
             scene_empty_custom.boxes
+        );
+    }
+
+    #[test]
+    fn v070_674_mars_excess_tier_scaling_overpriced_parts_and_support_adjacent_picker() {
+        use crate::core::midway::augment::{
+            affix_tier_rel_scale, evaluate_augment_gold_value, AugmentCtx,
+        };
+        use crate::core::midway::data::SkillAffinity;
+        use crate::core::midway::mom_place::{PixelRect, Place};
+        use crate::core::midway::pregame::{
+            resolve_socket_picker_overlay_full, socket_picker_gear_rect, ScannedSocketGear,
+            SocketPickerKind, SocketSlotVisual,
+        };
+        use crate::core::midway::{MidwaySession, OwnAug};
+
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("embedded midway_data.json");
+        let hero = "npc_dota_hero_mars";
+        let arch = "mars_mars_gods_rebuke";
+        let mut sess = MidwaySession::new(&db, std::collections::BTreeMap::new(), false);
+        sess.select_hero(&db, hero);
+        assert_eq!(sess.selected_archetype_id, arch);
+
+        // 1. Signature skill guarantee: `mars_gods_rebuke_dc` MUST be CoreSkill in `mars_mars_gods_rebuke`
+        let prof = db.classify_arch_skills(hero, arch);
+        let (rebuke_aff, _) =
+            db.classify_affix_affinity(hero, arch, &prof, "mars_gods_rebuke_dc_crit_mult");
+        assert_eq!(
+            rebuke_aff,
+            SkillAffinity::CoreSkill,
+            "Signature skill mars_gods_rebuke_dc must be guaranteed CoreSkill: {:?}",
+            prof
+        );
+
+        // 2. Baseline centering + real T1..T4 tier scaling:
+        //    - Negative-excess CoreSkill (`mars_arena_of_blood_dc_health_regen`) gets NO positive snowball.
+        //    - T4 scales strictly higher than T1 on linear affixes (`item_stat_bonus`).
+        //    - Standalone right-column scrolls only buy genuine high-excess affixes (arena_level,
+        //      rebuke_crit_mult T3/T4, item_stat_bonus T3/T4), NOT mediocre T1/T2 spear/bulwark spam!
+        let kit_items: Vec<String> = sess.board.kits[0].kit.items.to_vec();
+        let bag = vec!["item_ristuls_devotion".to_string(), "item_wind_waker".to_string()];
+        let ctx = AugmentCtx {
+            hero_npc: hero,
+            archetype_id: arch,
+            round: 6,
+            bag: &bag,
+            starred_targets: &kit_items,
+            ..Default::default()
+        };
+        let gv_arena_regen = evaluate_augment_gold_value(
+            &db,
+            &ctx,
+            &prof,
+            "mars_arena_of_blood_dc_health_regen",
+            3,
+            false,
+            800,
+        );
+        assert!(
+            gv_arena_regen.snowball_gold <= 0.0,
+            "Negative-excess CoreSkill must NEVER receive positive snowball_gold: {gv_arena_regen:?}"
+        );
+        assert!(
+            gv_arena_regen.is_overpriced_offbuild,
+            "+800g mars_arena_of_blood_dc_health_regen attached to a part must trigger OverpricedPartWarn: {gv_arena_regen:?}"
+        );
+        let gv_spear_stun = evaluate_augment_gold_value(
+            &db,
+            &ctx,
+            &prof,
+            "mars_spear_dc_stun_duration",
+            4,
+            false,
+            1200,
+        );
+        assert!(
+            gv_spear_stun.is_overpriced_offbuild,
+            "+1200g mars_spear_dc_stun_duration attached to a part must trigger OverpricedPartWarn: {gv_spear_stun:?}"
+        );
+        assert!(
+            affix_tier_rel_scale("item_stat_bonus", 4) > affix_tier_rel_scale("item_stat_bonus", 1) * 2.5,
+            "T4 item_stat_bonus must scale dramatically higher than T1"
+        );
+
+        let targets = derive_active_targets(&sess.board, &db, 6);
+        let rect_offer = |idx: usize| NormRect {
+            x: 0.72,
+            y: 0.20 + idx as f32 * 0.12,
+            w: 0.142,
+            h: 0.11,
+        };
+        let shop_offers = vec![
+            ShopPlanOffer {
+                item_id: "item_dark_carnival_affix_mars_arena_of_blood_dc_level".into(),
+                price: 1600,
+                was_price: 1600,
+                lto: false,
+                tier: 3,
+                has_penalty: false,
+                rect: rect_offer(0),
+            },
+            ShopPlanOffer {
+                item_id: "item_dark_carnival_affix_mars_bulwark_dc_redirect_speed_penatly".into(),
+                price: 500,
+                was_price: 500,
+                lto: false,
+                tier: 1,
+                has_penalty: false,
+                rect: rect_offer(1),
+            },
+            ShopPlanOffer {
+                item_id: "item_dark_carnival_affix_mars_spear_dc_damage".into(),
+                price: 500,
+                was_price: 500,
+                lto: false,
+                tier: 1,
+                has_penalty: false,
+                rect: rect_offer(2),
+            },
+            ShopPlanOffer {
+                item_id: "item_dark_carnival_affix_item_stat_bonus".into(),
+                price: 1600,
+                was_price: 1600,
+                lto: false,
+                tier: 3,
+                has_penalty: false,
+                rect: rect_offer(3),
+            },
+            ShopPlanOffer {
+                item_id: "item_dark_carnival_affix_support_all".into(),
+                price: 1600,
+                was_price: 1600,
+                lto: false,
+                tier: 3,
+                has_penalty: false,
+                rect: rect_offer(4),
+            },
+        ];
+        // Owned Ristul's Devotion only holds 1 T1 Spear -> 1600g support_all MUST NOT be bought!
+        let weak_owned = vec![OwnAug {
+            id: "item_dark_carnival_affix_mars_spear_dc_stun_duration".into(),
+            tier: 1,
+            on: Some("item_ristuls_devotion".into()),
+        }];
+        let rect_part_bad = NormRect { x: 0.14, y: 0.36, w: 0.136, h: 0.056 };
+        let scene = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &sess.board,
+            targets: &targets,
+            bag: &bag,
+            starred_targets: &kit_items,
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: 10000,
+            round: 6,
+            diff: 6,
+            shop_factor: 1.0,
+            lives: 3,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &[],
+            used_sockets: &[("item_ristuls_devotion".into(), 2)],
+            owned_skill_stacks: &[],
+            owned_augs: &weak_owned,
+            columns: vec![],
+            crafts: vec![],
+            offers: shop_offers,
+            aug_pinned: Some(false),
+            first_aug_rect: Some(rect_offer(0)),
+            life_offer: None,
+            reroll: None,
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+        assert!(
+            scene.boxes.iter().any(|b| b.rect == rect_offer(0) && b.kind == HighlightKind::PrimaryBuy),
+            "True god-tier T3 arena_level must BUY: {:?}",
+            scene.boxes
+        );
+        assert!(
+            !scene.boxes.iter().any(|b| b.rect == rect_offer(1) && b.kind == HighlightKind::PrimaryBuy),
+            "Mediocre T1 bulwark_speed_penatly must NOT buy: {:?}",
+            scene.boxes
+        );
+        assert!(
+            !scene.boxes.iter().any(|b| b.rect == rect_offer(2) && b.kind == HighlightKind::PrimaryBuy),
+            "Mediocre T1 spear_damage must NOT buy after baseline centering + tier scaling + 500g occ: {:?}",
+            scene.boxes
+        );
+        assert!(
+            scene.boxes.iter().any(|b| b.rect == rect_offer(3) && b.kind == HighlightKind::PrimaryBuy),
+            "High-excess T3 item_stat_bonus must BUY: {:?}",
+            scene.boxes
+        );
+        assert!(
+            !scene.boxes.iter().any(|b| b.rect == rect_offer(4) && b.kind == HighlightKind::PrimaryBuy),
+            "T3 support_all (1600g) must NOT buy when Ristul's only holds T1 spear_stun: {:?}",
+            scene.boxes
+        );
+
+        // 2b. Left-column overpriced part avoidance (even for CoreSkill negative-excess affixes!)
+        //     + preserves reroll hint when no other clean buyable part exists and gold allows reroll.
+        let rect_reroll = NormRect { x: 0.72, y: 0.85, w: 0.14, h: 0.05 };
+        let scene_part = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &sess.board,
+            targets: &targets,
+            bag: &bag,
+            starred_targets: &kit_items,
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: 4100,
+            round: 6,
+            diff: 6,
+            shop_factor: 1.0,
+            lives: 3,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &[],
+            used_sockets: &[("item_ristuls_devotion".into(), 2)],
+            owned_skill_stacks: &[],
+            owned_augs: &weak_owned,
+            columns: vec![
+                ShopPlanColumn {
+                    item_id: "item_bloodstone".into(),
+                    total_price: 4400,
+                    pinned: Some(false),
+                    header_rect: NormRect { x: 0.14, y: 0.19, w: 0.136, h: 0.102 },
+                    parts: vec![ShopPlanPart {
+                        item_id: "item_point_booster".into(),
+                        price: 2000, // 1200 base + 800 T3 markup
+                        owned: false,
+                        cursed: false,
+                        eldritch_text: None,
+                        rect: rect_part_bad,
+                        aug_rect: None,
+                        aug: Some(ShopPlanAug {
+                            affix_id: "item_dark_carnival_affix_mars_arena_of_blood_dc_health_regen".into(),
+                            tier: 3,
+                            has_penalty: false,
+                        }),
+                    }],
+                },
+                ShopPlanColumn {
+                    item_id: "item_butterfly".into(),
+                    total_price: 5450,
+                    pinned: Some(false),
+                    header_rect: NormRect { x: 0.30, y: 0.19, w: 0.136, h: 0.102 },
+                    parts: vec![],
+                },
+                ShopPlanColumn {
+                    item_id: "item_monkey_king_bar".into(),
+                    total_price: 4700,
+                    pinned: Some(false),
+                    header_rect: NormRect { x: 0.46, y: 0.19, w: 0.136, h: 0.102 },
+                    parts: vec![],
+                },
+            ],
+            crafts: vec![],
+            offers: vec![],
+            aug_pinned: Some(false),
+            first_aug_rect: None,
+            life_offer: None,
+            reroll: Some((200, 0, rect_reroll)),
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+        assert!(
+            scene_part.boxes.iter().any(|b| b.rect == rect_part_bad && b.kind == HighlightKind::OverpricedPartWarn),
+            "CoreSkill negative-excess +800g part (`arena_health_regen`) must emit OverpricedPartWarn: {:?}",
+            scene_part.boxes
+        );
+        assert!(
+            !scene_part.boxes.iter().any(|b| b.rect == rect_part_bad && b.kind == HighlightKind::PrimaryBuy),
+            "Overpriced bad-affix part must NOT be marked green PrimaryBuy: {:?}",
+            scene_part.boxes
+        );
+        assert!(
+            scene_part.show_reroll_hint,
+            "When only an overpriced bad-affix part sits on shelf and surplus gold covers reroll, reroll hint must remain active"
+        );
+
+        // 3. `support_adjacent` in 3×3 Apply modal:
+        //    Ristul's Devotion (6 sockets, slot 0):
+        //      k=0 filled T4 `mars_gods_rebuke_dc_crit_mult`,
+        //      k=1 EMPTY (sandwiched between k=0 and k=2!),
+        //      k=2 filled T4 `item_stat_bonus`,
+        //      k=3..5 EMPTY (k=3 only touches k=2 on left; k=5 is edge slot!).
+        //    Must highlight EXACT single circular socket `k = 1` via `socket_picker_gear_rect`!
+        let place = Place::of(PixelRect::new(0, 0, 3840, 2160));
+        let mut slots: [Option<String>; 9] = Default::default();
+        slots[0] = Some("item_ristuls_devotion".into());
+        let mut vis = [SocketSlotVisual::default(); 9];
+        vis[0] = SocketSlotVisual { filled: 2, empty: 4 };
+        let mut det: [Vec<ScannedSocketGear>; 9] = Default::default();
+        let rebuke_icon = db
+            .aug_icon_id("item_dark_carnival_affix_mars_gods_rebuke_dc_crit_mult", "mars_gods_rebuke_dc")
+            .or_else(|| db.aug_icon_id("mars_gods_rebuke_dc_crit_mult", ""));
+        let stat_icon = db
+            .aug_icon_id("item_dark_carnival_affix_item_stat_bonus", "")
+            .or_else(|| db.aug_icon_id("item_stat_bonus", ""));
+        det[0] = vec![
+            ScannedSocketGear {
+                socket_k: 0,
+                tier: 4,
+                is_pure_eldritch: false,
+                is_cursed: false,
+                matched_icon_id: rebuke_icon,
+            },
+            ScannedSocketGear {
+                socket_k: 2,
+                tier: 4,
+                is_pure_eldritch: false,
+                is_cursed: false,
+                matched_icon_id: stat_icon,
+            },
+        ];
+        let tracked = vec![
+            OwnAug {
+                id: "item_dark_carnival_affix_mars_gods_rebuke_dc_crit_mult".into(),
+                tier: 4,
+                on: Some("item_ristuls_devotion".into()),
+            },
+            OwnAug {
+                id: "item_dark_carnival_affix_item_stat_bonus".into(),
+                tier: 4,
+                on: Some("item_ristuls_devotion".into()),
+            },
+        ];
+        let adj_ov = resolve_socket_picker_overlay_full(
+            &place,
+            &db,
+            &sess.board,
+            hero,
+            10,
+            &slots,
+            &bag,
+            false,
+            false,
+            &[],
+            &[],
+            Some(&vis),
+            Some(&det),
+            &tracked,
+            "item_dark_carnival_affix_support_adjacent",
+            4,
+            "相邻增幅",
+            &[],
+            &[],
+        );
+        assert_eq!(adj_ov.kind, SocketPickerKind::BestItem);
+        assert_eq!(adj_ov.target_slot, Some(0));
+        assert_eq!(
+            adj_ov.target_socket_k,
+            Some(1),
+            "support_adjacent must pick interior empty socket k=1 flanking k=0 & k=2: {adj_ov:?}"
+        );
+        let exp_k1 = socket_picker_gear_rect(&place, 0, 1);
+        assert!(
+            (adj_ov.rect.x - exp_k1.x).abs() < 1e-4 && (adj_ov.rect.y - exp_k1.y).abs() < 1e-4,
+            "support_adjacent rect must match exact single-socket gear rect k=1: got {:?}, exp {:?}",
+            adj_ov.rect,
+            exp_k1
         );
     }
 }

@@ -1399,6 +1399,62 @@ impl MidwayDb {
         None
     }
 
+    /// Empirical median baseline of `aug_win_deltas` for `(hero_npc, arch_id)`, clamped to
+    /// `[0.0, 2.0]`, removing the uncentered survivorship drift caused by cleared runs holding
+    /// more total augments at equal net worth.
+    pub fn arch_aug_baseline(&self, hero_npc: &str, arch_id: &str) -> f32 {
+        let map_opt: Option<&BTreeMap<String, f32>> = if arch_id.starts_with("neutral:") {
+            self.neutral_hero_override(arch_id, hero_npc)
+                .filter(|ov| !ov.aug_win_deltas.is_empty())
+                .map(|ov| &ov.aug_win_deltas)
+                .or_else(|| {
+                    self.neutral_archetype(arch_id)
+                        .filter(|n| !n.aug_win_deltas.is_empty())
+                        .map(|n| &n.aug_win_deltas)
+                })
+        } else {
+            self.build_archetype(hero_npc, arch_id)
+                .filter(|a| !a.aug_win_deltas.is_empty())
+                .map(|a| &a.aug_win_deltas)
+                .or_else(|| {
+                    self.hero(hero_npc)
+                        .and_then(|h| h.aghanim_archetype.as_ref())
+                        .filter(|ag| ag.id == arch_id && !ag.aug_win_deltas.is_empty())
+                        .map(|ag| &ag.aug_win_deltas)
+                })
+        };
+
+        let mut vals: Vec<f32> = if let Some(m) = map_opt {
+            m.values().copied().filter(|v| v.is_finite()).collect()
+        } else {
+            Vec::new()
+        };
+        if vals.len() < 5 {
+            vals = self
+                .raw
+                .affixes
+                .iter()
+                .filter(|a| {
+                    !matches!(a.pool.as_str(), "Eldritch" | "EventNPC")
+                        && a.global_delta.is_finite()
+                        && a.global_delta.abs() > 1e-4
+                })
+                .map(|a| a.global_delta)
+                .collect();
+        }
+        if vals.is_empty() {
+            return 0.0;
+        }
+        vals.sort_by(|a, b| a.total_cmp(b));
+        let mid = vals.len() / 2;
+        let median = if vals.len() % 2 == 1 {
+            vals[mid]
+        } else {
+            0.5 * (vals[mid - 1] + vals[mid])
+        };
+        median.clamp(0.0, 2.0)
+    }
+
     /// Archetype-conditioned augment win-point utility (percentage points of equal-wealth WR lift).
     /// Prefers real baked Hierarchical-EB `arch_aug_win_delta` when available; falls back to
     /// cleared-run share projection `U_aug = ((S_aug - 15.0) * 0.14).clamp(-3.0, 7.0)` for synthetic
@@ -1408,6 +1464,51 @@ impl MidwayDb {
             return delta_pp;
         }
         Self::project_aug_utility(self.arch_aug_clear_share(hero_npc, arch_id, affix_short))
+    }
+
+    /// Baseline-centered excess augment win-rate lift (`raw_delta - arch_aug_baseline`) in
+    /// percentage points. Removes the `+1.2..+1.6pp` total-augment-count drift baked into raw
+    /// `(diff x nw)` Mantel-Haenszel deltas so only genuinely above-baseline affixes carry
+    /// positive excess EV.
+    pub fn arch_aug_excess_utility(&self, hero_npc: &str, arch_id: &str, affix_short: &str) -> f32 {
+        if let Some(delta_pp) = self.arch_aug_win_delta(hero_npc, arch_id, affix_short) {
+            return delta_pp - self.arch_aug_baseline(hero_npc, arch_id);
+        }
+        Self::project_aug_utility(self.arch_aug_clear_share(hero_npc, arch_id, affix_short))
+    }
+
+    /// Clear-share-weighted expected excess WR lift (percentage points) of a future positive
+    /// core/universal augment socketed into an open slot for `(hero_npc, arch_id)`.
+    /// Used by `support_all` / `support_adjacent` to value future fillable empty sockets.
+    pub fn arch_expected_core_excess_lift(&self, hero_npc: &str, arch_id: &str) -> f32 {
+        let mut w_sum = 0.0f32;
+        let mut v_sum = 0.0f32;
+        for af in &self.raw.affixes {
+            if matches!(af.pool.as_str(), "Eldritch" | "EventNPC" | "Souvenir") {
+                continue;
+            }
+            if matches!(af.short.as_str(), "support_all" | "support_adjacent") {
+                continue;
+            }
+            if !af.hero.is_empty() && !hero_npc.is_empty() && af.hero != hero_npc {
+                continue;
+            }
+            let excess = self.arch_aug_excess_utility(hero_npc, arch_id, &af.short);
+            if excess <= 0.3 {
+                continue;
+            }
+            let share = self
+                .arch_aug_clear_share(hero_npc, arch_id, &af.short)
+                .unwrap_or(5.0)
+                .max(1.0);
+            w_sum += share;
+            v_sum += share * excess;
+        }
+        if w_sum > 0.0 {
+            (v_sum / w_sum).clamp(0.6, 3.5)
+        } else {
+            1.5
+        }
     }
 
     /// Archetype-conditioned cleared-run souvenir share `S_souv in [0.0, 100.0]`.
@@ -2004,6 +2105,7 @@ impl MidwayDb {
         });
 
         let sum1 = ranked.first().map(|r| r.1).unwrap_or(0.0);
+        let all_targets: Vec<String> = ranked.iter().map(|r| r.0.clone()).collect();
         for (idx, (tgt, sum_s, max_s)) in ranked.into_iter().enumerate() {
             if idx == 0 && sum_s > 0.0 {
                 profile.core_skills.push((tgt, 1.0));
@@ -2013,6 +2115,65 @@ impl MidwayDb {
                 profile.support_skills.push(tgt);
             } else {
                 profile.off_build_skills.push(tgt);
+            }
+        }
+
+        // Signature-skill guarantee: when an archetype ID explicitly names one of the hero's
+        // skills (e.g. `mars_mars_gods_rebuke` -> `mars_gods_rebuke_dc`,
+        // `troll_warlord_troll_warlord_fervor` -> `troll_warlord_fervor`,
+        // `crystal_maiden_crystal_maiden_frostbite` -> `crystal_maiden_frostbite_dc`),
+        // ensure that signature skill is ALWAYS in `core_skills` even if `sum_s` ranked #3+.
+        if !arch_id.starts_with("neutral:") {
+            let hero_short = hero_npc.strip_prefix("npc_dota_hero_").unwrap_or(hero_npc);
+            let mut slug = arch_id
+                .strip_prefix(&format!("{hero_short}_"))
+                .unwrap_or(arch_id);
+            // Strip optional trailing numeric variant suffix (`_2`, `_3`, `_4`)
+            if let Some((head, tail)) = slug.rsplit_once('_') {
+                if tail.len() == 1 && tail.chars().all(|c| c.is_ascii_digit()) {
+                    slug = head;
+                }
+            }
+            for role_pfx in ["phys_", "magic_", "tank_", "support_"] {
+                if let Some(rest) = slug.strip_prefix(role_pfx) {
+                    slug = rest;
+                    break;
+                }
+            }
+            if let Some(rest) = slug.strip_prefix(&format!("{hero_short}_")) {
+                slug = rest;
+            }
+            if slug.len() >= 3 && !hero_short.starts_with(slug) {
+                let hero_pfx = format!("{hero_short}_");
+                let slug_norm = slug.strip_suffix("_dc").unwrap_or(slug);
+                let mut exact_matches: Vec<&str> = Vec::new();
+                let mut fuzzy_matches: Vec<&str> = Vec::new();
+                for tgt in &all_targets {
+                    let tgt_body = tgt.strip_prefix(&hero_pfx).unwrap_or(tgt.as_str());
+                    let tgt_norm = tgt_body.strip_suffix("_dc").unwrap_or(tgt_body);
+                    if tgt_norm == slug_norm {
+                        exact_matches.push(tgt.as_str());
+                    } else if tgt_norm.starts_with(&format!("{slug_norm}_"))
+                        || slug_norm.starts_with(&format!("{tgt_norm}_"))
+                        || tgt_norm.ends_with(&format!("_{slug_norm}"))
+                    {
+                        fuzzy_matches.push(tgt.as_str());
+                    }
+                }
+                let sig_opt = if exact_matches.len() == 1 {
+                    Some(exact_matches[0].to_string())
+                } else if exact_matches.is_empty() && fuzzy_matches.len() == 1 {
+                    Some(fuzzy_matches[0].to_string())
+                } else {
+                    None
+                };
+                if let Some(sig_tgt) = sig_opt {
+                    if !profile.core_skills.iter().any(|(s, _)| s == &sig_tgt) {
+                        profile.support_skills.retain(|s| s != &sig_tgt);
+                        profile.off_build_skills.retain(|s| s != &sig_tgt);
+                        profile.core_skills.push((sig_tgt, 0.85));
+                    }
+                }
             }
         }
 
@@ -2174,9 +2335,11 @@ mod tests {
         }
 
         // 2. Luxury Wind Waker on CM Freezing -> miss_drop < 0.05 -> T2/T3 (never T1)
-        for (hero, arch) in [
-            ("npc_dota_hero_crystal_maiden", "crystal_maiden_crystal_maiden_freezing"),
-        ] {
+        {
+            let (hero, arch) = (
+                "npc_dota_hero_crystal_maiden",
+                "crystal_maiden_crystal_maiden_freezing",
+            );
             let kit = db
                 .arch_kits(hero, arch)
                 .iter()

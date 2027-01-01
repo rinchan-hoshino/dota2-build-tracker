@@ -1748,7 +1748,7 @@ mod tests {
                 );
                 for w in board.core.windows(2) {
                     assert!(
-                        (w[0].clear_count > 0) > (w[1].clear_count > 0)
+                        (w[0].clear_count > 0 && w[1].clear_count == 0)
                             || ((w[0].clear_count > 0) == (w[1].clear_count > 0)
                                 && w[0].causal_score >= w[1].causal_score - 1e-4),
                         "hero {} ({}) core not sorted by causal_score: {} ({:.4}) before {} ({:.4})",
@@ -1771,7 +1771,7 @@ mod tests {
                 );
                 for w in board.utility.windows(2) {
                     assert!(
-                        (w[0].clear_count > 0) > (w[1].clear_count > 0)
+                        (w[0].clear_count > 0 && w[1].clear_count == 0)
                             || ((w[0].clear_count > 0) == (w[1].clear_count > 0)
                                 && w[0].causal_score >= w[1].causal_score - 1e-4),
                         "hero {} ({}) utility not sorted by causal_score: {} ({:.4}) before {} ({:.4})",
@@ -1802,7 +1802,7 @@ mod tests {
                 // `other` strictly descending by (clear_count > 0 DESC, causal_score DESC) and every item matches >= 1 tab
                 for w in board.other.windows(2) {
                     assert!(
-                        (w[0].clear_count > 0) > (w[1].clear_count > 0)
+                        (w[0].clear_count > 0 && w[1].clear_count == 0)
                             || ((w[0].clear_count > 0) == (w[1].clear_count > 0)
                                 && w[0].causal_score >= w[1].causal_score - 1e-4),
                         "hero {} ({}) other not sorted by causal_score: {} ({:.4}, n={}) before {} ({:.4}, n={})",
@@ -2007,7 +2007,7 @@ mod tests {
             assert!(!filtered.is_empty(), "OtherCategory::{cat:?} must be non-empty");
             for w in filtered.windows(2) {
                 assert!(
-                    (w[0].clear_count > 0) > (w[1].clear_count > 0)
+                    (w[0].clear_count > 0 && w[1].clear_count == 0)
                         || ((w[0].clear_count > 0) == (w[1].clear_count > 0)
                             && w[0].causal_score >= w[1].causal_score - 1e-4)
                 );

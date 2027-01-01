@@ -2679,7 +2679,7 @@ pub fn build_mom_overlay_scene_full_with_augs(
                 let eff_round = analysis.round.map(|(r, _)| r).unwrap_or(session_round);
                 match scan.mode {
                     pregame::SocketPickerMode::Apply => {
-                        pregame::resolve_socket_picker_overlay_with_stacks(
+                        pregame::resolve_socket_picker_overlay_full(
                             &place,
                             db,
                             board,
@@ -2692,7 +2692,10 @@ pub fn build_mom_overlay_scene_full_with_augs(
                             &analysis.souvenirs,
                             used_sockets,
                             scan.slot_gears.as_ref(),
+                            scan.detailed_gears.as_ref(),
+                            owned_augs,
                             &scan.affix_id,
+                            scan.tier,
                             &scan.affix_zh,
                             starred_augments,
                             owned_skill_stacks,

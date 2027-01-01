@@ -72,8 +72,730 @@ pub struct AugmentGoldValue {
     pub is_overpriced_offbuild: bool,
 }
 
+/// Official `item_dark_carnival_socket_tool_extract` gold price — real opportunity cost of
+/// permanently occupying one scarce equipment socket before endgame liquidation (R13+).
+pub const SOCKET_EXTRACT_COST: f32 = 500.0;
+
+/// Exact relative tier scale `v(tier) / mean_{k: v(k)>0} v(k)` read directly from `mom_data/affixes.json`.
+/// Eliminates T1/T4 valuation inversion where a 40%-strength T1 scroll previously received 100% of
+/// endgame `arch_delta`. Falls back to the empirical `affixes.json` median `[0, 0.57, 0.86, 1.14, 1.43]`.
+pub fn affix_tier_rel_scale(affix_id: &str, tier: u8) -> f32 {
+    const FALLBACK: [f32; 5] = [0.0, 0.57, 0.86, 1.14, 1.43];
+    let t = (tier as usize).clamp(1, 4);
+    let mom = crate::core::midway::mom_engine::embedded_mom_data_zh();
+    let full_id = if affix_id.starts_with("item_dark_carnival_affix_") {
+        std::borrow::Cow::Borrowed(affix_id)
+    } else {
+        std::borrow::Cow::Owned(format!("item_dark_carnival_affix_{affix_id}"))
+    };
+    let Some(aff) = mom.affix(&full_id) else {
+        return FALLBACK[t];
+    };
+    let mut sum = 0.0f64;
+    let mut cnt = 0u32;
+    for st in &aff.stats {
+        let v_t = st.tiers[t].abs();
+        if v_t <= 0.0 {
+            continue;
+        }
+        let (mut m_sum, mut m_cnt) = (0.0f64, 0u32);
+        for &vk in &st.tiers[1..=4] {
+            if vk.abs() > 0.0 {
+                m_sum += vk.abs();
+                m_cnt += 1;
+            }
+        }
+        if m_cnt > 0 && m_sum > 0.0 {
+            let mean_v = m_sum / m_cnt as f64;
+            sum += v_t / mean_v;
+            cnt += 1;
+        }
+    }
+    if cnt > 0 {
+        (sum / cnt as f64).clamp(0.35, 1.85) as f32
+    } else {
+        FALLBACK[t]
+    }
+}
+
+/// Exact amplifier percentage (`0.15/0.25/0.35` for `support_all`; `0.25/0.50/0.75/1.00` for
+/// `support_adjacent`) read directly from `mom_data/affixes.json`.
+pub fn support_affix_tier_pct(short: &str, tier: u8) -> f32 {
+    let t = (tier as usize).min(4);
+    if t == 0 {
+        return 0.0;
+    }
+    let mom = crate::core::midway::mom_engine::embedded_mom_data_zh();
+    let full_id = if short.starts_with("item_dark_carnival_affix_") {
+        std::borrow::Cow::Borrowed(short)
+    } else {
+        std::borrow::Cow::Owned(format!("item_dark_carnival_affix_{short}"))
+    };
+    if let Some(aff) = mom.affix(&full_id) {
+        if let Some(st) = aff.stats.first() {
+            let v = st.tiers[t].abs();
+            if v > 0.0 {
+                return (v / 100.0) as f32;
+            }
+            if short == "support_all" && t == 1 {
+                return 0.0;
+            }
+        }
+    }
+    match short {
+        "support_all" => [0.0, 0.0, 0.15, 0.25, 0.35][t],
+        "support_adjacent" => [0.0, 0.25, 0.50, 0.75, 1.00][t],
+        _ => 0.0,
+    }
+}
+
+/// Permanent-socket opportunity cost scaled from official `SOCKET_EXTRACT_COST` (`500g`) by
+/// remaining free-socket scarcity (`350g..500g` before R13; `0g` during R13+ endgame liquidation).
+pub fn permanent_socket_occ_cost(db: &MidwayDb, ctx: &AugmentCtx<'_>) -> f32 {
+    if ctx.round >= 13 {
+        return 0.0;
+    }
+    let free_sockets: i32 = if let Some(gears) = ctx.slot_filled_counts {
+        gears.iter().map(|(_, _, e)| *e as i32).sum()
+    } else {
+        let mut total_cap = 0i32;
+        let mut total_used = 0i32;
+        for id in ctx.bag {
+            if let Some(it) = db.item(id) {
+                total_cap += it.sockets;
+            }
+        }
+        for (_, c) in ctx.used_sockets {
+            total_used += (*c).max(0);
+        }
+        if total_used == 0 {
+            total_used = ctx.owned_augs.len() as i32;
+        }
+        (total_cap - total_used).max(0)
+    };
+    let scarcity = if free_sockets <= 2 {
+        1.0
+    } else {
+        (1.0 - (free_sockets as f32 / 12.0).clamp(0.0, 0.30)).clamp(0.70, 1.0)
+    };
+    SOCKET_EXTRACT_COST * scarcity
+}
+
+/// Real positive excess WR lift (percentage points) of a single visually scanned socket gear `g`
+/// on `item_id` (0.0 for pure Eldritch curses, amplifiers, or negative-excess affixes).
+#[allow(clippy::too_many_arguments)]
+pub fn scanned_gear_excess_value_pp(
+    db: &MidwayDb,
+    hero_npc: &str,
+    arch_id: &str,
+    has_shard: bool,
+    has_scepter: bool,
+    souvenirs: &[String],
+    item_id: &str,
+    gear: &crate::core::midway::pregame::ScannedSocketGear,
+    owned_augs: &[crate::core::midway::OwnAug],
+) -> f32 {
+    if gear.is_pure_eldritch || gear.tier == 0 {
+        return 0.0;
+    }
+    let canon_item = db.item(item_id).map(|i| i.id.as_str()).unwrap_or(item_id);
+    // 1. Prefer exact match against session-tracked `owned_augs` on this host item
+    if let Some(iid) = gear.matched_icon_id {
+        if let Some(aug) = owned_augs
+            .iter()
+            .filter(|a| {
+                !crate::core::midway::data::is_eldritch_curse_affix_id(&a.id)
+                    && db.affix(&a.id).is_some_and(|af| {
+                        !matches!(af.short.as_str(), "support_all" | "support_adjacent")
+                            && db
+                                .aug_icon_id(&af.id, &af.target)
+                                .or_else(|| db.aug_icon_id(&af.short, ""))
+                                == Some(iid)
+                    })
+            })
+            .max_by_key(|a| {
+                let host_ok = a
+                    .on
+                    .as_deref()
+                    .map(|o| db.item(o).map(|i| i.id.as_str()).unwrap_or(o))
+                    == Some(canon_item);
+                let tier_ok = a.tier == gear.tier as usize;
+                (host_ok, tier_ok)
+            })
+        {
+            let short = db
+                .affix(&aug.id)
+                .map(|a| a.short.as_str())
+                .unwrap_or_else(|| aug.id.trim_start_matches("item_dark_carnival_affix_"));
+            let excess = db.arch_aug_excess_utility(hero_npc, arch_id, short).max(0.0);
+            return excess * affix_tier_rel_scale(&aug.id, gear.tier);
+        }
+
+        // 2. Cold visual scan: clear-share-weighted signed expected excess lift across all legal
+        //    affixes sharing icon `iid`, clamped >= 0.0 so negative-expectation skills (e.g.
+        //    low-value Arena/Dauntless affixes) contribute 0.0 instead of inflating amplifier EV.
+        let owned_souv_ids: std::collections::HashSet<&str> = souvenirs
+            .iter()
+            .filter_map(|s| db.souvenir(s).map(|sv| sv.id.as_str()))
+            .collect();
+        let mut w_sum = 0.0f32;
+        let mut v_sum = 0.0f32;
+        for af in &db.raw.affixes {
+            if matches!(af.pool.as_str(), "Eldritch" | "EventNPC") {
+                continue;
+            }
+            if matches!(af.short.as_str(), "support_all" | "support_adjacent") {
+                continue;
+            }
+            if !af.hero.is_empty() && !hero_npc.is_empty() && af.hero != hero_npc {
+                continue;
+            }
+            if af.pool == "Shard" && !has_shard {
+                continue;
+            }
+            if af.pool == "Scepter" && !has_scepter {
+                continue;
+            }
+            if af.pool == "Souvenir" && !owned_souv_ids.contains(af.target.as_str()) {
+                continue;
+            }
+            let af_iid = db
+                .aug_icon_id(&af.id, &af.target)
+                .or_else(|| db.aug_icon_id(&af.short, ""));
+            if af_iid != Some(iid) {
+                continue;
+            }
+            let excess = db.arch_aug_excess_utility(hero_npc, arch_id, &af.short);
+            let t_rel = affix_tier_rel_scale(&af.id, gear.tier);
+            let share = db
+                .arch_aug_clear_share(hero_npc, arch_id, &af.short)
+                .unwrap_or(1.0)
+                .max(0.1);
+            w_sum += share;
+            v_sum += share * excess * t_rel;
+        }
+        if w_sum > 0.0 {
+            return (v_sum / w_sum).max(0.0);
+        }
+    }
+    // Conservative fallback when icon ID could not be matched visually
+    0.4 * [0.0, 0.57, 0.86, 1.14, 1.43][(gear.tier as usize).min(4)]
+}
+
+/// Helper: collect canonical permanent kit/starred items and their recursive recipe components.
+fn collect_perm_kit_sets<'a>(
+    db: &'a MidwayDb,
+    ctx: &'a AugmentCtx<'_>,
+) -> (std::collections::HashSet<&'a str>, std::collections::HashSet<String>) {
+    let mut kit_items: std::collections::HashSet<&'a str> = std::collections::HashSet::new();
+    let mut kit_components: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for s in ctx.starred_targets {
+        let canon = db.item(s).map(|i| i.id.as_str()).unwrap_or(s.as_str());
+        kit_items.insert(canon);
+        collect_recipe_components(db, canon, &mut kit_components);
+    }
+    if kit_items.is_empty() {
+        if let Some(top_kit) = db.arch_kits(ctx.hero_npc, ctx.archetype_id).first() {
+            for s in &top_kit.items {
+                let canon = db.item(s).map(|i| i.id.as_str()).unwrap_or(s.as_str());
+                kit_items.insert(canon);
+                collect_recipe_components(db, canon, &mut kit_components);
+            }
+        }
+    }
+    (kit_items, kit_components)
+}
+
+/// Unified physical multiplier evaluator for `support_all` (`+15%/+25%/+35%` to all other sockets
+/// on the same item). Evaluates each open-socket high-retention carrier by:
+/// `tier_pct * (sum_{filled g} max(0, excess(g) * T_rel(g.tier)) + min(empty_after, rounds_left * 0.35) * E[core_excess]) * w_surv`.
+/// Returns `(slot_idx_opt, item_id, expected_gain_pp)`.
+pub fn evaluate_support_all_best_carrier(
+    db: &MidwayDb,
+    ctx: &AugmentCtx<'_>,
+    tier: u8,
+) -> Option<(Option<usize>, String, f32)> {
+    let tier_pct = support_affix_tier_pct("support_all", tier);
+    if tier_pct <= 0.0 {
+        return None;
+    }
+    let (kit_items, kit_components) = collect_perm_kit_sets(db, ctx);
+    let exp_core = db.arch_expected_core_excess_lift(ctx.hero_npc, ctx.archetype_id);
+    let rounds_left = (15 - ctx.round).clamp(0, 14) as f32;
+
+    let mut best: Option<(f32, i32, f32, i32, Option<usize>, String)> = None;
+
+    let mut consider = |slot_idx: Option<usize>,
+                        item_id: &str,
+                        total_s: i32,
+                        empty_n: i32,
+                        imm_pp: f32,
+                        is_owned: bool| {
+        if total_s < 2 || empty_n <= 0 {
+            return;
+        }
+        let Some(it) = db.item(item_id) else {
+            return;
+        };
+        let canon = it.id.as_str();
+        let w_surv = crate::core::midway::pregame::host_remaining_survival_weight(
+            db,
+            ctx.hero_npc,
+            ctx.archetype_id,
+            &kit_items,
+            &kit_components,
+            canon,
+            ctx.round,
+        );
+        // Reject cheap non-kit transition boots/trinkets
+        let eff_w_surv = if !kit_items.contains(canon)
+            && !kit_components.contains(canon)
+            && (it.cost < 2000 || (it.is_boots && it.cost < 2400))
+        {
+            0.0
+        } else {
+            w_surv
+        };
+        if eff_w_surv <= 0.0 {
+            return;
+        }
+        let empty_after = (empty_n - 1).max(0) as f32;
+        let exp_fills = empty_after.min(rounds_left * 0.35);
+        let fut_pp = exp_fills * exp_core;
+        let own_discount = if is_owned { 1.0 } else { 0.70 };
+        // Capacity factor: S<=2 yields 0 future leverage; S=6 gets full 1.25x capacity ceiling
+        let cap_scale = if total_s <= 2 {
+            0.0
+        } else {
+            ((total_s - 1) as f32 / 4.0).clamp(0.0, 1.25)
+        };
+        let eff_fut = fut_pp * cap_scale.min(1.0);
+        let gain_pp = tier_pct * (imm_pp + eff_fut) * eff_w_surv * own_discount;
+        let cand = (
+            gain_pp,
+            total_s,
+            eff_w_surv,
+            it.cost,
+            slot_idx,
+            canon.to_string(),
+        );
+        if best.as_ref().is_none_or(|b| {
+            cand.0
+                .total_cmp(&b.0)
+                .then_with(|| cand.1.cmp(&b.1))
+                .then_with(|| cand.2.total_cmp(&b.2))
+                .then_with(|| cand.3.cmp(&b.3))
+                .is_gt()
+        }) {
+            best = Some(cand);
+        }
+    };
+
+    if let (Some(slots), Some(detailed)) = (ctx.item_slots, ctx.detailed_gears) {
+        for (slot_idx, slot_opt) in slots.iter().enumerate() {
+            let Some(item_id) = slot_opt.as_deref() else {
+                continue;
+            };
+            let Some(it) = db.item(item_id) else {
+                continue;
+            };
+            let gears = &detailed[slot_idx];
+            let vis = ctx.slot_visuals.map(|v| v[slot_idx]);
+            let (total_s, empty_n) = if let Some(v) = vis {
+                (
+                    (v.total() as i32).max(it.sockets),
+                    v.empty as i32,
+                )
+            } else {
+                let max_k = gears.iter().map(|g| g.socket_k as i32 + 1).max().unwrap_or(0);
+                let tot = it.sockets.max(max_k);
+                (tot, (tot - gears.len() as i32).max(0))
+            };
+            if empty_n <= 0 {
+                continue;
+            }
+            let imm_pp: f32 = gears
+                .iter()
+                .map(|g| {
+                    scanned_gear_excess_value_pp(
+                        db,
+                        ctx.hero_npc,
+                        ctx.archetype_id,
+                        ctx.has_shard,
+                        ctx.has_scepter,
+                        ctx.souvenirs,
+                        item_id,
+                        g,
+                        ctx.owned_augs,
+                    )
+                })
+                .sum();
+            consider(Some(slot_idx), item_id, total_s, empty_n, imm_pp, true);
+        }
+    } else if let Some(slot_counts) = ctx.slot_filled_counts {
+        for (idx, (id, filled_u8, empty_u8)) in slot_counts.iter().enumerate() {
+            let empty_n = *empty_u8 as i32;
+            let filled_n = *filled_u8 as i32;
+            if empty_n <= 0 {
+                continue;
+            }
+            let total_s = db
+                .item(id)
+                .map(|it| it.sockets.max(filled_n + empty_n))
+                .unwrap_or(filled_n + empty_n);
+            let canon = db.item(id).map(|i| i.id.as_str()).unwrap_or(id.as_str());
+            let mut tracked_cnt = 0i32;
+            let mut imm_pp = 0.0f32;
+            for aug in ctx.owned_augs {
+                if crate::core::midway::data::is_eldritch_curse_affix_id(&aug.id) {
+                    continue;
+                }
+                if aug
+                    .on
+                    .as_deref()
+                    .map(|o| db.item(o).map(|i| i.id.as_str()).unwrap_or(o))
+                    == Some(canon)
+                {
+                    let short = db
+                        .affix(&aug.id)
+                        .map(|a| a.short.as_str())
+                        .unwrap_or_else(|| aug.id.trim_start_matches("item_dark_carnival_affix_"));
+                    if !matches!(short, "support_all" | "support_adjacent") {
+                        tracked_cnt += 1;
+                        imm_pp += db
+                            .arch_aug_excess_utility(ctx.hero_npc, ctx.archetype_id, short)
+                            .max(0.0)
+                            * affix_tier_rel_scale(&aug.id, aug.tier as u8);
+                    }
+                }
+            }
+            if filled_n > tracked_cnt {
+                imm_pp += (filled_n - tracked_cnt) as f32 * exp_core * 0.45;
+            }
+            let slot_idx = ctx
+                .item_slots
+                .and_then(|sl| {
+                    sl.iter().enumerate().find_map(|(si, s)| {
+                        (s.as_deref() == Some(id.as_str())
+                            && ctx.slot_visuals.is_none_or(|sv| sv[si].empty > 0))
+                        .then_some(si)
+                    })
+                })
+                .or(Some(idx));
+            consider(slot_idx, id, total_s, empty_n, imm_pp, true);
+        }
+    } else {
+        let mut seen = std::collections::HashSet::new();
+        for id in ctx.bag {
+            if !seen.insert(id.as_str()) {
+                continue;
+            }
+            let Some(it) = db.item(id) else {
+                continue;
+            };
+            let canon = it.id.as_str();
+            let mut tracked_cnt = 0i32;
+            let mut imm_pp = 0.0f32;
+            for aug in ctx.owned_augs {
+                if crate::core::midway::data::is_eldritch_curse_affix_id(&aug.id) {
+                    continue;
+                }
+                if aug
+                    .on
+                    .as_deref()
+                    .map(|o| db.item(o).map(|i| i.id.as_str()).unwrap_or(o))
+                    == Some(canon)
+                {
+                    let short = db
+                        .affix(&aug.id)
+                        .map(|a| a.short.as_str())
+                        .unwrap_or_else(|| aug.id.trim_start_matches("item_dark_carnival_affix_"));
+                    tracked_cnt += 1;
+                    if !matches!(short, "support_all" | "support_adjacent") {
+                        imm_pp += db
+                            .arch_aug_excess_utility(ctx.hero_npc, ctx.archetype_id, short)
+                            .max(0.0)
+                            * affix_tier_rel_scale(&aug.id, aug.tier as u8);
+                    }
+                }
+            }
+            let used = ctx
+                .used_sockets
+                .iter()
+                .filter(|(k, _)| k == id)
+                .map(|(_, c)| *c)
+                .sum::<i32>()
+                .max(tracked_cnt);
+            let empty_n = (it.sockets - used).max(0);
+            if empty_n <= 0 {
+                continue;
+            }
+            consider(None, id, it.sockets, empty_n, imm_pp, true);
+        }
+        // Also evaluate unowned high-socket starred targets for shop/3-pick future leverage
+        for tid in ctx.starred_targets {
+            if seen.contains(tid.as_str()) {
+                continue;
+            }
+            let Some(it) = db.item(tid) else {
+                continue;
+            };
+            if it.sockets >= 4 && ctx.round < 13 {
+                consider(None, tid, it.sockets, it.sockets, 0.0, false);
+            }
+        }
+    }
+
+    best.map(|(gain, _, _, _, slot_idx, item_id)| (slot_idx, item_id, gain))
+}
+
+/// Unified physical multiplier evaluator for `support_adjacent` (`+25%/+50%/+75%/+100%` to
+/// adjacent sockets `k-1` and `k+1` on the same item).
+/// When `detailed_gears` is present, enumerates every concrete empty socket `k in 0..total_s`
+/// and returns `(Some(best_slot), Some(best_k), item_id, gain_pp)` so `Apply` highlights the
+/// exact single circular socket `k` (preferring interior dual-neighbor slots flanking high-value
+/// augments over edge slots).
+pub fn evaluate_support_adjacent_best_socket(
+    db: &MidwayDb,
+    ctx: &AugmentCtx<'_>,
+    tier: u8,
+) -> Option<(Option<usize>, Option<u8>, String, f32)> {
+    let tier_pct = support_affix_tier_pct("support_adjacent", tier);
+    if tier_pct <= 0.0 {
+        return None;
+    }
+    let (kit_items, kit_components) = collect_perm_kit_sets(db, ctx);
+    let exp_core = db.arch_expected_core_excess_lift(ctx.hero_npc, ctx.archetype_id);
+    let rounds_left = (15 - ctx.round).clamp(0, 14) as f32;
+
+    if let (Some(slots), Some(detailed)) = (ctx.item_slots, ctx.detailed_gears) {
+        struct AdjCand {
+            gain_pp: f32,
+            imm_nb: f32,
+            is_interior: bool,
+            total_s: usize,
+            cost: i32,
+            slot_idx: usize,
+            socket_k: u8,
+            item_id: String,
+        }
+        let mut best: Option<AdjCand> = None;
+        for (slot_idx, slot_opt) in slots.iter().enumerate() {
+            let Some(item_id) = slot_opt.as_deref() else {
+                continue;
+            };
+            let Some(it) = db.item(item_id) else {
+                continue;
+            };
+            let gears = &detailed[slot_idx];
+            let vis = ctx.slot_visuals.map(|v| v[slot_idx]);
+            if vis.is_some_and(|v| v.empty == 0) {
+                continue;
+            }
+            let max_k = gears.iter().map(|g| g.socket_k as usize + 1).max().unwrap_or(0);
+            let total_s = vis
+                .map(|v| (v.total() as usize).max(it.sockets as usize))
+                .unwrap_or(it.sockets as usize)
+                .max(max_k)
+                .min(7);
+            if total_s < 2 {
+                continue;
+            }
+            let canon = it.id.as_str();
+            let w_surv = crate::core::midway::pregame::host_remaining_survival_weight(
+                db,
+                ctx.hero_npc,
+                ctx.archetype_id,
+                &kit_items,
+                &kit_components,
+                canon,
+                ctx.round,
+            );
+            let eff_w_surv = if !kit_items.contains(canon)
+                && !kit_components.contains(canon)
+                && (it.cost < 2000 || (it.is_boots && it.cost < 2400))
+            {
+                0.0
+            } else {
+                w_surv
+            };
+            if eff_w_surv <= 0.0 {
+                continue;
+            }
+
+            let mut filled_vals = vec![None::<f32>; total_s];
+            for g in gears {
+                let k = g.socket_k as usize;
+                if k < total_s {
+                    let v = scanned_gear_excess_value_pp(
+                        db,
+                        ctx.hero_npc,
+                        ctx.archetype_id,
+                        ctx.has_shard,
+                        ctx.has_scepter,
+                        ctx.souvenirs,
+                        item_id,
+                        g,
+                        ctx.owned_augs,
+                    );
+                    filled_vals[k] = Some(v);
+                }
+            }
+            let empty_ks: Vec<usize> = (0..total_s).filter(|&k| filled_vals[k].is_none()).collect();
+            if empty_ks.is_empty() {
+                continue;
+            }
+            let rem_empty = empty_ks.len().saturating_sub(1).max(1) as f32;
+            let fill_prob = ((rounds_left * 0.35) / rem_empty).clamp(0.0, 0.85);
+
+            for &k in &empty_ks {
+                let mut imm_nb = 0.0f32;
+                let mut fut_nb = 0.0f32;
+                let neighbors = [k.checked_sub(1), (k + 1 < total_s).then_some(k + 1)];
+                for nb in neighbors.into_iter().flatten() {
+                    if let Some(fv) = filled_vals[nb] {
+                        imm_nb += fv;
+                    } else {
+                        fut_nb += fill_prob * exp_core;
+                    }
+                }
+                let gain_pp = tier_pct * (imm_nb + fut_nb) * eff_w_surv;
+                let is_interior = k > 0 && k + 1 < total_s;
+                let cand = AdjCand {
+                    gain_pp,
+                    imm_nb,
+                    is_interior,
+                    total_s,
+                    cost: it.cost,
+                    slot_idx,
+                    socket_k: k as u8,
+                    item_id: canon.to_string(),
+                };
+                if best.as_ref().is_none_or(|b| {
+                    cand.gain_pp
+                        .total_cmp(&b.gain_pp)
+                        .then_with(|| cand.imm_nb.total_cmp(&b.imm_nb))
+                        .then_with(|| cand.is_interior.cmp(&b.is_interior))
+                        .then_with(|| cand.total_s.cmp(&b.total_s))
+                        .then_with(|| cand.cost.cmp(&b.cost))
+                        .is_gt()
+                }) {
+                    best = Some(cand);
+                }
+            }
+        }
+        return best.map(|b| (Some(b.slot_idx), Some(b.socket_k), b.item_id, b.gain_pp));
+    }
+
+    // Shop / 3-pick valuation without `detailed_gears`:
+    // Estimate best adjacent pair value (top 2 tracked non-curse augments on an open-socket
+    // permanent carrier, plus discounted empty-neighbor potential if S >= 3).
+    let mut best: Option<(f32, i32, i32, String)> = None;
+    let mut seen = std::collections::HashSet::new();
+    for id in ctx.bag {
+        if !seen.insert(id.as_str()) {
+            continue;
+        }
+        let Some(it) = db.item(id) else {
+            continue;
+        };
+        if it.sockets < 2 {
+            continue;
+        }
+        let canon = it.id.as_str();
+        let w_surv = crate::core::midway::pregame::host_remaining_survival_weight(
+            db,
+            ctx.hero_npc,
+            ctx.archetype_id,
+            &kit_items,
+            &kit_components,
+            canon,
+            ctx.round,
+        );
+        if w_surv <= 0.0 || (!kit_items.contains(canon) && !kit_components.contains(canon) && it.cost < 2000) {
+            continue;
+        }
+        let mut vals: Vec<f32> = ctx
+            .owned_augs
+            .iter()
+            .filter(|a| {
+                !crate::core::midway::data::is_eldritch_curse_affix_id(&a.id)
+                    && a.on
+                        .as_deref()
+                        .map(|o| db.item(o).map(|i| i.id.as_str()).unwrap_or(o))
+                        == Some(canon)
+            })
+            .filter_map(|a| {
+                let short = db
+                    .affix(&a.id)
+                    .map(|af| af.short.as_str())
+                    .unwrap_or_else(|| a.id.trim_start_matches("item_dark_carnival_affix_"));
+                if matches!(short, "support_all" | "support_adjacent") {
+                    return None;
+                }
+                let ex = db
+                    .arch_aug_excess_utility(ctx.hero_npc, ctx.archetype_id, short)
+                    .max(0.0);
+                Some(ex * affix_tier_rel_scale(&a.id, a.tier as u8))
+            })
+            .collect();
+        let used = ctx
+            .used_sockets
+            .iter()
+            .filter(|(k, _)| k == id)
+            .map(|(_, c)| *c)
+            .sum::<i32>()
+            .max(vals.len() as i32);
+        let empty_n = (it.sockets - used).max(0);
+        if empty_n <= 0 {
+            continue;
+        }
+        vals.sort_by(|a, b| b.total_cmp(a));
+        let max_neighbors: usize = if it.sockets >= 3 { 2 } else { 1 };
+        let fill_prob = ((rounds_left * 0.35) / empty_n.max(1) as f32).clamp(0.0, 0.75);
+        let mut nb_sum = 0.0f32;
+        for i in 0..max_neighbors {
+            if let Some(&v) = vals.get(i) {
+                nb_sum += v;
+            } else if i < (empty_n as usize - 1) + vals.len() {
+                nb_sum += fill_prob * exp_core;
+            }
+        }
+        let gain_pp = tier_pct * nb_sum * w_surv;
+        let cand = (gain_pp, it.sockets, it.cost, canon.to_string());
+        if best.as_ref().is_none_or(|b| {
+            cand.0
+                .total_cmp(&b.0)
+                .then_with(|| cand.1.cmp(&b.1))
+                .then_with(|| cand.2.cmp(&b.2))
+                .is_gt()
+        }) {
+            best = Some(cand);
+        }
+    }
+    for tid in ctx.starred_targets {
+        if seen.contains(tid.as_str()) {
+            continue;
+        }
+        let Some(it) = db.item(tid) else {
+            continue;
+        };
+        if it.sockets >= 3 && ctx.round < 13 {
+            let fill_prob = ((rounds_left * 0.35) / (it.sockets - 1) as f32).clamp(0.0, 0.65);
+            let gain_pp = tier_pct * (2.0 * fill_prob * exp_core) * 0.70;
+            let cand = (gain_pp, it.sockets, it.cost, it.id.clone());
+            if best.as_ref().is_none_or(|b| cand.0 > b.0) {
+                best = Some(cand);
+            }
+        }
+    }
+
+    best.map(|(gain, _, _, item_id)| (None, None, item_id, gain))
+}
+
 /// Evaluate gold-equivalent value `V_aug(A, r) = V_direct(A) + V_snowball(A, S, k_S, r)`
-/// per V2b §3.2 (`1% WR ≈ 500g`, CoreSkill `+45g * M_eff * rank_w`, OffBuildSkill `-35g * M_eff - 150g`).
+/// per V2b §3.2 (`1% WR ≈ 500g`, baseline-centered excess delta × real `affixes.json` tier scale,
+/// CoreSkill `+45g * M_eff * rank_w` strictly when `excess_delta > 0`, OffBuildSkill `-35g * M_eff - 150g`).
 pub fn evaluate_augment_gold_value(
     db: &MidwayDb,
     ctx: &AugmentCtx<'_>,
@@ -91,9 +813,6 @@ pub fn evaluate_augment_gold_value(
     let (skill_affinity, core_rank_w) =
         db.classify_affix_affinity(ctx.hero_npc, ctx.archetype_id, profile, affix_id);
 
-    let arch_delta = db.arch_aug_utility(ctx.hero_npc, ctx.archetype_id, short);
-    let t_idx = (tier as usize).min(4);
-    let tier_gold = TIER_POINTS[t_idx] * 180.0;
     // Mild 1-socket opportunity cost when an Eldritch curse occupies an extra socket (never a blanket -400g kill).
     let penalty_gold = if has_penalty { -75.0 } else { 0.0 };
 
@@ -114,7 +833,35 @@ pub fn evaluate_augment_gold_value(
     } else {
         1.0
     };
-    let direct_gold = (arch_delta * 500.0 + tier_gold) * stack_mult + penalty_gold;
+
+    // Baseline-centered excess WR lift + real `affixes.json` tier multiplier (or physical carrier
+    // amplification for `support_all` / `support_adjacent`).
+    let (excess_delta, direct_gold) = if short == "support_all" {
+        let best_s = ctx
+            .bag
+            .iter()
+            .chain(ctx.starred_targets.iter())
+            .filter_map(|id| db.item(id).map(|i| i.sockets))
+            .max()
+            .unwrap_or(0);
+        let gain_pp = if best_s <= 2 || (ctx.round <= 6 && best_s < 4) {
+            0.0
+        } else {
+            evaluate_support_all_best_carrier(db, ctx, tier)
+                .map(|(_, _, g)| g)
+                .unwrap_or(0.0)
+        };
+        (gain_pp, gain_pp * 500.0 * stack_mult + penalty_gold)
+    } else if short == "support_adjacent" {
+        let gain_pp = evaluate_support_adjacent_best_socket(db, ctx, tier)
+            .map(|(_, _, _, g)| g)
+            .unwrap_or(0.0);
+        (gain_pp, gain_pp * 500.0 * stack_mult + penalty_gold)
+    } else {
+        let excess = db.arch_aug_excess_utility(ctx.hero_npc, ctx.archetype_id, short);
+        let t_rel = affix_tier_rel_scale(affix_id, tier);
+        (excess, excess * t_rel * 500.0 * stack_mult + penalty_gold)
+    };
 
     let owned_stacks = if target_skill.is_empty() {
         0
@@ -127,15 +874,25 @@ pub fn evaluate_augment_gold_value(
     };
     let effective_rounds = effective_snowball_rounds(owned_stacks, ctx.round);
 
+    // Valve's `+0.25/affix` roll-weight snowball / pollution ONLY applies to hero skill affixes
+    // (`!target_skill.is_empty()`) — never give positive snowball to negative-excess CoreSkill affixes
+    // and never penalize Item-pool affixes as ability-pool pollution!
     let snowball_gold = if ctx.round >= 13 {
         0.0
     } else {
         match skill_affinity {
-            SkillAffinity::CoreSkill => 45.0 * (effective_rounds as f32) * core_rank_w.max(0.5),
+            SkillAffinity::CoreSkill if excess_delta > 0.0 => {
+                45.0 * (effective_rounds as f32) * core_rank_w.max(0.5)
+            }
+            SkillAffinity::CoreSkill => {
+                if !target_skill.is_empty() {
+                    -22.0 * (effective_rounds as f32) - 80.0
+                } else {
+                    0.0
+                }
+            }
             SkillAffinity::SupportSkill => {
-                // Non-positive support skill affixes still pollute Valve's +0.25/affix ability roll pool
-                // (e.g. Kez's Raptor Dance AoE diluting Echo Slash / Shodo Sai rolls across R4..R13).
-                if arch_delta <= 0.0 {
+                if !target_skill.is_empty() && excess_delta <= 0.0 {
                     -22.0 * (effective_rounds as f32) - 80.0
                 } else {
                     0.0
@@ -146,15 +903,17 @@ pub fn evaluate_augment_gold_value(
     };
 
     let total_gold = direct_gold + snowball_gold;
-    let net_loss_gold = (actual_premium.max(0) as f32) - total_gold;
+    let slot_occ = permanent_socket_occ_cost(db, ctx);
+    let net_loss_gold = (actual_premium.max(0) as f32 + slot_occ) - total_gold.max(0.0);
     let is_core_part_boost = skill_affinity == SkillAffinity::CoreSkill
-        && arch_delta > 0.0
+        && excess_delta > 0.0
         && total_gold > (actual_premium.max(0) as f32);
-    let is_overpriced_offbuild = ctx.round < 13
-        && actual_premium > 0
-        && (skill_affinity == SkillAffinity::OffBuildSkill
-            || (skill_affinity == SkillAffinity::SupportSkill && arch_delta <= 0.0))
-        && net_loss_gold >= 500.0;
+    // Unified first-principles overpriced attached-part warning (no CoreSkill / delta>0 exemption!):
+    // whenever extra gold premium + permanent socket occupation cost exceeds the affix's positive EV
+    // by >= 500g (`SOCKET_EXTRACT_COST`) before R13, flag `OverpricedPartWarn` so the player avoids
+    // wasting gold & clogging a permanent socket with mediocre/negative affixes.
+    let is_overpriced_offbuild =
+        ctx.round < 13 && actual_premium > 0 && net_loss_gold >= SOCKET_EXTRACT_COST;
 
     AugmentGoldValue {
         skill_affinity,
@@ -418,6 +1177,14 @@ pub struct AugmentCtx<'a> {
     /// Owned augment stack counts per skill target ID `(skill_target, stack_count)`
     /// for Valve `m_flWeightBonusPerAffix` snowball modeling.
     pub owned_skill_stacks: &'a [(String, u32)],
+    /// Session-tracked socketed augments (with host item `on`) for real `support_all` / `support_adjacent` EV.
+    pub owned_augs: &'a [crate::core::midway::OwnAug],
+    /// Detailed per-socket 3×3 visual scan (tier, curse, icon ID) when inside a 3×3 Apply modal.
+    pub detailed_gears: Option<&'a [Vec<crate::core::midway::pregame::ScannedSocketGear>; 9]>,
+    /// Live 9-slot inventory mapping when inside a 3×3 Apply modal.
+    pub item_slots: Option<&'a [Option<String>; 9]>,
+    /// Visual `(filled, empty)` counts per 3×3 cell when inside a 3×3 Apply modal.
+    pub slot_visuals: Option<&'a [crate::core::midway::pregame::SocketSlotVisual; 9]>,
 }
 
 /// Deterministic host stat/passive valuation for `item_stat_bonus` (`属性和被动加成 +50%`).
@@ -578,90 +1345,15 @@ fn resolve_target_placement(
     }
 }
 
-/// Score owned items with `empty > 0 && filled >= 1` for `support_adjacent` / `support_all`
-/// augments so the augment amplifies existing socketed affixes rather than landing on empty
-/// or full-socket slots.
-/// Formula: `filled * 100 + starred_grad(45)/grad(20)/cheap(-40) + arch_core(25) + cost/1000 * 3 + empty * 2`.
-fn pick_best_support_owned(db: &MidwayDb, ctx: &AugmentCtx<'_>) -> Option<String> {
-    let starred_set: std::collections::HashSet<&str> =
-        ctx.starred_targets.iter().map(|s| s.as_str()).collect();
-    let is_arch_core = |item_id: &str| -> bool {
-        if db
-            .arch_kits(ctx.hero_npc, ctx.archetype_id)
-            .iter()
-            .any(|k| k.items.iter().any(|x| x == item_id))
-        {
-            return true;
-        }
-        db.arch_item_stat(ctx.hero_npc, ctx.archetype_id, item_id)
-            .is_some_and(|st| st.sample_n >= 5 && st.pick_rate >= 0.15)
-    };
-
-    let mut candidates: Vec<(&str, i32, i32, i32, i32)> = Vec::new();
-    if let Some(gears) = ctx.slot_filled_counts {
-        for (id, filled_u8, empty_u8) in gears {
-            let filled = *filled_u8 as i32;
-            let empty = *empty_u8 as i32;
-            if empty <= 0 || filled < 1 {
-                continue;
-            }
-            let Some(it) = db.item(id) else {
-                continue;
-            };
-            let tier_bonus = if it.cost < 2000 || (it.is_boots && it.cost < 2400) {
-                -40
-            } else if starred_set.contains(id.as_str()) {
-                45
-            } else {
-                20
-            };
-            let arch_bonus = if is_arch_core(id) { 25 } else { 0 };
-            let score = filled * 100 + tier_bonus + arch_bonus + (it.cost / 1000) * 3 + empty * 2;
-            candidates.push((id.as_str(), score, filled, it.sockets, it.cost));
-        }
+/// Pick the best open-socket owned carrier for `support_all` / `support_adjacent` using the
+/// unified physical multiplier evaluator (real socketed augment excess lift + remaining-round
+/// fillable empty sockets, replacing the old `filled * 100 + empty * 2` heuristic).
+fn pick_best_support_owned(db: &MidwayDb, ctx: &AugmentCtx<'_>, short: &str) -> Option<String> {
+    if short == "support_adjacent" {
+        evaluate_support_adjacent_best_socket(db, ctx, 3).map(|(_, _, id, _)| id)
     } else {
-        let mut seen = std::collections::HashSet::new();
-        for id in ctx.bag {
-            if !seen.insert(id.as_str()) {
-                continue;
-            }
-            let Some(it) = db.item(id) else {
-                continue;
-            };
-            let filled = ctx
-                .used_sockets
-                .iter()
-                .filter(|(k, _)| k == id)
-                .map(|(_, c)| *c)
-                .sum::<i32>()
-                .max(0);
-            let empty = (it.sockets - filled).max(0);
-            if empty <= 0 || filled < 1 {
-                continue;
-            }
-            let tier_bonus = if it.cost < 2000 || (it.is_boots && it.cost < 2400) {
-                -40
-            } else if starred_set.contains(id.as_str()) {
-                45
-            } else {
-                20
-            };
-            let arch_bonus = if is_arch_core(id) { 25 } else { 0 };
-            let score = filled * 100 + tier_bonus + arch_bonus + (it.cost / 1000) * 3 + empty * 2;
-            candidates.push((id.as_str(), score, filled, it.sockets, it.cost));
-        }
+        evaluate_support_all_best_carrier(db, ctx, 3).map(|(_, id, _)| id)
     }
-
-    candidates
-        .into_iter()
-        .max_by(|a, b| {
-            a.1.cmp(&b.1)
-                .then_with(|| a.2.cmp(&b.2))
-                .then_with(|| a.3.cmp(&b.3))
-                .then_with(|| a.4.cmp(&b.4))
-                .then_with(|| b.0.cmp(a.0))
-        })
-        .map(|(id, _, _, _, _)| id.to_string())
 }
 
 /// Evaluate whether and where an augment can be socketed.
@@ -753,7 +1445,7 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
         let profile = db.classify_arch_skills(ctx.hero_npc, ctx.archetype_id);
         let (affinity, _) =
             db.classify_affix_affinity(ctx.hero_npc, ctx.archetype_id, &profile, &a.short);
-        let arch_delta = db.arch_aug_utility(ctx.hero_npc, ctx.archetype_id, &a.short);
+        let arch_delta = db.arch_aug_excess_utility(ctx.hero_npc, ctx.archetype_id, &a.short);
         let is_starred = is_augment_starred(db, &a.short, ctx.starred_augments);
 
         // Tier B: Weight-pollution interception (R1..=R12, unstarred OffBuildSkill or non-positive SupportSkill)
@@ -1032,11 +1724,19 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
                 resolve_target_placement(db, &socket_items, scored[0].0, PlacementReason::StatBonus)
             }
             "support_adjacent" | "support_all" => {
-                if let Some(best_owned) = pick_best_support_owned(db, ctx) {
-                    return AugmentPlacement::BestItem {
-                        item_id: best_owned,
-                        reason: PlacementReason::AmplifyExisting,
-                    };
+                if let Some(best_owned) = pick_best_support_owned(db, ctx, a.short.as_str()) {
+                    if socket_items.contains(&best_owned.as_str()) {
+                        return AugmentPlacement::BestItem {
+                            item_id: best_owned,
+                            reason: PlacementReason::AmplifyExisting,
+                        };
+                    }
+                    return resolve_target_placement(
+                        db,
+                        &socket_items,
+                        &best_owned,
+                        PlacementReason::MostSockets,
+                    );
                 }
                 let best = starred_eligible
                     .iter()
@@ -1139,11 +1839,13 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
             }
         }
         "support_adjacent" | "support_all" => {
-            if let Some(best_owned) = pick_best_support_owned(db, ctx) {
-                return AugmentPlacement::BestItem {
-                    item_id: best_owned,
-                    reason: PlacementReason::AmplifyExisting,
-                };
+            if let Some(best_owned) = pick_best_support_owned(db, ctx, a.short.as_str()) {
+                if socket_items.contains(&best_owned.as_str()) {
+                    return AugmentPlacement::BestItem {
+                        item_id: best_owned,
+                        reason: PlacementReason::AmplifyExisting,
+                    };
+                }
             }
             let best = socket_items
                 .iter()
@@ -1333,14 +2035,7 @@ mod tests {
             archetype_id: "",
             round: 8,
             bag: &bag_echo,
-            starred_targets: &[],
-            starred_augments: &[],
-            has_shard: false,
-            has_scepter: false,
-            souvenirs: &[],
-            used_sockets: &[],
-            slot_filled_counts: None,
-            owned_skill_stacks: &[],
+            ..Default::default()
         };
         let eval_echo = evaluate_augment(
             &db,
@@ -1372,14 +2067,7 @@ mod tests {
             archetype_id: "",
             round: 10,
             bag: &bag_ballista,
-            starred_targets: &[],
-            starred_augments: &[],
-            has_shard: false,
-            has_scepter: false,
-            souvenirs: &[],
-            used_sockets: &[],
-            slot_filled_counts: None,
-            owned_skill_stacks: &[],
+            ..Default::default()
         };
         let eval_ballista = evaluate_augment(
             &db,
@@ -1525,13 +2213,9 @@ mod tests {
                     round: 10,
                     bag: &bag,
                     starred_targets: &starred,
-                    starred_augments: &[],
                     has_shard: true,
                     has_scepter: true,
-                    souvenirs: &[],
-                    used_sockets: &[],
-                    slot_filled_counts: None,
-                    owned_skill_stacks: &[],
+                    ..Default::default()
                 };
                 for a in db.raw.affixes.iter().filter(|a| {
                     a.pool != "EventNPC"
