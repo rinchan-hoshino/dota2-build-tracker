@@ -2,6 +2,21 @@
 
 All notable changes to Dota 2 Build Tracker (DBT) are documented in this file.
 
+## [0.7.0] - 2027-01-01
+
+### Added
+- **3-Section `Kit | Custom` Dual-Mode Midway Panel**: Consolidated Midway of Madness into three independent `Kit | Custom` sections (`Builds`, `Augments`, `Ability Build`) with a dedicated top selected-items icon strip (showing owned checkmarks plus 10-language `Import Kit` / `Clear` actions) in Custom Equipment mode, while preserving souvenir host prefixes (e.g. `Voodoo Staff · Damage Per Attack`) in the Augment list.
+- **Unified Full Step 0–4 Shop Engine for Custom Equipment**: Removed the stripped-down Custom early-exit path so `items_mode == Custom` now runs the complete timing-aware (`p50_round`), shared-component, 6-slot main-bar, craft-closure, pin/unpin, reroll-gating, and LTO shop engine without silently falling back to Kit #1 when empty.
+- **3×3 Augment Upgrade, Cleanse, and Adjacent-Amplifier Single-Socket Picker**: Extended 3×3 modal vision (`scan_socket_picker_detailed`) with calibrated 4-tier rarity rim colors (`Green=T1, Blue=T2, Purple=T3, Orange=T4`), exact per-socket indexing `k`, Eldritch curse calibration, and exact single circular socket framing (`socket_picker_gear_rect`) for Upgrade, Cleanse, and `support_adjacent`.
+- **Periodic Check-Only Updater with Explicit User Consent**: Replaced silent background downloads with an hourly check-only notifier that surfaces an in-place clickable update pill in the footer and starts downloading only after explicit user confirmation.
+
+### Changed
+- **Baseline-Centered Excess Augment EV & Real `affixes.json` Tier Scaling**: Baked per-archetype equal-wealth (`diff x net_worth`) Mantel-Haenszel + Hierarchical EB `aug_win_deltas`, subtracted the per-archetype median survivorship baseline (`arch_aug_baseline`), scaled `direct_gold` by each affix's true `affixes.json` tier multiplier (`affix_tier_rel_scale`), added official `500g` permanent-socket opportunity cost (`SOCKET_EXTRACT_COST`) to standalone scroll purchases, and guaranteed archetype signature skills (e.g. `mars_gods_rebuke_dc`) stay in `CoreSkill`.
+- **Unified Attached-Part Overpriced Warning (`OverpricedPartWarn`)**: Removed the `CoreSkill` and `delta > 0` exemptions so any left-column component carrying an overpriced mediocre or negative-excess affix (`actual_premium + slot_occ - total_gold >= 500g` before R13) emits a distinct amber warning badge instead of a green primary buy and keeps Shop Reroll available.
+- **Physical Multiplier Valuation for `support_all` & `support_adjacent`**: Replaced the heuristic `filled * 100 + empty * 2` carrier score and static `+9.02%` shop valuation with a unified physical multiplier over actual socketed augments' excess WR lift plus remaining-round expected fills across both shop/reward evaluation and 3×3 Apply socket selection.
+- **Data-Driven LTO Socket Tools & Pure `item_extra_charge` EV**: Priced `upgrade` / `cleanse` / `extract` / `duplicate` LTO socket tools directly via marginal tier gains and host survival weights, and removed the artificial `item_synergy_bonus` from `item_extra_charge` while strictly separating the 4 passive-cooldown synergy items from ordinary active items.
+- **Pure-Data Visitor Scoring**: Removed hand-coded score clamps across all 17 Midway visitors, trusting empirical `visitor_stats` and live runtime precondition gates directly.
+
 ## [0.6.6] - 2027-01-01
 
 ### Fixed

@@ -142,7 +142,8 @@ impl PreviewView {
                 transient.skill_route_open = false;
             }
             PreviewScenario::V070CustomModeActive => {
-                // Custom Equipment showcase: 2 pinned items (`代达罗斯之殇`, `撒旦之邪力`) + 5-category pool.
+                // Custom Equipment showcase: 2 pinned items (`代达罗斯之殇` owned + `撒旦之邪力`) + top selected bar + `导入套装`/`清空`.
+                session.bag = vec!["item_greater_crit".into()];
                 session.set_items_mode(&midway_db, MidwaySectionMode::Custom);
                 session.toggle_star(&midway_db, "item_greater_crit");
                 session.toggle_star(&midway_db, "item_satanic");
@@ -205,7 +206,9 @@ impl PreviewView {
                 transient.skill_route_open = true;
             }
             PreviewScenario::V070KitAugsExpanded => {
-                // Kit mode Augments expanded (all 7 recommended rows + Collapse) completely unclipped!
+                // Kit mode Augments expanded (including owned Voodoo Staff souvenir prefix `巫毒法杖·每次攻击伤害`)!
+                session.souvenirs = vec!["item_dark_carnival_relic_death_ward".into()];
+                session.recompute(&midway_db, 0);
                 transient.kits_open = false;
                 transient.augments_open = true;
                 transient.show_all_augments = true;
