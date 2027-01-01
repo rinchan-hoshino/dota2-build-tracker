@@ -1222,11 +1222,13 @@ pub fn resolve_hud_skill_rects(
 /// Visual highlight style for the 3×3 socket-picker modal overlay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SocketPickerKind {
-    /// Bright gold frame (`BRIGHT_GOLD` 2.4px + `GOLD_FILL`) on the single best item slot.
+    /// Bright gold/green frame on the single best item slot.
     BestItem,
-    /// Teal frame (`TEAL_FRAME` 2.0px + `TEAL_FILL`) on the best finished/starred item with a free socket.
+    /// Bright green frame on the best finished/starred item with a free socket.
     AnySocket,
-    /// Zero cell frame; soft muted pill on the right side of the modal title bar.
+    /// Amber/neutral frame on a disposable non-core transition item (sellable to clear weight pollution).
+    TransitionCarrier,
+    /// Close `[×]` guide frame; soft muted or amber pill left of `[×]`.
     Unusable,
 }
 
@@ -1239,6 +1241,14 @@ pub enum SocketHintTag {
     InheritTo {
         final_item_id: String,
     },
+    /// Positive-lock CoreSkill / positive SupportSkill in R1..=R12 locked into core / core component.
+    CoreLockWeight {
+        is_component: bool,
+    },
+    /// Off-build / non-positive affix in R1..=R12 routed to a disposable transition item (`过渡装·可卖清池`).
+    TransitionSellClear,
+    /// Off-build / non-positive affix in R1..=R12 when all open sockets are core items (`点×暂存·勿污核心池`).
+    HoldAvoidPollution,
     InheritAny,
     SocketAny,
     HoldFor {
@@ -1702,9 +1712,22 @@ pub fn resolve_socket_picker_overlay_with_stacks(
             .collect()
     });
 
-    // Collect full starred target set from starred kit slots + core/utility/other.
+    // Collect starred target set:
+    // - For non-Item affixes (Ability/Shard/Scepter/Souvenir), include the active selected kit slots FIRST
+    //   so weight-aware placement protects all 6 active kit items & their recipe components against pollution.
+    // - For Item-pool affixes, preserve explicit star-only global override so unstarred bags match best owned item.
+    let is_non_item_affix = db.affix(affix_id).is_some_and(|a| a.pool != "Item");
     let mut starred_targets: Vec<String> = Vec::new();
     let mut seen_star: HashSet<String> = HashSet::new();
+    if is_non_item_affix {
+        if let Some(active_kit) = board.active_kit() {
+            for s in &active_kit.slots {
+                if seen_star.insert(s.item_id.clone()) {
+                    starred_targets.push(s.item_id.clone());
+                }
+            }
+        }
+    }
     for k in &board.kits {
         for s in &k.slots {
             if s.starred && seen_star.insert(s.item_id.clone()) {
@@ -1849,13 +1872,75 @@ pub fn resolve_socket_picker_overlay_with_stacks(
                 }
             }
         }
+        AugmentPlacement::DisposableTransition { item_id } => {
+            // Pick an open-socket slot holding the disposable transition item (preferring backpack slots 6..9
+            // on ties so main-bar core gear stays undisturbed).
+            let slot_idx = eff_slots
+                .iter()
+                .enumerate()
+                .filter(|&(i, s)| s.as_deref() == Some(item_id.as_str()) && slot_has_free_socket(i, &item_id))
+                .max_by_key(|&(i, _)| (i >= 6, std::cmp::Reverse(i)))
+                .map(|(i, _)| i);
+            if let Some(slot_idx) = slot_idx {
+                SocketPickerOverlay {
+                    affix_id: affix_id.to_string(),
+                    kind: SocketPickerKind::TransitionCarrier,
+                    target_slot: Some(slot_idx as u8),
+                    target_item_id: Some(item_id),
+                    rect: socket_picker_cell_rect(place, slot_idx),
+                    tag: SocketHintTag::TransitionSellClear,
+                    is_starred,
+                }
+            } else {
+                SocketPickerOverlay {
+                    affix_id: affix_id.to_string(),
+                    kind: SocketPickerKind::Unusable,
+                    target_slot: None,
+                    target_item_id: None,
+                    rect: socket_picker_close_btn_rect(place),
+                    tag: SocketHintTag::HoldAvoidPollution,
+                    is_starred,
+                }
+            }
+        }
+        AugmentPlacement::HoldAvoidPollution => SocketPickerOverlay {
+            affix_id: affix_id.to_string(),
+            kind: SocketPickerKind::Unusable,
+            target_slot: None,
+            target_item_id: None,
+            rect: socket_picker_close_btn_rect(place),
+            tag: SocketHintTag::HoldAvoidPollution,
+            is_starred,
+        },
         AugmentPlacement::AnySocket => {
-            // Safe inheritance priority for non-Item augments (Hero/Souvenir/Shard/Scepter):
-            // 1) Starred finished item in bag with free socket (+200_000)
-            // 2) Recursive component/intermediate of a starred kit item with free socket (+100_000, inherits on craft)
-            // 3) Other bag items ONLY when `starred_ids` is empty (avoid wasting skill augments on sold transitions).
-            // Within each tier, rank by role-weighted real `stat_passive_gold_value` (never blind `it.cost`!).
+            // Weight-aware placement for Tier A (Positive Lock) and Tier C (Endgame R13+):
+            // - Positive Lock (R1..=R12 CoreSkill or positive SupportSkill): lock into starred core / core component
+            //   to compound Valve's `+0.25/stack` roll weight (`核心·锁权重` / `继承·锁权重`).
+            // - Endgame (R13+): zero future roll pollution; allow filling any open socket (preferring non-core for
+            //   off-build affixes, else starred core -> core component -> any open socket).
             let arch_role = db.archetype_role(hero_npc, &board.archetype_id);
+            let aff_opt = db.affix(affix_id);
+            let is_non_item = aff_opt.is_some_and(|a| a.pool != "Item");
+            let (positive_weight_lock, is_endgame_offbuild) = if is_non_item {
+                let short = aff_opt.map(|a| a.short.as_str()).unwrap_or(affix_id);
+                let profile = db.classify_arch_skills(hero_npc, &board.archetype_id);
+                let (affinity, _) =
+                    db.classify_affix_affinity(hero_npc, &board.archetype_id, &profile, short);
+                let delta = db.arch_aug_utility(hero_npc, &board.archetype_id, short);
+                let pos_lock = round < 13
+                    && (affinity == crate::core::midway::data::SkillAffinity::CoreSkill
+                        || (affinity == crate::core::midway::data::SkillAffinity::SupportSkill
+                            && delta > 0.0));
+                let eg_off = round >= 13
+                    && !is_starred
+                    && (affinity == crate::core::midway::data::SkillAffinity::OffBuildSkill
+                        || (affinity == crate::core::midway::data::SkillAffinity::SupportSkill
+                            && delta <= 0.0));
+                (pos_lock, eg_off)
+            } else {
+                (false, false)
+            };
+
             let best_slot = eff_slots
                 .iter()
                 .enumerate()
@@ -1865,40 +1950,58 @@ pub fn resolve_socket_picker_overlay_with_stacks(
                         return None;
                     }
                     let it = db.item(id)?;
-                    let tier_bonus = if starred_ids.contains(id) {
+                    let is_starred_item = starred_ids.contains(id);
+                    let is_starred_comp = starred_comp_ids.contains(id);
+                    let tier_bonus = if is_endgame_offbuild {
+                        // R13+ endgame liquidation: prefer non-core open sockets first, then starred open sockets.
+                        if !is_starred_item && !is_starred_comp {
+                            200_000
+                        } else if is_starred_item {
+                            100_000
+                        } else {
+                            50_000
+                        }
+                    } else if is_starred_item {
                         200_000
-                    } else if starred_comp_ids.contains(id) {
+                    } else if is_starred_comp {
                         100_000
-                    } else if !starred_ids.is_empty() {
-                        // Do not blindly socket into a non-kit transition item when a kit is starred.
+                    } else if !starred_ids.is_empty() && round < 13 {
+                        // Before R13, do not waste a positive core skill augment on a disposable transition item.
                         return None;
                     } else {
                         0
                     };
                     let main_bag_bonus = if i < 6 { 10_000 } else { 0 };
-                    let is_comp = tier_bonus == 100_000;
+                    let is_comp = is_starred_comp && !is_starred_item;
+                    let is_core = is_starred_item || is_starred_comp;
                     let stat_score = it.stat_passive_gold_value_for_role(arch_role).round() as i32;
                     Some((
                         i,
                         id.to_string(),
                         is_comp,
+                        is_core,
                         tier_bonus + main_bag_bonus + stat_score,
                     ))
                 })
-                .max_by_key(|&(_, _, _, score)| score);
+                .max_by_key(|&(_, _, _, _, score)| score);
 
-            if let Some((slot_idx, item_id, is_comp, _)) = best_slot {
+            if let Some((slot_idx, item_id, is_comp, is_core, _)) = best_slot {
+                let tag = if positive_weight_lock && is_core {
+                    SocketHintTag::CoreLockWeight {
+                        is_component: is_comp,
+                    }
+                } else if is_comp {
+                    SocketHintTag::InheritAny
+                } else {
+                    SocketHintTag::SocketAny
+                };
                 SocketPickerOverlay {
                     affix_id: affix_id.to_string(),
                     kind: SocketPickerKind::AnySocket,
                     target_slot: Some(slot_idx as u8),
                     target_item_id: Some(item_id),
                     rect: socket_picker_cell_rect(place, slot_idx),
-                    tag: if is_comp {
-                        SocketHintTag::InheritAny
-                    } else {
-                        SocketHintTag::SocketAny
-                    },
+                    tag,
                     is_starred,
                 }
             } else {
@@ -2646,6 +2749,318 @@ mod tests {
             Some(3),
             "AnySocket fallback on Physical Kez MUST prefer Daedalus (slot 3) over Watchers Gaze (slot 4); got {:?}",
             ov_any
+        );
+    }
+
+    #[test]
+    fn v070_weight_aware_socket_placement_host_binding_and_skill_mode_isolation() {
+        use crate::core::i18n::{format_socket_hint, Language};
+        use crate::core::midway::data::{MidwayDb, SkillAffinity};
+        use crate::core::midway::mom::read::ShopRead;
+        use crate::core::midway::mom_engine::{
+            CombatSignal, MomFrameAnalysis, RawSocketPickerScan,
+        };
+        use crate::core::midway::recommend::build_recommendation_board_for_archetype_with_kit;
+        use crate::core::midway::MidwaySession;
+        use crate::core::model::MidwaySectionMode;
+
+        const DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
+        let db = MidwayDb::from_json(DATA_BYTES).expect("baked midway_data.json must parse");
+        let place = Place::with(PixelRect::new(0, 0, 1920, 1080), false);
+
+        let hero = "npc_dota_hero_lina";
+        let arch = "lina_phys_fiery";
+        let board = build_recommendation_board_for_archetype_with_kit(
+            &db,
+            hero,
+            crate::core::midway::data::Archetype::Physical,
+            arch,
+            &[],
+            &std::collections::HashSet::new(),
+            &std::collections::HashSet::new(),
+            &std::collections::HashMap::new(),
+            0,
+        );
+        let core_item = board
+            .active_kit()
+            .expect("active kit")
+            .slots
+            .iter()
+            .find(|s| db.item(&s.item_id).is_some_and(|i| i.sockets > 0))
+            .expect("core socketed item")
+            .item_id
+            .clone();
+
+        let kit_set: std::collections::HashSet<&str> = board
+            .active_kit()
+            .unwrap()
+            .slots
+            .iter()
+            .map(|s| s.item_id.as_str())
+            .collect();
+        let mut kit_comps = std::collections::HashSet::new();
+        for tid in &kit_set {
+            crate::core::midway::augment::collect_recipe_components(&db, tid, &mut kit_comps);
+        }
+        let transition_item = db
+            .raw
+            .items
+            .iter()
+            .find(|it| {
+                it.sockets > 0
+                    && it.cost > 0
+                    && it.cost <= 2500
+                    && !kit_set.contains(it.id.as_str())
+                    && !kit_comps.contains(&it.id)
+            })
+            .expect("disposable transition socketed item")
+            .id
+            .clone();
+
+        let profile = db.classify_arch_skills(hero, arch);
+        let offbuild_af = db
+            .raw
+            .affixes
+            .iter()
+            .find(|a| {
+                a.hero == hero
+                    && a.pool == "Ability"
+                    && db.classify_affix_affinity(hero, arch, &profile, &a.short).0
+                        == SkillAffinity::OffBuildSkill
+            })
+            .expect("offbuild affix")
+            .short
+            .clone();
+        let core_af = db
+            .raw
+            .affixes
+            .iter()
+            .find(|a| {
+                a.hero == hero
+                    && a.pool == "Ability"
+                    && db.classify_affix_affinity(hero, arch, &profile, &a.short).0
+                        == SkillAffinity::CoreSkill
+            })
+            .expect("core affix")
+            .short
+            .clone();
+
+        // 1. R1..R12 OffBuildSkill with core + transition item -> routes to transition item (`过渡装·可卖清池`)!
+        let mut slots_with_trans: [Option<String>; 9] = Default::default();
+        slots_with_trans[0] = Some(core_item.clone());
+        slots_with_trans[1] = Some(transition_item.clone());
+        let ov_trans = resolve_socket_picker_overlay_with_stacks(
+            &place,
+            &db,
+            &board,
+            hero,
+            5,
+            &slots_with_trans,
+            &[],
+            false,
+            false,
+            &[],
+            &[],
+            None,
+            &offbuild_af,
+            "",
+            &[],
+            &[],
+        );
+        assert_eq!(ov_trans.kind, SocketPickerKind::TransitionCarrier);
+        assert_eq!(
+            ov_trans.target_item_id.as_deref(),
+            Some(transition_item.as_str())
+        );
+        assert_eq!(ov_trans.tag, SocketHintTag::TransitionSellClear);
+        assert_eq!(
+            format_socket_hint(Language::ZhCn, &ov_trans.tag),
+            "过渡装·可卖清池"
+        );
+
+        // 2. R1..R12 OffBuildSkill with ONLY core item -> routes to [×] (`点×暂存·勿污核心池`)!
+        let mut slots_only_core: [Option<String>; 9] = Default::default();
+        slots_only_core[0] = Some(core_item.clone());
+        let ov_hold = resolve_socket_picker_overlay_with_stacks(
+            &place,
+            &db,
+            &board,
+            hero,
+            5,
+            &slots_only_core,
+            &[],
+            false,
+            false,
+            &[],
+            &[],
+            None,
+            &offbuild_af,
+            "",
+            &[],
+            &[],
+        );
+        assert_eq!(ov_hold.kind, SocketPickerKind::Unusable);
+        assert_eq!(ov_hold.target_slot, None);
+        assert_eq!(ov_hold.tag, SocketHintTag::HoldAvoidPollution);
+        assert_eq!(
+            format_socket_hint(Language::ZhCn, &ov_hold.tag),
+            "点×暂存·勿污核心池"
+        );
+
+        // 3. R1..R12 CoreSkill -> routes to core item with positive weight lock!
+        let ov_core = resolve_socket_picker_overlay_with_stacks(
+            &place,
+            &db,
+            &board,
+            hero,
+            5,
+            &slots_with_trans,
+            &[],
+            false,
+            false,
+            &[],
+            &[],
+            None,
+            &core_af,
+            "",
+            &[],
+            &[],
+        );
+        assert_eq!(ov_core.kind, SocketPickerKind::AnySocket);
+        assert_eq!(ov_core.target_item_id.as_deref(), Some(core_item.as_str()));
+        assert_eq!(
+            ov_core.tag,
+            SocketHintTag::CoreLockWeight {
+                is_component: false
+            }
+        );
+
+        // 4. R13+ endgame OffBuildSkill with only core item -> normal open-socket fill!
+        let ov_endgame = resolve_socket_picker_overlay_with_stacks(
+            &place,
+            &db,
+            &board,
+            hero,
+            13,
+            &slots_only_core,
+            &[],
+            false,
+            false,
+            &[],
+            &[],
+            None,
+            &offbuild_af,
+            "",
+            &[],
+            &[],
+        );
+        assert_eq!(ov_endgame.kind, SocketPickerKind::AnySocket);
+        assert_eq!(
+            ov_endgame.target_item_id.as_deref(),
+            Some(core_item.as_str())
+        );
+
+        // 5. Augments Custom mode disables 3×3 socket picker completely, AND
+        //    3×3 close binds `OwnAug.on` to transition host so selling it clears `owned_skill_stacks`!
+        let mut sess = MidwaySession::new(&db, Default::default(), false);
+        sess.select_hero(&db, hero);
+        sess.select_archetype_id(&db, arch);
+        sess.bag = vec![core_item.clone(), transition_item.clone()];
+        sess.item_slots = slots_with_trans.clone();
+        sess.set_augments_mode(&db, MidwaySectionMode::Custom);
+
+        let mut gears_before = [SocketSlotVisual::default(); 9];
+        gears_before[0] = SocketSlotVisual { filled: 0, empty: 2 };
+        gears_before[1] = SocketSlotVisual { filled: 0, empty: 1 };
+        let mk_analysis = |slots: [Option<String>; 9],
+                           sp: Option<RawSocketPickerScan>,
+                           bar: Vec<(String, u8, u8)>| MomFrameAnalysis {
+            shop: ShopRead::default(),
+            raw_reward: None,
+            reward: None,
+            hero_pick_scan: None,
+            perk_modal_scan: None,
+            socket_picker_scan: sp,
+            item_slots: slots,
+            has_shard: false,
+            has_scepter: false,
+            has_live_frame: false,
+            souvenirs: Vec::new(),
+            mates: Vec::new(),
+            lives: Some(2),
+            teammate_inv: Vec::new(),
+            bar_item_sockets: bar,
+            bar_slot_dots: [(0, 0); 6],
+            round: Some((5, false)),
+            in_combat: false,
+            combat_signal: CombatSignal::ExplicitSafe,
+            hero_from_screen: None,
+            screen_lines: Vec::new(),
+            hud_plus_buttons: Vec::new(),
+        };
+        let open_analysis = mk_analysis(
+            slots_with_trans.clone(),
+            Some(RawSocketPickerScan {
+                affix_id: offbuild_af.clone(),
+                affix_zh: String::new(),
+                tier: 1,
+                frame_rect: PixelRect::new(0, 0, 1920, 1080),
+                slot_gears: Some(gears_before),
+            }),
+            Vec::new(),
+        );
+        sess.apply_mom_analysis(&db, open_analysis, 100);
+        assert!(
+            sess.overlay.socket_picker.is_none(),
+            "Augments Custom mode must completely turn off 3×3 socket placement hints"
+        );
+
+        let close_analysis = mk_analysis(
+            slots_with_trans.clone(),
+            None,
+            vec![(core_item.clone(), 0, 2), (transition_item.clone(), 1, 0)],
+        );
+        sess.apply_mom_analysis(&db, close_analysis, 200);
+        assert_eq!(
+            sess.tracked_augs.last().and_then(|a| a.on.as_deref()),
+            Some(transition_item.as_str()),
+            "3×3 close must bind OwnAug.on to the real host item"
+        );
+        assert!(
+            sess.owned_skill_stacks(&db)
+                .iter()
+                .any(|(k, c)| k == &offbuild_af && *c == 1),
+            "owned_skill_stacks must track socketed transition augment before selling"
+        );
+
+        // Sell transition item -> owned_skill_stacks clears to 0 immediately!
+        sess.bag = vec![core_item.clone()];
+        sess.item_slots = slots_only_core;
+        assert!(
+            !sess
+                .owned_skill_stacks(&db)
+                .iter()
+                .any(|(k, _)| k == &offbuild_af),
+            "selling transition host must immediately clear owned_skill_stacks to 0"
+        );
+
+        // 6. Skill Route Kit | Custom isolation: Kit mode ignores saved custom `skill_prio`
+        sess.set_skill_prio(&db, vec!["W".into(), "Q".into(), "E".into(), "R".into()]);
+        assert_eq!(sess.skill_mode(), MidwaySectionMode::Custom);
+        assert_eq!(
+            sess.active_custom_skill_prio(&db),
+            vec!["W", "Q", "E", "R"]
+        );
+        sess.set_skill_mode(&db, MidwaySectionMode::Kit);
+        assert!(
+            sess.active_custom_skill_prio(&db).is_empty(),
+            "Kit skill mode must strictly ignore custom skill_prio and use baked skill_order"
+        );
+        sess.set_skill_mode(&db, MidwaySectionMode::Custom);
+        assert_eq!(
+            sess.active_custom_skill_prio(&db),
+            vec!["W", "Q", "E", "R"],
+            "Switching back to Custom restores saved skill_prio draft losslessly"
         );
     }
 }

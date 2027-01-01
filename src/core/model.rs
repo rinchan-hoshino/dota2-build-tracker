@@ -641,11 +641,39 @@ fn default_true() -> bool {
     true
 }
 
+/// Dual-mode switch (`Kit | Custom`) for each Mode 2 (Midway of Madness) section
+/// (Equipment, Augments, Skill Route). Always defaults to `Kit` for backward compatibility.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MidwaySectionMode {
+    #[default]
+    Kit,
+    Custom,
+}
+
+impl MidwaySectionMode {
+    #[inline]
+    pub const fn is_kit(self) -> bool {
+        matches!(self, MidwaySectionMode::Kit)
+    }
+
+    #[inline]
+    pub const fn is_kit_ref(&self) -> bool {
+        matches!(self, MidwaySectionMode::Kit)
+    }
+
+    #[inline]
+    pub const fn is_custom(self) -> bool {
+        matches!(self, MidwaySectionMode::Custom)
+    }
+}
+
 /// Cross-match per-bucket (`"hero_npc|arch_id"`) preferences for Mode 2 (Midway of Madness):
-/// - `selected_kit_idx`: active 6-item kit driving 100% of smart shop recommendations (`None` => kit `#1` / `0`).
-/// - `pinned_extra_items` / `pinned_extra_augments`: pure mechanical `★自选` reminders outside the active kit
-///   (never hijack kit recommendations, `SharedBagLedger`, auto augment recommendations, or skill profiles).
-/// - `skill_prio`: optional custom Q/W/E/R skill-up priority order.
+/// - `selected_kit_idx`: active 6-item kit driving smart shop recommendations in `Kit` mode (`None` => kit `#1` / `0`).
+/// - `items_mode` / `augments_mode` / `skill_mode`: independent `Kit | Custom` dual-mode switches (default `Kit`).
+/// - `pinned_extra_items` / `pinned_extra_augments`: user-selected custom targets (driving pure custom highlighting
+///   when the corresponding section is in `Custom` mode).
+/// - `skill_prio`: optional custom Q/W/E/R skill-up priority order (used in `Custom` skill mode).
 ///
 /// Legacy `"items"` and `"augments"` keys are transparently read via serde aliases; legacy `"souvenirs"` /
 /// `"augments_customized"` keys are silently ignored on read and pruned on save.
@@ -654,10 +682,19 @@ pub struct MidwayArchPrefs {
     /// Active 6-item kit index (`None` defaults to kit `#1`, index `0`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_kit_idx: Option<usize>,
-    /// Extra user-pinned items outside the active kit (pure mechanical `★自选` reminder).
+    /// Equipment section mode (`Kit` = smart ordering/keep_gold/reroll, `Custom` = pure target highlights).
+    #[serde(default, skip_serializing_if = "MidwaySectionMode::is_kit_ref")]
+    pub items_mode: MidwaySectionMode,
+    /// Augment section mode (`Kit` = smart part-avoidance + souvenir augs + weight-aware socket hints, `Custom` = pure pins).
+    #[serde(default, skip_serializing_if = "MidwaySectionMode::is_kit_ref")]
+    pub augments_mode: MidwaySectionMode,
+    /// Skill route section mode (`Kit` = baked archetype `skill_order`, `Custom` = manual Q/W/E/R `skill_prio`).
+    #[serde(default, skip_serializing_if = "MidwaySectionMode::is_kit_ref")]
+    pub skill_mode: MidwaySectionMode,
+    /// User-pinned items (custom build targets in `Custom` mode, or extra reminders).
     #[serde(default, alias = "items", skip_serializing_if = "Vec::is_empty")]
     pub pinned_extra_items: Vec<String>,
-    /// Extra user-pinned augment affix IDs or `"skill:<skill_target_id>"` (pure mechanical `★自选` reminder).
+    /// User-pinned augment affix IDs or `"skill:<skill_target_id>"`.
     #[serde(default, alias = "augments", skip_serializing_if = "Vec::is_empty")]
     pub pinned_extra_augments: Vec<String>,
     /// Custom skill-up priority order (e.g. `["R", "W", "Q", "E"]`).
@@ -668,6 +705,9 @@ pub struct MidwayArchPrefs {
 impl MidwayArchPrefs {
     pub fn is_empty(&self) -> bool {
         self.selected_kit_idx.is_none()
+            && self.items_mode.is_kit()
+            && self.augments_mode.is_kit()
+            && self.skill_mode.is_kit()
             && self.pinned_extra_items.is_empty()
             && self.pinned_extra_augments.is_empty()
             && self.skill_prio.is_empty()
@@ -1052,6 +1092,9 @@ mod tests {
             "npc_dota_hero_mirana|mirana_phys_leap".to_string(),
             MidwayArchPrefs {
                 selected_kit_idx: Some(1),
+                items_mode: MidwaySectionMode::Kit,
+                augments_mode: MidwaySectionMode::Kit,
+                skill_mode: MidwaySectionMode::Kit,
                 pinned_extra_items: vec!["item_dc_ballista".to_string()],
                 pinned_extra_augments: vec!["skill:mirana_leap".to_string()],
                 skill_prio: vec!["R".into(), "Q".into(), "E".into(), "W".into()],

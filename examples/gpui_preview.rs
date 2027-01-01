@@ -24,7 +24,10 @@ use dbt::core::midway::data::MidwayDb;
 use dbt::core::midway::models_sync::ModelSyncStatus;
 use dbt::core::midway::recommend::{MidwayViewTransientState, OtherCategory};
 use dbt::core::midway::MidwaySession;
-use dbt::core::model::{AppMode, DraftAction, DraftMode, DraftState, HeroDb, OpacityPreset, SyncSource};
+use dbt::core::model::{
+    AppMode, DraftAction, DraftMode, DraftState, HeroDb, MidwaySectionMode, OpacityPreset,
+    SyncSource,
+};
 use dbt::core::updater::UpdateState;
 use dbt::platform::gpui_assets::GpuiAssetCache;
 use dbt::platform::gpui_bevel::panorama_armor_shell;
@@ -36,20 +39,22 @@ use dbt::platform::{load_hero_db, load_midway_db};
 
 #[derive(Clone, Copy, Debug)]
 enum PreviewScenario {
-    MidwayMainCollapsed,
-    MidwayOtherPoolExpanded,
-    MidwaySkillAndSouvenirsExpanded,
-    MidwayEnLocale,
+    V070AllKitDefault,
+    V070CustomModeActive,
+    V070AugSkillCustom,
+    V070SkillAndKitExpanded,
+    V070EnCustomLocale,
     RankedBpParity,
 }
 
 impl PreviewScenario {
     fn from_arg(s: &str) -> Self {
         match s {
-            "midway-main" => Self::MidwayMainCollapsed,
-            "midway-other-pool" => Self::MidwayOtherPoolExpanded,
-            "midway-skill-souvenirs" => Self::MidwaySkillAndSouvenirsExpanded,
-            "midway-en" => Self::MidwayEnLocale,
+            "v070-all-kit" | "midway-main" => Self::V070AllKitDefault,
+            "v070-custom-mode" | "midway-other-pool" => Self::V070CustomModeActive,
+            "v070-aug-skill-custom" => Self::V070AugSkillCustom,
+            "v070-skill-kit" | "midway-skill-souvenirs" => Self::V070SkillAndKitExpanded,
+            "v070-en" | "midway-en" => Self::V070EnCustomLocale,
             "ranked-bp" => Self::RankedBpParity,
             other => {
                 eprintln!("Unknown scenario: {other}");
@@ -82,45 +87,82 @@ impl PreviewView {
         let assets = Arc::new(GpuiAssetCache::load_embedded());
 
         let (lang, mode) = match scenario {
-            PreviewScenario::MidwayEnLocale => (Language::EnUs, AppMode::Midway),
+            PreviewScenario::V070EnCustomLocale => (Language::EnUs, AppMode::Midway),
             PreviewScenario::RankedBpParity => (Language::ZhCn, AppMode::DraftBp),
             _ => (Language::ZhCn, AppMode::Midway),
         };
 
         let mut session = MidwaySession::new(&midway_db, BTreeMap::new(), false);
-        // Use a standard 4-ability hero with multi-word EN/ZH ability names and an upgradable
-        // ultimate so collapsed icons, wrapping Lv 1-3 opening strip, and ultimate tags are all
-        // exercised in review captures.
         session.select_hero(&midway_db, "npc_dota_hero_snapfire");
 
         let mut transient = MidwayViewTransientState::default();
         match scenario {
-            PreviewScenario::MidwayMainCollapsed => {
+            PreviewScenario::V070AllKitDefault => {
+                // Default v0.7.0 state: all 3 sections in Kit mode, Souvenirs section completely gone.
                 transient.kits_open = true;
-                transient.augments_open = false;
+                transient.augments_open = true;
                 transient.skill_route_open = false;
-                transient.souvenirs_open = false;
-                transient.other_pool_open = false;
             }
-            PreviewScenario::MidwayOtherPoolExpanded => {
+            PreviewScenario::V070CustomModeActive => {
+                // Custom mode showcase: Equipment Custom (2 pinned items) + Augments Custom (2 pinned augs)
+                // + Skill Route Custom (reordered Q/W/E/R).
+                session.set_items_mode(&midway_db, MidwaySectionMode::Custom);
+                session.toggle_star(&midway_db, "item_greater_crit");
+                session.toggle_star(&midway_db, "item_satanic");
+                session.set_augments_mode(&midway_db, MidwaySectionMode::Custom);
+                let sample_augs: Vec<String> = midway_db
+                    .raw
+                    .affixes
+                    .iter()
+                    .filter(|a| a.hero == "npc_dota_hero_snapfire" && a.pool == "Ability")
+                    .take(2)
+                    .map(|a| a.short.clone())
+                    .collect();
+                for a in sample_augs {
+                    session.toggle_augment_star(&midway_db, &a);
+                }
+                session.set_skill_mode(&midway_db, MidwaySectionMode::Custom);
+                session.move_skill_prio(&midway_db, "E", -1);
                 session.other_category = OtherCategory::Physical;
                 transient.kits_open = true;
-                transient.other_pool_open = true;
-                transient.augments_open = false;
-                transient.skill_route_open = false;
-                transient.souvenirs_open = false;
+                transient.augments_open = true;
+                transient.skill_route_open = true;
             }
-            PreviewScenario::MidwaySkillAndSouvenirsExpanded => {
+            PreviewScenario::V070AugSkillCustom => {
+                // Custom mode showcase (lower sections visible): Equipment collapsed with ★ 2,
+                // Augments Custom expanded (2 starred augments) + Skill Route Custom expanded with ▲/▼ & ↺.
+                session.set_items_mode(&midway_db, MidwaySectionMode::Custom);
+                session.toggle_star(&midway_db, "item_greater_crit");
+                session.toggle_star(&midway_db, "item_satanic");
+                session.set_augments_mode(&midway_db, MidwaySectionMode::Custom);
+                let sample_augs: Vec<String> = midway_db
+                    .raw
+                    .affixes
+                    .iter()
+                    .filter(|a| a.hero == "npc_dota_hero_snapfire" && a.pool == "Ability")
+                    .take(2)
+                    .map(|a| a.short.clone())
+                    .collect();
+                for a in sample_augs {
+                    session.toggle_augment_star(&midway_db, &a);
+                }
+                session.set_skill_mode(&midway_db, MidwaySectionMode::Custom);
+                session.move_skill_prio(&midway_db, "E", -1);
                 transient.kits_open = false;
+                transient.augments_open = true;
+                transient.skill_route_open = true;
+            }
+            PreviewScenario::V070SkillAndKitExpanded => {
+                // Kit mode with Skill Route expanded (showing baked 1-10 icon sequence) + expanded kit #1
+                transient.kits_open = false;
+                transient.augments_open = true;
+                transient.skill_route_open = true;
+            }
+            PreviewScenario::V070EnCustomLocale => {
+                session.set_skill_mode(&midway_db, MidwaySectionMode::Custom);
+                transient.kits_open = true;
                 transient.augments_open = false;
                 transient.skill_route_open = true;
-                transient.souvenirs_open = true;
-            }
-            PreviewScenario::MidwayEnLocale => {
-                transient.kits_open = false;
-                transient.augments_open = false;
-                transient.skill_route_open = true;
-                transient.souvenirs_open = true;
             }
             PreviewScenario::RankedBpParity => {}
         }

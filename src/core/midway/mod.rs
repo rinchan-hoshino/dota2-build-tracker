@@ -143,6 +143,10 @@ pub struct MidwaySession {
     pub tracked_augs: Vec<OwnAug>,
     /// Last active 3×3 socket-picker augment (recorded into `tracked_augs` & `estimated_used_sockets` on apply).
     pending_socket_picker_aug: Option<(String, usize)>,
+    /// Pre-socket filled counts per item when the 3×3 socket picker opened (to bind `OwnAug.on` accurately on close).
+    pending_socket_picker_baseline: HashMap<String, u8>,
+    /// Observed host item whose filled socket count increased while the 3×3 socket picker was open.
+    pending_socket_picker_host: Option<String>,
     /// Equal 5-dimension cross-match favorites (`§2.1`: items, augments, skill_prio, souvenirs, heroes/archetypes).
     pub midway_prefs: MidwayPrefs,
     /// Active selected archetype (auto-selected from opening recommendation unless manually switched).
@@ -281,6 +285,8 @@ impl MidwaySession {
             bar_item_sockets: Vec::new(),
             tracked_augs: Vec::new(),
             pending_socket_picker_aug: None,
+            pending_socket_picker_baseline: HashMap::new(),
+            pending_socket_picker_host: None,
             midway_prefs,
             selected_archetype: arch,
             archetype_manually_pinned: starred_locked,
@@ -436,6 +442,76 @@ impl MidwaySession {
         self.current_starred_augments().to_vec()
     }
 
+    /// Active Equipment section mode (`Kit` = default smart ordering, `Custom` = pure custom pins).
+    pub fn items_mode(&self) -> crate::core::model::MidwaySectionMode {
+        let key = self.current_star_bucket_key();
+        self.midway_prefs
+            .buckets
+            .get(&key)
+            .map(|b| b.items_mode)
+            .unwrap_or(crate::core::model::MidwaySectionMode::Kit)
+    }
+
+    pub fn set_items_mode(&mut self, db: &MidwayDb, mode: crate::core::model::MidwaySectionMode) {
+        let key = self.current_star_bucket_key();
+        let bucket = self.midway_prefs.buckets.entry(key).or_default();
+        bucket.items_mode = mode;
+        self.midway_prefs.prune_empty_buckets();
+        self.recompute(db, 0);
+    }
+
+    /// Active Augments section mode (`Kit` = smart part-avoidance + souvenir augs + socket hints, `Custom` = pure pins).
+    pub fn augments_mode(&self) -> crate::core::model::MidwaySectionMode {
+        let key = self.current_star_bucket_key();
+        self.midway_prefs
+            .buckets
+            .get(&key)
+            .map(|b| b.augments_mode)
+            .unwrap_or(crate::core::model::MidwaySectionMode::Kit)
+    }
+
+    pub fn set_augments_mode(
+        &mut self,
+        db: &MidwayDb,
+        mode: crate::core::model::MidwaySectionMode,
+    ) {
+        let key = self.current_star_bucket_key();
+        let bucket = self.midway_prefs.buckets.entry(key).or_default();
+        bucket.augments_mode = mode;
+        self.midway_prefs.prune_empty_buckets();
+        self.recompute(db, 0);
+    }
+
+    /// Active Skill Route section mode (`Kit` = baked archetype `skill_order`, `Custom` = manual Q/W/E/R `skill_prio`).
+    pub fn skill_mode(&self) -> crate::core::model::MidwaySectionMode {
+        let key = self.current_star_bucket_key();
+        self.midway_prefs
+            .buckets
+            .get(&key)
+            .map(|b| b.skill_mode)
+            .unwrap_or(crate::core::model::MidwaySectionMode::Kit)
+    }
+
+    pub fn set_skill_mode(&mut self, db: &MidwayDb, mode: crate::core::model::MidwaySectionMode) {
+        let key = self.current_star_bucket_key();
+        let bucket = self.midway_prefs.buckets.entry(key).or_default();
+        bucket.skill_mode = mode;
+        self.midway_prefs.prune_empty_buckets();
+        self.refresh_skill_hint_from_last_game(db);
+        self.recompute(db, 0);
+    }
+
+    /// Effective custom skill priority passed into the in-game skill-up advisor:
+    /// - In `Kit` mode: always returns empty `&[]` so the baked archetype `skill_order` is strictly followed.
+    /// - In `Custom` mode: returns the user's Q/W/E/R priority order (`effective_skill_prio`).
+    pub fn active_custom_skill_prio(&self, db: &MidwayDb) -> Vec<String> {
+        if self.skill_mode().is_custom() {
+            self.effective_skill_prio(db)
+        } else {
+            Vec::new()
+        }
+    }
+
     /// ③ Set custom skill-up priority order (e.g. `["R", "W", "Q", "E"]`) for the active bucket.
     pub fn set_skill_prio(&mut self, db: &MidwayDb, prio: Vec<String>) {
         let mut norm = Vec::with_capacity(4);
@@ -447,6 +523,11 @@ impl MidwaySession {
         }
         let key = self.current_star_bucket_key();
         let bucket = self.midway_prefs.buckets.entry(key).or_default();
+        bucket.skill_mode = if norm.is_empty() {
+            crate::core::model::MidwaySectionMode::Kit
+        } else {
+            crate::core::model::MidwaySectionMode::Custom
+        };
         bucket.skill_prio = norm;
         self.midway_prefs.prune_empty_buckets();
         self.refresh_skill_hint_from_last_game(db);
@@ -482,6 +563,7 @@ impl MidwaySession {
         if bucket.skill_prio.is_empty() {
             bucket.skill_prio = default_order;
         }
+        bucket.skill_mode = crate::core::model::MidwaySectionMode::Custom;
         if let Some(pos) = bucket.skill_prio.iter().position(|x| x == &up) {
             let len = bucket.skill_prio.len();
             if len >= 2 {
@@ -509,6 +591,7 @@ impl MidwaySession {
         if bucket.skill_prio.is_empty() {
             bucket.skill_prio = default_order;
         }
+        bucket.skill_mode = crate::core::model::MidwaySectionMode::Custom;
         if let Some(pos) = bucket.skill_prio.iter().position(|x| x == &up) {
             if pos > 0 {
                 bucket.skill_prio.swap(pos - 1, pos);
@@ -558,7 +641,7 @@ impl MidwaySession {
 
     fn refresh_skill_hint_from_last_game(&mut self, db: &MidwayDb) {
         if let Some(ref game) = self.last_mom_game {
-            let prio = self.current_skill_prio().to_vec();
+            let prio = self.active_custom_skill_prio(db);
             self.skill_hint = recommend_skill_up_gsi_for_arch_with_live_plus_and_prio(
                 embedded_mom_data_zh(),
                 game,
@@ -1390,7 +1473,7 @@ impl MidwaySession {
                 }
                 self.last_mom_game = Some(snap.mom_game.clone());
                 if gsi_allows_skill_points {
-                    let prio = self.current_skill_prio().to_vec();
+                    let prio = self.active_custom_skill_prio(db);
                     self.skill_hint = recommend_skill_up_gsi_for_arch_with_live_plus_and_prio(
                         embedded_mom_data_zh(),
                         &snap.mom_game,
@@ -1491,7 +1574,7 @@ impl MidwaySession {
         if !skill_hud_blocked && self.skill_hint.is_none() && !analysis.hud_plus_buttons.is_empty()
         {
             if let Some(ref game) = self.last_mom_game {
-                let prio = self.current_skill_prio().to_vec();
+                let prio = self.active_custom_skill_prio(db);
                 self.skill_hint = recommend_skill_up_gsi_for_arch_with_live_plus_and_prio(
                     embedded_mom_data_zh(),
                     game,
@@ -1554,8 +1637,12 @@ impl MidwaySession {
         }
         // Sync real visual filled socket counts & track socketed augments from 3×3 socket picker
         if let Some(ref sp) = analysis.socket_picker_scan {
+            let is_new_picker = self
+                .pending_socket_picker_aug
+                .as_ref()
+                .is_none_or(|(prev_id, _)| prev_id != &sp.affix_id);
             if let Some(ref gears) = sp.slot_gears {
-                let mut counts_by_item: HashMap<String, i32> = HashMap::new();
+                let mut counts_by_item: HashMap<String, u8> = HashMap::new();
                 let slots_ref = if self.item_slots.iter().any(|s| s.is_some()) {
                     &self.item_slots
                 } else {
@@ -1563,26 +1650,71 @@ impl MidwaySession {
                 };
                 for (i, slot) in slots_ref.iter().enumerate() {
                     if let Some(ref iid) = slot {
-                        if gears[i].filled > 0 {
-                            *counts_by_item.entry(iid.clone()).or_insert(0) += gears[i].filled as i32;
+                        let entry = counts_by_item.entry(iid.clone()).or_insert(0);
+                        *entry = entry.saturating_add(gears[i].filled);
+                    }
+                }
+                if is_new_picker {
+                    self.pending_socket_picker_baseline = counts_by_item.clone();
+                    self.pending_socket_picker_host = None;
+                } else {
+                    for (iid, &filled) in &counts_by_item {
+                        let base = self
+                            .pending_socket_picker_baseline
+                            .get(iid)
+                            .copied()
+                            .unwrap_or(0);
+                        if filled > base {
+                            self.pending_socket_picker_host = Some(iid.clone());
+                            break;
                         }
                     }
                 }
                 for (iid, filled) in counts_by_item {
-                    if let Some(e) = self.estimated_used_sockets.iter_mut().find(|(k, _)| k == &iid) {
-                        e.1 = e.1.max(filled);
-                    } else {
-                        self.estimated_used_sockets.push((iid, filled));
+                    if filled > 0 {
+                        let f_i32 = filled as i32;
+                        if let Some(e) =
+                            self.estimated_used_sockets.iter_mut().find(|(k, _)| k == &iid)
+                        {
+                            e.1 = e.1.max(f_i32);
+                        } else {
+                            self.estimated_used_sockets.push((iid, f_i32));
+                        }
                     }
                 }
+            } else if is_new_picker {
+                self.pending_socket_picker_baseline.clear();
+                self.pending_socket_picker_host = None;
             }
             self.pending_socket_picker_aug = Some((sp.affix_id.clone(), sp.tier as usize));
         } else if let Some((affix_id, tier)) = self.pending_socket_picker_aug.take() {
-            // Modal just closed: record the applied augment into session `tracked_augs`.
+            // Modal just closed: bind `OwnAug.on` to the real host item whose filled socket count
+            // increased (comparing post-close `bar_item_sockets` or in-modal `slot_gears` delta
+            // against `pending_socket_picker_baseline`) so selling a transition item clears `owned_skill_stacks`!
+            let mut detected_host = self.pending_socket_picker_host.take();
+            if detected_host.is_none() && !self.bar_item_sockets.is_empty() {
+                let mut bar_counts: HashMap<&str, u8> = HashMap::new();
+                for (iid, used, _empty) in &self.bar_item_sockets {
+                    let entry = bar_counts.entry(iid.as_str()).or_insert(0);
+                    *entry = entry.saturating_add(*used);
+                }
+                for (iid, used) in bar_counts {
+                    let base = self
+                        .pending_socket_picker_baseline
+                        .get(iid)
+                        .copied()
+                        .unwrap_or(0);
+                    if used > base {
+                        detected_host = Some(iid.to_string());
+                        break;
+                    }
+                }
+            }
+            self.pending_socket_picker_baseline.clear();
             self.tracked_augs.push(OwnAug {
                 id: affix_id,
                 tier,
-                on: None,
+                on: detected_host,
             });
         }
 
@@ -1983,6 +2115,7 @@ impl MidwaySession {
             souvenirs: &self.souvenirs,
             owned_skill_stacks: &owned_stacks,
             starred_augments: &active_starred_augs,
+            augments_mode: self.augments_mode(),
         };
 
         if let Some(ref mut rew) = self.reward {
@@ -3978,9 +4111,10 @@ mod tests {
         assert!(should_prompt_reroll(true, false, false, false, 10, 1200, Some((150, 0))));
         assert!(should_prompt_reroll(true, false, false, false, 13, 1200, Some((350, 0))));
 
-        // 4. Free reroll: >= 450g -> TRUE; < 450g -> FALSE
+        // 4. Free reroll (non-final shop): zero-cost reroll always allowed when free_cols >= 1 (even < 450g)
         assert!(should_prompt_reroll(true, false, false, false, 3, 450, Some((0, 1))));
-        assert!(!should_prompt_reroll(true, false, false, false, 3, 449, Some((0, 1))));
+        assert!(should_prompt_reroll(true, false, false, false, 3, 340, Some((0, 1))));
+        assert!(should_prompt_reroll(true, false, false, false, 3, 0, Some((0, 1))));
 
         // 5. Final shop (R14/R15, `min_after = 300`, `share = 0.32`)
         assert!(should_prompt_reroll(true, false, false, true, 14, 250, Some((0, 1))));
@@ -5524,12 +5658,6 @@ mod tests {
                 vms.augments.iter().filter(|a| a.starred).count(),
                 0,
                 "fresh profile {} augment VM must have 0 starred rows",
-                h.npc
-            );
-            assert_eq!(
-                vms.souvenirs.iter().filter(|s| s.owned_in_match).count(),
-                0,
-                "fresh profile {} souvenir VM must have 0 owned/starred rows",
                 h.npc
             );
         }

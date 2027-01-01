@@ -603,7 +603,18 @@ fn render_socket_picker_overlay(
             stroke_round_rect(dc, pill, 4.0, DARK_INK, 1.2);
             draw_text_simple(dc, gfx, &disp_picker_label, f_sub, pill, DARK_INK);
         }
+        SocketPickerKind::TransitionCarrier => {
+            // Distinct amber/neutral frame for disposable non-core transition item (`过渡装·可卖清池`)
+            stroke_round_rect(dc, r, 5.0, DARK_HALO, 4.2);
+            stroke_round_rect(dc, r, 5.0, RISK_AMBER_FRAME, 2.5);
+            let desired_w = (estimate_label_width(&disp_picker_label, 10.0) + 16.0).clamp(72.0, 240.0);
+            let pill = from_dip_rect(socket_picker_cell_badge_rect(to_dip_rect(r), desired_w));
+            fill_round_rect(dc, pill, 4.0, UNPIN_AMBER_PILL_BG);
+            stroke_round_rect(dc, pill, 4.0, DARK_INK, 1.2);
+            draw_text_simple(dc, gfx, &disp_picker_label, f_sub, pill, DARK_INK);
+        }
         SocketPickerKind::Unusable => {
+            let is_pollution_hold = matches!(picker.tag, SocketHintTag::HoldAvoidPollution);
             if matches!(
                 picker.tag,
                 SocketHintTag::HoldFor { .. } | SocketHintTag::FullHold
@@ -613,9 +624,18 @@ fn render_socket_picker_overlay(
                     tr(lang, UiKey::OverlayCloseFirstSuffix)
                 );
             }
-            // 1.8px forged bronze guide frame around the `[×]` close button
-            stroke_rect(dc, r, BRONZE_MUTED_BORDER, 1.8);
-            let desired_w = (estimate_label_width(&disp_picker_label, 10.0) + 18.0).clamp(84.0, 290.0);
+            let frame_col = if is_pollution_hold {
+                RISK_AMBER_FRAME
+            } else {
+                BRONZE_MUTED_BORDER
+            };
+            let text_col = if is_pollution_hold {
+                RISK_AMBER_FRAME
+            } else {
+                PRIMARY_GOLD_FRAME
+            };
+            stroke_rect(dc, r, frame_col, if is_pollution_hold { 2.0 } else { 1.8 });
+            let desired_w = (estimate_label_width(&disp_picker_label, 10.0) + 18.0).clamp(84.0, 300.0);
             let pill = from_dip_rect(socket_picker_hold_badge_rect(
                 to_dip_rect(r),
                 desired_w,
@@ -623,8 +643,8 @@ fn render_socket_picker_overlay(
                 h_dip,
             ));
             fill_chamfer_rect(dc, gfx, pill, 2.5, PILL_BG);
-            stroke_rect(dc, pill, BRONZE_MUTED_BORDER, 1.1);
-            draw_text_simple(dc, gfx, &disp_picker_label, f_sub, pill, PRIMARY_GOLD_FRAME);
+            stroke_rect(dc, pill, frame_col, 1.2);
+            draw_text_simple(dc, gfx, &disp_picker_label, f_sub, pill, text_col);
         }
     }
 }
@@ -825,6 +845,14 @@ pub fn render_midway_overlay(
                 fill_round_rect(dc, pill, 4.0, AMBER_STAR_FRAME);
                 stroke_round_rect(dc, pill, 4.0, DARK_INK, 1.2);
                 draw_text_simple(dc, gfx, &disp_label, &f_bold, pill, DARK_INK);
+            }
+            HighlightKind::OverpricedPartWarn => {
+                // Distinct amber warning frame & pill (`配件·废词条溢价`) — never styled like clean green `PrimaryBuy`!
+                stroke_round_rect(dc, r, 5.0, DARK_HALO, 4.0);
+                stroke_round_rect(dc, r, 5.0, RISK_AMBER_FRAME, 2.4);
+                fill_round_rect(dc, pill, 4.0, RISK_AMBER_PILL_BG);
+                stroke_round_rect(dc, pill, 4.0, DARK_INK, 1.2);
+                draw_text_simple(dc, gfx, &disp_label, &f_bold, pill, LIGHT_INK);
             }
         }
     }

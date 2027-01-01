@@ -2491,7 +2491,7 @@ mod tests {
         let pregame = include_str!("../core/midway/pregame.rs");
         let recommend = include_str!("../core/midway/recommend.rs");
 
-        // 1. Panorama architecture & 4-section collapsible invariants (all optional items nested inside Kits)
+        // 1. Panorama architecture & v0.7.0 3-section Kit|Custom invariants (Souvenirs panel fully removed)
         for sym in [
             "MIDWAY_ARCH_CAPSULE_H_DIP",
             "MIDWAY_SECTION_BAR_H_DIP",
@@ -2503,9 +2503,10 @@ mod tests {
             "build_midway_section_vms",
             "MidwayMoreBuilds",
             "MidwayExpandAllAugments",
-            "MidwayExpandAllSouvenirs",
+            "MidwayModeKit",
+            "MidwayModeCustom",
+            "render_mode_segmented_toggle",
             "render_inline_other_pool_body",
-            "panorama_inline_expand_slot",
             "MoveSkillPrio",
             "PanoramaTheme",
             "for_popover",
@@ -2513,7 +2514,7 @@ mod tests {
         ] {
             assert!(
                 gpui_midway.contains(sym),
-                "gpui_midway.rs must enforce v0.6 Panorama invariant {sym}"
+                "gpui_midway.rs must enforce v0.7 Panorama invariant {sym}"
             );
         }
         assert!(
@@ -2521,7 +2522,7 @@ mod tests {
             "Skill route must derive dynamically from effective_skill_prio(db), never hardcode R>Q>W>E"
         );
 
-        // 2. Old v0.5 3-in-1 micro-bar, 28x28 square squeeze, ForgedPalette, and standalone transitions fully removed
+        // 2. Legacy v0.5/v0.6 symbols and removed panel Souvenirs section must not coexist
         for forbidden in [
             "render_three_in_one_micro_bar",
             "MidwayDrawerTab",
@@ -2534,6 +2535,8 @@ mod tests {
             "TransitionsTitle",
             "MidwaySkillPromoteHint",
             "mw-sec-other-pool",
+            "render_section_souvenirs",
+            "ToggleShowAllSouvenirs",
         ] {
             assert!(
                 !gpui_midway.contains(forbidden),

@@ -1590,9 +1590,28 @@ impl DbtView {
                 self.midway_transient.show_all_augments = !self.midway_transient.show_all_augments;
                 cx.notify();
             }
-            MidwayAction::ToggleShowAllSouvenirs => {
-                self.midway_transient.show_all_souvenirs =
-                    !self.midway_transient.show_all_souvenirs;
+            MidwayAction::SetItemsMode(mode) => {
+                self.midway_session.set_items_mode(&self.midway_db, mode);
+                self.midway_transient.kits_open = true;
+                self.sync_prefs_from_shell();
+                save_prefs(&self.prefs);
+                self.sync_midway_overlay();
+                cx.notify();
+            }
+            MidwayAction::SetAugmentsMode(mode) => {
+                self.midway_session.set_augments_mode(&self.midway_db, mode);
+                self.midway_transient.augments_open = true;
+                self.sync_prefs_from_shell();
+                save_prefs(&self.prefs);
+                self.sync_midway_overlay();
+                cx.notify();
+            }
+            MidwayAction::SetSkillMode(mode) => {
+                self.midway_session.set_skill_mode(&self.midway_db, mode);
+                self.midway_transient.skill_route_open = true;
+                self.sync_prefs_from_shell();
+                save_prefs(&self.prefs);
+                self.sync_midway_overlay();
                 cx.notify();
             }
             MidwayAction::ToggleAugmentStar(aug_key) => {

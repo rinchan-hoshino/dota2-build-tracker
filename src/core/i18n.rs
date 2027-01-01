@@ -536,6 +536,12 @@ pub enum UiKey {
     MidwayExpandAllAugments,
     MidwayCollapseList,
     MidwayExpandAllSouvenirs,
+    MidwayModeKit,
+    MidwayModeCustom,
+    MidwayCustomSelectedCount,
+    MidwayCustomItemsEmptyHint,
+    MidwayCustomAugsEmptyHint,
+    MidwaySkillBaked10Prefix,
     AboutAcknowledgmentsTitle,
     AboutFeedbackLabel,
 }
@@ -709,6 +715,12 @@ impl UiKey {
         UiKey::MidwayExpandAllAugments,
         UiKey::MidwayCollapseList,
         UiKey::MidwayExpandAllSouvenirs,
+        UiKey::MidwayModeKit,
+        UiKey::MidwayModeCustom,
+        UiKey::MidwayCustomSelectedCount,
+        UiKey::MidwayCustomItemsEmptyHint,
+        UiKey::MidwayCustomAugsEmptyHint,
+        UiKey::MidwaySkillBaked10Prefix,
         UiKey::AboutAcknowledgmentsTitle,
         UiKey::AboutFeedbackLabel,
     ];
@@ -1384,6 +1396,30 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "展开全部纪念品", "展開全部紀念品", "Show All Souvenirs", "Показать все реликвии", "すべての記念品を表示",
             "전체 기념품 펼치기", "Alle Relikte anzeigen", "Afficher tous les souvenirs", "Mostrar todas las reliquias", "Mostrar todas as relíquias",
         ],
+        UiKey::MidwayModeKit => [
+            "套装", "套裝", "Kit", "Набор", "セット",
+            "세트", "Set", "Pack", "Set", "Conjunto",
+        ],
+        UiKey::MidwayModeCustom => [
+            "自选", "自選", "Custom", "Свой", "カスタム",
+            "직접", "Eigen", "Perso", "Propio", "Próprio",
+        ],
+        UiKey::MidwayCustomSelectedCount => [
+            "已自选", "已自選", "Selected", "Выбрано", "選択中",
+            "선택됨", "Gewählt", "Choisis", "Elegidos", "Escolhidos",
+        ],
+        UiKey::MidwayCustomItemsEmptyHint => [
+            "点击右侧星标勾选自选装备目标", "點擊右側星標勾選自選裝備目標", "Star items below as custom targets", "Отметьте предметы ниже как цели", "右の星を押して目標装備を選択",
+            "오른쪽 별표를 눌러 목표 장비 선택", "Items rechts als eigene Ziele markieren", "Étoilez des objets ci-dessous", "Marca objetos abajo como objetivos", "Marque itens abaixo como alvos",
+        ],
+        UiKey::MidwayCustomAugsEmptyHint => [
+            "点击下方强化勾选自选词条", "點擊下方強化勾選自選詞條", "Click augments below to track", "Выберите усиления ниже", "下の強化をクリックして選択",
+            "아래 강화를 클릭해 선택", "Augments unten zum Verfolgen wählen", "Cliquez sur les améliorations ci-dessous", "Haz clic en mejoras abajo", "Clique nos aprimoramentos abaixo",
+        ],
+        UiKey::MidwaySkillBaked10Prefix => [
+            "1–10 级路线：", "1–10 級路線：", "Lv 1–10: ", "Ур. 1–10: ", "Lv1–10：",
+            "1–10레벨: ", "St. 1–10: ", "Niv. 1–10 : ", "Nv. 1–10: ", "Nv. 1–10: ",
+        ],
         UiKey::AboutAcknowledgmentsTitle => [
             "致谢与数据来源", "致謝與資料來源", "Acknowledgments & Data", "Благодарности и данные", "謝辞・データ提供",
             "감사의 말 및 데이터 출처", "Danksagung & Datenquellen", "Remerciements et données", "Agradecimientos y datos", "Agradecimentos e dados",
@@ -1796,6 +1832,19 @@ pub fn format_overlay_tag(
             Language::PtBr => "★ ESCOLHA",
         }
         .to_string(),
+        OverlayTag::PartOverpricedOffbuild => match lang {
+            Language::ZhCn => "配件·废词条溢价",
+            Language::ZhTw => "配件·廢詞條溢價",
+            Language::EnUs => "PART · OFF-BUILD",
+            Language::RuRu => "ЧАСТЬ · ПЕРЕПЛАТА",
+            Language::JaJp => "素材·不要強化割高",
+            Language::KoKr => "재료·비핵심 과금",
+            Language::DeDe => "TEIL · FEHL-AFFIX",
+            Language::FrFr => "PIÈCE · HORS-BUILD",
+            Language::EsEs => "PIEZA · SOBREPRECIO",
+            Language::PtBr => "PEÇA · FORA-BUILD",
+        }
+        .to_string(),
     }
 }
 
@@ -1932,6 +1981,60 @@ pub fn format_socket_hint(
                 Language::PtBr => format!("HERDAR → {item}"),
             }
         }
+        SocketHintTag::CoreLockWeight { is_component } => if *is_component {
+            match lang {
+                Language::ZhCn => "继承·锁权重",
+                Language::ZhTw => "繼承·鎖權重",
+                Language::EnUs => "INHERIT · LOCK",
+                Language::RuRu => "ПЕРЕНОС · ВЕС",
+                Language::JaJp => "継承·重み固定",
+                Language::KoKr => "계승·가중치 고정",
+                Language::DeDe => "ERBEN · FIXIEREN",
+                Language::FrFr => "HÉRITER · VERROU",
+                Language::EsEs => "HEREDAR · FIJAR",
+                Language::PtBr => "HERDAR · FIXAR",
+            }
+        } else {
+            match lang {
+                Language::ZhCn => "核心·锁权重",
+                Language::ZhTw => "核心·鎖權重",
+                Language::EnUs => "CORE · LOCK",
+                Language::RuRu => "ЯДРО · ВЕС",
+                Language::JaJp => "核装·重み固定",
+                Language::KoKr => "코어·가중치 고정",
+                Language::DeDe => "KERN · FIXIEREN",
+                Language::FrFr => "CŒUR · VERROU",
+                Language::EsEs => "NÚCLEO · FIJAR",
+                Language::PtBr => "NÚCLEO · FIXAR",
+            }
+        }
+        .to_string(),
+        SocketHintTag::TransitionSellClear => match lang {
+            Language::ZhCn => "过渡装·可卖清池",
+            Language::ZhTw => "過渡裝·可賣清池",
+            Language::EnUs => "TEMP · SELL CLEAR",
+            Language::RuRu => "ВРЕМ. · ПРОДАТЬ",
+            Language::JaJp => "繋ぎ·売却で浄化",
+            Language::KoKr => "임시템·매각 정리",
+            Language::DeDe => "ÜBERGANG · VERKAUFEN",
+            Language::FrFr => "TEMP · VENDRE",
+            Language::EsEs => "TEMP · VENDER",
+            Language::PtBr => "TEMP · VENDER",
+        }
+        .to_string(),
+        SocketHintTag::HoldAvoidPollution => match lang {
+            Language::ZhCn => "点×暂存·勿污核心池",
+            Language::ZhTw => "點×暫存·勿污核心池",
+            Language::EnUs => "CLOSE × · KEEP CLEAN",
+            Language::RuRu => "ЗАКРЫТЬ × · НЕ ПОРТИТЬ",
+            Language::JaJp => "×保管·核枠汚染回避",
+            Language::KoKr => "×보류·코어 오염 방지",
+            Language::DeDe => "× HALTEN · KERN SCHÜTZEN",
+            Language::FrFr => "× GARDER · ÉVITER POLL.",
+            Language::EsEs => "× GUARDAR · NO CONTAM.",
+            Language::PtBr => "× GUARDAR · NÃO POLUIR",
+        }
+        .to_string(),
         SocketHintTag::InheritAny => match lang {
             Language::ZhCn => "先装入·继承",
             Language::ZhTw => "先裝入·繼承",

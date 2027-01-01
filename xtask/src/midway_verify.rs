@@ -594,6 +594,7 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
             HighlightKind::SuggestPin => Rgba([186, 152, 255, 255]),
             HighlightKind::SuggestUnpin => Rgba([244, 174, 72, 255]),
             HighlightKind::ExtraPin => Rgba([255, 184, 48, 255]),
+            HighlightKind::OverpricedPartWarn => Rgba([251, 146, 60, 255]),
         };
         canvas.stroke_rect(bx, by, bw, bh, 2, col);
         let lbl = dbt::core::i18n::format_overlay_tag(Language::ZhCn, &b.tag);
@@ -1599,6 +1600,17 @@ fn render_midway_overlay_exact(
                     c.stroke_rect(pl, pt, pill_w, pill_h, 1, teal_frame);
                     c.draw_text_centered(&picker_lbl, pl, pt, pill_w, pill_h, 10.2, teal_frame);
                 }
+                SocketPickerKind::TransitionCarrier => {
+                    let amber_frame = Rgba([251, 146, 60, 255]);
+                    let amber_fill = Rgba([251, 146, 60, 34]);
+                    c.fill_rect(rl, rt, rw, rh, amber_fill);
+                    c.stroke_rect(rl, rt, rw, rh, 2, amber_frame);
+                    let pl = rl.clamp(4, (w_dip as i32 - pill_w - 4).max(4));
+                    let pt = (rt - pill_h - 2).max(4);
+                    c.fill_rect(pl, pt, pill_w, pill_h, reward_card_bg);
+                    c.stroke_rect(pl, pt, pill_w, pill_h, 1, amber_frame);
+                    c.draw_text_centered(&picker_lbl, pl, pt, pill_w, pill_h, 10.2, amber_frame);
+                }
                 SocketPickerKind::Unusable => {
                     let pl = rl.clamp(4, (w_dip as i32 - pill_w - 4).max(4));
                     let pt = (rt + (rh - pill_h) / 2).clamp(4, (h_dip as i32 - pill_h - 4).max(4));
@@ -1655,6 +1667,12 @@ fn render_midway_overlay_exact(
                 false,
                 2,
             ),
+            HighlightKind::OverpricedPartWarn => (
+                Rgba([251, 146, 60, 250]),
+                Rgba([251, 146, 60, 30]),
+                false,
+                2,
+            ),
         };
 
         c.fill_rect(bx, by, bw, bh, fill_col);
@@ -1677,6 +1695,7 @@ fn render_midway_overlay_exact(
             HighlightKind::SuggestPin => (Rgba([186, 152, 255, 242]), Rgba([20, 14, 34, 255])),
             HighlightKind::SuggestUnpin => (Rgba([244, 174, 72, 242]), Rgba([28, 16, 4, 255])),
             HighlightKind::ExtraPin => (Rgba([255, 184, 48, 245]), Rgba([24, 16, 4, 255])),
+            HighlightKind::OverpricedPartWarn => (Rgba([234, 88, 12, 248]), Rgba([250, 250, 252, 255])),
         };
         c.fill_rect(px, py, pw, ph, bg);
         c.stroke_rect(px, py, pw, ph, 1, frame_col);

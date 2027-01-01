@@ -23,6 +23,7 @@ use crate::core::midway::mom_engine::{
 };
 use crate::core::midway::pregame::{HeroPickGridOverlay, PerkTreeOverlay, SocketPickerOverlay};
 use crate::core::midway::recommend::RecommendationBoard;
+use crate::core::model::MidwaySectionMode;
 use std::collections::{HashMap, HashSet};
 
 /// Single-source-of-truth reroll prompt gate.
@@ -59,12 +60,12 @@ pub fn should_prompt_reroll_with_pins(
         return false;
     }
     if free > 0 || cost == 0 {
-        let min_gold = if is_final_shop {
-            250
-        } else {
-            tune::FREE_REROLL_KEEP
-        };
-        return sim_gold >= min_gold;
+        // Zero-cost free reroll keeps all pinned columns and can surface a core target to pin
+        // even with < 450g! Only gate on >= 250g in R14+ final shop where pinning is disabled.
+        if is_final_shop {
+            return sim_gold >= 250;
+        }
+        return true;
     }
     // Paid reroll: deduct `keep_gold` first and evaluate purely on surplus `g_free`.
     if round <= 12 && free_cols <= 1 {
@@ -164,6 +165,9 @@ pub enum HighlightKind {
     SuggestUnpin,
     /// Pure mechanical `★自选` reminder for user-pinned extra items/augments outside active kit.
     ExtraPin,
+    /// Distinct amber warning highlight for a needed kit component carrying an overpriced off-build affix
+    /// (`is_overpriced_offbuild`), never styled like a clean green `PrimaryBuy` and never silently swallowed.
+    OverpricedPartWarn,
 }
 
 /// Minimalist action-only overlay tags.
@@ -179,6 +183,8 @@ pub enum OverlayTag {
     Unpin,
     /// Pure mechanical `★自选` reminder for extra user-pinned item or augment.
     ExtraPin,
+    /// Needed kit component carrying an overpriced off-build affix (`配件·废词条溢价`).
+    PartOverpricedOffbuild,
 }
 
 /// Strongly typed reroll button tag.
@@ -1072,6 +1078,23 @@ fn apply_consumed_to_bag(
 // ============================================================================
 
 pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
+    plan_shop_overlay_with_modes(input, MidwaySectionMode::Kit, MidwaySectionMode::Kit)
+}
+
+/// Full dual-mode (`Kit | Custom`) shop decision engine:
+/// - `items_mode == Kit`: smart `ActiveTargets` + `SharedBagLedger` + `keep_gold` + `B_pin` + reroll gating.
+/// - `items_mode == Custom`: disables smart ordering, `keep_gold`, pin/unpin, and reroll gating; highlights
+///   ONLY user-selected `pinned_extra_items` and their missing recipe components/intermediates.
+/// - `augments_mode == Kit`: enables overpriced off-build part warnings (`OverpricedPartWarn`), dynamic
+///   owned-souvenir augment EV, and smart right-column augment recommendations.
+/// - `augments_mode == Custom`: disables overpriced part warnings, souvenir augment EV, and smart right-column
+///   augment recommendations; highlights ONLY user-selected `starred_augments` (`★自选`).
+/// - In-game souvenir offers (LTO & non-LTO souvenirs) ALWAYS remain active in both modes.
+pub fn plan_shop_overlay_with_modes(
+    input: ShopPlanInput<'_>,
+    items_mode: MidwaySectionMode,
+    augments_mode: MidwaySectionMode,
+) -> OverlayScene {
     let ShopPlanInput {
         db,
         board,
@@ -1109,12 +1132,274 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
         1.0
     };
     let is_final_shop = eff_round >= 14;
-    let no_starred_targets = board_has_no_stars(board);
     let bag_set: HashSet<&str> = bag.iter().map(|s| s.as_str()).collect();
     let mut bag_counts: HashMap<String, usize> = HashMap::new();
     for id in bag {
         *bag_counts.entry(id.clone()).or_insert(0) += 1;
     }
+
+    // ------------------------------------------------------------------------
+    // Equipment Custom Mode (`items_mode == Custom`):
+    // Disables smart item priority ordering, `keep_gold`, pin/unpin, and reroll gating.
+    // Highlights ONLY user-selected `pinned_extra_items` and their missing craft components,
+    // while keeping souvenir offers active and honoring `augments_mode` independently.
+    // ------------------------------------------------------------------------
+    if items_mode.is_custom() {
+        let mut sim_gold = gold.max(0);
+        let mut step_seq: u8 = 0;
+        let mut boxes: Vec<OverlayBox> = Vec::new();
+        let rect_eq = |a: NormRect, b: NormRect| -> bool {
+            (a.x - b.x).abs() < 1e-4
+                && (a.y - b.y).abs() < 1e-4
+                && (a.w - b.w).abs() < 1e-4
+                && (a.h - b.h).abs() < 1e-4
+        };
+        let emit_custom = |boxes: &mut Vec<OverlayBox>, rect: NormRect, is_antique: bool| {
+            if !boxes.iter().any(|b| rect_eq(b.rect, rect)) {
+                boxes.push(OverlayBox {
+                    rect,
+                    kind: HighlightKind::ExtraPin,
+                    is_antique,
+                    cursed: false,
+                    risk_warning: false,
+                    is_starred: true,
+                    tag: OverlayTag::ExtraPin,
+                });
+            }
+        };
+
+        // 1. Custom equipment targets + their unowned recipe intermediates & missing components
+        let mut custom_targets: HashSet<String> = HashSet::new();
+        let mut custom_parts: HashSet<String> = HashSet::new();
+        for tid in pinned_extra_items {
+            if bag_set.contains(tid.as_str()) {
+                continue;
+            }
+            custom_targets.insert(tid.clone());
+            if let Some(craft) = crate::core::midway::recipe::resolve_craft_tree(db, tid, bag, None)
+            {
+                if !craft.completed {
+                    for inter in craft.intermediate_ids {
+                        if !bag_set.contains(inter.as_str()) {
+                            custom_parts.insert(inter);
+                        }
+                    }
+                    for part in craft.missing_any_ids {
+                        if !bag_set.contains(part.as_str()) {
+                            custom_parts.insert(part);
+                        }
+                    }
+                }
+            }
+        }
+        if !custom_targets.is_empty() || !custom_parts.is_empty() {
+            let matches_custom_item = |id: &str| -> bool {
+                !bag_set.contains(id)
+                    && (custom_targets.contains(id) || custom_parts.contains(id))
+            };
+            for col in &columns {
+                if matches_custom_item(&col.item_id) {
+                    let is_ant = db
+                        .item(&col.item_id)
+                        .is_some_and(|i| i.category == ItemCategory::Antique);
+                    emit_custom(&mut boxes, col.header_rect, is_ant);
+                }
+                for part in &col.parts {
+                    if !part.owned && matches_custom_item(&part.item_id) {
+                        emit_custom(&mut boxes, part.rect, false);
+                    }
+                }
+            }
+            for craft in &crafts {
+                if matches_custom_item(&craft.item_id) {
+                    let is_ant = db
+                        .item(&craft.item_id)
+                        .is_some_and(|i| i.category == ItemCategory::Antique);
+                    emit_custom(&mut boxes, craft.rect, is_ant);
+                }
+            }
+            for offer in &offers {
+                if db.souvenir(&offer.item_id).is_none()
+                    && db.affix(&offer.item_id).is_none()
+                    && matches_custom_item(&offer.item_id)
+                {
+                    let is_ant = db
+                        .item(&offer.item_id)
+                        .is_some_and(|i| i.category == ItemCategory::Antique);
+                    emit_custom(&mut boxes, offer.rect, is_ant);
+                }
+            }
+        }
+
+        // 2. Keep in-game souvenir recommendations (LTO & non-LTO souvenirs) 100% active
+        let owned_souv_aug_ev =
+            db.owned_souvenir_augment_ev(&board.hero_npc, &board.archetype_id, souvenirs);
+        let aug_ctx = AugmentCtx {
+            hero_npc: &board.hero_npc,
+            archetype_id: &board.archetype_id,
+            round: eff_round,
+            bag,
+            starred_targets: pinned_extra_items,
+            starred_augments,
+            has_shard,
+            has_scepter,
+            souvenirs,
+            used_sockets,
+            slot_filled_counts: None,
+            owned_skill_stacks,
+        };
+        for offer in &offers {
+            if let Some(souv) = db.souvenir(&offer.item_id) {
+                let self_souv = board.archetype_id.strip_prefix("neutral:");
+                if self_souv == Some(souv.short.as_str())
+                    || souvenirs.iter().any(|s| s == &souv.short || s == &souv.id)
+                {
+                    continue;
+                }
+                if offer.price > 0 && offer.price > sim_gold {
+                    continue;
+                }
+                let pts = db
+                    .arch_lto_delta(&board.hero_npc, &board.archetype_id, &offer.item_id)
+                    .unwrap_or_else(|| {
+                        db.arch_souv_utility(&board.hero_npc, &board.archetype_id, &souv.short)
+                    });
+                let threshold = if is_final_shop { 0.5 } else { 1.8 };
+                if pts >= threshold {
+                    sim_gold = (sim_gold - offer.price.max(0)).max(0);
+                    step_seq = step_seq.saturating_add(1);
+                    boxes.push(OverlayBox {
+                        rect: offer.rect,
+                        kind: HighlightKind::PrimaryBuy,
+                        is_antique: false,
+                        cursed: false,
+                        risk_warning: false,
+                        is_starred: false,
+                        tag: OverlayTag::Buy(step_seq),
+                    });
+                }
+                continue;
+            }
+
+            // 3. Augments: Kit mode runs smart standalone + souvenir augment recommendations;
+            // Custom mode ONLY highlights user-selected `starred_augments`.
+            if augments_mode.is_kit() {
+                let is_generic_souv_aug =
+                    offer.item_id == "souvenir_augment" || offer.item_id == "augment";
+                if is_generic_souv_aug {
+                    if let Some((mean_ev, max_ev, _)) = owned_souv_aug_ev {
+                        let souv_pts = mean_ev * 0.65 + max_ev * 0.35;
+                        if (souv_pts >= 0.8 || (is_final_shop && souv_pts > 0.0))
+                            && (offer.price <= 0 || sim_gold >= offer.price)
+                        {
+                            sim_gold = (sim_gold - offer.price.max(0)).max(0);
+                            step_seq = step_seq.saturating_add(1);
+                            boxes.push(OverlayBox {
+                                rect: offer.rect,
+                                kind: HighlightKind::PrimaryBuy,
+                                is_antique: false,
+                                cursed: false,
+                                risk_warning: false,
+                                is_starred: false,
+                                tag: OverlayTag::Buy(step_seq),
+                            });
+                        }
+                    }
+                    continue;
+                }
+                if !offer.lto && offer.item_id != "item_aghanims_shard" && db.affix(&offer.item_id).is_some() {
+                    let is_souv_af = db
+                        .affix(&offer.item_id)
+                        .is_some_and(|af| af.pool == "Souvenir");
+                    if is_souv_af && owned_souv_aug_ev.is_none() {
+                        continue;
+                    }
+                    let eval = evaluate_augment(
+                        db,
+                        &aug_ctx,
+                        &offer.item_id,
+                        offer.tier.clamp(1, 4),
+                        offer.has_penalty,
+                        offer.price.max(0),
+                        false,
+                        false,
+                    );
+                    let is_usable = !matches!(
+                        eval.placement,
+                        AugmentPlacement::Unusable(_) | AugmentPlacement::HoldAvoidPollution
+                    );
+                    if !is_usable {
+                        continue;
+                    }
+                    let is_item_pool = db
+                        .affix(&offer.item_id)
+                        .is_some_and(|af| af.pool == "Item");
+                    let item_pool_high_ev = is_item_pool
+                        && offer.tier >= 2
+                        && eval.points >= 2.2
+                        && eval.gold_value.total_gold >= (offer.price.max(250) as f32);
+                    let souv_high_ev = is_souv_af
+                        && owned_souv_aug_ev.is_some_and(|(mean_ev, max_ev, _)| {
+                            eval.points >= 1.5 && (mean_ev >= 0.4 || max_ev >= 1.2)
+                        });
+                    let auto_high = eval.placement.is_passive_charge()
+                        || souv_high_ev
+                        || item_pool_high_ev
+                        || (eval.gold_value.skill_affinity == SkillAffinity::CoreSkill
+                            && eval.points >= 1.7
+                            && eval.gold_value.total_gold >= (offer.price.max(250) as f32) * 0.95)
+                        || (offer.tier >= 3
+                            && eval.points >= 2.2
+                            && eval.gold_value.total_gold >= (offer.price.max(250) as f32));
+                    if auto_high && (offer.price <= 0 || sim_gold >= offer.price) {
+                        sim_gold = (sim_gold - offer.price.max(0)).max(0);
+                        step_seq = step_seq.saturating_add(1);
+                        boxes.push(OverlayBox {
+                            rect: offer.rect,
+                            kind: HighlightKind::PrimaryBuy,
+                            is_antique: false,
+                            cursed: false,
+                            risk_warning: false,
+                            is_starred: is_augment_starred(db, &offer.item_id, starred_augments),
+                            tag: OverlayTag::Buy(step_seq),
+                        });
+                    }
+                }
+            } else if !offer.lto
+                && offer.item_id != "item_aghanims_shard"
+                && !starred_augments.is_empty()
+                && is_augment_starred(db, &offer.item_id, starred_augments)
+            {
+                emit_custom(&mut boxes, offer.rect, false);
+            }
+        }
+
+        return OverlayScene {
+            shop_open: true,
+            is_final_shop,
+            no_starred_targets: false,
+            stability: Some(if unread == 0 {
+                StabilityState::Locked
+            } else {
+                StabilityState::Scanning
+            }),
+            show_scanning_dot: unread > 0,
+            show_reroll_hint: false,
+            reroll_rect: reroll.map(|(_, _, r)| r),
+            reroll_tag: RerollTag::None,
+            save_for_item_id: None,
+            held_visitor_item_id: None,
+            boxes,
+            hero_pick_grid: None,
+            perk_tree: None,
+            reward: None,
+            socket_picker: None,
+            skill_hint: None,
+            hud_plus_buttons: Vec::new(),
+        };
+    }
+
+    let no_starred_targets = board_has_no_stars(board);
 
     let total_cols = columns.len().max(3);
     let initial_pinned_cols = columns.iter().filter(|c| c.pinned == Some(true)).count();
@@ -1326,9 +1611,12 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
     // Pure archetype skill profile (extra pinned augments NEVER mutate CoreSkill weights).
     let pure_profile = db.classify_arch_skills(&board.hero_npc, &board.archetype_id);
 
-    // Relative tie-breaker value of an attached affix on a needed part (for sorting clean/core copies first;
-    // NEVER blocks buying a needed kit component and NEVER emits red `RiskAvoid` frames!).
-    let eval_part_affix_tie_pts = |part: &ShopPlanPart| -> f32 {
+    // Evaluate attached affix on a needed part:
+    // - Returns `(tie_pts, is_overpriced_offbuild)`.
+    // - When `augments_mode == Kit` and `gv.is_overpriced_offbuild == true`, the part is sorted AFTER clean/positive
+    //   copies and rendered with a distinct amber `OverpricedPartWarn` (`配件·废词条溢价`) badge instead of green `PrimaryBuy`.
+    // - When `augments_mode == Custom`, overpriced off-build avoidance is disabled (`is_overpriced_offbuild = false`).
+    let eval_part_affix_tie_and_warn = |part: &ShopPlanPart| -> (f32, bool) {
         let base_cost = db.item(&part.item_id).map(|i| i.cost).unwrap_or(0);
         let socket_cost = if part.cursed { -0.15 } else { 0.0 };
         if let Some(aug) = &part.aug {
@@ -1347,9 +1635,10 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                 aug.has_penalty,
                 actual_premium,
             );
-            (gv.total_gold - actual_premium as f32) / 500.0 + socket_cost
+            let warn = augments_mode.is_kit() && gv.is_overpriced_offbuild;
+            ((gv.total_gold - actual_premium as f32) / 500.0 + socket_cost, warn)
         } else {
-            socket_cost
+            (socket_cost, false)
         }
     };
 
@@ -1582,6 +1871,7 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
         parent_prio: f32,
         price: i32,
         tie_pts: f32,
+        is_overpriced_offbuild: bool,
         rect: NormRect,
     }
 
@@ -1612,7 +1902,7 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                 if part.price > 0 && part.price > sim_gold {
                     continue;
                 }
-                let tie_pts = eval_part_affix_tie_pts(part);
+                let (tie_pts, is_overpriced_offbuild) = eval_part_affix_tie_and_warn(part);
                 let parent_prio = targets
                     .goal_priority
                     .get(&parent_id)
@@ -1624,6 +1914,7 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                     parent_prio,
                     price: part.price,
                     tie_pts,
+                    is_overpriced_offbuild,
                     rect: part.rect,
                 });
             }
@@ -1646,41 +1937,72 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
             parent_prio,
             price: offer.price,
             tie_pts: 0.0,
+            is_overpriced_offbuild: false,
             rect: offer.rect,
         });
     }
 
-    // Focus order: highest urgency target DESC, better-affix/cleaner copy first, pricier part first
+    // Focus order: highest urgency target DESC, clean/positive copies STRICTLY BEFORE overpriced off-build copies,
+    // better-affix/cleaner copy first, pricier part first.
     part_cands.sort_by(|a, b| {
         b.parent_prio
             .total_cmp(&a.parent_prio)
             .then_with(|| a.parent_id.cmp(&b.parent_id))
+            .then_with(|| a.is_overpriced_offbuild.cmp(&b.is_overpriced_offbuild))
             .then_with(|| b.tie_pts.total_cmp(&a.tie_pts))
             .then_with(|| b.price.cmp(&a.price))
             .then_with(|| a.item_id.cmp(&b.item_id))
     });
 
-    let mut halted_by_target: Option<String> = None;
+    // Single-target focus (aligned with original `plan.rs:68-85`) + 6-slot active main-bar cap:
+    // - Pure loose parts (`net_delta > 0`) strictly respect the 6 active main inventory slots
+    //   (`active_bag_used + net_delta <= 6`), NEVER spilling loose parts into inactive gray backpack slots 7..9!
+    //   Only immediate craft closures (`net_delta <= 0`) may execute when all 6 main slots are occupied.
+    // - Once the highest-priority target on shelf has a part bought or unaffordable, lock focus onto
+    //   that single target so the engine never sprawls loose parts across 3–5 unfinished items simultaneously.
+    let mut focused_part_parent: Option<String> = None;
     for cand in part_cands {
-        let (net_delta, merge_info) =
-            part_closing_merge_delta(db, &bag_counts, targets, &cand.item_id);
-        // Allow utilizing the last empty bag slot (`sim_free_slots - net_delta >= 0`)
-        if sim_free_slots - net_delta < 0 {
-            continue;
-        }
-        if halted_by_target
+        if focused_part_parent
             .as_deref()
-            .is_some_and(|h| h != cand.parent_id)
+            .is_some_and(|f| f != cand.parent_id)
         {
             continue;
         }
+        let (net_delta, merge_info) =
+            part_closing_merge_delta(db, &bag_counts, targets, &cand.item_id);
+        let active_bag_used: i32 = bag_counts.values().sum::<usize>() as i32;
+        if net_delta > 0 {
+            // Strict 6-slot active main-bar ceiling for pure loose parts
+            if active_bag_used + net_delta > 6 {
+                continue;
+            }
+        } else if sim_free_slots - net_delta < 0 {
+            continue;
+        }
+        if cand.is_overpriced_offbuild {
+            // Distinct amber warning badge (`配件·废词条溢价`) — never styled like a clean green `PrimaryBuy`,
+            // never silently swallowed, and never steals gold/step_seq from clean kit purchases.
+            boxes.push(OverlayBox {
+                rect: cand.rect,
+                kind: HighlightKind::OverpricedPartWarn,
+                is_antique: false,
+                cursed: false,
+                risk_warning: true,
+                is_starred: false,
+                tag: OverlayTag::PartOverpricedOffbuild,
+            });
+            continue;
+        }
         if cand.price > 0 && cand.price > sim_gold {
-            if halted_by_target.is_none() {
-                halted_by_target = Some(cand.parent_id.clone());
+            if focused_part_parent.is_none() {
+                focused_part_parent = Some(cand.parent_id.clone());
             }
             continue;
         }
 
+        if focused_part_parent.is_none() {
+            focused_part_parent = Some(cand.parent_id.clone());
+        }
         sim_gold = (sim_gold - cand.price.max(0)).max(0);
         sim_free_slots -= net_delta;
         if let Some((merged_id, consumed)) = merge_info {
@@ -1748,7 +2070,13 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
                     }
                 });
                 let part_on_shelf = shelf_missing_part_parents.contains(id);
-                if !(col_on_shelf || part_on_shelf) {
+                let on_shelf = match kept_pins_filter {
+                    // For post-Step-3D `final_keep_gold` and `save_for_item_id`, ONLY genuine kept/pinned
+                    // target columns qualify — transient loose parts in unpinned columns vanish next round!
+                    Some(_) => col_on_shelf,
+                    None => col_on_shelf || part_on_shelf,
+                };
+                if !on_shelf {
                     continue;
                 }
                 let need = (craft.remaining_gold_needed.max(0) as f64 * eff_factor).round() as i32;
@@ -1807,6 +2135,12 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
             continue;
         }
 
+        // When `augments_mode == Custom`, disable dynamic souvenir augment EV & smart standalone augment
+        // recommendations (Step 5 handles pure `★自选` highlights for user-selected `starred_augments`).
+        if augments_mode.is_custom() {
+            continue;
+        }
+
         // Dynamic Souvenir Augment roll offer (or specific `pool == "Souvenir"` affix):
         // Gate strictly on `db.owned_souvenir_augment_ev` so holding 0 augmentable souvenirs
         // (e.g. empty or only `monkeys_paw` / `riftshadow_crystal`) NEVER recommends it!
@@ -1853,19 +2187,32 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
             false,
             false,
         );
-        let is_usable = !matches!(eval.placement, AugmentPlacement::Unusable(_));
+        let is_usable = !matches!(
+            eval.placement,
+            AugmentPlacement::Unusable(_) | AugmentPlacement::HoldAvoidPollution
+        );
         if !is_usable {
             continue;
         }
 
         // Smart automatic recommendation runs unconditionally (never shut off by extra pinned augments!).
         // Garbage/negative-utility affixes are filtered out cleanly; Eldritch curse is NOT blanket-banned.
+        // High-EV `Item`-pool affixes (e.g. Uncommon `tier == 2` `item_stat_bonus`) are NEVER blocked by
+        // `CoreSkill` or `tier >= 3` gates.
+        let is_item_pool = db
+            .affix(&offer.item_id)
+            .is_some_and(|af| af.pool == "Item");
+        let item_pool_high_ev = is_item_pool
+            && offer.tier >= 2
+            && eval.points >= 2.2
+            && eval.gold_value.total_gold >= (offer.price.max(250) as f32);
         let souvenir_high_ev = is_souvenir_affix
             && owned_souv_aug_ev.is_some_and(|(mean_ev, max_ev, _)| {
                 eval.points >= 1.5 && (mean_ev >= 0.4 || max_ev >= 1.2)
             });
         let auto_high_value = eval.placement.is_passive_charge()
             || souvenir_high_ev
+            || item_pool_high_ev
             || (eval.gold_value.skill_affinity == SkillAffinity::CoreSkill
                 && eval.points >= 1.7
                 && eval.gold_value.total_gold >= (offer.price.max(250) as f32) * 0.95)
@@ -1898,7 +2245,7 @@ pub fn plan_shop_overlay(input: ShopPlanInput<'_>) -> OverlayScene {
             });
         } else if !is_final_shop
             && offer.price > sim_gold
-            && (eval.placement.is_passive_charge() || offer.tier >= 3)
+            && (eval.placement.is_passive_charge() || offer.tier >= 3 || item_pool_high_ev)
             && aug_pinned != Some(true)
         {
             boxes.push(OverlayBox {
@@ -3298,6 +3645,7 @@ mod tests {
             souvenirs: &[],
             owned_skill_stacks: &[],
             starred_augments: &starred_off_meta,
+            augments_mode: MidwaySectionMode::Kit,
         };
         apply_archetype_reward_deltas_full(&db, hero, arch, &rew_ctx, &mut ditto_rew);
         assert!(
@@ -3929,5 +4277,666 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn v070_dual_mode_isolation_and_overpriced_offbuild_part_warning() {
+        use crate::core::i18n::{format_overlay_tag, Language};
+        use crate::core::midway::mom_engine::{
+            apply_archetype_reward_deltas_full, RewardCardOverlay, RewardDecisionCtx,
+            RewardOverlayState, RewardReasonTag,
+        };
+        use crate::core::midway::recommend::build_recommendation_board_for_archetype_with_kit;
+
+        let db = real_db();
+        let hero = "npc_dota_hero_lina";
+        let arch = "lina_phys_fiery";
+        let board = build_recommendation_board_for_archetype_with_kit(
+            &db,
+            hero,
+            crate::core::midway::data::Archetype::Physical,
+            arch,
+            &[],
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashMap::new(),
+            0,
+        );
+        let kit_items: Vec<String> = board
+            .active_kit()
+            .expect("lina phys kit")
+            .slots
+            .iter()
+            .map(|s| s.item_id.clone())
+            .collect();
+        let targets = derive_active_targets(&board, &db, 6);
+
+        let (part_id, part_base_cost) = targets
+            .missing_parts
+            .keys()
+            .filter_map(|pid| {
+                if targets.intermediate_finished.contains_key(pid)
+                    || targets.finished.contains_key(pid)
+                {
+                    return None;
+                }
+                let it = db.item(pid)?;
+                (it.cost >= 450 && it.cost <= 2000).then_some((pid.clone(), it.cost))
+            })
+            .next()
+            .expect("kit must have an affordable leaf missing component");
+
+        let profile = db.classify_arch_skills(hero, arch);
+        let offbuild_affix = db
+            .raw
+            .affixes
+            .iter()
+            .find(|a| {
+                a.hero == hero
+                    && a.pool == "Ability"
+                    && db.classify_affix_affinity(hero, arch, &profile, &a.short).0
+                        == SkillAffinity::OffBuildSkill
+            })
+            .expect("lina phys must have an OffBuildSkill affix");
+
+        let rect_overpriced = NormRect { x: 0.14, y: 0.34, w: 0.136, h: 0.056 };
+        let rect_clean = NormRect { x: 0.30, y: 0.34, w: 0.136, h: 0.056 };
+        let rect_souv_aug = NormRect { x: 0.72, y: 0.34, w: 0.142, h: 0.124 };
+        let rect_custom_aug = NormRect { x: 0.72, y: 0.50, w: 0.142, h: 0.124 };
+        let rect_reroll = NormRect { x: 0.535, y: 0.824, w: 0.102, h: 0.040 };
+
+        let mk_cols = || {
+            vec![
+                ShopPlanColumn {
+                    item_id: "item_dummy_col_1".into(),
+                    total_price: 9999,
+                    pinned: Some(false),
+                    header_rect: NormRect { x: 0.14, y: 0.19, w: 0.136, h: 0.102 },
+                    parts: vec![ShopPlanPart {
+                        item_id: part_id.clone(),
+                        price: part_base_cost + 1200,
+                        owned: false,
+                        cursed: false,
+                        eldritch_text: None,
+                        rect: rect_overpriced,
+                        aug_rect: None,
+                        aug: Some(ShopPlanAug {
+                            affix_id: offbuild_affix.short.clone(),
+                            tier: 4,
+                            has_penalty: false,
+                        }),
+                    }],
+                },
+                ShopPlanColumn {
+                    item_id: "item_dummy_col_2".into(),
+                    total_price: 9999,
+                    pinned: Some(false),
+                    header_rect: NormRect { x: 0.30, y: 0.19, w: 0.136, h: 0.102 },
+                    parts: vec![ShopPlanPart {
+                        item_id: part_id.clone(),
+                        price: part_base_cost,
+                        owned: false,
+                        cursed: false,
+                        eldritch_text: None,
+                        rect: rect_clean,
+                        aug_rect: None,
+                        aug: None,
+                    }],
+                },
+            ]
+        };
+
+        // 1. Kit + Kit: clean copy sorts FIRST as PrimaryBuy; overpriced off-build copy sorts AFTER
+        //    with distinct amber `OverpricedPartWarn` (`配件·废词条溢价`)!
+        let scene_kit = plan_shop_overlay_with_modes(
+            ShopPlanInput {
+                db: &db,
+                board: &board,
+                targets: &targets,
+                bag: &[],
+                starred_targets: &kit_items,
+                pinned_extra_items: &[],
+                starred_augments: &[],
+                gold: 6000,
+                round: 6,
+                diff: 6,
+                shop_factor: 1.0,
+                lives: 2,
+                has_shard: false,
+                has_scepter: false,
+                souvenirs: &[],
+                used_sockets: &[],
+                owned_skill_stacks: &[],
+                columns: mk_cols(),
+                crafts: vec![],
+                offers: vec![],
+                aug_pinned: None,
+                first_aug_rect: None,
+                life_offer: None,
+                reroll: Some((200, 0, rect_reroll)),
+                unread: 0,
+                unread_elapsed_ms: 0,
+            },
+            MidwaySectionMode::Kit,
+            MidwaySectionMode::Kit,
+        );
+        let clean_pos = scene_kit
+            .boxes
+            .iter()
+            .position(|b| (b.rect.x - rect_clean.x).abs() < 1e-4)
+            .expect("clean part must be highlighted");
+        let warn_pos = scene_kit
+            .boxes
+            .iter()
+            .position(|b| (b.rect.x - rect_overpriced.x).abs() < 1e-4)
+            .expect("overpriced off-build part must NOT be silently swallowed");
+        assert!(
+            clean_pos < warn_pos,
+            "clean copy must sort before overpriced off-build copy (clean={clean_pos}, warn={warn_pos})"
+        );
+        assert_eq!(scene_kit.boxes[clean_pos].kind, HighlightKind::PrimaryBuy);
+        assert_eq!(
+            scene_kit.boxes[warn_pos].kind,
+            HighlightKind::OverpricedPartWarn
+        );
+        assert_eq!(
+            scene_kit.boxes[warn_pos].tag,
+            OverlayTag::PartOverpricedOffbuild
+        );
+        assert_eq!(
+            format_overlay_tag(Language::ZhCn, &scene_kit.boxes[warn_pos].tag),
+            "配件·废词条溢价"
+        );
+        assert_eq!(
+            format_overlay_tag(Language::EnUs, &scene_kit.boxes[warn_pos].tag),
+            "PART · OFF-BUILD"
+        );
+
+        // 2. Kit items + Custom augments: disables OverpricedPartWarn & souvenir_augment dynamic EV,
+        //    highlighting ONLY user's custom pinned augment!
+        let custom_aug_list = vec![offbuild_affix.short.clone()];
+        let high_ev_souv = db
+            .raw
+            .souvenirs
+            .iter()
+            .find(|sv| {
+                db.owned_souvenir_augment_ev(hero, arch, &[sv.short.clone()])
+                    .is_some_and(|(m, mx, _)| m * 0.65 + mx * 0.35 >= 0.8)
+            })
+            .map(|sv| sv.short.clone())
+            .unwrap_or_else(|| "blade_dance".to_string());
+
+        let scene_aug_custom = plan_shop_overlay_with_modes(
+            ShopPlanInput {
+                db: &db,
+                board: &board,
+                targets: &targets,
+                bag: &[],
+                starred_targets: &kit_items,
+                pinned_extra_items: &[],
+                starred_augments: &custom_aug_list,
+                gold: 6000,
+                round: 6,
+                diff: 6,
+                shop_factor: 1.0,
+                lives: 2,
+                has_shard: false,
+                has_scepter: false,
+                souvenirs: &[high_ev_souv.clone()],
+                used_sockets: &[],
+                owned_skill_stacks: &[],
+                columns: mk_cols(),
+                crafts: vec![],
+                offers: vec![
+                    ShopPlanOffer {
+                        item_id: "souvenir_augment".into(),
+                        price: 500,
+                        was_price: 0,
+                        lto: false,
+                        tier: 2,
+                        has_penalty: false,
+                        rect: rect_souv_aug,
+                    },
+                    ShopPlanOffer {
+                        item_id: offbuild_affix.short.clone(),
+                        price: 500,
+                        was_price: 0,
+                        lto: false,
+                        tier: 2,
+                        has_penalty: false,
+                        rect: rect_custom_aug,
+                    },
+                ],
+                aug_pinned: None,
+                first_aug_rect: Some(rect_souv_aug),
+                life_offer: None,
+                reroll: Some((200, 0, rect_reroll)),
+                unread: 0,
+                unread_elapsed_ms: 0,
+            },
+            MidwaySectionMode::Kit,
+            MidwaySectionMode::Custom,
+        );
+        assert!(
+            !scene_aug_custom
+                .boxes
+                .iter()
+                .any(|b| b.kind == HighlightKind::OverpricedPartWarn),
+            "Augments Custom mode must disable part overpriced-offbuild avoidance"
+        );
+        assert!(
+            !scene_aug_custom.boxes.iter().any(|b| {
+                (b.rect.x - rect_souv_aug.x).abs() < 1e-4
+                    && (b.rect.y - rect_souv_aug.y).abs() < 1e-4
+            }),
+            "Augments Custom mode must disable dynamic souvenir_augment EV recommendations"
+        );
+        assert!(
+            scene_aug_custom.boxes.iter().any(|b| {
+                (b.rect.y - rect_custom_aug.y).abs() < 1e-4 && b.kind == HighlightKind::ExtraPin
+            }),
+            "Augments Custom mode must purely highlight user-pinned custom augment"
+        );
+
+        let mut crumpy = RewardOverlayState {
+            npc_en: "SouvenirDealer".into(),
+            npc_zh: "SouvenirDealer".into(),
+            pick_idx: None,
+            skip: false,
+            banner: None,
+            cards: vec![RewardCardOverlay {
+                id: "souvenir_augment".into(),
+                name_zh: "纪念品强化".into(),
+                x: 0.5,
+                y: 0.4,
+                card_w: 0.145,
+                win_delta: 2.5,
+                raw_win_delta: 2.5,
+                reason: RewardReasonTag::None,
+            }],
+        };
+        apply_archetype_reward_deltas_full(
+            &db,
+            hero,
+            arch,
+            &RewardDecisionCtx {
+                souvenirs: &[high_ev_souv],
+                augments_mode: MidwaySectionMode::Custom,
+                ..Default::default()
+            },
+            &mut crumpy,
+        );
+        assert_eq!(crumpy.cards[0].win_delta, 0.0);
+
+        // 3. Equipment Custom mode: disables smart ordering, keep_gold, and reroll; highlights ONLY
+        //    user's custom target item & its missing components with pure `ExtraPin`!
+        let custom_item = "item_greater_crit";
+        let custom_missing_part =
+            crate::core::midway::recipe::resolve_craft_tree(&db, custom_item, &[], None)
+                .expect("greater_crit craft tree")
+                .missing_any_ids
+                .into_iter()
+                .next()
+                .expect("greater_crit missing part");
+        let rect_custom_part = NormRect { x: 0.14, y: 0.36, w: 0.136, h: 0.056 };
+        let rect_other_kit_item = NormRect { x: 0.30, y: 0.19, w: 0.136, h: 0.102 };
+        let scene_items_custom = plan_shop_overlay_with_modes(
+            ShopPlanInput {
+                db: &db,
+                board: &board,
+                targets: &targets,
+                bag: &[],
+                starred_targets: &kit_items,
+                pinned_extra_items: &[custom_item.to_string()],
+                starred_augments: &[],
+                gold: 6000,
+                round: 6,
+                diff: 6,
+                shop_factor: 1.0,
+                lives: 2,
+                has_shard: false,
+                has_scepter: false,
+                souvenirs: &[],
+                used_sockets: &[],
+                owned_skill_stacks: &[],
+                columns: vec![
+                    ShopPlanColumn {
+                        item_id: "item_dummy_col_custom".into(),
+                        total_price: 9999,
+                        pinned: Some(false),
+                        header_rect: NormRect { x: 0.14, y: 0.19, w: 0.136, h: 0.102 },
+                        parts: vec![ShopPlanPart {
+                            item_id: custom_missing_part,
+                            price: 1000,
+                            owned: false,
+                            cursed: false,
+                            eldritch_text: None,
+                            rect: rect_custom_part,
+                            aug_rect: None,
+                            aug: None,
+                        }],
+                    },
+                    ShopPlanColumn {
+                        item_id: kit_items[0].clone(),
+                        total_price: 1500,
+                        pinned: Some(false),
+                        header_rect: rect_other_kit_item,
+                        parts: vec![],
+                    },
+                ],
+                crafts: vec![],
+                offers: vec![],
+                aug_pinned: None,
+                first_aug_rect: None,
+                life_offer: None,
+                reroll: Some((0, 1, rect_reroll)),
+                unread: 0,
+                unread_elapsed_ms: 0,
+            },
+            MidwaySectionMode::Custom,
+            MidwaySectionMode::Custom,
+        );
+        assert!(!scene_items_custom.show_reroll_hint);
+        assert!(scene_items_custom.save_for_item_id.is_none());
+        assert_eq!(scene_items_custom.boxes.len(), 1);
+        assert_eq!(scene_items_custom.boxes[0].kind, HighlightKind::ExtraPin);
+        assert!((scene_items_custom.boxes[0].rect.x - rect_custom_part.x).abs() < 1e-4);
+    }
+
+    #[test]
+    fn v070_fix3_main_bar_6slot_cap_single_target_focus_free_reroll_and_item_pool_t2_pin() {
+        use crate::core::midway::recommend::build_recommendation_board_for_archetype_with_kit;
+
+        let db = real_db();
+        let hero = "npc_dota_hero_gyrocopter";
+        let arch = db
+            .default_build_archetype(hero)
+            .expect("gyro default arch")
+            .id
+            .clone();
+        let board = build_recommendation_board_for_archetype_with_kit(
+            &db,
+            hero,
+            crate::core::midway::data::Archetype::Physical,
+            &arch,
+            &[],
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashMap::new(),
+            0,
+        );
+        let kit_items: Vec<String> = board
+            .active_kit()
+            .expect("gyro kit")
+            .slots
+            .iter()
+            .map(|s| s.item_id.clone())
+            .collect();
+
+        // 1) Gyrocopter R12 340g with Uncommon (tier == 2) `item_stat_bonus` (1000g) on right column
+        //    MUST emit purple `SuggestPin` (`锁定`), AND zero-cost free reroll with < 450g MUST show reroll!
+        let bag_r12 = vec![
+            "item_power_treads".to_string(),
+            "item_satanic".to_string(),
+            "item_greater_crit".to_string(),
+        ];
+        let targets_r12 = derive_active_targets(&board, &db, 12);
+        let rect_aug = NormRect { x: 0.72, y: 0.34, w: 0.142, h: 0.124 };
+        let rect_reroll = NormRect { x: 0.535, y: 0.824, w: 0.102, h: 0.040 };
+        let scene_gyro_r12 = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &board,
+            targets: &targets_r12,
+            bag: &bag_r12,
+            starred_targets: &kit_items,
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: 340,
+            round: 12,
+            diff: 6,
+            shop_factor: 1.0,
+            lives: 2,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &[],
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            columns: vec![
+                ShopPlanColumn {
+                    item_id: "item_dummy_a".into(),
+                    total_price: 5000,
+                    pinned: Some(false),
+                    header_rect: NormRect { x: 0.14, y: 0.19, w: 0.136, h: 0.102 },
+                    parts: vec![],
+                },
+                ShopPlanColumn {
+                    item_id: "item_dummy_b".into(),
+                    total_price: 5000,
+                    pinned: Some(false),
+                    header_rect: NormRect { x: 0.30, y: 0.19, w: 0.136, h: 0.102 },
+                    parts: vec![],
+                },
+                ShopPlanColumn {
+                    item_id: "item_dummy_c".into(),
+                    total_price: 5000,
+                    pinned: Some(false),
+                    header_rect: NormRect { x: 0.46, y: 0.19, w: 0.136, h: 0.102 },
+                    parts: vec![],
+                },
+            ],
+            crafts: vec![],
+            offers: vec![ShopPlanOffer {
+                item_id: "item_stat_bonus".into(),
+                price: 1000,
+                was_price: 0,
+                lto: false,
+                tier: 2,
+                has_penalty: false,
+                rect: rect_aug,
+            }],
+            aug_pinned: Some(false),
+            first_aug_rect: Some(rect_aug),
+            life_offer: None,
+            reroll: Some((0, 1, rect_reroll)),
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+        assert!(
+            scene_gyro_r12.boxes.iter().any(|b| {
+                (b.rect.x - rect_aug.x).abs() < 1e-4 && b.kind == HighlightKind::SuggestPin
+            }),
+            "Gyro R12 340g with Uncommon tier-2 item_stat_bonus (1000g) MUST emit SuggestPin: {:?}",
+            scene_gyro_r12.boxes
+        );
+        assert!(
+            scene_gyro_r12.show_reroll_hint,
+            "Zero-cost free reroll with < 450g (340g) and free columns MUST prompt reroll"
+        );
+
+        // 2) 6-slot active main-bar cap: when 6 main slots are full, NEVER buy a 7th pure loose part into
+        //    gray backpack slots 7..9!
+        let targets_r6 = derive_active_targets(&board, &db, 6);
+        let mut distinct_parent_parts: Vec<(String, String, i32)> = Vec::new();
+        let mut seen_parents: HashSet<String> = HashSet::new();
+        for parent_id in &targets_r6.goal_order {
+            if let Some((pid, cost)) = targets_r6.missing_parts.iter().find_map(|(p, parents)| {
+                if parents.iter().any(|pr| pr == parent_id)
+                    && !targets_r6.intermediate_finished.contains_key(p)
+                    && !targets_r6.finished.contains_key(p)
+                {
+                    let it = db.item(p)?;
+                    (it.cost >= 300 && it.cost <= 2000).then_some((p.clone(), it.cost))
+                } else {
+                    None
+                }
+            }) {
+                if seen_parents.insert(parent_id.clone())
+                    && !distinct_parent_parts.iter().any(|(_, p, _)| p == &pid)
+                {
+                    distinct_parent_parts.push((parent_id.clone(), pid, cost));
+                }
+            }
+            if distinct_parent_parts.len() >= 2 {
+                break;
+            }
+        }
+        assert!(
+            distinct_parent_parts.len() >= 2,
+            "kit must have >= 2 distinct unfinished targets with leaf parts"
+        );
+
+        let full_6_main_bag = vec![
+            "item_boots".to_string(),
+            "item_gloves".to_string(),
+            "item_belt_of_strength".to_string(),
+            "item_robe".to_string(),
+            "item_boots_of_elves".to_string(),
+            "item_circlet".to_string(),
+        ];
+        let rect_p1 = NormRect { x: 0.14, y: 0.34, w: 0.136, h: 0.056 };
+        let rect_p2 = NormRect { x: 0.30, y: 0.34, w: 0.136, h: 0.056 };
+        let scene_6full = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &board,
+            targets: &targets_r6,
+            bag: &full_6_main_bag,
+            starred_targets: &kit_items,
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: 8000,
+            round: 6,
+            diff: 6,
+            shop_factor: 1.0,
+            lives: 2,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &[],
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            columns: vec![
+                ShopPlanColumn {
+                    item_id: "item_dummy_full1".into(),
+                    total_price: 9999,
+                    pinned: Some(false),
+                    header_rect: NormRect { x: 0.14, y: 0.19, w: 0.136, h: 0.102 },
+                    parts: vec![ShopPlanPart {
+                        item_id: distinct_parent_parts[0].1.clone(),
+                        price: distinct_parent_parts[0].2,
+                        owned: false,
+                        cursed: false,
+                        eldritch_text: None,
+                        rect: rect_p1,
+                        aug_rect: None,
+                        aug: None,
+                    }],
+                },
+                ShopPlanColumn {
+                    item_id: "item_dummy_full2".into(),
+                    total_price: 9999,
+                    pinned: Some(false),
+                    header_rect: NormRect { x: 0.30, y: 0.19, w: 0.136, h: 0.102 },
+                    parts: vec![ShopPlanPart {
+                        item_id: distinct_parent_parts[1].1.clone(),
+                        price: distinct_parent_parts[1].2,
+                        owned: false,
+                        cursed: false,
+                        eldritch_text: None,
+                        rect: rect_p2,
+                        aug_rect: None,
+                        aug: None,
+                    }],
+                },
+            ],
+            crafts: vec![],
+            offers: vec![],
+            aug_pinned: None,
+            first_aug_rect: None,
+            life_offer: None,
+            reroll: Some((200, 0, rect_reroll)),
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+        assert!(
+            !scene_6full.boxes.iter().any(|b| b.kind == HighlightKind::PrimaryBuy),
+            "When 6 active main slots are full, MUST NOT buy a 7th pure loose part into gray backpack: {:?}",
+            scene_6full.boxes
+        );
+
+        // 3) Single-target focus: with open main slots and parts for 2 different unfinished items on shelf,
+        //    ONLY buy the higher-priority target's part (never sprawl across multiple unfinished items at once)
+        //    AND transient unpinned part columns never trigger false `save_for_item_id`!
+        let scene_focus = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &board,
+            targets: &targets_r6,
+            bag: &[],
+            starred_targets: &kit_items,
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: 8000,
+            round: 6,
+            diff: 6,
+            shop_factor: 1.0,
+            lives: 2,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &[],
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            columns: vec![
+                ShopPlanColumn {
+                    item_id: "item_dummy_f1".into(),
+                    total_price: 9999,
+                    pinned: Some(false),
+                    header_rect: NormRect { x: 0.14, y: 0.19, w: 0.136, h: 0.102 },
+                    parts: vec![ShopPlanPart {
+                        item_id: distinct_parent_parts[0].1.clone(),
+                        price: distinct_parent_parts[0].2,
+                        owned: false,
+                        cursed: false,
+                        eldritch_text: None,
+                        rect: rect_p1,
+                        aug_rect: None,
+                        aug: None,
+                    }],
+                },
+                ShopPlanColumn {
+                    item_id: "item_dummy_f2".into(),
+                    total_price: 9999,
+                    pinned: Some(false),
+                    header_rect: NormRect { x: 0.30, y: 0.19, w: 0.136, h: 0.102 },
+                    parts: vec![ShopPlanPart {
+                        item_id: distinct_parent_parts[1].1.clone(),
+                        price: distinct_parent_parts[1].2,
+                        owned: false,
+                        cursed: false,
+                        eldritch_text: None,
+                        rect: rect_p2,
+                        aug_rect: None,
+                        aug: None,
+                    }],
+                },
+            ],
+            crafts: vec![],
+            offers: vec![],
+            aug_pinned: None,
+            first_aug_rect: None,
+            life_offer: None,
+            reroll: Some((200, 0, rect_reroll)),
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+        let buy_boxes: Vec<&OverlayBox> = scene_focus
+            .boxes
+            .iter()
+            .filter(|b| b.kind == HighlightKind::PrimaryBuy)
+            .collect();
+        assert_eq!(
+            buy_boxes.len(),
+            1,
+            "Single-target focus MUST buy only the highest-priority target's part (never sprawl across 2 unfinished items): {:?}",
+            buy_boxes
+        );
+        assert!((buy_boxes[0].rect.x - rect_p1.x).abs() < 1e-4);
     }
 }

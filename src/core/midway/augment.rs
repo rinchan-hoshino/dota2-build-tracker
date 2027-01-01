@@ -211,6 +211,14 @@ pub enum UnusableReason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AugmentPlacement {
     AnySocket,
+    /// Off-build / non-positive skill affix in R1..=R12 routed to a disposable non-core transition
+    /// item so selling it later clears Valve's `CDOTA_DarkCarnival_AffixManager` `+0.25/stack` pool.
+    DisposableTransition {
+        item_id: String,
+    },
+    /// Off-build / non-positive skill affix in R1..=R12 when every open-socket bag item is a starred
+    /// core item or core component: instruct player to close `[×]` and stash instead of polluting core.
+    HoldAvoidPollution,
     /// Owned item in bag with free socket and genuine synergy.
     BestItem {
         item_id: String,
@@ -253,9 +261,12 @@ impl AugmentPlacement {
     pub fn target_item_id(&self) -> Option<&str> {
         match self {
             AugmentPlacement::BestItem { item_id, .. }
-            | AugmentPlacement::ReserveForStarred { item_id, .. } => Some(item_id.as_str()),
+            | AugmentPlacement::ReserveForStarred { item_id, .. }
+            | AugmentPlacement::DisposableTransition { item_id } => Some(item_id.as_str()),
             AugmentPlacement::BestComponent { final_item_id, .. } => Some(final_item_id.as_str()),
-            AugmentPlacement::AnySocket | AugmentPlacement::Unusable(_) => None,
+            AugmentPlacement::AnySocket
+            | AugmentPlacement::HoldAvoidPollution
+            | AugmentPlacement::Unusable(_) => None,
         }
     }
 }
@@ -744,6 +755,53 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
     }
 
     if a.pool != "Item" {
+        let profile = db.classify_arch_skills(ctx.hero_npc, ctx.archetype_id);
+        let (affinity, _) =
+            db.classify_affix_affinity(ctx.hero_npc, ctx.archetype_id, &profile, &a.short);
+        let arch_delta = db.arch_aug_utility(ctx.hero_npc, ctx.archetype_id, &a.short);
+        let is_starred = is_augment_starred(db, &a.short, ctx.starred_augments);
+
+        // Tier B: Weight-pollution interception (R1..=R12, unstarred OffBuildSkill or non-positive SupportSkill)
+        // Per Source 2 `CDOTA_DarkCarnival_AffixManager`: socketing a trash skill affix into a core kit item
+        // or its recipe component permanently welds +0.25/stack roll pollution into R4..R13 shop pools!
+        // Only activates when the archetype has a real skill profile and the bag actually has >= 1 open socket.
+        let is_pollution_risk = !is_starred
+            && ctx.round < 13
+            && !socket_items.is_empty()
+            && !profile.core_skills.is_empty()
+            && (affinity == SkillAffinity::OffBuildSkill
+                || (affinity == SkillAffinity::SupportSkill && arch_delta <= 0.0));
+
+        if is_pollution_risk {
+            let starred_ids: std::collections::HashSet<&str> =
+                ctx.starred_targets.iter().map(|s| s.as_str()).collect();
+            let mut starred_comp_ids: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            for tid in ctx.starred_targets {
+                collect_recipe_components(db, tid, &mut starred_comp_ids);
+            }
+            // Inverted candidate pool: ONLY non-core disposable transition items with empty sockets,
+            // ranked by lowest cost (cheapest sell-loss) first so selling it clears the roll pool cleanly.
+            let best_transition = socket_items
+                .iter()
+                .filter(|&&id| !starred_ids.contains(id) && !starred_comp_ids.contains(id))
+                .filter_map(|&id| {
+                    let it = db.item(id)?;
+                    Some((id, it.cost))
+                })
+                .min_by(|x, y| x.1.cmp(&y.1).then_with(|| x.0.cmp(y.0)));
+
+            return if let Some((item_id, _)) = best_transition {
+                AugmentPlacement::DisposableTransition {
+                    item_id: item_id.to_string(),
+                }
+            } else {
+                // Zero disposable transition items with empty sockets -> close [×] and stash to avoid polluting core!
+                AugmentPlacement::HoldAvoidPollution
+            };
+        }
+
+        // Tier A (Positive Lock) & Tier C (Endgame R13+ liquidation)
         if socket_items.is_empty() {
             // Early game (no completed socketed item yet) still allows buying a great hero/souvenir augment.
             if ctx.round <= 4 && ctx.bag.iter().all(|b| db.item(b).is_none_or(|i| i.sockets == 0)) {
@@ -752,7 +810,7 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
             // Mid/late full-socket transition: if the player has an unowned/not-full starred graduation
             // item with sockets and this augment has positive archetype value, reserve it for that item
             // instead of discarding it as Unusable.
-            if db.arch_aug_utility(ctx.hero_npc, ctx.archetype_id, &a.short) > 0.0 {
+            if arch_delta > 0.0 {
                 if let Some(best_starred) = ctx
                     .starred_targets
                     .iter()

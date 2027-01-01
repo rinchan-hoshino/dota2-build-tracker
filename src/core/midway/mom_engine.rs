@@ -26,7 +26,7 @@ use crate::core::midway::pregame::{
 };
 use crate::core::midway::recommend::RecommendationBoard;
 use crate::core::midway::shop::{
-    derive_active_targets_for_shop, plan_shop_overlay, NormRect, OverlayScene,
+    derive_active_targets_for_shop, NormRect, OverlayScene,
     RerollTag, ShopPlanAug, ShopPlanColumn, ShopPlanCraft, ShopPlanInput, ShopPlanOffer,
     ShopPlanPart, StabilityState,
 };
@@ -866,6 +866,8 @@ pub struct RewardDecisionCtx<'a> {
     pub owned_skill_stacks: &'a [(String, u32)],
     /// User-pinned extra augments (`affix_id` / `short` / `"skill:<id>"`) for Ditto / AugmentTuner awareness.
     pub starred_augments: &'a [String],
+    /// Active augment section mode (`Kit` = smart souvenir augment EV; `Custom` = pure custom pins).
+    pub augments_mode: crate::core::model::MidwaySectionMode,
 }
 
 impl Default for RewardDecisionCtx<'_> {
@@ -886,6 +888,7 @@ impl Default for RewardDecisionCtx<'_> {
             souvenirs: &[],
             owned_skill_stacks: &[],
             starred_augments: &[],
+            augments_mode: crate::core::model::MidwaySectionMode::Kit,
         }
     }
 }
@@ -1347,7 +1350,11 @@ pub fn apply_archetype_reward_deltas_full(
             "DoorPrize" | "SouvenirDealer"
                 if card.id == "augment" || card.id == "souvenir_augment" =>
             {
-                if let Some((mean_ev, max_ev, _cnt)) =
+                if ctx.augments_mode.is_custom() {
+                    // In Augment Custom mode, disable dynamic souvenir-augment EV calculation
+                    // (regular DoorPrize / Crumpy souvenir cards remain 100% active!).
+                    card.win_delta = 0.0;
+                } else if let Some((mean_ev, max_ev, _cnt)) =
                     db.owned_souvenir_augment_ev(hero_npc, arch_id, ctx.souvenirs)
                 {
                     let base = delta.unwrap_or(0.0);
@@ -2743,6 +2750,12 @@ pub fn build_mom_overlay_scene_full_with_prefs_and_stacks(
             board.archetype,
         );
         let bucket_prefs = midway_prefs.and_then(|p| p.buckets.get(&bucket_key));
+        let items_mode = bucket_prefs
+            .map(|b| b.items_mode)
+            .unwrap_or(crate::core::model::MidwaySectionMode::Kit);
+        let augments_mode = bucket_prefs
+            .map(|b| b.augments_mode)
+            .unwrap_or(crate::core::model::MidwaySectionMode::Kit);
         let pinned_extra_items_vec: Vec<String> = match bucket_prefs {
             Some(b) => b.pinned_extra_items.clone(),
             None => Vec::new(),
@@ -2755,27 +2768,32 @@ pub fn build_mom_overlay_scene_full_with_prefs_and_stacks(
 
         let shop = &analysis.shop;
         // Top-level modals (`socket_picker`, `reward`) strictly preempt underlying shop even when `shop.open == true`!
-        let socket_picker = analysis.socket_picker_scan.as_ref().map(|scan| {
-            let place = Place::of(scan.frame_rect);
-            pregame::resolve_socket_picker_overlay_with_stacks(
-                &place,
-                db,
-                board,
-                &board.hero_npc,
-                analysis.round.map(|(r, _)| r).unwrap_or(session_round),
-                &analysis.item_slots,
-                bag,
-                analysis.has_shard,
-                analysis.has_scepter,
-                &analysis.souvenirs,
-                used_sockets,
-                scan.slot_gears.as_ref(),
-                &scan.affix_id,
-                &scan.affix_zh,
-                starred_augments,
-                owned_skill_stacks,
-            )
-        });
+        // In Augment Custom mode, 3×3 socket placement advice is completely disabled (`socket_picker = None`).
+        let socket_picker = if augments_mode.is_kit() {
+            analysis.socket_picker_scan.as_ref().map(|scan| {
+                let place = Place::of(scan.frame_rect);
+                pregame::resolve_socket_picker_overlay_with_stacks(
+                    &place,
+                    db,
+                    board,
+                    &board.hero_npc,
+                    analysis.round.map(|(r, _)| r).unwrap_or(session_round),
+                    &analysis.item_slots,
+                    bag,
+                    analysis.has_shard,
+                    analysis.has_scepter,
+                    &analysis.souvenirs,
+                    used_sockets,
+                    scan.slot_gears.as_ref(),
+                    &scan.affix_id,
+                    &scan.affix_zh,
+                    starred_augments,
+                    owned_skill_stacks,
+                )
+            })
+        } else {
+            None
+        };
         if socket_picker.is_some() || analysis.reward.is_some() {
             return OverlayScene {
                 shop_open: false,
@@ -3077,34 +3095,38 @@ pub fn build_mom_overlay_scene_full_with_prefs_and_stacks(
             .reroll
             .map(|(cost, free)| (cost, free, norm_rect_from_center(0.535, 0.824, 0.102, 0.040)));
 
-        plan_shop_overlay(ShopPlanInput {
-            db,
-            board,
-            targets: &targets,
-            bag,
-            starred_targets: &starred_targets,
-            pinned_extra_items: &pinned_extra_items_vec,
-            starred_augments,
-            gold: eff_gold,
-            round: eff_round,
-            diff,
-            shop_factor: shop.factor,
-            lives: eff_lives,
-            has_shard,
-            has_scepter,
-            souvenirs: &analysis.souvenirs,
-            used_sockets,
-            owned_skill_stacks,
-            columns,
-            crafts,
-            offers,
-            aug_pinned: shop.aug_pin,
-            first_aug_rect,
-            life_offer,
-            reroll,
-            unread: shop.unread,
-            unread_elapsed_ms,
-        })
+        crate::core::midway::shop::plan_shop_overlay_with_modes(
+            ShopPlanInput {
+                db,
+                board,
+                targets: &targets,
+                bag,
+                starred_targets: &starred_targets,
+                pinned_extra_items: &pinned_extra_items_vec,
+                starred_augments,
+                gold: eff_gold,
+                round: eff_round,
+                diff,
+                shop_factor: shop.factor,
+                lives: eff_lives,
+                has_shard,
+                has_scepter,
+                souvenirs: &analysis.souvenirs,
+                used_sockets,
+                owned_skill_stacks,
+                columns,
+                crafts,
+                offers,
+                aug_pinned: shop.aug_pin,
+                first_aug_rect,
+                life_offer,
+                reroll,
+                unread: shop.unread,
+                unread_elapsed_ms,
+            },
+            items_mode,
+            augments_mode,
+        )
 }
 
 #[cfg(test)]

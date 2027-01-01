@@ -9,7 +9,7 @@ use crate::core::midway::data::{
 use crate::core::midway::mom_engine::embedded_mom_data_zh;
 use crate::core::midway::recipe::{has_any_owned_component, resolve_craft_tree, CraftTree};
 use crate::core::midway::{
-    compute_augment_causal_score, compute_item_causal_score, compute_souvenir_causal_score,
+    compute_augment_causal_score, compute_item_causal_score,
     has_early_ult_souvenir, hero_qwer_slots, MidwaySession,
 };
 use std::collections::{BTreeMap, HashSet};
@@ -954,11 +954,10 @@ where
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MidwaySectionId {
-    Kits,       // 1. Complete 6-Item Kits (default open)
-    Augments,   // 2. Augment Recommendations (default collapsed)
-    SkillRoute, // 3. Skill Route (default collapsed)
-    Souvenirs,  // 4. Souvenir Recommendations (default collapsed, read-only)
-    OtherPool,  // Sub-drawer nested inside Kits (default collapsed)
+    Kits,       // 1. Equipment (Kit | Custom, default open)
+    Augments,   // 2. Augments (Kit | Custom, default open)
+    SkillRoute, // 3. Skill Route (Kit | Custom, default collapsed)
+    OtherPool,  // Legacy alias kept only for category panel navigation if needed
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -978,8 +977,6 @@ pub struct MidwayViewTransientState {
     pub augments_open: bool,
     pub show_all_augments: bool,
     pub skill_route_open: bool,
-    pub souvenirs_open: bool,
-    pub show_all_souvenirs: bool,
     pub other_pool_open: bool,
     pub focused_slot_idx: usize,
     pub preview_flex_item_id: Option<String>,
@@ -999,8 +996,6 @@ impl Default for MidwayViewTransientState {
             augments_open: true,
             show_all_augments: false,
             skill_route_open: false,
-            souvenirs_open: false,
-            show_all_souvenirs: false,
             other_pool_open: false,
             focused_slot_idx: 0,
             preview_flex_item_id: None,
@@ -1021,7 +1016,6 @@ impl MidwayViewTransientState {
     pub fn reset_for_archetype(&mut self) {
         self.show_all_kits = false;
         self.show_all_augments = false;
-        self.show_all_souvenirs = false;
         self.other_pool_open = false;
         self.focused_slot_idx = 0;
         self.preview_flex_item_id = None;
@@ -1035,7 +1029,6 @@ impl MidwayViewTransientState {
             MidwaySectionId::Kits => self.kits_open,
             MidwaySectionId::Augments => self.augments_open,
             MidwaySectionId::SkillRoute => self.skill_route_open,
-            MidwaySectionId::Souvenirs => self.souvenirs_open,
             MidwaySectionId::OtherPool => self.other_pool_open,
         }
     }
@@ -1053,10 +1046,6 @@ impl MidwayViewTransientState {
             MidwaySectionId::SkillRoute => {
                 self.skill_route_open = !self.skill_route_open;
                 self.skill_route_open
-            }
-            MidwaySectionId::Souvenirs => {
-                self.souvenirs_open = !self.souvenirs_open;
-                self.souvenirs_open
             }
             MidwaySectionId::OtherPool => {
                 self.other_pool_open = !self.other_pool_open;
@@ -1120,28 +1109,15 @@ pub struct RecommendedSkillStep {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct RecommendedSouvenirRow {
-    pub souvenir_short: String,
-    pub icon_id: Option<u16>,
-    pub display_name: String,
-    pub clear_share_pct: f32,
-    pub clear_count: Option<u32>,
-    /// Fused causal win lift (percentage points): `win_model` + `DoorPrize/SouvenirDealer` A/B.
-    pub win_lift_pp: f32,
-    pub owned_in_match: bool,
-    pub triggers_neutral_arch: bool,
-}
-
-#[derive(Debug, Clone, PartialEq)]
 pub struct MidwaySectionVms {
     pub augments: Vec<RecommendedAugmentRow>,
     pub skill_chips: Vec<RecommendedSkillChip>,
     pub skill_steps: Vec<RecommendedSkillStep>,
+    /// Baked archetype optimal Lv 1..=10 progression as `(official_icon_id, localized_name, is_ultimate)`.
+    pub baked_skill_order_10: Vec<(Option<u16>, String, bool)>,
     /// First 3 hero levels' recommended abilities as `(official_icon_id, localized_official_name)`.
     pub opening_three_levels: [(Option<u16>, String); 3],
     pub skill_custom: bool,
-    pub souvenirs: Vec<RecommendedSouvenirRow>,
-    pub owned_souvenir_count: usize,
 }
 
 fn active_aug_stats_map<'a>(
@@ -1160,25 +1136,6 @@ fn active_aug_stats_map<'a>(
     } else {
         db.build_archetype(&session.hero_npc, &session.selected_archetype_id)
             .map(|a| &a.aug_stats)
-    }
-}
-
-fn active_souv_stats_map<'a>(
-    db: &'a MidwayDb,
-    session: &MidwaySession,
-) -> Option<&'a BTreeMap<String, f32>> {
-    if session.selected_archetype_id.starts_with("neutral:") {
-        if let Some(ov) = db.neutral_hero_override(&session.selected_archetype_id, &session.hero_npc)
-        {
-            if !ov.souv_stats.is_empty() {
-                return Some(&ov.souv_stats);
-            }
-        }
-        db.neutral_archetype(&session.selected_archetype_id)
-            .map(|n| &n.souv_stats)
-    } else {
-        db.build_archetype(&session.hero_npc, &session.selected_archetype_id)
-            .map(|a| &a.souv_stats)
     }
 }
 
@@ -1530,10 +1487,14 @@ pub fn build_midway_section_vms(
             .then_with(|| a.affix_id.cmp(&b.affix_id))
     });
 
-    // 3. Skill Route steps + Lv 1..3 opening sequence (with Lv1-ult souvenir hard override)
+    // 3. Skill Route steps + baked Lv 1..=10 progression + Lv 1..3 opening sequence
     let early_ult_active = has_early_ult_souvenir(&session.souvenirs);
-    let skill_custom = !session.current_skill_prio().is_empty();
-    let mut effective_order = session.effective_skill_prio(db);
+    let skill_custom = session.skill_mode().is_custom();
+    let mut effective_order = if skill_custom {
+        session.effective_skill_prio(db)
+    } else {
+        session.default_skill_prio(db)
+    };
     if early_ult_active && !skill_custom {
         if let Some(pos) = effective_order.iter().position(|k| k == "R") {
             if pos > 0 {
@@ -1574,6 +1535,30 @@ pub fn build_midway_section_vms(
             display_name,
             is_ultimate: slot_id == "R",
         });
+    }
+
+    let mut baked_skill_order_10: Vec<(Option<u16>, String, bool)> = Vec::with_capacity(10);
+    if let (Some(slots), Some(order_slice)) = (
+        qwer_slots,
+        db.arch_skill_order(&session.hero_npc, &session.selected_archetype_id),
+    ) {
+        for raw in order_slice.iter().take(10) {
+            let bare = raw.strip_suffix("_dc").unwrap_or(raw);
+            let mut matched_slot = None;
+            for (si, &canon) in slots.iter().enumerate() {
+                if !canon.is_empty() && (bare == canon || raw == canon) {
+                    matched_slot = Some((si, canon));
+                    break;
+                }
+            }
+            if let Some((si, canon)) = matched_slot {
+                baked_skill_order_10.push((
+                    db.aug_icon_id(canon, canon),
+                    skill_target_display_name(lang, db, canon),
+                    si == 3,
+                ));
+            }
+        }
     }
 
     let opening_three_levels: [(Option<u16>, String); 3] = {
@@ -1654,68 +1639,13 @@ pub fn build_midway_section_vms(
         ]
     };
 
-    // 4. Read-only Souvenir Rankings (fused causal win_model + DoorPrize/SouvenirDealer A/B lift;
-    //    auto-excludes neutral archetype's own premise souvenir)
-    let neutral_self_souv = session.selected_archetype_id.strip_prefix("neutral:");
-    let mut raw_souvs: Vec<(String, f32, f32)> = active_souv_stats_map(db, session)
-        .map(|m| {
-            m.iter()
-                .filter(|(k, &v)| v.is_finite() && v > 0.0 && neutral_self_souv != Some(k.as_str()))
-                .map(|(k, &v)| {
-                    let lift = compute_souvenir_causal_score(&session.hero_npc, k);
-                    (k.clone(), v, lift)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    raw_souvs.sort_by(|a, b| {
-        b.2.total_cmp(&a.2)
-            .then_with(|| b.1.total_cmp(&a.1))
-            .then_with(|| a.0.cmp(&b.0))
-    });
-
-    let mut souvenirs: Vec<RecommendedSouvenirRow> = Vec::with_capacity(raw_souvs.len());
-    let mut owned_souvenir_count = 0usize;
-    for (short, share, win_lift_pp) in raw_souvs {
-        let sv = db.souvenir(&short);
-        let fallback_zh = sv.map(|s| s.zh.as_str()).unwrap_or(short.as_str());
-        let fallback_en = sv.map(|s| s.en.as_str()).unwrap_or(short.as_str());
-        let display_name = souvenir_name(lang, &short, fallback_zh, fallback_en);
-        let clear_count = hero_rec
-            .and_then(|h| h.souv_stats.get(&short))
-            .map(|&(_, c)| c.round().max(0.0) as u32)
-            .filter(|&c| c > 0);
-        let owned_in_match = session
-            .souvenirs
-            .iter()
-            .any(|s| s == &short || s.ends_with(&short));
-        if owned_in_match {
-            owned_souvenir_count += 1;
-        }
-        let triggers_neutral_arch = db.match_neutral_souvenir_archetype(&short).is_some();
-        let icon_id = sv
-            .and_then(|s| db.souvenir_icon_id(&s.id))
-            .or_else(|| db.souvenir_icon_id(&short));
-        souvenirs.push(RecommendedSouvenirRow {
-            souvenir_short: short,
-            icon_id,
-            display_name,
-            clear_share_pct: share,
-            clear_count,
-            win_lift_pp,
-            owned_in_match,
-            triggers_neutral_arch,
-        });
-    }
-
     MidwaySectionVms {
         augments,
         skill_chips,
         skill_steps,
+        baked_skill_order_10,
         opening_three_levels,
         skill_custom,
-        souvenirs,
-        owned_souvenir_count,
     }
 }
 
@@ -2440,18 +2370,18 @@ mod tests {
         check_primary("npc_dota_hero_ursa", "E"); // fury_swipes
         check_primary("npc_dota_hero_crystal_maiden", "W"); // frostbite
 
-        // (5) Souvenirs regression: Hoodwink top-2 includes Yurnero's Katana (blade_dance); Bandit's Net demoted
-        let mut hw_sess = MidwaySession::new(&db, std::collections::BTreeMap::new(), false);
-        hw_sess.select_hero(&db, "npc_dota_hero_hoodwink");
-        let hw_vms = build_midway_section_vms(&db, &hw_sess, &hw_sess.board, Language::ZhCn);
-        assert!(
-            hw_vms.souvenirs.iter().take(2).any(|s| s.souvenir_short == "blade_dance" || s.display_name.contains("太刀")),
-            "Hoodwink Top-2 souvenirs must include Yurnero's Katana (blade_dance), got {:?}",
-            hw_vms.souvenirs.iter().take(5).map(|s| (&s.souvenir_short, &s.display_name, s.win_lift_pp)).collect::<Vec<_>>()
+        // (5) In-game souvenir scoring regression remains intact (even after panel Souvenirs section removal)
+        let blade_lift = crate::core::midway::compute_souvenir_causal_score(
+            "npc_dota_hero_hoodwink",
+            "blade_dance",
+        );
+        let net_lift = crate::core::midway::compute_souvenir_causal_score(
+            "npc_dota_hero_hoodwink",
+            "bandits_net",
         );
         assert!(
-            !hw_vms.souvenirs.iter().take(5).any(|s| s.display_name.contains("强盗之网")),
-            "Negative-lift Bandit's Net must drop out of Hoodwink Top-5 souvenirs"
+            blade_lift > net_lift,
+            "Hoodwink in-game souvenir lift must rank blade_dance ({blade_lift}) above bandits_net ({net_lift})"
         );
 
         // (6) Lina Magic Core top-3 stays pure magic
@@ -2512,12 +2442,6 @@ mod tests {
                     );
                 }
             }
-            for w in vms.souvenirs.windows(2) {
-                assert!(
-                    w[0].win_lift_pp >= w[1].win_lift_pp - 1e-4,
-                    "souvenirs must be sorted descending by causal win_lift_pp"
-                );
-            }
             for row in &vms.augments {
                 assert!(!row.display_name.is_empty());
                 assert!(!row.display_name.contains("affix_"));
@@ -2555,10 +2479,9 @@ mod tests {
         // 1. MidwayViewTransientState defaults & atomic resets
         let mut st = MidwayViewTransientState::default();
         assert!(st.kits_open && st.augments_open);
-        assert!(!st.show_all_kits && !st.show_all_augments && !st.show_all_souvenirs && !st.other_pool_open);
+        assert!(!st.show_all_kits && !st.show_all_augments && !st.other_pool_open);
         st.show_all_kits = true;
         st.show_all_augments = true;
-        st.show_all_souvenirs = true;
         st.other_pool_open = true;
         st.focused_slot_idx = 3;
         st.preview_flex_item_id = Some("item_satanic".into());
@@ -2567,7 +2490,7 @@ mod tests {
         st.hero_query = "lina".into();
 
         st.reset_for_archetype();
-        assert!(!st.show_all_kits && !st.show_all_augments && !st.show_all_souvenirs && !st.other_pool_open);
+        assert!(!st.show_all_kits && !st.show_all_augments && !st.other_pool_open);
         assert_eq!(st.focused_slot_idx, 0);
         assert!(st.preview_flex_item_id.is_none());
         assert!(st.recipe_drill_item_id.is_none());
@@ -2577,7 +2500,7 @@ mod tests {
         st.reset_for_hero();
         assert_eq!(st, MidwayViewTransientState::default());
 
-        // 2. Full optional item pool, untruncated legal augment pool, official skill icons & neutral souvenir self-filter
+        // 2. Full optional item pool, untruncated legal augment pool, official skill icons & baked Lv1-10 order
         let mut sess = MidwaySession::new(&db, BTreeMap::new(), true);
         sess.select_hero(&db, "npc_dota_hero_lina");
         let all_items = sess.board.all_optional_items();
@@ -2602,25 +2525,9 @@ mod tests {
             vms.skill_steps
         );
         assert!(
-            vms.souvenirs.len() >= 4,
-            "Lina must have full ranked souvenir list, got {}",
-            vms.souvenirs.len()
+            !vms.baked_skill_order_10.is_empty(),
+            "Lina must resolve baked 1-10 skill progression"
         );
-
-        // Neutral souvenir archetype must auto-filter its own premise souvenir
-        if let Some(neutral) = db.raw.neutral_archetypes.first() {
-            let self_short = neutral.id.trim_start_matches("neutral:");
-            sess.souvenirs.push(self_short.to_string());
-            sess.selected_archetype_id = neutral.id.clone();
-            sess.recompute(&db, 0);
-            let nvms = build_midway_section_vms(&db, &sess, &sess.board, Language::ZhCn);
-            assert!(
-                nvms.souvenirs.iter().all(|s| s.souvenir_short != self_short),
-                "neutral archetype {} must filter out premise souvenir {}",
-                neutral.id,
-                self_short
-            );
-        }
     }
 
     #[test]
@@ -2985,12 +2892,10 @@ mod tests {
             }
         }
 
-        // 2. Section 4 Souvenir VM is clean (zero upgrade-badge / sub-drawer fields) and sorted by win_lift_pp.
+        // 2. Panel VM has cleanly dropped Souvenirs while preserving Augments & Skill Route in EN.
         let vms_en = build_midway_section_vms(&db, &sess, &sess.board, Language::EnUs);
-        assert!(!vms_en.souvenirs.is_empty());
-        for w in vms_en.souvenirs.windows(2) {
-            assert!(w[0].win_lift_pp >= w[1].win_lift_pp - 1e-4);
-        }
+        assert!(!vms_en.augments.is_empty());
+        assert!(!vms_en.skill_steps.is_empty());
 
         // 3. Backend shop souvenir-augment recommendation remains 100% intact:
         //    - holding only non-augmentable souvenir (`monkeys_paw`) skips `souvenir_augment`
