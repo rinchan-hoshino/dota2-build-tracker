@@ -983,7 +983,7 @@ fn draw_mode2_panel(
             .iter()
             .filter(|rec| {
                 db.item(&rec.item_id)
-                    .is_some_and(|it| item_matches_other_category(db, it, sess.other_category))
+                    .is_some_and(|it| item_matches_other_category(it, sess.other_category))
             })
             .collect();
 

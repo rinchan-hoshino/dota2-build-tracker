@@ -381,7 +381,7 @@ fn build_focus_snapshot(db: &MidwayDb, hero_npc: &str, arch_id: &str) -> Archety
         .iter()
         .filter(|r| {
             db.item(&r.item_id)
-                .is_some_and(|raw| item_matches_other_category(db, raw, OtherCategory::Magic))
+                .is_some_and(|raw| item_matches_other_category(raw, OtherCategory::Magic))
         })
         .collect();
     let map_item = |r: &&RecommendedItem| ItemAuditRow {
@@ -648,7 +648,7 @@ fn draw_expanded_window(
             .iter()
             .filter(|r| {
                 db.item(&r.item_id)
-                    .is_some_and(|raw| item_matches_other_category(db, raw, OtherCategory::Magic))
+                    .is_some_and(|raw| item_matches_other_category(raw, OtherCategory::Magic))
             })
             .collect();
         let mut display_rows: Vec<&RecommendedItem> = Vec::new();
