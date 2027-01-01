@@ -33,15 +33,100 @@ use crate::core::midway::shop::{
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
+/// Primary attribute enum for structured Splashy swap tags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttrKind {
+    Str,
+    Agi,
+    Int,
+}
+
+impl AttrKind {
+    pub fn from_str_code(s: &str) -> Option<Self> {
+        match s {
+            "str" => Some(Self::Str),
+            "agi" => Some(Self::Agi),
+            "int" => Some(Self::Int),
+            _ => None,
+        }
+    }
+}
+
+/// Structured positive/negative effect summary for all 5 EventNPC clowns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClownEffectKind {
+    TubbyGrow,
+    TubbyShrink,
+    KeenoCdr,
+    KeenoAoe,
+    BashyGlassCannon,
+    ZappySpellAmp,
+    ZappyMagicRes,
+    SplashySwap {
+        is_plunge: bool,
+        gain: AttrKind,
+        lose: AttrKind,
+    },
+}
+
 /// Strongly typed reward card reason (zero raw CJK strings in core).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RewardReasonTag {
     None,
     PassiveChargeFor { item_id: String },
     SynergyTarget { item_id: String },
+    // --- Hard precondition blocks (NEVER overridden by positive visitor_stats or synergy) ---
     InsufficientGold,
     MissingSouvenir,
+    LastLifeGuard,
+    TooLateForDiscount,
+    TooLateForCustody,
+    AlreadyOwnedPermanent,
+    EmptyBag,
+    AllCoreItems,
+    NoOpenSockets,
+    // --- Informative condition / cost / trade-off pills & sub-labels ---
     SampleCount(u32),
+    CostsOneMaxLife,
+    DiscountCostsLife,
+    CustodyGoodAugments,
+    CustodyEmptySockets,
+    LowLivesCustodyRisk,
+    RerollWeakAugments,
+    ScrapNonCoreOnly,
+    GiveIdleItem,
+    CollectCustodyItem,
+    UpgradeAugmentRarity,
+    CleanseCurse,
+    CleanseWeakness,
+    RandomAugmentOption,
+    RandomSouvenirOption,
+    FortunaHighEv,
+    EggTeamGold,
+    EggCashOut,
+    EggDoubleRisk,
+    GoldForBuild,
+    ClownTradeoff(ClownEffectKind),
+}
+
+impl RewardReasonTag {
+    /// True when this reason is an unoverridable hard precondition gate:
+    /// a hard-blocked card MUST NEVER be selected as `pick_idx` (`首选`).
+    #[inline]
+    pub fn is_hard_block(&self) -> bool {
+        matches!(
+            self,
+            Self::InsufficientGold
+                | Self::MissingSouvenir
+                | Self::LastLifeGuard
+                | Self::TooLateForDiscount
+                | Self::TooLateForCustody
+                | Self::AlreadyOwnedPermanent
+                | Self::EmptyBag
+                | Self::AllCoreItems
+                | Self::NoOpenSockets
+        )
+    }
 }
 
 /// Strongly typed reward banner tag.
@@ -122,6 +207,9 @@ pub struct MidwayCaptureCtx {
     pub bag_updated_at: std::time::Instant,
     pub scepter: bool,
     pub shard: bool,
+    /// Permanent Scepter/Shard ownership (excludes Rubick's temporary 3-round Tome/Scroll buffs).
+    pub perm_scepter: bool,
+    pub perm_shard: bool,
     pub souvs: Vec<String>,
     pub augs: Vec<OwnAug>,
     pub team: Vec<String>,
@@ -145,6 +233,8 @@ impl Default for MidwayCaptureCtx {
             bag_updated_at: std::time::Instant::now(),
             scepter: false,
             shard: false,
+            perm_scepter: false,
+            perm_shard: false,
             souvs: Vec::new(),
             augs: Vec::new(),
             team: Vec::new(),
@@ -169,6 +259,8 @@ impl MidwayCaptureCtx {
             mate_items: self.mate_items.clone(),
             scepter: self.scepter,
             shard: self.shard,
+            perm_scepter: self.perm_scepter,
+            perm_shard: self.perm_shard,
             souvs: self.souvs.clone(),
             augs: self.augs.clone(),
             cap: 9,
@@ -408,31 +500,9 @@ pub fn detect_in_combat(
     )
 }
 
-fn npc_zh_label(npc: &str) -> &'static str {
-    match npc {
-        "Crumpy" => "炸毛怪",
-        "Door Prize" => "入场奖品",
-        "Pogo" => "波戈",
-        "Asmodeal" | "Life Broker" => "阿斯摩蒂尔",
-        "Doozy" => "超绝蛙",
-        "Recycleseus" => "回收怪",
-        "Smitty" => "斯密蒂",
-        "Ditto" => "迪托",
-        "Shifty" => "希夫蒂",
-        "Fortuna" => "福尔图娜",
-        "Eggmund" => "蛋蒙德",
-        "Rubick" => "拉比克",
-        "Tubby" => "塔比",
-        "Keeno" => "基诺",
-        "Bashy" => "巴希",
-        "Splashy" => "斯普拉希",
-        "Zappy" => "扎皮",
-        "Old Iron" | "Iron" => "老铁",
-        "Copycat" => "复印哥",
-        "Egg" => "蛋叔",
-        "Clown" => "小丑",
-        _ => "访客奖励",
-    }
+/// Single-source-of-truth official Simplified Chinese visitor name via `i18n::visitor_name`.
+pub fn npc_zh_label(npc: &str) -> &'static str {
+    crate::core::i18n::visitor_name(crate::core::i18n::Language::ZhCn, npc)
 }
 
 /// Visitors that require paying gold, sacrificing max life, scrapping an item, or taking a curse
@@ -444,33 +514,53 @@ pub fn is_costly_visitor(npc_en: &str) -> bool {
         npc_en,
         "Asmodeal"
             | "Life Broker"
+            | "LifeBroker"
             | "Doozy"
             | "Recycleseus"
+            | "Scrappy"
             | "Smitty"
+            | "AugmentTuner"
             | "Ditto"
             | "Shifty"
+            | "AugmentSmith"
             | "Rubick"
             | "Eggmund"
+            | "EggKeeper"
     )
 }
 
 /// Finalize `pick_idx`, `skip`, and within-offer relative deltas on a `RewardOverlayState`:
+/// - Hard-blocked cards (`card.reason.is_hard_block()`) can NEVER be selected as `pick_idx` (`首选`).
 /// - For zero-cost free multi-choice dialogs (`!is_costly_visitor && no "leave" card`):
-///   1) Re-center `win_delta` relative to the mean of the offered choices (`raw_i - mean`) so
-///      global selection bias can never mark all free cards negative; the best card is always `>= 0.0%`.
-///   2) Hard-forbid `skip = true` (`skip_reason_zh = None`) and always highlight `best_idx`.
-/// - For costly/optional dialogs: keep raw deltas anchored to `Leave = 0.0%` and only allow
-///   `skip = true` when no explicit `leave` card is present and `best_score < -0.15`.
+///   1) Re-center `win_delta` relative to the mean of eligible (non-blocked) choices so
+///      global selection bias can never mark all free cards negative.
+///   2) Hard-forbid `skip = true` (`banner = None`) and always highlight best eligible card.
+/// - For costly/optional dialogs: keep raw deltas anchored to `Leave = 0.0%`; if every non-leave
+///   card is hard-blocked or best eligible `< -0.15`, set `skip = true`, `pick_idx = None`.
 fn finalize_reward_overlay(reward: &mut RewardOverlayState) {
-    let has_leave = reward.cards.iter().any(|c| c.id == "leave");
+    let has_leave = reward
+        .cards
+        .iter()
+        .any(|c| c.id == "leave" || c.id == "nothing_to_collect");
     let is_free_pick = !is_costly_visitor(&reward.npc_en) && !has_leave;
 
     if is_free_pick && reward.cards.len() >= 2 {
-        let mean: f32 =
-            reward.cards.iter().map(|c| c.win_delta).sum::<f32>() / reward.cards.len() as f32;
-        for c in &mut reward.cards {
-            let centered = ((c.win_delta - mean) * 10.0).round() / 10.0;
-            c.win_delta = if centered.abs() < 0.05 { 0.0 } else { centered };
+        let eligible_vals: Vec<f32> = reward
+            .cards
+            .iter()
+            .filter(|c| !c.reason.is_hard_block())
+            .map(|c| c.win_delta)
+            .collect();
+        if !eligible_vals.is_empty() {
+            let mean: f32 = eligible_vals.iter().sum::<f32>() / eligible_vals.len() as f32;
+            for c in &mut reward.cards {
+                if c.reason.is_hard_block() {
+                    c.win_delta = c.win_delta.min(-5.0);
+                } else {
+                    let centered = ((c.win_delta - mean) * 10.0).round() / 10.0;
+                    c.win_delta = if centered.abs() < 0.05 { 0.0 } else { centered };
+                }
+            }
         }
     }
 
@@ -478,6 +568,9 @@ fn finalize_reward_overlay(reward: &mut RewardOverlayState) {
         let mut best_idx = None;
         let mut best_score = f32::NEG_INFINITY;
         for (idx, c) in reward.cards.iter().enumerate() {
+            if c.reason.is_hard_block() {
+                continue;
+            }
             if c.win_delta > best_score {
                 best_score = c.win_delta;
                 best_idx = Some(idx);
@@ -489,17 +582,20 @@ fn finalize_reward_overlay(reward: &mut RewardOverlayState) {
         return;
     }
 
-    // Costly / optional visitor: NEVER highlight `leave` as a green `+0.0%` winner!
-    // Evaluate only real non-leave options; if a multi-option visitor like Doozy has missing/unrecognized
-    // cards (`non_leave_cnt < 2`), refuse to blindly recommend leaving.
+    // Costly / optional visitor: NEVER highlight `leave`, `nothing_to_collect`, OR any hard-blocked card!
     let mut best_non_leave_idx = None;
     let mut best_non_leave_score = f32::NEG_INFINITY;
     let mut non_leave_cnt = 0usize;
+    let mut any_hard_blocked = false;
     for (idx, c) in reward.cards.iter().enumerate() {
-        if c.id == "leave" {
+        if c.id == "leave" || c.id == "nothing_to_collect" {
             continue;
         }
         non_leave_cnt += 1;
+        if c.reason.is_hard_block() {
+            any_hard_blocked = true;
+            continue;
+        }
         if c.win_delta > best_non_leave_score {
             best_non_leave_score = c.win_delta;
             best_non_leave_idx = Some(idx);
@@ -512,6 +608,11 @@ fn finalize_reward_overlay(reward: &mut RewardOverlayState) {
         reward.skip = false;
         reward.pick_idx = best_non_leave_idx;
         reward.banner = None;
+    } else if best_non_leave_idx.is_none() && (any_hard_blocked || non_leave_cnt > 0) {
+        // Every real non-leave option is hard-blocked (e.g. InsufficientGold, LastLifeGuard, EmptyBag, AllCoreItems)
+        reward.skip = true;
+        reward.pick_idx = None;
+        reward.banner = Some(RewardBannerTag::Skip);
     } else if has_leave && reward.npc_en == "Doozy" && non_leave_cnt < 2 {
         // Unrecognized card guard: never blindly push Leave when a Doozy card failed OCR.
         reward.skip = false;
@@ -528,31 +629,86 @@ fn finalize_reward_overlay(reward: &mut RewardOverlayState) {
     }
 }
 
-fn parse_reward_reason(why: &str) -> RewardReasonTag {
-    let trimmed = why.trim();
-    if trimmed.is_empty() {
-        return RewardReasonTag::None;
+fn default_reason_for_card(dialog_npc: &str, opt_id: &str) -> RewardReasonTag {
+    let low = opt_id.trim().to_ascii_lowercase();
+    if let Some((is_plunge, g, l)) = crate::core::midway::data::parse_splashy_swap(&low) {
+        if let (Some(gain), Some(lose)) = (AttrKind::from_str_code(g), AttrKind::from_str_code(l)) {
+            return RewardReasonTag::ClownTradeoff(ClownEffectKind::SplashySwap {
+                is_plunge,
+                gain,
+                lose,
+            });
+        }
     }
+    let short = visitor_option_key(dialog_npc, opt_id).unwrap_or(opt_id);
+    match (dialog_npc, short) {
+        ("Tubby", "grow") => RewardReasonTag::ClownTradeoff(ClownEffectKind::TubbyGrow),
+        ("Tubby", "shrink") => RewardReasonTag::ClownTradeoff(ClownEffectKind::TubbyShrink),
+        ("Tonko", "cooldown_reduction") => RewardReasonTag::ClownTradeoff(ClownEffectKind::KeenoCdr),
+        ("Tonko", "aoe_bonus") => RewardReasonTag::ClownTradeoff(ClownEffectKind::KeenoAoe),
+        ("Bashy", "glass_cannon") => {
+            RewardReasonTag::ClownTradeoff(ClownEffectKind::BashyGlassCannon)
+        }
+        ("Zappy", "spell_amp") => RewardReasonTag::ClownTradeoff(ClownEffectKind::ZappySpellAmp),
+        ("Zappy", "magic_resistance") => {
+            RewardReasonTag::ClownTradeoff(ClownEffectKind::ZappyMagicRes)
+        }
+        ("Tubby" | "Tonko" | "Bashy" | "Splashy" | "Zappy", "gold") => {
+            RewardReasonTag::GoldForBuild
+        }
+        ("ScrollDealer", "buy") => RewardReasonTag::UpgradeAugmentRarity,
+        ("ScrollDealer", "buy_cleanse_tool") => RewardReasonTag::CleanseWeakness,
+        ("ScrollDealer", "random_affix") => RewardReasonTag::RandomAugmentOption,
+        ("LifeBroker", "trade_shop_discount") => RewardReasonTag::DiscountCostsLife,
+        ("LifeBroker", "trade_gold" | "trade_unwavering_condition") => {
+            RewardReasonTag::CostsOneMaxLife
+        }
+        ("LifeBroker", s) if s != "leave" => RewardReasonTag::CostsOneMaxLife,
+        ("Ditto", "duplicate") => RewardReasonTag::CustodyGoodAugments,
+        ("AugmentSmith", "fill") => RewardReasonTag::CustodyEmptySockets,
+        ("AugmentSmith", "collect") => RewardReasonTag::CollectCustodyItem,
+        ("AugmentTuner", "reroll") => RewardReasonTag::RerollWeakAugments,
+        ("Scrappy", "scrap") => RewardReasonTag::ScrapNonCoreOnly,
+        ("Rubick", "give_item") => RewardReasonTag::GiveIdleItem,
+        ("OgreMagi", "random_gold") => RewardReasonTag::FortunaHighEv,
+        ("EggKeeper", "take_egg") => RewardReasonTag::EggTeamGold,
+        ("EggKeeper", "turn_in_egg") => RewardReasonTag::EggCashOut,
+        ("EggKeeper", "double_or_nothing") => RewardReasonTag::EggDoubleRisk,
+        ("DoorPrize" | "SouvenirDealer", "random_souvenir") => {
+            RewardReasonTag::RandomSouvenirOption
+        }
+        _ => RewardReasonTag::None,
+    }
+}
+
+fn parse_reward_reason(npc_en: &str, opt_id: &str, why: &str) -> RewardReasonTag {
+    let trimmed = why.trim();
     let low = trimmed.to_ascii_lowercase();
     if trimmed.contains("金钱不足")
+        || trimmed.contains("钱不够")
+        || trimmed.contains("缺钱")
         || low.contains("not enough gold")
+        || low.contains("can't pay")
         || low.contains("insufficient gold")
     {
         return RewardReasonTag::InsufficientGold;
     }
     if trimmed.contains("没有对应的纪念品")
         || low.contains("no matching souvenir")
+        || low.contains("no souvenir for it")
         || low.contains("missing souvenir")
     {
         return RewardReasonTag::MissingSouvenir;
     }
+    let dialog_npc = dialog_npc_key(npc_en);
+    let structured = default_reason_for_card(dialog_npc, opt_id);
+    if structured != RewardReasonTag::None {
+        return structured;
+    }
     // Extract sample count if present (e.g. "10,837 局" or "10,837 games")
-    let digits: String = trimmed
-        .chars()
-        .filter(|c| c.is_ascii_digit())
-        .collect();
+    let digits: String = trimmed.chars().filter(|c| c.is_ascii_digit()).collect();
     if !digits.is_empty()
-        && (trimmed.contains('局') || low.contains("game") || low.contains("match"))
+        && (trimmed.contains('局') || low.contains("game") || low.contains("match") || low.contains("run"))
     {
         if let Ok(n) = digits.parse::<u32>() {
             if n > 0 {
@@ -576,7 +732,7 @@ pub fn reward_to_overlay(r: &Reward, place: &Place) -> RewardOverlayState {
             card_w: 0.145,
             raw_win_delta: opt.score as f32,
             win_delta: opt.score as f32,
-            reason: parse_reward_reason(&opt.why),
+            reason: parse_reward_reason(&r.npc, &opt.id, &opt.why),
         });
     }
     let mut state = RewardOverlayState {
@@ -593,21 +749,22 @@ pub fn reward_to_overlay(r: &Reward, place: &Place) -> RewardOverlayState {
 
 fn dialog_npc_key(npc_en: &str) -> &str {
     match npc_en {
-        "Crumpy" | "Door Prize" => "DoorPrize",
-        "Pogo" => "ScrollDealer",
-        "Recycleseus" => "Scrappy",
-        "Smitty" => "AugmentTuner",
+        "Crumpy" | "Door Prize" | "DoorPrize" => "DoorPrize",
+        "SouvenirDealer" => "SouvenirDealer",
+        "Pogo" | "ScrollDealer" => "ScrollDealer",
+        "Recycleseus" | "Scrappy" => "Scrappy",
+        "Smitty" | "AugmentTuner" => "AugmentTuner",
         "Ditto" => "Ditto",
-        "Shifty" => "AugmentSmith",
-        "Fortuna" => "OgreMagi",
-        "Eggmund" => "EggKeeper",
+        "Shifty" | "AugmentSmith" => "AugmentSmith",
+        "Fortuna" | "OgreMagi" => "OgreMagi",
+        "Eggmund" | "EggKeeper" => "EggKeeper",
         "Rubick" => "Rubick",
         "Tubby" => "Tubby",
-        "Keeno" => "Tonko",
+        "Keeno" | "Tonko" => "Tonko",
         "Bashy" => "Bashy",
         "Splashy" => "Splashy",
         "Zappy" => "Zappy",
-        "Asmodeal" | "Life Broker" => "LifeBroker",
+        "Asmodeal" | "Life Broker" | "LifeBroker" => "LifeBroker",
         other => other,
     }
 }
@@ -638,12 +795,78 @@ fn visitor_option_key<'a>(dialog_npc: &str, card_id: &'a str) -> Option<&'a str>
         return Some(rest);
     }
     match (dialog_npc, card_id) {
-        ("LifeBroker", "gold") => Some("trade_gold"),
-        ("LifeBroker", "hexed") => Some("trade_shop_discount"),
-        ("Doozy", "charge") => Some("item_extra_charge"),
-        ("Doozy", "amplifier") => Some("universal_amplifier"),
+        ("LifeBroker", "gold" | "trade_gold") => Some("trade_gold"),
+        ("LifeBroker", "hexed" | "trade_shop_discount") => Some("trade_shop_discount"),
+        ("LifeBroker", "item_dark_carnival_unwavering_condition") => {
+            Some("trade_unwavering_condition")
+        }
+        ("Doozy", "charge" | "item_extra_charge") => Some("item_extra_charge"),
+        ("Doozy", "amplifier" | "universal_amplifier") => Some("universal_amplifier"),
         _ => None,
     }
+}
+
+/// Full live runtime context passed into `apply_archetype_reward_deltas_full` so all 17 visitors
+/// enforce hard precondition gates (gold, lives, round, permanent shard/scepter, bag core vs idle,
+/// tracked augments/curses, socket usage) that positive stats can NEVER override.
+#[derive(Debug, Clone)]
+pub struct RewardDecisionCtx<'a> {
+    pub bag: &'a [String],
+    /// True when `bag` reflects real live GSI inventory (so empty bag triggers `EmptyBag` hard block).
+    pub bag_known: bool,
+    pub starred_items: &'a HashSet<String>,
+    pub round: i32,
+    pub round_known: bool,
+    pub lives: Option<i32>,
+    pub has_perm_shard: bool,
+    pub has_perm_scepter: bool,
+    pub owned_augs: &'a [OwnAug],
+    pub used_sockets: &'a [(String, i32)],
+    pub owned_skill_stacks: &'a [(String, u32)],
+}
+
+impl Default for RewardDecisionCtx<'_> {
+    fn default() -> Self {
+        static EMPTY_SET: OnceLock<HashSet<String>> = OnceLock::new();
+        Self {
+            bag: &[],
+            bag_known: false,
+            starred_items: EMPTY_SET.get_or_init(HashSet::new),
+            round: 7,
+            round_known: false,
+            lives: None,
+            has_perm_shard: false,
+            has_perm_scepter: false,
+            owned_augs: &[],
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+        }
+    }
+}
+
+/// True if `item_id` is a starred core graduation item, one of its recursive recipe components,
+/// or (when no kit is starred) belongs to the active archetype's top 6-slot kit or its components.
+fn is_core_or_component_item(
+    db: &MidwayDb,
+    hero_npc: &str,
+    arch_id: &str,
+    starred_items: &HashSet<String>,
+    item_id: &str,
+) -> bool {
+    let cid = db.item(item_id).map(|i| i.id.as_str()).unwrap_or(item_id);
+    if !starred_items.is_empty() {
+        return starred_items.iter().any(|s| {
+            let cs = db.item(s).map(|i| i.id.as_str()).unwrap_or(s.as_str());
+            cs == cid || db.is_component_of(cid, cs)
+        });
+    }
+    if let Some(top_kit) = db.arch_kits(hero_npc, arch_id).first() {
+        return top_kit.items.iter().any(|k| {
+            let ck = db.item(k).map(|i| i.id.as_str()).unwrap_or(k.as_str());
+            ck == cid || db.is_component_of(cid, ck)
+        });
+    }
+    false
 }
 
 /// Apply active `(hero_npc, arch_id)` Diff-5 `visitor_stats` and `souv_stats` unbiased win-rate deltas
@@ -657,14 +880,7 @@ pub fn apply_archetype_reward_deltas(
     apply_archetype_reward_deltas_with_ctx(db, hero_npc, arch_id, &[], &HashSet::new(), reward);
 }
 
-/// Context-aware variant of `apply_archetype_reward_deltas` (Fix 15): also links Doozy's
-/// `"charge"` (`item_extra_charge`) against the player's owned `bag` and `starred_items` for
-/// `PASSIVE_CHARGE_SYNERGY_ITEMS` (Ballista / Echo Sabre / Enchanted Quiver / Prince's Knife),
-/// ensuring holding or starring Ballista NEVER scores Doozy Charge negatively.
-///
-/// Strictly idempotent: always resets each card to its immutable `raw_win_delta` before applying
-/// archetype/context overrides and running `finalize_reward_overlay` once, preventing drift or
-/// snap-back across repeated GSI/OCR recomputations and archetype switches.
+/// Context-aware variant of `apply_archetype_reward_deltas` (Fix 15).
 pub fn apply_archetype_reward_deltas_with_ctx(
     db: &MidwayDb,
     hero_npc: &str,
@@ -673,39 +889,221 @@ pub fn apply_archetype_reward_deltas_with_ctx(
     starred_items: &HashSet<String>,
     reward: &mut RewardOverlayState,
 ) {
+    let ctx = RewardDecisionCtx {
+        bag,
+        bag_known: !bag.is_empty(),
+        starred_items,
+        ..RewardDecisionCtx::default()
+    };
+    apply_archetype_reward_deltas_full(db, hero_npc, arch_id, &ctx, reward);
+}
+
+/// Full runtime-context reward evaluator covering all 17 visitors with unoverridable hard gates,
+/// EB-shrunk `visitor_stats`, primary-attribute Splashy sanity, Pogo round/curse awareness,
+/// and conditional service visitor logic (Ditto / Shifty / Smitty / Recycleseus / Asmodeal / Rubick).
+///
+/// Strictly idempotent: repeated invocations with the same `ctx` produce bit-for-bit identical results.
+pub fn apply_archetype_reward_deltas_full(
+    db: &MidwayDb,
+    hero_npc: &str,
+    arch_id: &str,
+    ctx: &RewardDecisionCtx<'_>,
+    reward: &mut RewardOverlayState,
+) {
     let dialog_npc = dialog_npc_key(&reward.npc_en);
+    let arch_role = db.archetype_role(hero_npc, arch_id);
+    let primary_attr = crate::core::midway::data::hero_primary_attr(hero_npc);
+    let has_curse = ctx.owned_augs.iter().any(|a| a.id.contains("eldritch"));
+
+    // Precompute bag equipment breakdown once for service visitors
+    let equip_items: Vec<&str> = ctx
+        .bag
+        .iter()
+        .filter_map(|id| {
+            let it = db.item(id)?;
+            if it.category == crate::core::midway::data::ItemCategory::Special {
+                return None;
+            }
+            Some(it.id.as_str())
+        })
+        .collect();
+    let socketed_items: Vec<&str> = equip_items
+        .iter()
+        .copied()
+        .filter(|id| db.item(id).is_some_and(|it| it.sockets > 0))
+        .collect();
+    let socketed_finished_cnt = socketed_items
+        .iter()
+        .filter(|id| db.item(id).is_some_and(|it| it.cost >= 1400))
+        .count();
+    let has_multi_socket_open = socketed_items.iter().any(|id| {
+        let Some(it) = db.item(id) else {
+            return false;
+        };
+        let used: i32 = ctx
+            .used_sockets
+            .iter()
+            .filter(|(k, _)| k == id)
+            .map(|(_, c)| *c)
+            .sum();
+        it.sockets >= 2 && (it.sockets - used) > 0
+    });
+    let spare_non_core_items: Vec<&str> = equip_items
+        .iter()
+        .copied()
+        .filter(|id| !is_core_or_component_item(db, hero_npc, arch_id, ctx.starred_items, id))
+        .collect();
+
     for card in &mut reward.cards {
         // Always start from immutable raw baseline so repeated calls & archetype switches are 100% idempotent.
         card.win_delta = card.raw_win_delta;
+        if card.id == "leave" || card.id == "nothing_to_collect" {
+            card.win_delta = 0.0;
+            continue;
+        }
 
-        // Fix 15: Doozy's "charge" (`item_extra_charge`) synergy with owned or starred passive-charge items
+        // Preserve immutable OCR/price/souvenir hard blocks & SampleCount across idempotent recomputes.
+        let base_insufficient_gold = card.reason == RewardReasonTag::InsufficientGold;
+        let base_missing_souvenir = card.reason == RewardReasonTag::MissingSouvenir;
+        let base_sample_count = match card.reason {
+            RewardReasonTag::SampleCount(n) => Some(n),
+            _ => None,
+        };
+
+        // Reset dynamic reason before applying live gates & structured tags
+        let default_tag = default_reason_for_card(dialog_npc, &card.id);
+        card.reason = if default_tag != RewardReasonTag::None {
+            default_tag
+        } else if let Some(n) = base_sample_count {
+            RewardReasonTag::SampleCount(n)
+        } else {
+            RewardReasonTag::None
+        };
+
+        // ==================== STAGE 1: UNOVERRIDABLE HARD PRECONDITION GATES ====================
+        if base_insufficient_gold {
+            card.reason = RewardReasonTag::InsufficientGold;
+            card.win_delta = -8.0;
+            continue;
+        }
+        if base_missing_souvenir {
+            card.reason = RewardReasonTag::MissingSouvenir;
+            card.win_delta = -8.0;
+            continue;
+        }
+        if dialog_npc == "LifeBroker" {
+            if ctx.lives.is_some_and(|lv| lv <= 1) {
+                card.reason = RewardReasonTag::LastLifeGuard;
+                card.win_delta = -8.0;
+                continue;
+            }
+            if matches!(card.id.as_str(), "hexed" | "trade_shop_discount")
+                && ctx.round_known
+                && ctx.round >= 12
+            {
+                card.reason = RewardReasonTag::TooLateForDiscount;
+                card.win_delta = -8.0;
+                continue;
+            }
+            if db.item(&card.id).is_some()
+                && ctx
+                    .bag
+                    .iter()
+                    .any(|b| db.item(b).map(|i| i.id.as_str()).unwrap_or(b.as_str()) == card.id)
+            {
+                card.reason = RewardReasonTag::AlreadyOwnedPermanent;
+                card.win_delta = -8.0;
+                continue;
+            }
+        }
+        if dialog_npc == "Rubick" {
+            if card.id == "buy_item_dark_carnival_scroll_of_aghanim" && ctx.has_perm_shard {
+                card.reason = RewardReasonTag::AlreadyOwnedPermanent;
+                card.win_delta = -8.0;
+                continue;
+            }
+            if card.id == "buy_item_dark_carnival_tome_of_aghanim" && ctx.has_perm_scepter {
+                card.reason = RewardReasonTag::AlreadyOwnedPermanent;
+                card.win_delta = -8.0;
+                continue;
+            }
+            if card.id == "give_item" && ctx.bag_known && equip_items.is_empty() {
+                card.reason = RewardReasonTag::EmptyBag;
+                card.win_delta = -8.0;
+                continue;
+            }
+        }
+        if (dialog_npc == "Ditto" && card.id == "duplicate")
+            || (dialog_npc == "AugmentSmith" && card.id == "fill")
+        {
+            if ctx.round_known && ctx.round >= 13 {
+                card.reason = RewardReasonTag::TooLateForCustody;
+                card.win_delta = -8.0;
+                continue;
+            }
+            if ctx.bag_known {
+                if socketed_items.is_empty() {
+                    card.reason = RewardReasonTag::EmptyBag;
+                    card.win_delta = -8.0;
+                    continue;
+                }
+                if dialog_npc == "AugmentSmith" && !has_multi_socket_open {
+                    card.reason = RewardReasonTag::NoOpenSockets;
+                    card.win_delta = -8.0;
+                    continue;
+                }
+            }
+        }
+        if dialog_npc == "AugmentTuner" && card.id == "reroll" && ctx.bag_known && socketed_items.is_empty() {
+            card.reason = RewardReasonTag::EmptyBag;
+            card.win_delta = -8.0;
+            continue;
+        }
+        if dialog_npc == "Scrappy" && card.id == "scrap" && ctx.bag_known {
+            if equip_items.is_empty() {
+                card.reason = RewardReasonTag::EmptyBag;
+                card.win_delta = -8.0;
+                continue;
+            }
+            if spare_non_core_items.is_empty() {
+                card.reason = RewardReasonTag::AllCoreItems;
+                card.win_delta = -8.0;
+                continue;
+            }
+        }
+
+        // ==================== STAGE 2: STATE-AWARE VALUATION & EB STATS ====================
+        // Doozy: passive-charge synergy (only reached when NOT InsufficientGold!)
         if dialog_npc == "Doozy" && (card.id == "charge" || card.id == "item_extra_charge") {
-            if let Some(owned_id) = bag
+            if let Some(owned_id) = ctx
+                .bag
                 .iter()
                 .find(|id| PASSIVE_CHARGE_SYNERGY_ITEMS.contains(&id.as_str()))
             {
                 let aug_ctx = AugmentCtx {
                     hero_npc,
                     archetype_id: arch_id,
-                    round: 7,
-                    bag,
+                    round: ctx.round.clamp(1, 14),
+                    bag: ctx.bag,
                     starred_targets: &[],
                     starred_augments: &[],
-                    has_shard: false,
-                    has_scepter: false,
+                    has_shard: ctx.has_perm_shard,
+                    has_scepter: ctx.has_perm_scepter,
                     souvenirs: &[],
-                    used_sockets: &[],
+                    used_sockets: ctx.used_sockets,
                     slot_filled_counts: None,
-                    owned_skill_stacks: &[],
+                    owned_skill_stacks: ctx.owned_skill_stacks,
                 };
-                let eval = evaluate_augment(db, &aug_ctx, "item_extra_charge", 4, false, 0, false, false);
+                let eval =
+                    evaluate_augment(db, &aug_ctx, "item_extra_charge", 4, false, 0, false, false);
                 card.win_delta = eval.points.max(8.0);
                 card.reason = RewardReasonTag::PassiveChargeFor {
                     item_id: owned_id.clone(),
                 };
                 continue;
             }
-            if let Some(star_id) = starred_items
+            if let Some(star_id) = ctx
+                .starred_items
                 .iter()
                 .find(|id| PASSIVE_CHARGE_SYNERGY_ITEMS.contains(&id.as_str()))
             {
@@ -717,13 +1115,30 @@ pub fn apply_archetype_reward_deltas_with_ctx(
             }
         }
 
-        let mut delta = db.arch_visitor_delta(hero_npc, arch_id, dialog_npc, &card.id);
+        // Shifty collect: always retrieve stored item immediately!
+        if dialog_npc == "AugmentSmith" && card.id == "collect" {
+            card.win_delta = 10.0;
+            card.reason = RewardReasonTag::CollectCustodyItem;
+            continue;
+        }
+
+        // Lookup EB-shrunk `visitor_stats` delta (with round-aware early key for Pogo)
+        let mut delta = if dialog_npc == "ScrollDealer"
+            && ctx.round_known
+            && ctx.round <= 2
+            && ctx.owned_augs.is_empty()
+        {
+            db.arch_visitor_delta(hero_npc, arch_id, "ScrollDealer", &format!("early_{}", card.id))
+                .or_else(|| db.arch_visitor_delta(hero_npc, arch_id, "ScrollDealer", &card.id))
+        } else {
+            db.arch_visitor_delta(hero_npc, arch_id, dialog_npc, &card.id)
+        };
         if delta.is_none() {
             if let Some(mapped) = visitor_option_key(dialog_npc, &card.id) {
                 delta = db.arch_visitor_delta(hero_npc, arch_id, dialog_npc, mapped);
             }
         }
-        if delta.is_none() && card.id == "augment" {
+        if delta.is_none() && (card.id == "augment" || card.id == "souvenir_augment") {
             delta = db.arch_visitor_delta(hero_npc, arch_id, "SouvenirDealer", "souvenir_augment");
         }
         if delta.is_none() {
@@ -731,7 +1146,7 @@ pub fn apply_archetype_reward_deltas_with_ctx(
                 delta = db.arch_visitor_delta(hero_npc, arch_id, dialog_npc, stripped);
             }
         }
-        if delta.is_none() {
+        if delta.is_none() && card.id != "random_souvenir" {
             let short = card
                 .id
                 .strip_prefix("item_dark_carnival_relic_")
@@ -747,16 +1162,189 @@ pub fn apply_archetype_reward_deltas_with_ctx(
                     }
                 });
         }
-        if let Some(d) = delta {
-            // Pure positive paid Doozy Augment Amplifier (`raw_win_delta > 0.0` means affordable + enough augs):
-            // never let noisy negative selection-bias drag it below +0.5% and lose to Leave (0.0%).
-            if dialog_npc == "Doozy"
-                && (card.id == "amplifier" || card.id == "universal_amplifier")
-                && card.raw_win_delta > 0.0
-            {
-                card.win_delta = d.max(0.5);
-            } else {
-                card.win_delta = d;
+
+        // Visitor-specific state-aware overrides & sanity checks
+        match dialog_npc {
+            "Scrappy" if card.id == "scrap" => {
+                // Only reached when bag is unknown OR spare_non_core_items is non-empty!
+                if ctx.bag_known {
+                    let eb = delta.unwrap_or(0.8);
+                    card.win_delta = eb.clamp(1.0, 5.0);
+                } else if let Some(d) = delta {
+                    card.win_delta = d;
+                } else {
+                    card.win_delta = 0.5;
+                }
+                card.reason = RewardReasonTag::ScrapNonCoreOnly;
+            }
+            "Ditto" if card.id == "duplicate" => {
+                // Survival custody risk: last life with <= 1 finished socketed item to spare
+                if ctx.lives == Some(1) && ctx.bag_known && socketed_finished_cnt <= 1 {
+                    card.win_delta = -0.6;
+                    card.reason = RewardReasonTag::LowLivesCustodyRisk;
+                } else if ctx.bag_known || !ctx.owned_augs.is_empty() {
+                    let base = delta.unwrap_or(1.5).clamp(0.6, 5.0);
+                    let aug_adj = if !ctx.owned_augs.is_empty() {
+                        let non_curse: Vec<&OwnAug> = ctx
+                            .owned_augs
+                            .iter()
+                            .filter(|a| !a.id.contains("eldritch"))
+                            .collect();
+                        if non_curse.is_empty() {
+                            -2.5
+                        } else {
+                            let best_val = non_curse
+                                .iter()
+                                .map(|a| {
+                                    let u = db.arch_aug_utility(hero_npc, arch_id, &a.id);
+                                    let decay = db.affix_stack_decay(&a.id);
+                                    u * decay
+                                })
+                                .fold(f32::NEG_INFINITY, f32::max);
+                            if best_val >= 1.5 {
+                                1.2
+                            } else if best_val < 0.0 {
+                                -1.2
+                            } else {
+                                0.0
+                            }
+                        }
+                    } else {
+                        0.0
+                    };
+                    card.win_delta = (base + aug_adj).clamp(-2.0, 6.0);
+                    card.reason = RewardReasonTag::CustodyGoodAugments;
+                } else if let Some(d) = delta {
+                    card.win_delta = d;
+                    card.reason = RewardReasonTag::CustodyGoodAugments;
+                }
+            }
+            "AugmentSmith" if card.id == "fill" => {
+                if ctx.lives == Some(1) && ctx.bag_known && socketed_finished_cnt <= 1 {
+                    card.win_delta = -0.6;
+                    card.reason = RewardReasonTag::LowLivesCustodyRisk;
+                } else if ctx.bag_known {
+                    card.win_delta = delta.unwrap_or(0.8).clamp(0.4, 4.0);
+                    card.reason = RewardReasonTag::CustodyEmptySockets;
+                } else if let Some(d) = delta {
+                    card.win_delta = d;
+                    card.reason = RewardReasonTag::CustodyEmptySockets;
+                }
+            }
+            "AugmentTuner" if card.id == "reroll" => {
+                if ctx.bag_known || !ctx.owned_augs.is_empty() {
+                    let mut val = delta.unwrap_or(0.8).clamp(0.3, 3.5);
+                    if !ctx.owned_augs.is_empty() {
+                        let has_weak = ctx.owned_augs.iter().any(|a| {
+                            !a.id.contains("eldritch")
+                                && db.arch_aug_utility(hero_npc, arch_id, &a.id) < 0.0
+                        });
+                        if has_weak {
+                            val = val.max(1.5);
+                        }
+                    }
+                    card.win_delta = val;
+                } else if let Some(d) = delta {
+                    card.win_delta = d;
+                }
+                card.reason = RewardReasonTag::RerollWeakAugments;
+            }
+            "ScrollDealer" => {
+                if let Some(d) = delta {
+                    card.win_delta = d;
+                }
+                // Post-stats Eldritch curse override: never let average visitor_stats suppress cleansing a real curse!
+                if has_curse && card.id == "buy_cleanse_tool" {
+                    card.win_delta = card.win_delta.max(12.0) + 6.0;
+                    card.reason = RewardReasonTag::CleanseCurse;
+                }
+            }
+            "LifeBroker" => {
+                if let Some(d) = delta {
+                    card.win_delta = d;
+                } else if let Some(it) = db.item(&card.id) {
+                    // Equipment trade: score against active archetype / starred targets minus live life opportunity cost
+                    let life_cost = match ctx.lives {
+                        Some(lv) if lv <= 2 => 4.5,
+                        Some(lv) if lv >= 3 => 3.0,
+                        _ => 3.5,
+                    };
+                    let in_core = is_core_or_component_item(
+                        db,
+                        hero_npc,
+                        arch_id,
+                        ctx.starred_items,
+                        &it.id,
+                    );
+                    let arch_share = db
+                        .arch_item_clear_share(hero_npc, arch_id, &it.id)
+                        .map(|(s, _)| s)
+                        .unwrap_or(0.0);
+                    let core_bonus = if in_core || arch_share >= 20.0 {
+                        (arch_share * 0.06).clamp(0.5, 2.5)
+                    } else {
+                        -3.5
+                    };
+                    let gold_val = (it.cost as f32 / 1000.0) * 0.8;
+                    card.win_delta =
+                        ((gold_val + core_bonus - life_cost) * 10.0).round() / 10.0;
+                }
+            }
+            "Rubick" => {
+                if card.id == "give_item" {
+                    let eb = delta.unwrap_or(0.8);
+                    card.win_delta = if ctx.bag_known && spare_non_core_items.is_empty() {
+                        -0.4
+                    } else {
+                        eb.clamp(0.5, 4.0)
+                    };
+                    card.reason = RewardReasonTag::GiveIdleItem;
+                } else if let Some(d) = delta {
+                    card.win_delta = d;
+                }
+            }
+            "EggKeeper" => {
+                if let Some(d) = delta {
+                    card.win_delta = d;
+                }
+                if card.id == "double_or_nothing" && ctx.lives == Some(1) {
+                    card.win_delta -= 2.5;
+                }
+            }
+            "Splashy" => {
+                let raw = delta.unwrap_or(card.win_delta);
+                card.win_delta = crate::core::midway::data::apply_splashy_sanity_gate(
+                    primary_attr,
+                    arch_role,
+                    &card.id,
+                    raw,
+                );
+            }
+            "Bashy" => {
+                if let Some(d) = delta {
+                    card.win_delta = d;
+                }
+                let is_gc = card.id == "glass_cannon"
+                    || visitor_option_key(dialog_npc, &card.id) == Some("glass_cannon");
+                if is_gc && ctx.lives == Some(1) {
+                    card.win_delta -= 1.8;
+                }
+            }
+            "Doozy" => {
+                if let Some(d) = delta {
+                    if (card.id == "amplifier" || card.id == "universal_amplifier")
+                        && card.raw_win_delta > 0.0
+                    {
+                        card.win_delta = d.max(0.5);
+                    } else {
+                        card.win_delta = d;
+                    }
+                }
+            }
+            _ => {
+                if let Some(d) = delta {
+                    card.win_delta = d;
+                }
             }
         }
     }
@@ -1868,10 +2456,46 @@ pub fn build_mom_overlay_scene_full_with_prefs(
     unread_elapsed_ms: u64,
     skill_hint: Option<SkillUpHint>,
     session_round: i32,
+    diff: i32,
+    used_sockets: &[(String, i32)],
+    session_lives: Option<i32>,
+    midway_prefs: Option<&crate::core::model::MidwayPrefs>,
+) -> OverlayScene {
+    build_mom_overlay_scene_full_with_prefs_and_stacks(
+        analysis,
+        db,
+        board,
+        bag,
+        gold,
+        gsi_gold_authoritative,
+        unread_elapsed_ms,
+        skill_hint,
+        session_round,
+        diff,
+        used_sockets,
+        session_lives,
+        midway_prefs,
+        &[],
+    )
+}
+
+/// Full-context builder wiring live `owned_skill_stacks` into both 3×3 socket picker and shop planner.
+#[allow(clippy::too_many_arguments)]
+pub fn build_mom_overlay_scene_full_with_prefs_and_stacks(
+    analysis: &MomFrameAnalysis,
+    db: &MidwayDb,
+    board: &RecommendationBoard,
+    bag: &[String],
+    gold: i32,
+    gsi_gold_authoritative: bool,
+    unread_elapsed_ms: u64,
+    skill_hint: Option<SkillUpHint>,
+    session_round: i32,
     _diff: i32,
     used_sockets: &[(String, i32)],
     session_lives: Option<i32>,
     midway_prefs: Option<&crate::core::model::MidwayPrefs>,
+    owned_skill_stacks: &[(String, u32)],
 ) -> OverlayScene {
         let bucket_key = crate::core::midway::star_bucket_key_for_id(
             &board.hero_npc,
@@ -1967,7 +2591,7 @@ pub fn build_mom_overlay_scene_full_with_prefs(
 
             let socket_picker = analysis.socket_picker_scan.as_ref().map(|scan| {
                 let place = Place::of(scan.frame_rect);
-                pregame::resolve_socket_picker_overlay_with_stars(
+                pregame::resolve_socket_picker_overlay_with_stacks(
                     &place,
                     db,
                     board,
@@ -1983,6 +2607,7 @@ pub fn build_mom_overlay_scene_full_with_prefs(
                     &scan.affix_id,
                     &scan.affix_zh,
                     starred_augments,
+                    owned_skill_stacks,
                 )
             });
 
@@ -2218,7 +2843,7 @@ pub fn build_mom_overlay_scene_full_with_prefs(
             has_scepter,
             souvenirs: &analysis.souvenirs,
             used_sockets,
-            owned_skill_stacks: &[],
+            owned_skill_stacks,
             columns,
             crafts,
             offers,
@@ -2454,6 +3079,8 @@ mod tests {
             bag_updated_at: std::time::Instant::now(),
             scepter: true,
             shard: true,
+            perm_scepter: true,
+            perm_shard: true,
             souvs: vec!["item_dark_carnival_relic_clasureme_cloak".to_string()],
             augs: vec![OwnAug {
                 id: "affix_test".to_string(),
@@ -5270,5 +5897,610 @@ mod tests {
         .expect("starred hint at Lv6");
         assert_eq!(starred_lv6.key_label, "R");
         assert!(starred_lv6.is_starred_prio);
+    }
+
+    #[test]
+    fn v062_npc_overhaul_all_17_visitors_hard_gates_eb_shrinkage_and_popups() {
+        use crate::core::midway::augment::evaluate_augment_gold_value;
+        use crate::core::midway::MidwaySession;
+        use std::collections::BTreeMap;
+
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("midway_data.json parses");
+        let mom = embedded_mom_data_zh();
+        let place = Place::of(PixelRect::new(0, 0, 1920, 1080));
+
+        // 1. Baked EB shrinkage & single-card counterfactuals check across all 31 heroes
+        let mut single_card_seen = HashSet::new();
+        for h in &db.raw.heroes {
+            for a in &h.build_archetypes {
+                for (k, &v) in &a.visitor_stats {
+                    assert!(
+                        v.is_finite() && (-12.5..=12.5).contains(&v),
+                        "EB-shrunk visitor_stats outlier on {}/{}: {k} = {v}",
+                        h.short,
+                        a.id
+                    );
+                    if let Some((npc, opt)) = k.split_once(':') {
+                        if matches!(
+                            (npc, opt),
+                            ("Ditto", "duplicate")
+                                | ("AugmentSmith", "fill")
+                                | ("AugmentTuner", "reroll")
+                                | ("Scrappy", "scrap")
+                                | ("LifeBroker", "trade_gold")
+                                | ("LifeBroker", "trade_shop_discount")
+                                | ("Rubick", "give_item")
+                                | ("EggKeeper", "take_egg")
+                        ) {
+                            single_card_seen.insert((npc.to_string(), opt.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+        for req in [
+            ("Ditto", "duplicate"),
+            ("AugmentSmith", "fill"),
+            ("AugmentTuner", "reroll"),
+            ("Scrappy", "scrap"),
+            ("LifeBroker", "trade_gold"),
+            ("LifeBroker", "trade_shop_discount"),
+            ("Rubick", "give_item"),
+            ("EggKeeper", "take_egg"),
+        ] {
+            assert!(
+                single_card_seen.contains(&(req.0.to_string(), req.1.to_string())),
+                "Missing baked single-card counterfactual {:?} in midway_data.json",
+                req
+            );
+        }
+
+        // Sniper (pure AGI physical carry) MUST NEVER get positive Splashy +INT / -AGI or +INT / -STR!
+        for opt in ["splash_int_agi", "plunge_int_agi", "splash_int_str", "plunge_int_str"] {
+            if let Some(v) = db.arch_visitor_delta(
+                "npc_dota_hero_sniper",
+                "sniper_sniper_headshot_damage",
+                "Splashy",
+                opt,
+            ) {
+                assert!(
+                    v < 0.0,
+                    "Sniper physical headshot baked Splashy:{opt} must be < 0 (got {v})"
+                );
+            }
+            let gated = crate::core::midway::data::apply_splashy_sanity_gate(
+                "agi",
+                crate::core::midway::data::Archetype::Physical,
+                opt,
+                10.0,
+            );
+            assert!(
+                gated < 0.0,
+                "Runtime Splashy sanity gate for Sniper {opt} must be < 0 (got {gated})"
+            );
+        }
+
+        // Baked affix_stack_stats present and applies decay in evaluate_augment_gold_value
+        assert!(
+            !db.raw.affix_stack_stats.is_empty(),
+            "affix_stack_stats must be baked in midway_data.json"
+        );
+        let decayed_key = db
+            .raw
+            .affix_stack_stats
+            .iter()
+            .find(|(_, st)| st.stack_decay < 0.85)
+            .map(|(k, _)| k.clone())
+            .expect("at least one diminishing-return affix in affix_stack_stats");
+        let prof = db.classify_arch_skills("npc_dota_hero_sniper", "sniper_sniper_headshot_damage");
+        let ctx_0 = AugmentCtx {
+            hero_npc: "npc_dota_hero_sniper",
+            archetype_id: "sniper_sniper_headshot_damage",
+            round: 8,
+            owned_skill_stacks: &[],
+            ..AugmentCtx::default()
+        };
+        let owned_1 = vec![(decayed_key.clone(), 1u32)];
+        let ctx_1 = AugmentCtx {
+            owned_skill_stacks: &owned_1,
+            ..ctx_0.clone()
+        };
+        let g0 = evaluate_augment_gold_value(&db, &ctx_0, &prof, &decayed_key, 3, false, 800);
+        let g1 = evaluate_augment_gold_value(&db, &ctx_1, &prof, &decayed_key, 3, false, 800);
+        assert!(
+            g1.direct_gold.abs() <= g0.direct_gold.abs() + 1e-3,
+            "stack_decay must scale direct_gold for 2nd copy ({decayed_key}): g0={}, g1={}",
+            g0.direct_gold,
+            g1.direct_gold
+        );
+
+        // 2. Hard Gate: Doozy InsufficientGold NEVER overridden even with Ballista in bag!
+        let mut doozy = reward_to_overlay(
+            &Reward {
+                npc: "Doozy".into(),
+                close: false,
+                opts: vec![
+                    advise::Opt {
+                        id: "charge".into(),
+                        name: "+1 物品充能强化".into(),
+                        score: -5.0,
+                        why: "金钱不足".into(),
+                        x: 0.38,
+                        y: 0.42,
+                        icon: String::new(),
+                    },
+                    advise::Opt {
+                        id: "amplifier".into(),
+                        name: "强化增幅".into(),
+                        score: -5.0,
+                        why: "金钱不足".into(),
+                        x: 0.52,
+                        y: 0.42,
+                        icon: String::new(),
+                    },
+                    advise::Opt {
+                        id: "leave".into(),
+                        name: "离开".into(),
+                        score: 0.0,
+                        why: String::new(),
+                        x: 0.66,
+                        y: 0.42,
+                        icon: String::new(),
+                    },
+                ],
+            },
+            &place,
+        );
+        let bag_ballista = vec!["item_dc_ballista".to_string()];
+        let stars_ballista: HashSet<String> = ["item_dc_ballista".to_string()].into_iter().collect();
+        let ctx_broke = RewardDecisionCtx {
+            bag: &bag_ballista,
+            bag_known: true,
+            starred_items: &stars_ballista,
+            round: 8,
+            round_known: true,
+            lives: Some(3),
+            ..RewardDecisionCtx::default()
+        };
+        apply_archetype_reward_deltas_full(
+            &db,
+            "npc_dota_hero_sniper",
+            "sniper_sniper_headshot_damage",
+            &ctx_broke,
+            &mut doozy,
+        );
+        assert!(doozy.skip, "Broke Doozy must skip, never highlight 首选 · 缺钱!");
+        assert_eq!(doozy.pick_idx, None);
+        assert_eq!(doozy.cards[0].reason, RewardReasonTag::InsufficientGold);
+        assert_eq!(doozy.cards[1].reason, RewardReasonTag::InsufficientGold);
+
+        // 3. Hard Gate: Asmodeal 1-life block & late-round Hexed Bargain block & simultaneous cards
+        let asmo_screen = Screen {
+            ar: 16.0 / 9.0,
+            lines: vec![
+                mk_line("FAUSTIAN FLEA MARKET", "浮士德跳蚤市场", 0.40, 0.25),
+                mk_line("DAEDALUS", "代达罗斯之殇", 0.30, 0.42),
+                mk_line("GOLD", "金色", 0.46, 0.42),
+                mk_line("HEXED BARGAIN AUGMENT", "诅咒特价强化", 0.60, 0.42),
+                mk_line("LEAVE", "离开", 0.74, 0.42),
+            ],
+            pins: vec![],
+            icons: vec![],
+        };
+        let asmo_raw = advise::reward(
+            mom,
+            &asmo_screen,
+            &Ctx {
+                hero: "npc_dota_hero_sniper".into(),
+                round: 5,
+                lives: Some(3),
+                ..Ctx::default()
+            },
+        )
+        .expect("Asmodeal must detect item + Gold + Hexed Bargain simultaneously");
+        assert!(
+            asmo_raw.opts.iter().any(|o| o.id == "item_greater_crit")
+                && asmo_raw.opts.iter().any(|o| o.id == "trade_gold")
+                && asmo_raw.opts.iter().any(|o| o.id == "hexed"),
+            "Asmodeal early-return regression: got {:?}",
+            asmo_raw.opts
+        );
+        assert_eq!(
+            asmo_raw.opts.iter().find(|o| o.id == "trade_gold").unwrap().name,
+            "换取金币"
+        );
+        let mut asmo_1life = reward_to_overlay(&asmo_raw, &place);
+        apply_archetype_reward_deltas_full(
+            &db,
+            "npc_dota_hero_sniper",
+            "sniper_sniper_headshot_damage",
+            &RewardDecisionCtx {
+                round: 5,
+                round_known: true,
+                lives: Some(1),
+                ..RewardDecisionCtx::default()
+            },
+            &mut asmo_1life,
+        );
+        assert!(asmo_1life.skip && asmo_1life.pick_idx.is_none());
+        for c in asmo_1life.cards.iter().filter(|c| c.id != "leave") {
+            assert_eq!(c.reason, RewardReasonTag::LastLifeGuard);
+        }
+
+        // Round 13 Hexed Bargain blocked even with 3 lives
+        let mut asmo_r13 = reward_to_overlay(
+            &Reward {
+                npc: "Asmodeal".into(),
+                close: false,
+                opts: vec![
+                    advise::Opt {
+                        id: "hexed".into(),
+                        name: "诅咒特价强化".into(),
+                        score: 4.0,
+                        why: "cheaper shops, costs 1 max life".into(),
+                        x: 0.42,
+                        y: 0.42,
+                        icon: String::new(),
+                    },
+                    advise::Opt {
+                        id: "leave".into(),
+                        name: "离开".into(),
+                        score: 0.0,
+                        why: String::new(),
+                        x: 0.62,
+                        y: 0.42,
+                        icon: String::new(),
+                    },
+                ],
+            },
+            &place,
+        );
+        apply_archetype_reward_deltas_full(
+            &db,
+            "npc_dota_hero_sniper",
+            "sniper_sniper_headshot_damage",
+            &RewardDecisionCtx {
+                round: 13,
+                round_known: true,
+                lives: Some(3),
+                ..RewardDecisionCtx::default()
+            },
+            &mut asmo_r13,
+        );
+        assert!(asmo_r13.skip && asmo_r13.pick_idx.is_none());
+        assert_eq!(asmo_r13.cards[0].reason, RewardReasonTag::TooLateForDiscount);
+
+        // 4. Hard Gate: Rubick permanent Shard/Scepter blocks Scroll/Tome + Stage 1 give_item recognized
+        let rubick_give_screen = Screen {
+            ar: 16.0 / 9.0,
+            lines: vec![
+                mk_line("Rather.. curious? What do you offer me?", "相当……有趣？你能给我什么？", 0.38, 0.42),
+                mk_line("LEAVE", "离开", 0.62, 0.42),
+            ],
+            pins: vec![],
+            icons: vec![],
+        };
+        let rubick_give = advise::reward(mom, &rubick_give_screen, &Ctx::default())
+            .expect("Rubick Stage 1 give_item must be recognized");
+        assert_eq!(rubick_give.npc, "Rubick");
+        assert!(rubick_give.opts.iter().any(|o| o.id == "give_item"));
+
+        let mut rubick_perm = reward_to_overlay(
+            &Reward {
+                npc: "Rubick".into(),
+                close: false,
+                opts: vec![
+                    advise::Opt {
+                        id: "buy_item_dark_carnival_scroll_of_aghanim".into(),
+                        name: "购买阿哈利姆卷轴".into(),
+                        score: 2.0,
+                        why: String::new(),
+                        x: 0.38,
+                        y: 0.42,
+                        icon: String::new(),
+                    },
+                    advise::Opt {
+                        id: "buy_item_dark_carnival_tome_of_aghanim".into(),
+                        name: "购买阿哈利姆之书".into(),
+                        score: 2.0,
+                        why: String::new(),
+                        x: 0.52,
+                        y: 0.42,
+                        icon: String::new(),
+                    },
+                    advise::Opt {
+                        id: "leave".into(),
+                        name: "离开".into(),
+                        score: 0.0,
+                        why: String::new(),
+                        x: 0.66,
+                        y: 0.42,
+                        icon: String::new(),
+                    },
+                ],
+            },
+            &place,
+        );
+        apply_archetype_reward_deltas_full(
+            &db,
+            "npc_dota_hero_sniper",
+            "sniper_sniper_headshot_damage",
+            &RewardDecisionCtx {
+                has_perm_shard: true,
+                has_perm_scepter: true,
+                ..RewardDecisionCtx::default()
+            },
+            &mut rubick_perm,
+        );
+        assert!(rubick_perm.skip && rubick_perm.pick_idx.is_none());
+        assert_eq!(rubick_perm.cards[0].reason, RewardReasonTag::AlreadyOwnedPermanent);
+        assert_eq!(rubick_perm.cards[1].reason, RewardReasonTag::AlreadyOwnedPermanent);
+
+        // 5. Conditional services: Ditto / Shifty / Recycleseus
+        let mut ditto = reward_to_overlay(
+            &Reward {
+                npc: "Ditto".into(),
+                close: false,
+                opts: vec![
+                    advise::Opt {
+                        id: "duplicate".into(),
+                        name: "复制强化".into(),
+                        score: -0.5, // static sniper score was negative!
+                        why: String::new(),
+                        x: 0.40,
+                        y: 0.42,
+                        icon: String::new(),
+                    },
+                    advise::Opt {
+                        id: "leave".into(),
+                        name: "离开".into(),
+                        score: 0.0,
+                        why: String::new(),
+                        x: 0.60,
+                        y: 0.42,
+                        icon: String::new(),
+                    },
+                ],
+            },
+            &place,
+        );
+        assert_eq!(ditto.npc_zh, "复印哥");
+        // Empty bag -> EmptyBag hard block
+        apply_archetype_reward_deltas_full(
+            &db,
+            "npc_dota_hero_legion_commander",
+            "legion_commander_legion_commander_moment",
+            &RewardDecisionCtx {
+                bag: &[],
+                bag_known: true,
+                round: 5,
+                round_known: true,
+                lives: Some(3),
+                ..RewardDecisionCtx::default()
+            },
+            &mut ditto,
+        );
+        assert!(ditto.skip && ditto.pick_idx.is_none());
+        assert_eq!(ditto.cards[0].reason, RewardReasonTag::EmptyBag);
+
+        // Round 13 -> TooLateForCustody hard block
+        let sniper_bag = vec!["item_greater_crit".to_string(), "item_dc_ballista".to_string()];
+        apply_archetype_reward_deltas_full(
+            &db,
+            "npc_dota_hero_sniper",
+            "sniper_sniper_headshot_damage",
+            &RewardDecisionCtx {
+                bag: &sniper_bag,
+                bag_known: true,
+                round: 13,
+                round_known: true,
+                lives: Some(3),
+                ..RewardDecisionCtx::default()
+            },
+            &mut ditto,
+        );
+        assert!(ditto.skip && ditto.pick_idx.is_none());
+        assert_eq!(ditto.cards[0].reason, RewardReasonTag::TooLateForCustody);
+
+        // Sniper at R7 with socketed gear & 3 lives -> rational positive recommendation (no blind skip!)
+        apply_archetype_reward_deltas_full(
+            &db,
+            "npc_dota_hero_sniper",
+            "sniper_sniper_headshot_damage",
+            &RewardDecisionCtx {
+                bag: &sniper_bag,
+                bag_known: true,
+                round: 7,
+                round_known: true,
+                lives: Some(3),
+                ..RewardDecisionCtx::default()
+            },
+            &mut ditto,
+        );
+        assert!(!ditto.skip && ditto.pick_idx == Some(0));
+        assert_eq!(ditto.cards[0].reason, RewardReasonTag::CustodyGoodAugments);
+
+        // Recycleseus: all core -> AllCoreItems skip; idle non-core item -> ScrapNonCoreOnly pick!
+        let mut scrap = reward_to_overlay(
+            &Reward {
+                npc: "Recycleseus".into(),
+                close: false,
+                opts: vec![
+                    advise::Opt {
+                        id: "scrap".into(),
+                        name: "报废物品".into(),
+                        score: 0.0,
+                        why: String::new(),
+                        x: 0.40,
+                        y: 0.42,
+                        icon: String::new(),
+                    },
+                    advise::Opt {
+                        id: "leave".into(),
+                        name: "离开".into(),
+                        score: 0.0,
+                        why: String::new(),
+                        x: 0.60,
+                        y: 0.42,
+                        icon: String::new(),
+                    },
+                ],
+            },
+            &place,
+        );
+        assert_eq!(scrap.npc_zh, "破烂王");
+        let core_stars: HashSet<String> = ["item_greater_crit".to_string(), "item_dc_ballista".to_string()]
+            .into_iter()
+            .collect();
+        apply_archetype_reward_deltas_full(
+            &db,
+            "npc_dota_hero_sniper",
+            "sniper_sniper_headshot_damage",
+            &RewardDecisionCtx {
+                bag: &sniper_bag,
+                bag_known: true,
+                starred_items: &core_stars,
+                ..RewardDecisionCtx::default()
+            },
+            &mut scrap,
+        );
+        assert!(scrap.skip && scrap.pick_idx.is_none());
+        assert_eq!(scrap.cards[0].reason, RewardReasonTag::AllCoreItems);
+
+        let bag_with_junk = vec!["item_greater_crit".to_string(), "item_veil_of_discord".to_string()];
+        apply_archetype_reward_deltas_full(
+            &db,
+            "npc_dota_hero_sniper",
+            "sniper_sniper_headshot_damage",
+            &RewardDecisionCtx {
+                bag: &bag_with_junk,
+                bag_known: true,
+                starred_items: &core_stars,
+                ..RewardDecisionCtx::default()
+            },
+            &mut scrap,
+        );
+        assert!(!scrap.skip && scrap.pick_idx == Some(0));
+        assert_eq!(scrap.cards[0].reason, RewardReasonTag::ScrapNonCoreOnly);
+
+        // 6. Pogo curse override beats visitor_stats
+        let mut pogo = reward_to_overlay(
+            &Reward {
+                npc: "Pogo".into(),
+                close: false,
+                opts: vec![
+                    advise::Opt {
+                        id: "buy".into(),
+                        name: "强化升级工具".into(),
+                        score: 12.0,
+                        why: String::new(),
+                        x: 0.35,
+                        y: 0.42,
+                        icon: String::new(),
+                    },
+                    advise::Opt {
+                        id: "buy_cleanse_tool".into(),
+                        name: "强化净化工具".into(),
+                        score: -8.0,
+                        why: String::new(),
+                        x: 0.50,
+                        y: 0.42,
+                        icon: String::new(),
+                    },
+                    advise::Opt {
+                        id: "random_affix".into(),
+                        name: "随机强化".into(),
+                        score: -10.0,
+                        why: String::new(),
+                        x: 0.65,
+                        y: 0.42,
+                        icon: String::new(),
+                    },
+                ],
+            },
+            &place,
+        );
+        let cursed_augs = vec![OwnAug {
+            id: "item_dark_carnival_affix_eldritch_curse".into(),
+            tier: 1,
+            on: Some("item_greater_crit".into()),
+        }];
+        apply_archetype_reward_deltas_full(
+            &db,
+            "npc_dota_hero_sniper",
+            "sniper_sniper_headshot_damage",
+            &RewardDecisionCtx {
+                owned_augs: &cursed_augs,
+                round: 6,
+                round_known: true,
+                ..RewardDecisionCtx::default()
+            },
+            &mut pogo,
+        );
+        assert!(!pogo.skip);
+        assert_eq!(pogo.pick_idx, Some(1), "Curse in owned_augs must make Pogo pick Cleanse!");
+        assert_eq!(pogo.cards[1].reason, RewardReasonTag::CleanseCurse);
+
+        // 7. Missing popup recognizers: Eggmund decline_egg, Shifty collect, Crumpy random_souvenir
+        let egg_screen = Screen {
+            ar: 16.0 / 9.0,
+            lines: vec![
+                mk_line("TAKE THE EGG", "拿走蛋", 0.38, 0.42),
+                mk_line("I have no interest in you or your egg", "我对你和你的蛋都没兴趣。", 0.62, 0.42),
+            ],
+            pins: vec![],
+            icons: vec![],
+        };
+        let egg_rew = advise::reward(mom, &egg_screen, &Ctx::default())
+            .expect("Eggmund take_egg + decline_egg must produce 2-card popup");
+        assert_eq!(egg_rew.npc, "Eggmund");
+        assert_eq!(egg_rew.opts.len(), 2);
+
+        let shifty_collect_screen = Screen {
+            ar: 16.0 / 9.0,
+            lines: vec![
+                mk_line("COLLECT ITEM", "取回物品", 0.38, 0.42),
+                mk_line("LEAVE", "离开", 0.62, 0.42),
+            ],
+            pins: vec![],
+            icons: vec![],
+        };
+        let shifty_rew = advise::reward(mom, &shifty_collect_screen, &Ctx::default())
+            .expect("Shifty collect popup must be recognized");
+        assert_eq!(shifty_rew.npc, "Shifty");
+        assert!(shifty_rew.opts.iter().any(|o| o.id == "collect"));
+
+        let crumpy_rand_screen = Screen {
+            ar: 16.0 / 9.0,
+            lines: vec![
+                mk_line("CRUMPY", "炸毛怪", 0.48, 0.25),
+                mk_line("GUMMY VITAMIN", "维生素软糖", 0.35, 0.40),
+                mk_line("RECEIVE A RANDOM SOUVENIR", "随机获得一个纪念品", 0.60, 0.40),
+            ],
+            pins: vec![],
+            icons: vec![],
+        };
+        let crumpy_rew = advise::reward(mom, &crumpy_rand_screen, &Ctx::default())
+            .expect("Crumpy random souvenir card must be recognized");
+        assert_eq!(crumpy_rew.npc, "Crumpy");
+        assert!(crumpy_rew.opts.iter().any(|o| o.id == "random_souvenir"));
+
+        // 8. Runtime session sync_capture_ctx forwards tracked_augs & permanent shard/scepter
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
+        sess.record_owned_aug(
+            &db,
+            OwnAug {
+                id: "item_dark_carnival_affix_eldritch_curse".into(),
+                tier: 1,
+                on: Some("item_greater_crit".into()),
+            },
+        );
+        let mut cap = MidwayCaptureCtx::default();
+        sess.sync_capture_ctx(&db, &mut cap);
+        assert_eq!(cap.augs.len(), 1);
+        assert!(cap.augs[0].id.contains("eldritch"));
+        assert!(crate::core::midway::is_shifty_visitor_name("老滑头"));
+        assert!(crate::core::midway::is_ditto_visitor_name("复印哥"));
     }
 }

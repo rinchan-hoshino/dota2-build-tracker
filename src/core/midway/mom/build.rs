@@ -23,6 +23,10 @@ pub struct Ctx {
     pub coll: HashSet<String>,
     pub scepter: bool,
     pub shard: bool,
+    /// Permanent Aghanim's Scepter ownership (excludes Rubick's temporary 3-round Tome buff).
+    pub perm_scepter: bool,
+    /// Permanent Aghanim's Shard ownership (excludes Rubick's temporary 3-round Scroll buff).
+    pub perm_shard: bool,
     pub souvs: Vec<String>,
     pub augs: Vec<OwnAug>,
     pub cap: usize,

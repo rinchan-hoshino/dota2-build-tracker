@@ -21,8 +21,9 @@ use std::thread;
 use std::time::Duration;
 
 use dbt::core::midway::data::{
-    ArchItemStat, ArchItemTiming, ArchKit, ArchTransitionItem, Archetype, AugmentItemSynergy,
-    HeroBuildArchetype, ItemCategory, MidwayData, MidwayItem, CORE_STEPPING_STONES,
+    apply_splashy_sanity_gate, hero_primary_attr, AffixStackStat, ArchItemStat, ArchItemTiming,
+    ArchKit, ArchTransitionItem, Archetype, AugmentItemSynergy, HeroBuildArchetype, ItemCategory,
+    MidwayData, MidwayItem, CORE_STEPPING_STONES,
 };
 use dbt::core::midway::hero_qwer_slots;
 use flate2::read::GzDecoder;
@@ -813,6 +814,8 @@ struct LiveArchAgg {
     transitions: HashMap<String, LiveTransitionAgg>,
     item_timings: HashMap<String, ([u64; 16], WinStat, WinStat, WinStat)>,
     dialogs: HashMap<(String, String), OfferStat>,
+    /// Round-bucketed Pogo (`ScrollDealer`) offers: `[R0..=2, R3..=6, R7+]` to eliminate survivorship bias.
+    pogo_dialogs_by_bucket: HashMap<String, [OfferStat; 3]>,
     lto: HashMap<String, OfferStat>,
 }
 
@@ -879,6 +882,12 @@ impl LiveArchAgg {
         for (k, v) in o.dialogs {
             self.dialogs.entry(k).or_default().merge(&v);
         }
+        for (k, arr) in o.pogo_dialogs_by_bucket {
+            let dst = self.pogo_dialogs_by_bucket.entry(k).or_default();
+            for i in 0..3 {
+                dst[i].merge(&arr[i]);
+            }
+        }
         for (k, v) in o.lto {
             self.lto.entry(k).or_default().merge(&v);
         }
@@ -912,6 +921,17 @@ struct EcoPoolAgg {
     neut_hero_clears: HashMap<String, HashMap<String, EcoStat>>,
     aug_totals: HashMap<String, EcoStat>,
     aug_item_stats: HashMap<(String, String), EcoStat>,
+    /// Global & hero-level visitor offer aggregates for 2-level Empirical Bayes shrinkage.
+    global_dialogs: HashMap<(String, String), OfferStat>,
+    hero_dialogs: HashMap<String, HashMap<(String, String), OfferStat>>,
+    global_pogo_by_bucket: HashMap<String, [OfferStat; 3]>,
+    hero_pogo_by_bucket: HashMap<String, HashMap<String, [OfferStat; 3]>>,
+    /// Global augment stacking stats across D5+ runs (exact 1 copy vs >= 2 copies).
+    affix_1x: HashMap<String, WinStat>,
+    affix_2plus: HashMap<String, WinStat>,
+    affix_1x_clear: HashMap<String, u32>,
+    affix_2plus_clear: HashMap<String, u32>,
+    affix_max_clear: HashMap<String, u8>,
 }
 
 impl EcoPoolAgg {
@@ -986,6 +1006,48 @@ impl EcoPoolAgg {
         }
         for (k, v) in o.aug_item_stats {
             self.aug_item_stats.entry(k).or_default().merge(&v);
+        }
+        for (k, v) in o.global_dialogs {
+            self.global_dialogs.entry(k).or_default().merge(&v);
+        }
+        for (h, m) in o.hero_dialogs {
+            let dst = self.hero_dialogs.entry(h).or_default();
+            for (k, v) in m {
+                dst.entry(k).or_default().merge(&v);
+            }
+        }
+        for (k, arr) in o.global_pogo_by_bucket {
+            let dst = self.global_pogo_by_bucket.entry(k).or_default();
+            for i in 0..3 {
+                dst[i].merge(&arr[i]);
+            }
+        }
+        for (h, m) in o.hero_pogo_by_bucket {
+            let dst = self.hero_pogo_by_bucket.entry(h).or_default();
+            for (k, arr) in m {
+                let d_arr = dst.entry(k).or_default();
+                for i in 0..3 {
+                    d_arr[i].merge(&arr[i]);
+                }
+            }
+        }
+        for (k, v) in o.affix_1x {
+            self.affix_1x.entry(k).or_default().merge(&v);
+        }
+        for (k, v) in o.affix_2plus {
+            self.affix_2plus.entry(k).or_default().merge(&v);
+        }
+        for (k, v) in o.affix_1x_clear {
+            *self.affix_1x_clear.entry(k).or_insert(0) += v;
+        }
+        for (k, v) in o.affix_2plus_clear {
+            *self.affix_2plus_clear.entry(k).or_insert(0) += v;
+        }
+        for (k, v) in o.affix_max_clear {
+            let e = self.affix_max_clear.entry(k).or_insert(0);
+            if v > *e {
+                *e = v;
+            }
         }
     }
 }
@@ -1665,33 +1727,200 @@ fn build_timings_from_agg(
     map
 }
 
-/// Update ONLY `visitor_stats` and `lto_stats` from unbiased offer win-rate deltas.
-/// NEVER overwrites cleared-run share `aug_stats` or `souv_stats`.
+#[inline]
+fn offer_n_eff(st: &OfferStat) -> f64 {
+    let b = st.bought.raw_total as f64;
+    let nb = st.not_bought.raw_total as f64;
+    if b <= 0.0 || nb <= 0.0 {
+        0.0
+    } else {
+        (b * nb) / (b + nb)
+    }
+}
+
+/// Round-stratified Mantel-Haenszel delta & effective sample size across `[R0..=2, R3..=6, R7+]`.
+/// Eliminates late-round survivorship bias on Pogo (`ScrollDealer`).
+fn mh_pogo_delta_neff(buckets: &[OfferStat; 3]) -> Option<(f64, f64)> {
+    let mut num = 0.0f64;
+    let mut den = 0.0f64;
+    for st in buckets {
+        if st.bought.raw_total >= 3 && st.not_bought.raw_total >= 3 {
+            let w = offer_n_eff(st);
+            if w > 0.0 {
+                num += w * (st.bought.wr() - st.not_bought.wr());
+                den += w;
+            }
+        }
+    }
+    if den > 0.0 {
+        Some((num / den, den))
+    } else {
+        None
+    }
+}
+
+/// Two-level Empirical Bayes shrinkage (`kappa_global=30, kappa_hero=50, kappa_arch=60`):
+/// Eliminates ±40pp small-sample noise in `visitor_stats` while preserving real hero/archetype signal.
+fn eb_shrink_visitor_delta(
+    arch_dn: Option<(f64, f64)>,
+    hero_dn: Option<(f64, f64)>,
+    glob_dn: Option<(f64, f64)>,
+) -> Option<f32> {
+    const K_GLOB: f64 = 30.0;
+    const K_HERO: f64 = 50.0;
+    const K_ARCH: f64 = 60.0;
+
+    let mu_glob = match glob_dn {
+        Some((d, n)) if n > 0.0 => (n / (n + K_GLOB)) * d,
+        _ => 0.0,
+    };
+    let mu_hero = match hero_dn {
+        Some((d, n)) if n > 0.0 => (n / (n + K_HERO)) * d + (K_HERO / (n + K_HERO)) * mu_glob,
+        _ => mu_glob,
+    };
+    let est = match arch_dn {
+        Some((d, n)) if n > 0.0 => (n / (n + K_ARCH)) * d + (K_ARCH / (n + K_ARCH)) * mu_hero,
+        _ if hero_dn.is_some_and(|(_, n)| n >= 12.0) => mu_hero,
+        _ => return None,
+    };
+    Some(round1_f32(est.clamp(-12.0, 12.0)))
+}
+
+/// Update ONLY `visitor_stats` and `lto_stats` from Empirical-Bayes-shrunk counterfactual deltas.
+/// - Includes single-card + Leave counterfactuals (Ditto / Shifty / Smitty / Recycleseus / Asmodeal / Rubick / EggKeeper:take_egg).
+/// - Uses round-stratified Mantel-Haenszel debiasing for Pogo (`ScrollDealer`), plus explicit `early_*` R0..=2 priors.
+/// - Applies hero primary-attribute & archetype role physics gate for Splashy's 12 attribute swaps.
+/// - NEVER overwrites cleared-run share `aug_stats` or `souv_stats`.
+#[allow(clippy::too_many_arguments)]
 fn update_visitor_and_lto_from_agg(
+    hero_npc: &str,
+    arch_role: Archetype,
     agg: &LiveArchAgg,
+    eco: &EcoPoolAgg,
     visitor_stats: &mut BTreeMap<String, f32>,
     lto_stats: &mut BTreeMap<String, f32>,
     item_map: &HashMap<&str, &MidwayItem>,
 ) {
-    if !agg.dialogs.is_empty() {
-        visitor_stats.clear();
-        for ((npc, opt), st) in &agg.dialogs {
-            if st.bought.raw_total >= 5
-                && st.not_bought.raw_total >= 5
-                && (st.bought.raw_total + st.not_bought.raw_total) >= 20
-            {
-                let val = round1_f32(st.bought.wr() - st.not_bought.wr());
-                visitor_stats.insert(format!("{npc}:{opt}"), val);
+    let hero_dlg = (!hero_npc.is_empty()).then(|| eco.hero_dialogs.get(hero_npc)).flatten();
+    let hero_pogo = (!hero_npc.is_empty())
+        .then(|| eco.hero_pogo_by_bucket.get(hero_npc))
+        .flatten();
+    let primary_attr = hero_primary_attr(hero_npc);
+
+    visitor_stats.clear();
+
+    // Candidate (npc, opt) keys: union of archetype dialogs and hero-level optional service dialogs
+    let mut keys: HashSet<(String, String)> = agg.dialogs.keys().cloned().collect();
+    if let Some(hm) = hero_dlg {
+        for (npc, opt) in hm.keys() {
+            if matches!(
+                npc.as_str(),
+                "Ditto"
+                    | "AugmentSmith"
+                    | "AugmentTuner"
+                    | "Scrappy"
+                    | "LifeBroker"
+                    | "Rubick"
+                    | "EggKeeper"
+                    | "Doozy"
+            ) {
+                keys.insert((npc.clone(), opt.clone()));
             }
         }
     }
+
+    let mut sorted_keys: Vec<(String, String)> = keys.into_iter().collect();
+    sorted_keys.sort();
+    for (npc, opt) in sorted_keys {
+        if npc == "ScrollDealer" {
+            continue;
+        }
+        let arch_dn = agg.dialogs.get(&(npc.clone(), opt.clone())).and_then(|st| {
+            if st.bought.raw_total >= 5
+                && st.not_bought.raw_total >= 5
+                && (st.bought.raw_total + st.not_bought.raw_total) >= 15
+            {
+                Some((st.bought.wr() - st.not_bought.wr(), offer_n_eff(st)))
+            } else {
+                None
+            }
+        });
+        let hero_dn = hero_dlg
+            .and_then(|hm| hm.get(&(npc.clone(), opt.clone())))
+            .and_then(|st| {
+                if st.bought.raw_total >= 5 && st.not_bought.raw_total >= 5 {
+                    Some((st.bought.wr() - st.not_bought.wr(), offer_n_eff(st)))
+                } else {
+                    None
+                }
+            });
+        let glob_dn = eco
+            .global_dialogs
+            .get(&(npc.clone(), opt.clone()))
+            .and_then(|st| {
+                if st.bought.raw_total >= 10 && st.not_bought.raw_total >= 10 {
+                    Some((st.bought.wr() - st.not_bought.wr(), offer_n_eff(st)))
+                } else {
+                    None
+                }
+            });
+
+        // Require either direct archetype backing OR strong hero backing on optional service visitors
+        if arch_dn.is_none() && hero_dn.is_none_or(|(_, n)| n < 15.0) {
+            continue;
+        }
+        let Some(mut val) = eb_shrink_visitor_delta(arch_dn, hero_dn, glob_dn) else {
+            continue;
+        };
+        if npc == "Splashy" && !hero_npc.is_empty() {
+            val = apply_splashy_sanity_gate(primary_attr, arch_role, &opt, val);
+        }
+        visitor_stats.insert(format!("{npc}:{opt}"), val);
+    }
+
+    // Round-stratified Mantel-Haenszel Pogo (`ScrollDealer`) stats + explicit R0..=2 early priors
+    for opt in ["buy", "buy_cleanse_tool", "random_affix"] {
+        let arch_mh = agg
+            .pogo_dialogs_by_bucket
+            .get(opt)
+            .and_then(mh_pogo_delta_neff);
+        let hero_mh = hero_pogo
+            .and_then(|m| m.get(opt))
+            .and_then(mh_pogo_delta_neff);
+        let glob_mh = eco
+            .global_pogo_by_bucket
+            .get(opt)
+            .and_then(mh_pogo_delta_neff);
+        if let Some(val) = eb_shrink_visitor_delta(arch_mh, hero_mh, glob_mh) {
+            visitor_stats.insert(format!("ScrollDealer:{opt}"), val);
+        }
+
+        // Explicit R0..=2 opening phase prior (`ScrollDealer:early_<opt>`)
+        let early_dn = |arr: &[OfferStat; 3]| -> Option<(f64, f64)> {
+            let st = &arr[0];
+            if st.bought.raw_total >= 5 && st.not_bought.raw_total >= 5 {
+                Some((st.bought.wr() - st.not_bought.wr(), offer_n_eff(st)))
+            } else {
+                None
+            }
+        };
+        let a_early = agg.pogo_dialogs_by_bucket.get(opt).and_then(early_dn);
+        let h_early = hero_pogo.and_then(|m| m.get(opt)).and_then(early_dn);
+        let g_early = eco.global_pogo_by_bucket.get(opt).and_then(early_dn);
+        if let Some(val) = eb_shrink_visitor_delta(a_early, h_early, g_early) {
+            visitor_stats.insert(format!("ScrollDealer:early_{opt}"), val);
+        }
+    }
+
     if !agg.lto.is_empty() {
         lto_stats.clear();
         for (item, st) in &agg.lto {
             if st.bought.raw_total >= 15 && st.not_bought.raw_total >= 15 {
                 let cid = canonical_item_id(item);
                 if item_map.contains_key(cid) || cid.starts_with(REL_PREFIX) {
-                    lto_stats.insert(cid.to_string(), round1_f32(st.bought.wr() - st.not_bought.wr()));
+                    let n_eff = offer_n_eff(st);
+                    let shrunk = (n_eff / (n_eff + 30.0)) * (st.bought.wr() - st.not_bought.wr());
+                    lto_stats.insert(cid.to_string(), round1_f32(shrunk.clamp(-12.0, 12.0)));
                 }
             }
         }
@@ -2170,6 +2399,51 @@ fn apply_eco_pipeline_3step(
         md.augment_item_synergy = synergy_map;
     }
 
+    // Export empirical augment stacking decay / cap stats (`affix_stack_stats`)
+    {
+        let mut stack_map: BTreeMap<String, AffixStackStat> = BTreeMap::new();
+        for (aug_short, st1) in &eco.affix_1x {
+            let c1 = eco.affix_1x_clear.get(aug_short).copied().unwrap_or(0);
+            if c1 < 30 {
+                continue;
+            }
+            let c2 = eco.affix_2plus_clear.get(aug_short).copied().unwrap_or(0);
+            let max_clear = eco.affix_max_clear.get(aug_short).copied().unwrap_or(1).max(1);
+            let multi_share_pct = round1_f32(100.0 * (c2 as f64) / ((c1 + c2).max(1) as f64));
+            let (multi_wr_delta, has_multi_n) = match eco.affix_2plus.get(aug_short) {
+                Some(st2) if st2.raw_total >= 20 && st1.raw_total >= 50 => {
+                    let n1 = st1.raw_total as f64;
+                    let n2 = st2.raw_total as f64;
+                    let n_eff = (n1 * n2) / (n1 + n2);
+                    let raw_d = st2.wr() - st1.wr();
+                    let shrunk = (n_eff / (n_eff + 60.0)) * raw_d;
+                    (round1_f32(shrunk.clamp(-12.0, 12.0)), true)
+                }
+                _ => (0.0, false),
+            };
+            let max_effective_stacks = if c1 >= 100 && c2 == 0 { 1 } else { max_clear };
+            let stack_decay = if max_effective_stacks <= 1 {
+                0.0
+            } else if has_multi_n && multi_wr_delta < -1.0 {
+                round2_f32((1.0 + (multi_wr_delta as f64) * 0.08).clamp(0.35, 0.90))
+            } else {
+                1.0
+            };
+            if max_effective_stacks <= 1 || stack_decay < 0.95 || multi_share_pct >= 25.0 {
+                stack_map.insert(
+                    aug_short.clone(),
+                    AffixStackStat {
+                        max_effective_stacks,
+                        stack_decay,
+                        multi_wr_delta,
+                        multi_share_pct,
+                    },
+                );
+            }
+        }
+        md.affix_stack_stats = stack_map;
+    }
+
     let mut pure_clusters_by_arch: HashMap<String, Vec<ClusteredKit>> = HashMap::new();
 
     for hero in &mut md.heroes {
@@ -2245,7 +2519,10 @@ fn apply_eco_pipeline_3step(
                 arch.item_timings = build_timings_from_agg(agg, &item_map);
             }
             update_visitor_and_lto_from_agg(
+                &hero.npc,
+                arch.role_archetype,
                 agg,
+                eco,
                 &mut arch.visitor_stats,
                 &mut arch.lto_stats,
                 &item_map,
@@ -2363,7 +2640,10 @@ fn apply_eco_pipeline_3step(
                 let mut visitor_stats = BTreeMap::new();
                 let mut lto_stats = BTreeMap::new();
                 update_visitor_and_lto_from_agg(
+                    &hero.npc,
+                    default_role,
                     agg,
+                    eco,
                     &mut visitor_stats,
                     &mut lto_stats,
                     &item_map,
@@ -2469,7 +2749,10 @@ fn apply_eco_pipeline_3step(
             narch.item_timings = build_timings_from_agg(agg, &item_map);
         }
         update_visitor_and_lto_from_agg(
+            "",
+            narch.role_archetype,
             agg,
+            eco,
             &mut narch.visitor_stats,
             &mut narch.lto_stats,
             &item_map,
@@ -2985,6 +3268,64 @@ fn process_raw_match_line(
         }
     }
 
+    // Build match-level encounter table for optional/Leave visitors:
+    // In dc-brain-rows replays, players who click "Leave" emit NO dialog record, while teammates
+    // in the same match at the same `(round, npc)` who accept emit the dialog. Reconstructing the
+    // team-shared `(round, npc) -> options` set restores true `bought` vs `not_bought (Leave)` controls.
+    let mut match_optional_encounters: HashMap<(Option<u32>, String), HashSet<String>> =
+        HashMap::new();
+    for pl in &m.players {
+        for d in &pl.dialogs {
+            let is_optional_leave_npc = matches!(
+                d.npc.as_str(),
+                "Ditto"
+                    | "AugmentSmith"
+                    | "AugmentTuner"
+                    | "Scrappy"
+                    | "LifeBroker"
+                    | "Rubick"
+                    | "EggKeeper"
+                    | "Doozy"
+            );
+            if !is_optional_leave_npc {
+                continue;
+            }
+            if d.npc == "Doozy" {
+                let set = match_optional_encounters
+                    .entry((d.round, "Doozy".to_string()))
+                    .or_default();
+                set.insert("item_extra_charge".to_string());
+                set.insert("universal_amplifier".to_string());
+                continue;
+            }
+            let pk = d.picked.as_ref().and_then(|x| x.key());
+            for opt_key in d.offered.iter().filter_map(|o| o.key()).chain(pk.into_iter()) {
+                // Exclude follow-up-only options that only appear for prior holders
+                if matches!(
+                    opt_key.as_str(),
+                    "collect" | "turn_in_egg" | "double_or_nothing"
+                ) {
+                    continue;
+                }
+                let set = match_optional_encounters
+                    .entry((d.round, d.npc.clone()))
+                    .or_default();
+                if d.npc == "Rubick"
+                    && matches!(
+                        opt_key.as_str(),
+                        "buy_item_dark_carnival_tome_of_aghanim"
+                            | "buy_item_dark_carnival_scroll_of_aghanim"
+                    )
+                {
+                    set.insert("buy_item_dark_carnival_tome_of_aghanim".to_string());
+                    set.insert("buy_item_dark_carnival_scroll_of_aghanim".to_string());
+                } else {
+                    set.insert(opt_key);
+                }
+            }
+        }
+    }
+
     for p in &m.players {
         let Some(fs_st) = &p.final_state else {
             continue;
@@ -3002,15 +3343,47 @@ fn process_raw_match_line(
             }
         }
 
-        // Deduplicated augments (all sockets across items)
+        // Deduplicated augments (all sockets across items) + per-player stack counts
         let mut augs_dedup: Vec<&str> = Vec::new();
+        let mut aug_counts: HashMap<&str, u8> = HashMap::new();
         for s in &fs_st.items {
             for sk in &s.sockets {
                 if let Some(raw_aug) = sk.augment.as_deref() {
                     let short = raw_aug.trim_start_matches(AUG_PREFIX);
-                    if !short.is_empty() && !augs_dedup.contains(&short) {
-                        augs_dedup.push(short);
+                    if !short.is_empty() {
+                        *aug_counts.entry(short).or_insert(0) =
+                            aug_counts.get(short).copied().unwrap_or(0).saturating_add(1);
+                        if !augs_dedup.contains(&short) {
+                            augs_dedup.push(short);
+                        }
                     }
+                }
+            }
+        }
+        for (&short, &cnt) in &aug_counts {
+            if cnt >= 2 {
+                agg_out
+                    .affix_2plus
+                    .entry(short.to_string())
+                    .or_default()
+                    .add_w(win, 1);
+                if win {
+                    *agg_out.affix_2plus_clear.entry(short.to_string()).or_insert(0) += 1;
+                }
+            } else if cnt == 1 {
+                agg_out
+                    .affix_1x
+                    .entry(short.to_string())
+                    .or_default()
+                    .add_w(win, 1);
+                if win {
+                    *agg_out.affix_1x_clear.entry(short.to_string()).or_insert(0) += 1;
+                }
+            }
+            if win {
+                let mx = agg_out.affix_max_clear.entry(short.to_string()).or_insert(0);
+                if cnt > *mx {
+                    *mx = cnt;
                 }
             }
         }
@@ -3131,6 +3504,108 @@ fn process_raw_match_line(
         }
         let final_set: HashSet<&str> = fi_dedup.iter().copied().collect();
 
+        // Precompute player-level dialog observations once (used for global/hero priors + per-arch)
+        // 1) Mandatory multi-choice dialogs + EggKeeper follow-ups + Pogo round-bucketed dialogs
+        let mut player_dialog_obs: Vec<(String, String, bool)> = Vec::new();
+        let mut player_pogo_obs: Vec<(String, usize, bool)> = Vec::new();
+        let mut player_picked_by_rn: HashMap<(Option<u32>, String), HashSet<String>> =
+            HashMap::new();
+        for d in &p.dialogs {
+            let picked_key = d.picked.as_ref().and_then(|x| x.key());
+            if let Some(ref pk) = picked_key {
+                player_picked_by_rn
+                    .entry((d.round, d.npc.clone()))
+                    .or_default()
+                    .insert(pk.clone());
+            }
+            if d.npc == "ScrollDealer" {
+                let rb = match d.round.unwrap_or(3) {
+                    0..=2 => 0,
+                    3..=6 => 1,
+                    _ => 2,
+                };
+                let mut seen_opt = HashSet::new();
+                for opt in &d.offered {
+                    let Some(k) = opt.key() else { continue };
+                    if !seen_opt.insert(k.clone()) {
+                        continue;
+                    }
+                    let bought = picked_key.as_deref() == Some(k.as_str());
+                    player_pogo_obs.push((k, rb, bought));
+                }
+                continue;
+            }
+            let handled_by_match_cf = matches!(
+                d.npc.as_str(),
+                "Ditto"
+                    | "AugmentSmith"
+                    | "AugmentTuner"
+                    | "Scrappy"
+                    | "LifeBroker"
+                    | "Rubick"
+                    | "Doozy"
+            );
+            if handled_by_match_cf {
+                continue;
+            }
+            let mut seen_opt = HashSet::new();
+            for opt in &d.offered {
+                let Some(k) = opt.key() else { continue };
+                if d.npc == "EggKeeper" && k == "take_egg" {
+                    continue;
+                }
+                if !seen_opt.insert(k.clone()) {
+                    continue;
+                }
+                let bought = picked_key.as_deref() == Some(k.as_str());
+                player_dialog_obs.push((d.npc.clone(), k, bought));
+            }
+        }
+        // 2) Match-level optional/Leave visitor counterfactuals (restores `not_bought` for Leave players)
+        for ((rd, npc), opts) in &match_optional_encounters {
+            let picked_set = player_picked_by_rn.get(&(*rd, npc.clone()));
+            for opt in opts {
+                let bought = picked_set.is_some_and(|s| s.contains(opt));
+                player_dialog_obs.push((npc.clone(), opt.clone(), bought));
+            }
+        }
+        // Record global & hero priors once per player (unweighted `w=1` prevents D5-vs-D10 Simpson distortion)
+        {
+            let h_dlg = agg_out.hero_dialogs.entry(p.hero.clone()).or_default();
+            for (npc, opt, bought) in &player_dialog_obs {
+                let g_st = agg_out
+                    .global_dialogs
+                    .entry((npc.clone(), opt.clone()))
+                    .or_default();
+                let h_st = h_dlg.entry((npc.clone(), opt.clone())).or_default();
+                if *bought {
+                    g_st.bought.add_w(win, 1);
+                    h_st.bought.add_w(win, 1);
+                } else {
+                    g_st.not_bought.add_w(win, 1);
+                    h_st.not_bought.add_w(win, 1);
+                }
+            }
+            let h_pogo = agg_out
+                .hero_pogo_by_bucket
+                .entry(p.hero.clone())
+                .or_default();
+            for (opt, rb, bought) in &player_pogo_obs {
+                let g_st = &mut agg_out
+                    .global_pogo_by_bucket
+                    .entry(opt.clone())
+                    .or_default()[*rb];
+                let h_st = &mut h_pogo.entry(opt.clone()).or_default()[*rb];
+                if *bought {
+                    g_st.bought.add_w(win, 1);
+                    h_st.bought.add_w(win, 1);
+                } else {
+                    g_st.not_bought.add_w(win, 1);
+                    h_st.not_bought.add_w(win, 1);
+                }
+            }
+        }
+
         // Win + loss ecological updates for transitions / timings / visitor dialogs / LTO offers
         let max_r = (m.max_round as usize).min(15);
         for aid in &target_archs {
@@ -3174,20 +3649,23 @@ fn process_raw_match_line(
                     }
                 }
             }
-            for d in &p.dialogs {
-                let picked_key = d.picked.as_ref().and_then(|x| x.key());
-                let mut seen_opt = HashSet::new();
-                for opt in &d.offered {
-                    let Some(k) = opt.key() else { continue };
-                    if !seen_opt.insert(k.clone()) {
-                        continue;
-                    }
-                    let st = agg.dialogs.entry((d.npc.clone(), k.clone())).or_default();
-                    if picked_key.as_deref() == Some(k.as_str()) {
-                        st.bought.add_w(win, weight);
-                    } else {
-                        st.not_bought.add_w(win, weight);
-                    }
+            for (npc, opt, bought) in &player_dialog_obs {
+                let st = agg.dialogs.entry((npc.clone(), opt.clone())).or_default();
+                if *bought {
+                    st.bought.add_w(win, 1);
+                } else {
+                    st.not_bought.add_w(win, 1);
+                }
+            }
+            for (opt, rb, bought) in &player_pogo_obs {
+                let st = &mut agg
+                    .pogo_dialogs_by_bucket
+                    .entry(opt.clone())
+                    .or_default()[*rb];
+                if *bought {
+                    st.bought.add_w(win, 1);
+                } else {
+                    st.not_bought.add_w(win, 1);
                 }
             }
             for sr in &p.shop {
@@ -4952,6 +5430,7 @@ mod tests {
             overlaps: Vec::new(),
             neutral_archetypes: Vec::new(),
             augment_item_synergy: BTreeMap::new(),
+            affix_stack_stats: BTreeMap::new(),
             aug_icon_index: BTreeMap::new(),
         }
     }

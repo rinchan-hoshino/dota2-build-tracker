@@ -2074,55 +2074,198 @@ pub fn format_reward_banner(
     }
 }
 
+fn attr_short_label(lang: Language, attr: crate::core::midway::mom_engine::AttrKind) -> &'static str {
+    use crate::core::midway::mom_engine::AttrKind;
+    let row: [&'static str; 10] = match attr {
+        AttrKind::Str => [
+            "力量", "力量", "STR", "СИЛ", "筋力", "힘", "STÄ", "FOR", "FUE", "FOR",
+        ],
+        AttrKind::Agi => [
+            "敏捷", "敏捷", "AGI", "ЛОВ", "敏捷", "민첩", "BEW", "AGI", "AGI", "AGI",
+        ],
+        AttrKind::Int => [
+            "智力", "智力", "INT", "ИНТ", "知力", "지능", "INT", "INT", "INT", "INT",
+        ],
+    };
+    lang.pick10(row)
+}
+
 /// Exhaustive 10-language formatter for `RewardReasonTag` (zero `_` wildcard on `Language`).
 pub fn format_reward_reason(
     lang: Language,
     tag: &crate::core::midway::mom_engine::RewardReasonTag,
 ) -> String {
-    use crate::core::midway::mom_engine::RewardReasonTag;
+    use crate::core::midway::mom_engine::{ClownEffectKind, RewardReasonTag};
+    let pick = |row: [&'static str; 10]| lang.pick10(row).to_string();
     match tag {
         RewardReasonTag::None => String::new(),
         RewardReasonTag::PassiveChargeFor { item_id }
         | RewardReasonTag::SynergyTarget { item_id } => {
             format!("→{}", item_name_by_id(lang, item_id))
         }
-        RewardReasonTag::InsufficientGold => match lang {
-            Language::ZhCn => "缺钱",
-            Language::ZhTw => "缺錢",
-            Language::EnUs => "Low Gold",
-            Language::RuRu => "Мало золота",
-            Language::JaJp => "資金不足",
-            Language::KoKr => "골드 부족",
-            Language::DeDe => "Wenig Gold",
-            Language::FrFr => "Or insuffisant",
-            Language::EsEs => "Poco oro",
-            Language::PtBr => "Pouco ouro",
-        }
-        .to_string(),
-        RewardReasonTag::MissingSouvenir => match lang {
-            Language::ZhCn => "缺纪念品",
-            Language::ZhTw => "缺紀念品",
-            Language::EnUs => "No Souvenir",
-            Language::RuRu => "Нет сувенира",
-            Language::JaJp => "記念品なし",
-            Language::KoKr => "기념품 없음",
-            Language::DeDe => "Kein Souvenir",
-            Language::FrFr => "Sans souvenir",
-            Language::EsEs => "Sin recuerdo",
-            Language::PtBr => "Sem lembrança",
-        }
-        .to_string(),
+        RewardReasonTag::InsufficientGold => pick([
+            "缺钱", "缺錢", "Low Gold", "Мало золота", "資金不足",
+            "골드 부족", "Wenig Gold", "Or insuffisant", "Poco oro", "Pouco ouro",
+        ]),
+        RewardReasonTag::MissingSouvenir => pick([
+            "缺纪念品", "缺紀念品", "No Souvenir", "Нет сувенира", "記念品なし",
+            "기념품 없음", "Kein Souvenir", "Sans souvenir", "Sin recuerdo", "Sem lembrança",
+        ]),
+        RewardReasonTag::LastLifeGuard => pick([
+            "仅剩1命禁扣", "僅剩1命禁扣", "1 Life Left", "Осталась 1 жизнь", "残機1・不可",
+            "목숨 1개·금지", "Letztes Leben", "1 vie restante", "1 vida restante", "1 vida restante",
+        ]),
+        RewardReasonTag::TooLateForDiscount => pick([
+            "临近终局不值", "臨近終局不值", "Too Late for Discount", "Поздно для скидки", "終盤で割に合わず",
+            "후반 할인 비효율", "Zu spät für Rabatt", "Trop tard pour remise", "Tarde para descuento", "Tarde para desconto",
+        ]),
+        RewardReasonTag::TooLateForCustody => pick([
+            "终局无法取回", "終局無法取回", "Too Late to Retrieve", "Не успеть забрать", "終局で回収不可",
+            "회수 라운드 부족", "Keine Rückgabe mehr", "Trop tard pour récupérer", "Sin rondas para recuperar", "Sem rodadas para retirar",
+        ]),
+        RewardReasonTag::AlreadyOwnedPermanent => pick([
+            "已有永久", "已有永久", "Already Owned", "Уже есть", "永久所持済",
+            "영구 보유 중", "Bereits dauerhaft", "Déjà permanent", "Ya permanente", "Já permanente",
+        ]),
+        RewardReasonTag::EmptyBag => pick([
+            "包内无可用装备", "包內無可用裝備", "No Eligible Item", "Нет подходящего предмета", "対象装備なし",
+            "대상 장비 없음", "Kein geeignetes Item", "Aucun objet éligible", "Sin objeto válido", "Sem item elegível",
+        ]),
+        RewardReasonTag::AllCoreItems => pick([
+            "包内均为核心装", "包內均為核心裝", "All Core Items", "Только ключевые", "全てコア装備",
+            "모두 핵심 장비", "Nur Kern-Items", "Uniquement objets clés", "Todo es equipo clave", "Apenas itens principais",
+        ]),
+        RewardReasonTag::NoOpenSockets => pick([
+            "无多孔空槽装备", "無多孔空槽裝備", "No Empty Sockets", "Нет пустых слотов", "空きスロットなし",
+            "빈 소켓 장비 없음", "Keine freien Sockel", "Aucun emplacement libre", "Sin ranuras vacías", "Sem espaços vazios",
+        ]),
         RewardReasonTag::SampleCount(n) => match lang {
-            Language::ZhCn => format!("{n}局"),
-            Language::ZhTw => format!("{n}局"),
+            Language::ZhCn | Language::ZhTw => format!("{n}局"),
             Language::EnUs => format!("{n} games"),
             Language::RuRu => format!("{n} игр"),
             Language::JaJp => format!("{n}戦"),
             Language::KoKr => format!("{n}판"),
             Language::DeDe => format!("{n} Spiele"),
             Language::FrFr => format!("{n} parties"),
-            Language::EsEs => format!("{n} part."),
-            Language::PtBr => format!("{n} part."),
+            Language::EsEs | Language::PtBr => format!("{n} part."),
+        },
+        RewardReasonTag::CostsOneMaxLife => pick([
+            "消耗1点生命上限", "消耗1點生命上限", "Costs 1 Max Life", "-1 макс. жизнь", "最大残機-1",
+            "최대 목숨 1 소모", "Kostet 1 max. Leben", "Coûte 1 vie max", "Cuesta 1 vida máx.", "Custa 1 vida máx.",
+        ]),
+        RewardReasonTag::DiscountCostsLife => pick([
+            "-10%商店价 · 扣1命", "-10%商店價 · 扣1命", "-10% Shop · -1 Life", "-10% магазин · -1 жизнь", "店-10%・残機-1",
+            "상점 -10% · 목숨 -1", "-10% Shop · -1 Leben", "-10% boutique · -1 vie", "-10% tienda · -1 vida", "-10% loja · -1 vida",
+        ]),
+        RewardReasonTag::CustodyGoodAugments => pick([
+            "需带强力强化 · 暂存2回合", "需帶強力強化 · 暫存2回合", "Good Aug Item (2 Rds)", "Сильное усил. (2 раунда)", "良強化装備(2R預け)",
+            "좋은 강화 장비(2R 보관)", "Gutes Aug-Item (2 Rd.)", "Bon objet (garde 2 tr.)", "Objeto fuerte (2 rondas)", "Item forte (guarda 2 rd.)",
+        ]),
+        RewardReasonTag::CustodyEmptySockets => pick([
+            "需多孔空槽 · 暂存2回合", "需多孔空槽 · 暫存2回合", "Empty-Socket Item (2 Rds)", "Пустые слоты (2 раунда)", "空き孔装備(2R預け)",
+            "빈 소켓 장비(2R 보관)", "Leere Sockel (2 Rd.)", "Emplacements vides (2 tr.)", "Ranuras vacías (2 rondas)", "Espaços vazios (2 rd.)",
+        ]),
+        RewardReasonTag::LowLivesCustodyRisk => pick([
+            "残命寄存风险高", "殘命寄存風險高", "Risky at 1 Life", "Рискованно с 1 жизнью", "残機1は預け危険",
+            "목숨 1개 보관 위험", "Riskant bei 1 Leben", "Risqué à 1 vie", "Riesgoso con 1 vida", "Arriscado com 1 vida",
+        ]),
+        RewardReasonTag::RerollWeakAugments => pick([
+            "重随冷门强化装备", "重隨冷門強化裝備", "Reroll Weak Augments", "Переролл слабых усил.", "弱い強化を再抽選",
+            "비주류 강화 재조정", "Schwache Augs neu würfeln", "Relancer faibles amélior.", "Reajustar mejoras débiles", "Rerrolar melhorias fracas",
+        ]),
+        RewardReasonTag::ScrapNonCoreOnly => pick([
+            "仅报废非核心闲置件", "僅報廢非核心閒置件", "Scrap Idle Non-Core Only", "Только лишний предмет", "非コア余剰装備のみ",
+            "비핵심 잉여 장비만", "Nur Neben-Item zerlegen", "Recycler objet secondaire", "Solo objeto prescindible", "Apenas item secundário",
+        ]),
+        RewardReasonTag::GiveIdleItem => pick([
+            "仅交闲置非核心装", "僅交閒置非核心裝", "Offer Idle Non-Core Item", "Отдайте лишний предмет", "非コア余剰装備のみ",
+            "비핵심 잉여 장비 제출", "Nur Neben-Item geben", "Offrir objet secondaire", "Dar objeto secundario", "Entregar item secundário",
+        ]),
+        RewardReasonTag::CollectCustodyItem => pick([
+            "取回寄存装备", "取回寄存裝備", "Collect Stored Item", "Забрать предмет", "預けた装備を回収",
+            "보관 장비 수령", "Item abholen", "Récupérer l'objet", "Recoger objeto", "Retirar item",
+        ]),
+        RewardReasonTag::UpgradeAugmentRarity => pick([
+            "升级强化稀有度", "升級強化稀有度", "+1 Augment Tier", "+1 редкость", "強化レア度+1",
+            "강화 등급 +1", "+1 Augment-Stufe", "+1 rareté", "+1 rareza", "+1 raridade",
+        ]),
+        RewardReasonTag::CleanseCurse => pick([
+            "净化邪异诅咒", "淨化邪異詛咒", "Cleanse Curse", "Снять проклятие", "邪異の呪い浄化",
+            "기괴한 저주 정화", "Fluch reinigen", "Purifier fléau", "Purificar maldición", "Purificar maldição",
+        ]),
+        RewardReasonTag::CleanseWeakness => pick([
+            "移除邪异弱点", "移除邪異弱點", "Remove Weakness", "Убрать слабость", "邪異の弱点除去",
+            "기괴한 약점 제거", "Schwäche entfernen", "Retirer faiblesse", "Quitar debilidad", "Remover fraqueza",
+        ]),
+        RewardReasonTag::RandomAugmentOption => pick([
+            "随机获取强化", "隨機獲取強化", "Gain Random Augment", "Случайное усиление", "ランダム強化獲得",
+            "무작위 강화 획득", "Zufälliges Augment", "Amélioration aléatoire", "Mejora aleatoria", "Melhoria aleatória",
+        ]),
+        RewardReasonTag::RandomSouvenirOption => pick([
+            "随机纪念品", "隨機紀念品", "Random Souvenir", "Случайный сувенир", "ランダム記念品",
+            "무작위 기념품", "Zufälliges Souvenir", "Souvenir aléatoire", "Recuerdo aleatorio", "Lembrança aleatória",
+        ]),
+        RewardReasonTag::FortunaHighEv => pick([
+            "期望高于稳妥", "期望高於穩妥", "Higher Avg Gold", "Выгоднее надёжного", "期待値が高い",
+            "기대 골드 높음", "Höherer Gold-Schnitt", "Meilleur gain moyen", "Mayor oro esperado", "Maior ouro médio",
+        ]),
+        RewardReasonTag::EggTeamGold => pick([
+            "降治疗换全队金币", "降治療換全隊金幣", "-Heal for Team Gold", "Меньше хила за золото", "回復減・全員金獲得",
+            "치유감소·팀 골드", "Weniger Heilung für Gold", "Moins de soin, or d'équipe", "Menos cura, oro grupal", "Menos cura, ouro do time",
+        ]),
+        RewardReasonTag::EggCashOut => pick([
+            "立即兑现全队金币", "立即兌現全隊金幣", "Team Gold Now", "Золото команде сейчас", "今すぐ全員に金",
+            "즉시 팀 골드 획득", "Team-Gold sofort", "Or d'équipe immédiat", "Oro grupal ahora", "Ouro do time agora",
+        ]),
+        RewardReasonTag::EggDoubleRisk => pick([
+            "未碎翻倍 · 碎则归零", "未碎翻倍 · 碎則歸零", "2× Gold or Lose Egg", "×2 золото или потеря", "成功で倍・破損で0",
+            "성공 시 2배·파손 시 0", "2× Gold oder Verlust", "Or ×2 ou tout perdre", "×2 oro o perderlo", "2× ouro ou perder",
+        ]),
+        RewardReasonTag::GoldForBuild => pick([
+            "稳定补出装经济", "穩定補出裝經濟", "Safe Build Gold", "Надёжное золото", "堅実に装備資金",
+            "안정적 장비 골드", "Sicheres Build-Gold", "Or sûr pour l'équipement", "Oro seguro para equipo", "Ouro seguro para build",
+        ]),
+        RewardReasonTag::ClownTradeoff(effect) => match effect {
+            ClownEffectKind::TubbyGrow => pick([
+                "+25%生命 / -15移速", "+25%生命 / -15移速", "+25% HP / -15 MS", "+25% HP / -15 ск.", "+25%HP / -15移動",
+                "+25%체력 / -15이속", "+25% LP / -15 Tempo", "+25% PV / -15 Vit.", "+25% Vida / -15 Vel.", "+25% Vida / -15 Vel.",
+            ]),
+            ClownEffectKind::TubbyShrink => pick([
+                "+65移速 / -10%生命", "+65移速 / -10%生命", "+65 MS / -10% HP", "+65 ск. / -10% HP", "+65移動 / -10%HP",
+                "+65이속 / -10%체력", "+65 Tempo / -10% LP", "+65 Vit. / -10% PV", "+65 Vel. / -10% Vida", "+65 Vel. / -10% Vida",
+            ]),
+            ClownEffectKind::KeenoCdr => pick([
+                "+9%冷缩 / -30范围", "+9%冷縮 / -30範圍", "+9% CDR / -30 AoE", "+9% КД / -30 радиус", "+9%CD短縮 / -30範囲",
+                "+9%쿨감 / -30범위", "+9% CDR / -30 Fläche", "+9% CDR / -30 Zone", "+9% CDR / -30 Área", "+9% CDR / -30 Área",
+            ]),
+            ClownEffectKind::KeenoAoe => pick([
+                "+65范围 / -8%冷缩", "+65範圍 / -8%冷縮", "+65 AoE / -8% CDR", "+65 радиус / -8% КД", "+65範囲 / -8%CD短縮",
+                "+65범위 / -8%쿨감", "+65 Fläche / -8% CDR", "+65 Zone / -8% CDR", "+65 Área / -8% CDR", "+65 Área / -8% CDR",
+            ]),
+            ClownEffectKind::BashyGlassCannon => pick([
+                "+10%输出 / +10%承伤", "+10%輸出 / +10%承傷", "+10% Dmg / +10% Taken", "+10% урон / +10% по себе", "+10%与ダメ / +10%被ダメ",
+                "+10%피해 / +10%받는피해", "+10% Schaden / +10% erl.", "+10% Dégâts / +10% subis", "+10% Daño / +10% recib.", "+10% Dano / +10% receb.",
+            ]),
+            ClownEffectKind::ZappySpellAmp => pick([
+                "+8%技能增强", "+8%技能增強", "+8% Spell Amp", "+8% к заклинаниям", "+8%魔法増幅",
+                "+8%주문 증폭", "+8% Zauberschaden", "+8% Dégâts des sorts", "+8% Amplif. hechizos", "+8% Amplif. magias",
+            ]),
+            ClownEffectKind::ZappyMagicRes => pick([
+                "+15%魔法抗性", "+15%魔法抗性", "+15% Magic Res", "+15% сопр. магии", "+15%魔法耐性",
+                "+15%마법 저항", "+15% Magieresistenz", "+15% Rés. magique", "+15% Res. mágica", "+15% Res. mágica",
+            ]),
+            ClownEffectKind::SplashySwap {
+                is_plunge,
+                gain,
+                lose,
+            } => {
+                let (g_val, l_val) = if *is_plunge { (30, 20) } else { (10, 5) };
+                format!(
+                    "+{g_val}{} / -{l_val}{}",
+                    attr_short_label(lang, *gain),
+                    attr_short_label(lang, *lose)
+                )
+            }
         },
     }
 }
@@ -2136,60 +2279,76 @@ pub fn format_visitor_custody(lang: Language, item_id: &str) -> String {
     )
 }
 
-/// Official localized visitor name (all 17 Midway visitors + DoorPrize).
+/// Official Valve localized visitor name (single source of truth across all 17 Midway visitors + DoorPrize).
 pub fn visitor_name(lang: Language, npc: &str) -> &'static str {
     let row: [&'static str; 10] = match npc {
-        "DoorPrize" => [
+        "DoorPrize" | "Door Prize" => [
             "开局纪念品", "開局紀念品", "Door Prize", "Стартовый приз", "開幕記念品",
             "시작 기념품", "Startgeschenk", "Prix d'entrée", "Premio inicial", "Prêmio inicial",
         ],
-        "Bashy" => [
-            "巴希", "巴希", "Bashy", "Бэши", "バッシー",
-            "배시", "Bashy", "Bashy", "Bashy", "Bashy",
-        ],
-        "Crumpy" => [
-            "克兰皮", "克蘭皮", "Crumpy", "Крампи", "クランピー",
+        "Crumpy" | "SouvenirDealer" => [
+            "炸毛怪", "炸毛怪", "Crumpy", "Крампи", "クランピー",
             "크럼피", "Crumpy", "Crumpy", "Crumpy", "Crumpy",
         ],
+        "Pogo" | "ScrollDealer" => [
+            "波戈", "波戈", "Pogo", "Пого", "ポゴ",
+            "포고", "Pogo", "Pogo", "Pogo", "Pogo",
+        ],
+        "Asmodeal" | "LifeBroker" | "Life Broker" => [
+            "阿斯摩蒂尔", "阿斯摩蒂爾", "Asmodeal", "Асмодил", "アスモディール",
+            "아스모딜", "Asmodeal", "Asmodeal", "Asmodeal", "Asmodeal",
+        ],
         "Doozy" => [
-            "杜齐", "杜齊", "Doozy", "Дузи", "ドゥージー",
+            "超绝蛙", "超絕蛙", "Doozy", "Дузи", "ドゥージー",
             "두지", "Doozy", "Doozy", "Doozy", "Doozy",
         ],
-        "EggKeeper" => [
-            "守蛋人", "守蛋人", "Egg Keeper", "Хранитель яйца", "卵の番人",
-            "알 지킴이", "Eierhüter", "Gardien de l'œuf", "Guardián del huevo", "Guardião do ovo",
+        "Ditto" | "Copycat" => [
+            "复印哥", "複印哥", "Ditto", "Дитто", "ディット",
+            "디토", "Ditto", "Ditto", "Ditto", "Ditto",
         ],
-        "OgreMagi" => [
-            "食人魔魔法师", "食人魔魔法師", "Ogre Magi", "Ogre Magi", "オーガ・マギ",
-            "오거 마법사", "Ogre Magi", "Ogre Magi", "Ogre Magi", "Ogre Magi",
+        "Shifty" | "AugmentSmith" => [
+            "老滑头", "老滑頭", "Shifty", "Шифти", "シフティ",
+            "시프티", "Shifty", "Shifty", "Shifty", "Shifty",
         ],
-        "ScrollDealer" => [
-            "强化商人", "強化商人", "Scroll Dealer", "Торговец свитками", "強化商人",
-            "주문서 상인", "Schriftrollenhändler", "Marchand de parchemins", "Mercader de pergaminos", "Mercador de pergaminos",
+        "Smitty" | "AugmentTuner" | "Old Iron" | "Iron" => [
+            "老铁", "老鐵", "Smitty", "Смитти", "スミッティ",
+            "스미티", "Smitty", "Smitty", "Smitty", "Smitty",
         ],
-        "SouvenirDealer" => [
-            "纪念品商人", "紀念品商人", "Souvenir Dealer", "Торговец сувенирами", "記念品商人",
-            "기념품 상인", "Souvenirhändler", "Marchand de souvenirs", "Mercader de recuerdos", "Mercador de lembranças",
+        "Recycleseus" | "Scrappy" => [
+            "破烂王", "破爛王", "Recycleseus", "Утильсей", "リサイクレウス",
+            "리사이클레우스", "Recycleseus", "Recycleseus", "Recycleseus", "Recycleseus",
         ],
-        "Splashy" => [
-            "斯普拉希", "斯普拉希", "Splashy", "Сплэши", "スプラッシー",
-            "스플래시", "Splashy", "Splashy", "Splashy", "Splashy",
+        "Fortuna" | "OgreMagi" => [
+            "福尔图娜", "福爾圖娜", "Fortuna", "Фортуна", "フォルトゥナ",
+            "포르투나", "Fortuna", "Fortuna", "Fortuna", "Fortuna",
         ],
-        "Tonko" => [
-            "通科", "通科", "Tonko", "Тонко", "トンコ",
-            "통코", "Tonko", "Tonko", "Tonko", "Tonko",
-        ],
-        "Tubby" => [
-            "塔比", "塔比", "Tubby", "Табби", "タビー",
-            "터비", "Tubby", "Tubby", "Tubby", "Tubby",
-        ],
-        "Zappy" => [
-            "扎皮", "扎皮", "Zappy", "Заппи", "ザッピー",
-            "재피", "Zappy", "Zappy", "Zappy", "Zappy",
+        "Eggmund" | "EggKeeper" | "Egg" => [
+            "蛋叔", "蛋叔", "Eggmund", "Яйцмунд", "エッグムンド",
+            "에그문드", "Eggmund", "Eggmund", "Eggmund", "Eggmund",
         ],
         "Rubick" => [
             "拉比克", "拉比克", "Rubick", "Рубик", "ルービック",
             "루빅", "Rubick", "Rubick", "Rubick", "Rubick",
+        ],
+        "Bashy" => [
+            "斯小达", "斯小達", "Bashy", "Бэши", "バッシー",
+            "배시", "Bashy", "Bashy", "Bashy", "Bashy",
+        ],
+        "Keeno" | "Tonko" => [
+            "憨包", "憨包", "Keeno", "Кино", "キーノ",
+            "키노", "Keeno", "Keeno", "Keeno", "Keeno",
+        ],
+        "Tubby" => [
+            "肥仔", "肥仔", "Tubby", "Табби", "タビー",
+            "터비", "Tubby", "Tubby", "Tubby", "Tubby",
+        ],
+        "Splashy" => [
+            "斯小拉", "斯小拉", "Splashy", "Сплэши", "スプラッシー",
+            "스플래시", "Splashy", "Splashy", "Splashy", "Splashy",
+        ],
+        "Zappy" => [
+            "闪闪", "閃閃", "Zappy", "Заппи", "ザッピー",
+            "재피", "Zappy", "Zappy", "Zappy", "Zappy",
         ],
         _ => [
             "访客事件", "訪客事件", "Visitor", "Гость", "訪問者",
@@ -2199,76 +2358,206 @@ pub fn visitor_name(lang: Language, npc: &str) -> &'static str {
     lang.pick10(row)
 }
 
-/// Official localized visitor option label (zero raw IDs like `buy`, `random_affix`, `glass_cannon`).
+/// Official localized visitor option label across all 17 visitors & 10 languages
+/// (zero fallback to `"Visitor Option"`, zero raw IDs, zero Pogo "Buy" mistranslations,
+/// zero Asmodeal `"金色"` mistranslation, exact direction for all 12 Splashy swaps).
 pub fn visitor_option_name(lang: Language, option: &str) -> String {
-    // 1. Check souvenir catalog first
-    let short = option
-        .trim()
-        .to_ascii_lowercase();
-    let short = short
+    let raw_low = option.trim().to_ascii_lowercase();
+    // 1. Dynamic exact direction for all 12 Splashy attribute swaps (short or full affix ID)
+    if let Some((is_plunge, g, l)) = crate::core::midway::data::parse_splashy_swap(&raw_low) {
+        use crate::core::midway::mom_engine::AttrKind;
+        if let (Some(gain), Some(lose)) = (AttrKind::from_str_code(g), AttrKind::from_str_code(l)) {
+            let prefix = if is_plunge {
+                lang.pick10([
+                    "深潜", "深潛", "Plunge", "Нырок", "ダイブ",
+                    "잠수", "Tieftauch", "Plongeon", "Inmersión", "Mergulho",
+                ])
+            } else {
+                lang.pick10([
+                    "浅溅", "淺濺", "Splash", "Всплеск", "スプラッシュ",
+                    "물보라", "Platscher", "Éclaboussure", "Salpicón", "Respingo",
+                ])
+            };
+            return format!(
+                "{prefix} +{} / -{}",
+                attr_short_label(lang, gain),
+                attr_short_label(lang, lose)
+            );
+        }
+    }
+
+    // 2. Check souvenir catalog first
+    let short = raw_low
         .strip_prefix("item_dark_carnival_relic_")
-        .unwrap_or(&short);
+        .unwrap_or(&raw_low);
     if let Some(arr) = catalog().souvenirs.get(short) {
         return arr[lang.index()].clone();
     }
-    // 2. Check item catalog
+    // 3. Check item catalog (covers Asmodeal items & Unwavering Condition)
     let key = canonical_item_key(short);
     if let Some(arr) = catalog().items.get(key) {
         return arr[lang.index()].clone();
     }
-    // 3. Known visitor action keys
-    let row: [&'static str; 10] = match short {
+    // 4. Normalize EventNPC affix prefixes to canonical action keys
+    let action_key = short
+        .strip_prefix("item_dark_carnival_affix_event_npc_")
+        .map(|rest| {
+            rest.strip_prefix("tiny_")
+                .or_else(|| rest.strip_prefix("tonko_"))
+                .or_else(|| rest.strip_prefix("zappy_"))
+                .or_else(|| {
+                    if rest == "life_broker_shop_discount" {
+                        Some("trade_shop_discount")
+                    } else {
+                        rest.strip_prefix("life_broker_")
+                    }
+                })
+                .unwrap_or(rest)
+        })
+        .unwrap_or(short);
+
+    // 5. Complete exhaustive table of all visitor actions & clown affixes across all 10 languages
+    let row: [&'static str; 10] = match action_key {
+        // Pogo (ScrollDealer) — FREE 3-pick, zero "Buy / 购买" mistranslation!
         "buy" => [
-            "购买商品", "購買商品", "Buy Offer", "Купить", "購入する",
-            "상품 구매", "Angebot kaufen", "Acheter", "Comprar oferta", "Comprar oferta",
-        ],
-        "buy_second" => [
-            "购买第二件", "購買第二件", "Buy Second", "Купить второй", "2つ目を購入",
-            "두 번째 구매", "Zweites kaufen", "Acheter le second", "Comprar segundo", "Comprar segundo",
+            "强化升级工具", "強化升級工具", "Augment Upgrader", "Улучшение усилений", "強化アップグレーダー",
+            "강화 업그레이드 도구", "Augment-Verbesserer", "Améliorateur d'augment", "Mejorador de mejora", "Aprimorador de melhoria",
         ],
         "buy_cleanse_tool" => [
-            "购买净化工具", "購買淨化工具", "Buy Cleanse Tool", "Купить очищение", "浄化ツールを購入",
-            "정화 도구 구매", "Reinigung kaufen", "Outil de purification", "Comprar purificador", "Comprar purificador",
+            "强化净化工具", "強化淨化工具", "Augment Cleanser", "Очищение усилений", "強化浄化ツール",
+            "강화 정화 도구", "Augment-Reiniger", "Purificateur d'augment", "Purificador de mejora", "Purificador de melhoria",
         ],
         "random_affix" => [
             "随机强化", "隨機強化", "Random Augment", "Случайное усиление", "ランダム強化",
-            "무작위 강화", "Zufälliges Augment", "Amélioration aléatoire", "Mejora aleatoria", "Aprimoramento aleatório",
+            "무작위 강화", "Zufälliges Augment", "Amélioration aléatoire", "Mejora aleatoria", "Melhoria aleatória",
         ],
-        "souvenir_augment" => [
+        // Crumpy / Door Prize
+        "buy_second" => [
+            "第二件纪念品", "第二件紀念品", "Second Souvenir", "Второй сувенир", "2つ目の記念品",
+            "두 번째 기념품", "Zweites Souvenir", "Second souvenir", "Segundo recuerdo", "Segunda lembrança",
+        ],
+        "augment" | "souvenir_augment" => [
             "纪念品强化", "紀念品強化", "Souvenir Augment", "Усиление сувенира", "記念品強化",
-            "기념품 강화", "Souvenir-Augment", "Amélioration de souvenir", "Mejora de recuerdo", "Aprimoramento de lembrança",
+            "기념품 강화", "Souvenir-Augment", "Amélioration de souvenir", "Mejora de recuerdo", "Melhoria de lembrança",
         ],
-        "glass_cannon" => [
-            "玻璃大炮", "玻璃大砲", "Glass Cannon", "Стеклянная пушка", "グラスキャノン",
-            "유리 대포", "Glaskanone", "Canon de verre", "Cañón de cristal", "Canhão de vidro",
+        "random_souvenir" => [
+            "随机纪念品", "隨機紀念品", "Random Souvenir", "Случайный сувенир", "ランダム記念品",
+            "무작위 기념품", "Zufälliges Souvenir", "Souvenir aléatoire", "Recuerdo aleatorio", "Lembrança aleatória",
         ],
-        "gold" | "random_gold" => [
-            "领取金币", "領取金幣", "Take Gold", "Взять золото", "ゴールド獲得",
-            "골드 획득", "Gold nehmen", "Prendre l'or", "Tomar oro", "Pegar ouro",
+        // Service visitors: Ditto / Shifty / Smitty / Recycleseus
+        "duplicate" => [
+            "复制强化", "複製強化", "Duplicate Augment", "Дублировать усиление", "強化を複製",
+            "강화 복제", "Augment duplizieren", "Dupliquer l'amélioration", "Duplicar mejora", "Duplicar melhoria",
         ],
-        "gain" => [
-            "接受增益", "接受增益", "Take Buff", "Принять усиление", "強化を受け取る",
-            "효과 획득", "Bonus nehmen", "Prendre le bonus", "Aceptar mejora", "Aceitar bônus",
+        "fill" => [
+            "填满强化镶孔", "填滿強化鑲孔", "Fill Augment Slots", "Заполнить слоты", "強化スロットを埋める",
+            "강화 소켓 채우기", "Augment-Sockel füllen", "Remplir les emplacements", "Llenar ranuras", "Preencher espaços",
         ],
-        "double_or_nothing" => [
-            "翻倍孤注", "翻倍孤注", "Double or Nothing", "Всё или ничего", "ダブル・オア・ナッシング",
-            "모 아니면 도", "Alles oder nichts", "Quitte ou double", "Doble o nada", "Dobro ou nada",
+        "collect" => [
+            "取回物品", "取回物品", "Collect Item", "Забрать предмет", "装備を受け取る",
+            "장비 수령", "Item abholen", "Récupérer l'objet", "Recoger objeto", "Retirar item",
+        ],
+        "nothing_to_collect" | "leave" | "decline_egg" => [
+            "离开", "離開", "Leave", "Уйти", "立ち去る",
+            "떠나기", "Gehen", "Partir", "Salir", "Sair",
+        ],
+        "reroll" => [
+            "调整强化", "調整強化", "Tune Augments", "Настроить усиления", "強化を調整",
+            "강화 조정", "Augmente abstimmen", "Ajuster les améliorations", "Ajustar mejoras", "Ajustar melhorias",
+        ],
+        "scrap" => [
+            "报废物品", "報廢物品", "Scrap Item", "Разобрать предмет", "装備を廃棄",
+            "장비 분해", "Item zerlegen", "Recycler l'objet", "Desguazar objeto", "Sucatear item",
+        ],
+        // Doozy
+        "charge" | "item_extra_charge" => [
+            "+1 物品充能强化", "+1 物品充能強化", "+1 Item Charge", "+1 заряд предмета", "アイテムチャージ+1",
+            "아이템 충전 +1", "+1 Item-Aufladung", "+1 charge d'objet", "+1 carga de objeto", "+1 carga de item",
+        ],
+        "amplifier" | "universal_amplifier" => [
+            "强化增幅", "強化增幅", "Augment Amplifier", "Усилитель усилений", "強化増幅",
+            "강화 증폭", "Augment-Verstärker", "Amplificateur d'augment", "Amplificador de mejora", "Amplificador de melhoria",
+        ],
+        // Asmodeal (LifeBroker) — NEVER "金色"!
+        "trade_gold" => [
+            "换取金币", "換取金幣", "Trade for Gold", "Обменять на золото", "ゴールドに交換",
+            "골드로 교환", "Gegen Gold tauschen", "Échanger contre de l'or", "Cambiar por oro", "Trocar por ouro",
+        ],
+        "hexed" | "trade_shop_discount" => [
+            "诅咒特价强化", "詛咒特價強化", "Hexed Bargain", "Проклятая скидка", "呪いの特価強化",
+            "저주받은 특가 강화", "Verfluchtes Schnäppchen", "Aubaine maudite", "Ganga maldita", "Pechincha amaldiçoada",
+        ],
+        "trade_unwavering_condition" => [
+            "坚毅之件", "堅毅之件", "Unwavering Condition", "Непоколебимость", "揺るぎない条件",
+            "흔들리지 않는 조건", "Unerschütterlich", "Condition inébranlable", "Condición firme", "Condição inabalável",
+        ],
+        // Rubick
+        "give_item" => [
+            "献祭物品", "獻祭物品", "Offer an Item", "Предложить предмет", "装備を差し出す",
+            "장비 바치기", "Item anbieten", "Offrir un objet", "Ofrecer un objeto", "Oferecer um item",
+        ],
+        "buy_item_dark_carnival_tome_of_aghanim" => [
+            "购买阿哈利姆之书", "購買阿哈利姆之書", "Purchase the Tome", "Купить том Аганима", "アガニムの書を購入",
+            "아가님의 서 구매", "Foliant kaufen", "Acheter le tome", "Comprar el tomo", "Comprar o tomo",
+        ],
+        "buy_item_dark_carnival_scroll_of_aghanim" => [
+            "购买阿哈利姆卷轴", "購買阿哈利姆卷軸", "Purchase the Scroll", "Купить свиток Аганима", "アガニムの巻物を購入",
+            "아가님의 주문서 구매", "Schriftrolle kaufen", "Acheter le parchemin", "Comprar el pergamino", "Comprar o pergaminho",
+        ],
+        // Eggmund (EggKeeper)
+        "take_egg" => [
+            "拿走蛋", "拿走蛋", "Take the Egg", "Взять яйцо", "卵を取る",
+            "알 가져가기", "Ei nehmen", "Prendre l'œuf", "Tomar el huevo", "Pegar o ovo",
         ],
         "turn_in_egg" => [
-            "交付彩蛋", "交付彩蛋", "Turn In Egg", "Сдать яйцо", "卵を渡す",
-            "알 반납", "Ei abgeben", "Rendre l'œuf", "Entregar huevo", "Entregar ovo",
+            "交出蛋", "交出蛋", "Turn In the Egg", "Сдать яйцо", "卵を渡す",
+            "알 반납", "Ei abgeben", "Rendre l'œuf", "Entregar el huevo", "Entregar o ovo",
         ],
-        "item_extra_charge" => [
-            "额外充能次数", "額外充能次數", "Extra Charge", "Дополнительный заряд", "追加チャージ回数",
-            "추가 충전 횟수", "Zusätzliche Aufladung", "Charge supplémentaire", "Carga adicional", "Carga adicional",
+        "double_or_nothing" => [
+            "翻倍或零蛋", "翻倍或零蛋", "Double or Nothing", "Всё или ничего", "ダブル・オア・ナッシング",
+            "모 아니면 도", "Alles oder nichts", "Quitte ou double", "Doble o nada", "Dobro ou nada",
         ],
-        "universal_amplifier" => [
-            "强化威力", "強化威力", "Augment Power", "Мощь усилений", "強化威力",
-            "강화 위력", "Augment-Stärke", "Puissance d'amélioration", "Poder de mejora", "Poder de aprimoramento",
+        // Fortuna (OgreMagi)
+        "random_gold" => [
+            "搏一搏宝箱", "搏一搏寶箱", "Reach for the Chest", "Открыть сундук", "宝箱に手を伸ばす",
+            "보물상자 도전", "Nach der Truhe greifen", "Tenter le coffre", "Abrir el cofre", "Arriscar o baú",
         ],
-        s if s.starts_with("plunge_") || s.starts_with("splash_") => [
-            "属性转换", "屬性轉換", "Attribute Swap", "Обмен атрибутов", "属性変換",
-            "능력치 전환", "Attributtausch", "Échange d'attribut", "Cambio de atributo", "Troca de atributo",
+        "gain" => [
+            "稳妥选项", "穩妥選項", "Safe Option", "Надёжный вариант", "堅実な選択",
+            "안전한 선택", "Sichere Wahl", "Option sûre", "Opción segura", "Opção segura",
+        ],
+        // 5 Clowns (Tubby / Keeno / Bashy / Zappy + Take the Gold)
+        "gold" => [
+            "拿走金钱", "拿走金錢", "Take the Gold", "Взять золото", "ゴールドを受け取る",
+            "골드 받기", "Gold nehmen", "Prendre l'or", "Tomar el oro", "Pegar o ouro",
+        ],
+        "grow" => [
+            "长大强化", "長大強化", "Grow Augment", "Усиление роста", "巨大化強化",
+            "거대화 강화", "Wachstums-Augment", "Amélioration Croissance", "Mejora de crecimiento", "Melhoria Crescer",
+        ],
+        "shrink" => [
+            "缩小强化", "縮小強化", "Shrink Augment", "Усиление сжатия", "縮小化強化",
+            "축소화 강화", "Schrumpf-Augment", "Amélioration Rétrécissement", "Mejora de encogimiento", "Melhoria Encolher",
+        ],
+        "cooldown_reduction" => [
+            "冷却时间减少强化", "冷卻時間減少強化", "Cooldown Reduction", "Снижение перезарядки", "クールダウン短縮",
+            "쿨다운 감소 강화", "Abklingzeit-Reduktion", "Réduction des temps", "Reducción de recarga", "Redução de recarga",
+        ],
+        "aoe_bonus" => [
+            "作用范围强化", "作用範圍強化", "Area of Effect", "Радиус действия", "効果範囲強化",
+            "효과 범위 강화", "Wirkungsbereich", "Zone d'effet", "Área de efecto", "Área de efeito",
+        ],
+        "glass_cannon" => [
+            "玻璃大炮强化", "玻璃大砲強化", "Glass Cannon", "Стеклянная пушка", "グラスキャノン",
+            "유리 대포 강화", "Glaskanone", "Canon de verre", "Cañón de cristal", "Canhão de vidro",
+        ],
+        "spell_amp" => [
+            "技能增强强化", "技能增強強化", "Spell Amplification", "Усиление заклинаний", "魔法増幅強化",
+            "주문 증폭 강화", "Zauberverstärkung", "Amplification des sorts", "Amplificación de hechizos", "Amplificação mágica",
+        ],
+        "magic_resistance" => [
+            "魔法抗性强化", "魔法抗性強化", "Magic Resistance", "Сопротивление магии", "魔法耐性強化",
+            "마법 저항 강화", "Magieresistenz", "Résistance magique", "Resistencia mágica", "Resistência mágica",
         ],
         _ => [
             "访客选项", "訪客選項", "Visitor Option", "Выбор гостя", "訪問者の選択肢",
@@ -3090,5 +3379,286 @@ mod tests {
         assert_eq!(tr(Language::ZhCn, UiKey::HeroRecsTitle), "英雄选择");
         assert_eq!(tr(Language::ZhCn, UiKey::PickRecs), "优选英雄");
         assert_eq!(tr(Language::ZhCn, UiKey::BanRecs), "优先禁用");
+    }
+
+    #[test]
+    fn v062_all_17_visitors_and_options_10_lang_zero_fallback_and_official_names() {
+        use crate::core::midway::mom_engine::{
+            AttrKind, ClownEffectKind, RewardReasonTag,
+        };
+
+        // 1. Official Simplified Chinese names for all 17 visitors (zero transliterated private names)
+        let official_zh_pairs = [
+            ("Ditto", "复印哥"),
+            ("Shifty", "老滑头"),
+            ("AugmentSmith", "老滑头"),
+            ("Smitty", "老铁"),
+            ("AugmentTuner", "老铁"),
+            ("Recycleseus", "破烂王"),
+            ("Scrappy", "破烂王"),
+            ("Doozy", "超绝蛙"),
+            ("Pogo", "波戈"),
+            ("ScrollDealer", "波戈"),
+            ("Asmodeal", "阿斯摩蒂尔"),
+            ("LifeBroker", "阿斯摩蒂尔"),
+            ("Eggmund", "蛋叔"),
+            ("EggKeeper", "蛋叔"),
+            ("Rubick", "拉比克"),
+            ("Fortuna", "福尔图娜"),
+            ("OgreMagi", "福尔图娜"),
+            ("Crumpy", "炸毛怪"),
+            ("SouvenirDealer", "炸毛怪"),
+            ("DoorPrize", "开局纪念品"),
+            ("Bashy", "斯小达"),
+            ("Keeno", "憨包"),
+            ("Tonko", "憨包"),
+            ("Tubby", "肥仔"),
+            ("Splashy", "斯小拉"),
+            ("Zappy", "闪闪"),
+        ];
+        for (npc, expected_zh) in official_zh_pairs {
+            assert_eq!(
+                visitor_name(Language::ZhCn, npc),
+                expected_zh,
+                "visitor_name(ZhCn, {npc}) must match official translation"
+            );
+            assert_eq!(
+                crate::core::midway::mom_engine::npc_zh_label(npc),
+                expected_zh,
+                "mom_engine::npc_zh_label({npc}) must share single source of truth"
+            );
+            for &lang in &Language::ALL {
+                let s = visitor_name(lang, npc);
+                assert!(!s.is_empty());
+                assert_ne!(
+                    s,
+                    visitor_name(lang, "__unknown_npc__"),
+                    "visitor_name({lang:?}, {npc}) fell back to generic Visitor!"
+                );
+                if !matches!(lang, Language::ZhCn | Language::ZhTw | Language::JaJp) {
+                    assert!(
+                        !contains_cjk(s),
+                        "CJK leak in visitor_name({lang:?}, {npc}): {s}"
+                    );
+                }
+            }
+        }
+
+        // 2. Exhaustive 10-language zero-fallback check for ALL visitor option IDs
+        let all_opts: &[&str] = &[
+            "duplicate",
+            "scrap",
+            "reroll",
+            "fill",
+            "collect",
+            "nothing_to_collect",
+            "leave",
+            "decline_egg",
+            "charge",
+            "item_extra_charge",
+            "amplifier",
+            "universal_amplifier",
+            "hexed",
+            "trade_shop_discount",
+            "trade_gold",
+            "trade_unwavering_condition",
+            "take_egg",
+            "turn_in_egg",
+            "double_or_nothing",
+            "augment",
+            "souvenir_augment",
+            "random_souvenir",
+            "give_item",
+            "buy_item_dark_carnival_tome_of_aghanim",
+            "buy_item_dark_carnival_scroll_of_aghanim",
+            "buy",
+            "buy_second",
+            "buy_cleanse_tool",
+            "random_affix",
+            "random_gold",
+            "gain",
+            "gold",
+            "grow",
+            "shrink",
+            "cooldown_reduction",
+            "aoe_bonus",
+            "glass_cannon",
+            "spell_amp",
+            "magic_resistance",
+            // Full EventNPC affix IDs
+            "item_dark_carnival_affix_event_npc_tiny_grow",
+            "item_dark_carnival_affix_event_npc_tiny_shrink",
+            "item_dark_carnival_affix_event_npc_tonko_cooldown_reduction",
+            "item_dark_carnival_affix_event_npc_tonko_aoe_bonus",
+            "item_dark_carnival_affix_event_npc_glass_cannon",
+            "item_dark_carnival_affix_event_npc_zappy_spell_amp",
+            "item_dark_carnival_affix_event_npc_zappy_magic_resistance",
+            "item_dark_carnival_affix_event_npc_life_broker_shop_discount",
+            // All 12 Splashy swaps (both short and full affix IDs)
+            "plunge_str_agi",
+            "plunge_str_int",
+            "plunge_agi_str",
+            "plunge_agi_int",
+            "plunge_int_str",
+            "plunge_int_agi",
+            "splash_str_agi",
+            "splash_str_int",
+            "splash_agi_str",
+            "splash_agi_int",
+            "splash_int_str",
+            "splash_int_agi",
+            "item_dark_carnival_affix_event_npc_splashy_plunge_str_agi",
+            "item_dark_carnival_affix_event_npc_splashy_splash_int_agi",
+        ];
+
+        for &lang in &Language::ALL {
+            let fallback_sentinel = visitor_option_name(lang, "__nonexistent_visitor_opt__");
+            for &opt in all_opts {
+                let lbl = visitor_option_name(lang, opt);
+                assert!(!lbl.is_empty(), "empty option {opt} in {lang:?}");
+                assert_ne!(
+                    lbl, fallback_sentinel,
+                    "visitor_option_name({lang:?}, {opt:?}) fell back to generic {fallback_sentinel:?}!"
+                );
+                assert_ne!(lbl, opt, "raw option id leaked in {lang:?}: {opt}");
+                if !matches!(lang, Language::ZhCn | Language::ZhTw | Language::JaJp) {
+                    assert!(
+                        !contains_cjk(&lbl),
+                        "CJK leak in visitor_option_name({lang:?}, {opt}): {lbl}"
+                    );
+                }
+            }
+
+            // Pogo free 3-pick must NEVER contain "购买" / "購買" / "Buy" / "Купить" / "購入" / "구매"
+            for pogo_opt in ["buy", "buy_cleanse_tool"] {
+                let lbl = visitor_option_name(lang, pogo_opt);
+                let low = lbl.to_lowercase();
+                for bad in ["购买", "購買", "buy", "купить", "購入", "구매", "kaufen", "acheter", "comprar"] {
+                    assert!(
+                        !low.contains(bad),
+                        "Pogo free tool {pogo_opt} ({lang:?}) still contains buy word {bad:?}: {lbl:?}"
+                    );
+                }
+            }
+
+            // Asmodeal trade_gold must NEVER be "金色"
+            let tg = visitor_option_name(lang, "trade_gold");
+            assert_ne!(tg, "金色", "Asmodeal trade_gold regressed to 金色!");
+
+            // All 12 Splashy swaps must be mutually distinct in every language (never collapsed to "Attribute Swap")
+            let mut splashy_labels = std::collections::HashSet::new();
+            for sopt in [
+                "plunge_str_agi", "plunge_str_int", "plunge_agi_str",
+                "plunge_agi_int", "plunge_int_str", "plunge_int_agi",
+                "splash_str_agi", "splash_str_int", "splash_agi_str",
+                "splash_agi_int", "splash_int_str", "splash_int_agi",
+            ] {
+                let lbl = visitor_option_name(lang, sopt);
+                assert!(
+                    splashy_labels.insert(lbl.clone()),
+                    "Splashy swap {sopt} collapsed to duplicate label {lbl:?} in {lang:?}"
+                );
+            }
+        }
+        assert_eq!(visitor_option_name(Language::ZhCn, "trade_gold"), "换取金币");
+        assert_eq!(visitor_option_name(Language::ZhCn, "buy"), "强化升级工具");
+        assert_eq!(visitor_option_name(Language::ZhCn, "buy_cleanse_tool"), "强化净化工具");
+        assert_eq!(visitor_option_name(Language::ZhCn, "random_affix"), "随机强化");
+
+        // 3. Exhaustive 10-language check for ALL RewardReasonTag variants (incl. strict zh-TW check)
+        let all_reasons = [
+            RewardReasonTag::PassiveChargeFor { item_id: "item_dc_ballista".into() },
+            RewardReasonTag::SynergyTarget { item_id: "item_echo_sabre".into() },
+            RewardReasonTag::InsufficientGold,
+            RewardReasonTag::MissingSouvenir,
+            RewardReasonTag::LastLifeGuard,
+            RewardReasonTag::TooLateForDiscount,
+            RewardReasonTag::TooLateForCustody,
+            RewardReasonTag::AlreadyOwnedPermanent,
+            RewardReasonTag::EmptyBag,
+            RewardReasonTag::AllCoreItems,
+            RewardReasonTag::NoOpenSockets,
+            RewardReasonTag::SampleCount(128),
+            RewardReasonTag::CostsOneMaxLife,
+            RewardReasonTag::DiscountCostsLife,
+            RewardReasonTag::CustodyGoodAugments,
+            RewardReasonTag::CustodyEmptySockets,
+            RewardReasonTag::LowLivesCustodyRisk,
+            RewardReasonTag::RerollWeakAugments,
+            RewardReasonTag::ScrapNonCoreOnly,
+            RewardReasonTag::GiveIdleItem,
+            RewardReasonTag::CollectCustodyItem,
+            RewardReasonTag::UpgradeAugmentRarity,
+            RewardReasonTag::CleanseCurse,
+            RewardReasonTag::CleanseWeakness,
+            RewardReasonTag::RandomAugmentOption,
+            RewardReasonTag::RandomSouvenirOption,
+            RewardReasonTag::FortunaHighEv,
+            RewardReasonTag::EggTeamGold,
+            RewardReasonTag::EggCashOut,
+            RewardReasonTag::EggDoubleRisk,
+            RewardReasonTag::GoldForBuild,
+            RewardReasonTag::ClownTradeoff(ClownEffectKind::TubbyGrow),
+            RewardReasonTag::ClownTradeoff(ClownEffectKind::TubbyShrink),
+            RewardReasonTag::ClownTradeoff(ClownEffectKind::KeenoCdr),
+            RewardReasonTag::ClownTradeoff(ClownEffectKind::KeenoAoe),
+            RewardReasonTag::ClownTradeoff(ClownEffectKind::BashyGlassCannon),
+            RewardReasonTag::ClownTradeoff(ClownEffectKind::ZappySpellAmp),
+            RewardReasonTag::ClownTradeoff(ClownEffectKind::ZappyMagicRes),
+            RewardReasonTag::ClownTradeoff(ClownEffectKind::SplashySwap {
+                is_plunge: true,
+                gain: AttrKind::Str,
+                lose: AttrKind::Agi,
+            }),
+            RewardReasonTag::ClownTradeoff(ClownEffectKind::SplashySwap {
+                is_plunge: false,
+                gain: AttrKind::Int,
+                lose: AttrKind::Str,
+            }),
+        ];
+        const SIMP_CHECK: &[char] = &[
+            '钱', '仅', '临', '终', '无', '备', '为', '装', '点', '价', '带', '强', '暂',
+            '残', '险', '随', '门', '报', '废', '闲', '净', '诅', '获', '机', '纪', '于',
+            '稳', '疗', '换', '队', '兑', '现', '归', '补', '经', '济', '缩', '范', '围',
+            '输', '伤', '复', '头', '铁', '烂', '绝', '尔', '图', '达', '闪', '潜', '溅',
+            '满', '镶', '调', '献', '离', '开', '宝', '购', '书', '币',
+        ];
+        for &lang in &Language::ALL {
+            for r in &all_reasons {
+                let s = format_reward_reason(lang, r);
+                assert!(!s.is_empty(), "empty reason {r:?} in {lang:?}");
+                if !matches!(lang, Language::ZhCn | Language::ZhTw | Language::JaJp) {
+                    assert!(!contains_cjk(&s), "CJK leak in reason {r:?} ({lang:?}): {s}");
+                }
+                if lang == Language::ZhTw {
+                    for &ch in SIMP_CHECK {
+                        assert!(
+                            !s.contains(ch),
+                            "Simplified char '{ch}' leaked into zh-TW reason {r:?}: {s}"
+                        );
+                    }
+                }
+            }
+            if lang == Language::ZhTw {
+                for &opt in all_opts {
+                    let lbl = visitor_option_name(lang, opt);
+                    for &ch in SIMP_CHECK {
+                        assert!(
+                            !lbl.contains(ch),
+                            "Simplified char '{ch}' leaked into zh-TW option {opt}: {lbl}"
+                        );
+                    }
+                }
+                for &(npc, _) in &official_zh_pairs {
+                    let lbl = visitor_name(lang, npc);
+                    for &ch in SIMP_CHECK {
+                        assert!(
+                            !lbl.contains(ch),
+                            "Simplified char '{ch}' leaked into zh-TW visitor {npc}: {lbl}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

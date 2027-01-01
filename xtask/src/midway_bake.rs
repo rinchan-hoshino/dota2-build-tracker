@@ -1186,6 +1186,7 @@ pub fn cmd_build_midway(repo_root: &Path, args: &[String]) -> Result<(), String>
         overlaps,
         neutral_archetypes,
         augment_item_synergy: BTreeMap::new(),
+        affix_stack_stats: BTreeMap::new(),
         aug_icon_index: BTreeMap::new(),
     };
 

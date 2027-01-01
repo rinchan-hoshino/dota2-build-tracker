@@ -1027,7 +1027,7 @@ pub fn cmd_verify_clear_rank(repo_root: &Path, args: &[String]) -> Result<(), St
 
     let mut doozy = RewardOverlayState {
         npc_en: "Doozy".to_string(),
-        npc_zh: "杜兹".to_string(),
+        npc_zh: "超绝蛙".to_string(),
         pick_idx: None,
         skip: false,
         banner: None,
@@ -1523,5 +1523,557 @@ pub fn cmd_verify_clear_rank(repo_root: &Path, args: &[String]) -> Result<(), St
         audit.assertions.techies_reactive_tazer_not_100_pct,
         audit.assertions.legacy_5dim_prefs_compat,
     );
+    Ok(())
+}
+
+/// Render 3 visual-copy verification PNGs for the v0.6.2 NPC/visitor overhaul into `<out_dir>`
+/// (default `/tmp/dbt-npc-review/`) using REAL `midway_data.json`, REAL `apply_archetype_reward_deltas_full`,
+/// and exact D2D overlay colors + `i18n` formatters.
+pub fn cmd_render_npc_review(repo_root: &Path, args: &[String]) -> Result<(), String> {
+    use dbt::core::i18n::{format_reward_banner, visitor_name, visitor_option_name};
+    use dbt::core::midway::mom::build::OwnAug;
+    use dbt::core::midway::mom_engine::{
+        apply_archetype_reward_deltas_full, reward_to_overlay, RewardDecisionCtx,
+    };
+    use dbt::core::midway::mom_place::{PixelRect, Place};
+    use dbt::core::midway::mom::advise::{Opt, Reward};
+
+    let out_dir = args
+        .first()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp/dbt-npc-review"));
+    fs::create_dir_all(&out_dir).map_err(|e| format!("mkdir {}: {e}", out_dir.display()))?;
+
+    let raw_json = fs::read(repo_root.join("assets").join("midway_data.json"))
+        .map_err(|e| format!("read midway_data.json: {e}"))?;
+    let db = MidwayDb::from_json(&raw_json)?;
+    let place = Place::of(PixelRect::new(0, 0, 1920, 1080));
+
+    let draw_panel = |cv: &mut Canvas,
+                      lang: Language,
+                      px: i32,
+                      py: i32,
+                      pw: i32,
+                      ph: i32,
+                      title: &str,
+                      subtitle: &str,
+                      reward: &RewardOverlayState| {
+        cv.fill_rect(px, py, pw, ph, BG_BASE);
+        cv.stroke_rect(px, py, pw, ph, 2, BRONZE_OUTER);
+        cv.fill_rect(px + 2, py + 2, pw - 4, 46, BG_TOPBAR);
+        cv.draw_text_clipped(title, px + 14, py + 8, pw - 28, 13.0, GOLD_BRIGHT);
+        cv.draw_text_clipped(subtitle, px + 14, py + 27, pw - 28, 10.5, TEXT_MUTED);
+
+        // Simulated dark game scene backdrop with mock visitor cards
+        let sy = py + 54;
+        let sh = ph - 62;
+        cv.fill_rect(px + 10, sy, pw - 20, sh, Rgba([0x0A, 0x0C, 0x12, 0xFF]));
+        cv.stroke_rect(px + 10, sy, pw - 20, sh, 1, BRONZE_HAIRLINE);
+
+        // Optional skip banner (exact midway_overlay.rs style)
+        if reward.skip {
+            let skip_lbl = reward
+                .banner
+                .map(|b| format_reward_banner(lang, b))
+                .unwrap_or_else(|| tr(lang, UiKey::OverlaySkipReward).to_string());
+            let bw = (cv.measure_text(&skip_lbl, 12.5) + 40.0).clamp(180.0, 320.0) as i32;
+            let bx = px + (pw - bw) / 2;
+            let by = sy + 14;
+            cv.fill_rect(bx, by, bw, 32, OVERLAY_CARD_BG);
+            cv.stroke_rect(bx, by, bw, 32, 2, GOLD_BRIGHT);
+            cv.draw_text_centered(&skip_lbl, bx, by, bw, 32, 12.5, GOLD_BRIGHT);
+        }
+
+        let n = reward.cards.len().max(1) as i32;
+        let gap = 16;
+        let card_w = ((pw - 60 - gap * (n - 1)) / n).clamp(160, 290);
+        let total_w = card_w * n + gap * (n - 1);
+        let start_x = px + (pw - total_w) / 2;
+        let card_top = sy + 128;
+        let card_h = (sh - 144).max(120);
+
+        for (idx, card) in reward.cards.iter().enumerate() {
+            let cx_left = start_x + idx as i32 * (card_w + gap);
+            let is_winner = reward.pick_idx == Some(idx);
+            let opt_name = if lang == Language::ZhCn
+                && card.id == "gold"
+                && !card.name_zh.is_empty()
+            {
+                card.name_zh.clone()
+            } else {
+                visitor_option_name(lang, &card.id)
+            };
+            let reason_txt = format_reward_reason(lang, &card.reason);
+
+            // Mock Dota in-game visitor card body
+            cv.fill_rect(cx_left, card_top, card_w, card_h, BG_CARD);
+            cv.stroke_rect(
+                cx_left,
+                card_top,
+                card_w,
+                card_h,
+                if is_winner { 2 } else { 1 },
+                if is_winner { GOLD_PLATE_BORDER } else { BRONZE_HAIRLINE },
+            );
+            cv.draw_text_centered(
+                visitor_name(lang, &reward.npc_en),
+                cx_left + 8,
+                card_top + 12,
+                card_w - 16,
+                16,
+                10.0,
+                TEXT_DIM,
+            );
+            cv.draw_text_centered(
+                &opt_name,
+                cx_left + 8,
+                card_top + 38,
+                card_w - 16,
+                22,
+                12.5,
+                TEXT_IVORY,
+            );
+            if !reason_txt.is_empty() {
+                cv.draw_text_centered(
+                    &reason_txt,
+                    cx_left + 8,
+                    card_top + 70,
+                    card_w - 16,
+                    18,
+                    10.5,
+                    TEXT_MUTED,
+                );
+            }
+
+            // DBT Window 1 Overlay card / pill directly above the in-game card (1:1 midway_overlay.rs)
+            if is_winner {
+                let line1 = format_reward_pick_prefix(lang).to_string();
+                let line2 = if reason_txt.is_empty() {
+                    opt_name.clone()
+                } else if matches!(
+                    card.reason,
+                    RewardReasonTag::ClownTradeoff(
+                        dbt::core::midway::mom_engine::ClownEffectKind::SplashySwap { .. }
+                    )
+                ) {
+                    let prefix = opt_name.split_whitespace().next().unwrap_or(&opt_name);
+                    format!("{prefix} · {reason_txt}")
+                } else if reason_txt.starts_with('→') {
+                    format!("{opt_name} {reason_txt}")
+                } else {
+                    format!("{opt_name} · {reason_txt}")
+                };
+                let ow = (cv.measure_text(&line1, 12.0).max(cv.measure_text(&line2, 10.5)) + 28.0)
+                    .clamp(140.0, (card_w + 10) as f32) as i32;
+                let oh = 50;
+                let ox = cx_left + (card_w - ow) / 2;
+                let oy = card_top - oh - 12;
+                cv.fill_rect(ox, oy, ow, oh, OVERLAY_CARD_BG);
+                cv.stroke_rect(ox, oy, ow, oh, 2, GOLD_BRIGHT);
+                cv.draw_text_centered(&line1, ox + 6, oy + 4, ow - 12, 20, 12.0, GOLD_BRIGHT);
+                cv.draw_text_centered(&line2, ox + 6, oy + 24, ow - 12, 20, 10.2, TEXT_WARM);
+            } else if !reason_txt.is_empty() {
+                let pw_pill = (cv.measure_text(&reason_txt, 10.5) + 22.0)
+                    .clamp(92.0, (card_w + 6) as f32) as i32;
+                let ph_pill = 26;
+                let ox = cx_left + (card_w - pw_pill) / 2;
+                let oy = card_top - ph_pill - 12;
+                cv.fill_rect(ox, oy, pw_pill, ph_pill, OVERLAY_CARD_BG);
+                cv.stroke_rect(ox, oy, pw_pill, ph_pill, 1, BRONZE_OUTER);
+                cv.draw_text_centered(
+                    &reason_txt,
+                    ox + 6,
+                    oy + 2,
+                    pw_pill - 12,
+                    ph_pill - 4,
+                    10.2,
+                    TEXT_MUTED,
+                );
+            }
+        }
+    };
+
+    // === PNG 1: Ditto (复印哥) conditional prompt + EmptyBag / TooLate hard blocks + Recycleseus ===
+    {
+        let mut cv = Canvas::new(1360, 760, BG_SHEET)?;
+        cv.draw_text_clipped(
+            "DBT v0.6.2 访客实机浮层验收 [1/3] · 复印哥 (Ditto) 条件态 & 硬拦截态 + 破烂王 (Recycleseus)",
+            20,
+            14,
+            1320,
+            14.5,
+            GOLD_BRIGHT,
+        );
+
+        let mk_ditto = || {
+            reward_to_overlay(
+                &Reward {
+                    npc: "Ditto".into(),
+                    close: false,
+                    opts: vec![
+                        Opt { id: "duplicate".into(), name: "复制强化".into(), score: -0.5, why: String::new(), x: 0.40, y: 0.42, icon: String::new() },
+                        Opt { id: "leave".into(), name: "离开".into(), score: 0.0, why: String::new(), x: 0.60, y: 0.42, icon: String::new() },
+                    ],
+                },
+                &place,
+            )
+        };
+        // Panel A: Sniper R7 with Daedalus + Ballista, 3 lives -> positive with precondition tag
+        let mut d_ok = mk_ditto();
+        let bag_ok = vec!["item_greater_crit".into(), "item_dc_ballista".into()];
+        apply_archetype_reward_deltas_full(
+            &db,
+            "npc_dota_hero_sniper",
+            "sniper_sniper_headshot_damage",
+            &RewardDecisionCtx { bag: &bag_ok, bag_known: true, round: 7, round_known: true, lives: Some(3), ..RewardDecisionCtx::default() },
+            &mut d_ok,
+        );
+        draw_panel(
+            &mut cv,
+            Language::ZhCn,
+            20,
+            46,
+            650,
+            340,
+            "A. 复印哥 · 狙击手 R7 持大炮+弩炮 / 3命 / 够钱",
+            "不再因旧静态负分瞎弹跳过，清晰展示「需带强力强化 · 暂存2回合」",
+            &d_ok,
+        );
+
+        // Panel B: Legion Commander R13 (cannot retrieve in 2 rounds) -> TooLateForCustody hard block
+        let mut d_late = mk_ditto();
+        apply_archetype_reward_deltas_full(
+            &db,
+            "npc_dota_hero_legion_commander",
+            "legion_commander_legion_commander_moment",
+            &RewardDecisionCtx { bag: &bag_ok, bag_known: true, round: 13, round_known: true, lives: Some(3), ..RewardDecisionCtx::default() },
+            &mut d_late,
+        );
+        draw_panel(
+            &mut cv,
+            Language::ZhCn,
+            690,
+            46,
+            650,
+            340,
+            "B. 复印哥 · 军团指挥官 R13 终局前（剩余不足2回合）",
+            "硬门禁拦截「终局无法取回」+ 建议跳过，绝不覆写为首选",
+            &d_late,
+        );
+
+        // Panel C: Recycleseus with all-core bag -> AllCoreItems skip
+        let mk_scrap = || {
+            reward_to_overlay(
+                &Reward {
+                    npc: "Recycleseus".into(),
+                    close: false,
+                    opts: vec![
+                        Opt { id: "scrap".into(), name: "报废物品".into(), score: 0.0, why: String::new(), x: 0.40, y: 0.42, icon: String::new() },
+                        Opt { id: "leave".into(), name: "离开".into(), score: 0.0, why: String::new(), x: 0.60, y: 0.42, icon: String::new() },
+                    ],
+                },
+                &place,
+            )
+        };
+        let stars: HashSet<String> = ["item_greater_crit".into(), "item_dc_ballista".into()].into_iter().collect();
+        let mut sc_core = mk_scrap();
+        apply_archetype_reward_deltas_full(
+            &db,
+            "npc_dota_hero_sniper",
+            "sniper_sniper_headshot_damage",
+            &RewardDecisionCtx { bag: &bag_ok, bag_known: true, starred_items: &stars, ..RewardDecisionCtx::default() },
+            &mut sc_core,
+        );
+        draw_panel(
+            &mut cv,
+            Language::ZhCn,
+            20,
+            402,
+            650,
+            340,
+            "C. 破烂王 · 背包全为收藏核心毕业件",
+            "硬拦截「包内均为核心装」+ 建议跳过",
+            &sc_core,
+        );
+
+        // Panel D: Recycleseus with non-core idle item -> positive ScrapNonCoreOnly
+        let bag_junk = vec!["item_greater_crit".into(), "item_veil_of_discord".into()];
+        let mut sc_junk = mk_scrap();
+        apply_archetype_reward_deltas_full(
+            &db,
+            "npc_dota_hero_sniper",
+            "sniper_sniper_headshot_damage",
+            &RewardDecisionCtx { bag: &bag_junk, bag_known: true, starred_items: &stars, ..RewardDecisionCtx::default() },
+            &mut sc_junk,
+        );
+        draw_panel(
+            &mut cv,
+            Language::ZhCn,
+            690,
+            402,
+            650,
+            340,
+            "D. 破烂王 · 背包持有非核心闲置散件",
+            "推荐报废并明示前提「仅报废非核心闲置件」",
+            &sc_junk,
+        );
+
+        let p1 = out_dir.join("01-ditto-conditional-and-hard-gates.png");
+        cv.img.save(&p1).map_err(|e| format!("save {}: {e}", p1.display()))?;
+    }
+
+    // === PNG 2: Splashy (斯小拉) exact direction + Asmodeal (阿斯摩蒂尔) trade_gold / 1-life block ===
+    {
+        let mut cv = Canvas::new(1360, 760, BG_SHEET)?;
+        cv.draw_text_clipped(
+            "DBT v0.6.2 访客实机浮层验收 [2/3] · 斯小拉 (Splashy) 主属性校验 & 阿斯摩蒂尔 (Asmodeal) 代价与1命拦截",
+            20,
+            14,
+            1320,
+            14.5,
+            GOLD_BRIGHT,
+        );
+
+        // Panel A: Sniper Splashy (+AGI/-INT vs +INT/-AGI vs Gold)
+        let mut sp_sniper = reward_to_overlay(
+            &Reward {
+                npc: "Splashy".into(),
+                close: false,
+                opts: vec![
+                    Opt { id: "plunge_agi_int".into(), name: "+敏捷 / -智力".into(), score: 2.0, why: String::new(), x: 0.32, y: 0.42, icon: String::new() },
+                    Opt { id: "splash_int_agi".into(), name: "+智力 / -敏捷".into(), score: 42.2, why: String::new(), x: 0.50, y: 0.42, icon: String::new() },
+                    Opt { id: "gold".into(), name: "500 金钱".into(), score: 1.0, why: String::new(), x: 0.68, y: 0.42, icon: String::new() },
+                ],
+            },
+            &place,
+        );
+        apply_archetype_reward_deltas_full(
+            &db,
+            "npc_dota_hero_sniper",
+            "sniper_sniper_headshot_damage",
+            &RewardDecisionCtx::default(),
+            &mut sp_sniper,
+        );
+        draw_panel(
+            &mut cv,
+            Language::ZhCn,
+            20,
+            46,
+            650,
+            340,
+            "A. 斯小拉 · 狙击手（纯敏物理）精确互换方向 + 数值胶囊",
+            "EB 收缩 + 主属性门控彻底消灭 +42.2 加智减敏噪声，首选「深潜 +敏捷 / -智力」",
+            &sp_sniper,
+        );
+
+        // Panel B: Doozy Broke Hard Gate (holding Ballista in bag!)
+        let mut dz_broke = reward_to_overlay(
+            &Reward {
+                npc: "Doozy".into(),
+                close: false,
+                opts: vec![
+                    Opt { id: "charge".into(), name: "+1 物品充能强化".into(), score: -5.0, why: "金钱不足".into(), x: 0.34, y: 0.42, icon: String::new() },
+                    Opt { id: "amplifier".into(), name: "强化增幅".into(), score: -5.0, why: "金钱不足".into(), x: 0.50, y: 0.42, icon: String::new() },
+                    Opt { id: "leave".into(), name: "离开".into(), score: 0.0, why: String::new(), x: 0.66, y: 0.42, icon: String::new() },
+                ],
+            },
+            &place,
+        );
+        let bag_b = vec!["item_dc_ballista".into()];
+        apply_archetype_reward_deltas_full(
+            &db,
+            "npc_dota_hero_sniper",
+            "sniper_sniper_headshot_damage",
+            &RewardDecisionCtx { bag: &bag_b, bag_known: true, round: 8, round_known: true, lives: Some(3), ..RewardDecisionCtx::default() },
+            &mut dz_broke,
+        );
+        draw_panel(
+            &mut cv,
+            Language::ZhCn,
+            690,
+            46,
+            650,
+            340,
+            "B. 超绝蛙 · 持弩炮但金币不足（零覆写硬拦截）",
+            "彻底消灭「首选 · 缺钱」覆写 Bug，全卡标缺钱并提示建议跳过",
+            &dz_broke,
+        );
+
+        // Panel C: Asmodeal 3 lives R5 (Trade Gold + Hexed Bargain + Leave)
+        let mk_asmo = || {
+            reward_to_overlay(
+                &Reward {
+                    npc: "Asmodeal".into(),
+                    close: false,
+                    opts: vec![
+                        Opt { id: "trade_gold".into(), name: "换取金币".into(), score: 1.0, why: "costs 1 max life".into(), x: 0.34, y: 0.42, icon: String::new() },
+                        Opt { id: "hexed".into(), name: "诅咒特价强化".into(), score: 4.0, why: "cheaper shops, costs 1 max life".into(), x: 0.50, y: 0.42, icon: String::new() },
+                        Opt { id: "leave".into(), name: "离开".into(), score: 0.0, why: String::new(), x: 0.66, y: 0.42, icon: String::new() },
+                    ],
+                },
+                &place,
+            )
+        };
+        let mut asmo_3 = mk_asmo();
+        apply_archetype_reward_deltas_full(
+            &db,
+            "npc_dota_hero_sniper",
+            "sniper_sniper_headshot_damage",
+            &RewardDecisionCtx { round: 5, round_known: true, lives: Some(3), ..RewardDecisionCtx::default() },
+            &mut asmo_3,
+        );
+        draw_panel(
+            &mut cv,
+            Language::ZhCn,
+            20,
+            402,
+            650,
+            340,
+            "C. 阿斯摩蒂尔 · R5 剩 3 命（正常权衡 + 清晰代价）",
+            "修复「金色」错译 ->「换取金币」，显式标注「消耗1点生命上限 / -10%商店价 · 扣1命」",
+            &asmo_3,
+        );
+
+        // Panel D: Asmodeal 1 life -> LastLifeGuard hard block
+        let mut asmo_1 = mk_asmo();
+        apply_archetype_reward_deltas_full(
+            &db,
+            "npc_dota_hero_sniper",
+            "sniper_sniper_headshot_damage",
+            &RewardDecisionCtx { round: 5, round_known: true, lives: Some(1), ..RewardDecisionCtx::default() },
+            &mut asmo_1,
+        );
+        draw_panel(
+            &mut cv,
+            Language::ZhCn,
+            690,
+            402,
+            650,
+            340,
+            "D. 阿斯摩蒂尔 · 仅剩 1 命（严禁扣命硬拦截）",
+            "全交易卡硬锁「仅剩1命禁扣」+ 顶部建议跳过横幅",
+            &asmo_1,
+        );
+
+        let p2 = out_dir.join("02-splashy-and-asmodeal-tradeoffs.png");
+        cv.img.save(&p2).map_err(|e| format!("save {}: {e}", p2.display()))?;
+    }
+
+    // === PNG 3: Pogo (波戈) free 3-pick normal vs cursed + English zero-fallback check ===
+    {
+        let mut cv = Canvas::new(1360, 760, BG_SHEET)?;
+        cv.draw_text_clipped(
+            "DBT v0.6.2 访客实机浮层验收 [3/3] · 波戈 (Pogo) 免费三选一（正常 / 诅咒净化 / 英文零回退）+ 斯小达/肥仔",
+            20,
+            14,
+            1320,
+            14.5,
+            GOLD_BRIGHT,
+        );
+
+        let mk_pogo = || {
+            reward_to_overlay(
+                &Reward {
+                    npc: "Pogo".into(),
+                    close: false,
+                    opts: vec![
+                        Opt { id: "buy".into(), name: "强化升级工具".into(), score: 5.0, why: String::new(), x: 0.34, y: 0.42, icon: String::new() },
+                        Opt { id: "buy_cleanse_tool".into(), name: "强化净化工具".into(), score: -2.0, why: String::new(), x: 0.50, y: 0.42, icon: String::new() },
+                        Opt { id: "random_affix".into(), name: "随机强化".into(), score: -3.0, why: String::new(), x: 0.66, y: 0.42, icon: String::new() },
+                    ],
+                },
+                &place,
+            )
+        };
+        let mut pogo_norm = mk_pogo();
+        apply_archetype_reward_deltas_full(
+            &db,
+            "npc_dota_hero_sniper",
+            "sniper_sniper_headshot_damage",
+            &RewardDecisionCtx { round: 6, round_known: true, ..RewardDecisionCtx::default() },
+            &mut pogo_norm,
+        );
+        draw_panel(
+            &mut cv,
+            Language::ZhCn,
+            20,
+            46,
+            650,
+            340,
+            "A. 波戈 (zh-CN) · 无邪异诅咒免费三选一",
+            "零「购买商品」错译，准确显示「强化升级工具 / 强化净化工具 / 随机强化」",
+            &pogo_norm,
+        );
+
+        let mut pogo_cursed = mk_pogo();
+        let curse = vec![OwnAug { id: "item_dark_carnival_affix_eldritch_curse".into(), tier: 1, on: Some("item_greater_crit".into()) }];
+        apply_archetype_reward_deltas_full(
+            &db,
+            "npc_dota_hero_sniper",
+            "sniper_sniper_headshot_damage",
+            &RewardDecisionCtx { owned_augs: &curse, round: 6, round_known: true, ..RewardDecisionCtx::default() },
+            &mut pogo_cursed,
+        );
+        draw_panel(
+            &mut cv,
+            Language::ZhCn,
+            690,
+            46,
+            650,
+            340,
+            "B. 波戈 (zh-CN) · 追踪到邪异诅咒时自动切换净化首选",
+            "实时感知 tracked_augs 邪异诅咒，不被 visitor_stats 覆写，首选「强化净化工具 · 净化邪异诅咒」",
+            &pogo_cursed,
+        );
+
+        draw_panel(
+            &mut cv,
+            Language::EnUs,
+            20,
+            402,
+            650,
+            340,
+            "C. Pogo (en-US) · Zero 'Buy Offer' / Zero 'Visitor Option' Fallback",
+            "Verified clean English: Augment Upgrader / Augment Cleanser / Random Augment",
+            &pogo_norm,
+        );
+
+        // Panel D: Tubby (肥仔) showing official name + positive/negative tradeoff pills
+        let mut tubby = reward_to_overlay(
+            &Reward {
+                npc: "Tubby".into(),
+                close: false,
+                opts: vec![
+                    Opt { id: "item_dark_carnival_affix_event_npc_tiny_grow".into(), name: "长大强化".into(), score: 0.0, why: String::new(), x: 0.34, y: 0.42, icon: String::new() },
+                    Opt { id: "item_dark_carnival_affix_event_npc_tiny_shrink".into(), name: "缩小强化".into(), score: 0.0, why: String::new(), x: 0.50, y: 0.42, icon: String::new() },
+                    Opt { id: "gold".into(), name: "500 金钱".into(), score: 0.0, why: String::new(), x: 0.66, y: 0.42, icon: String::new() },
+                ],
+            },
+            &place,
+        );
+        apply_archetype_reward_deltas_full(
+            &db,
+            "npc_dota_hero_shredder",
+            "shredder_shredder_chakram_damage",
+            &RewardDecisionCtx::default(),
+            &mut tubby,
+        );
+        draw_panel(
+            &mut cv,
+            Language::ZhCn,
+            690,
+            402,
+            650,
+            340,
+            "D. 肥仔 (Tubby) · 官译名称 + 完整正负代价胶囊",
+            "不再吞掉正负说明，清晰呈现「+25%生命 / -15移速」「+65移速 / -10%生命」「稳定补出装经济」",
+            &tubby,
+        );
+
+        let p3 = out_dir.join("03-pogo-free-3pick-and-clowns.png");
+        cv.img.save(&p3).map_err(|e| format!("save {}: {e}", p3.display()))?;
+    }
+
+    println!("Rendered 3 NPC review PNGs into {}", out_dir.display());
     Ok(())
 }

@@ -1263,8 +1263,6 @@ pub struct SocketPickerOverlay {
     pub tag: SocketHintTag,
     /// True when the offered augment matches a user-starred augment or `"skill:<id>"`.
     pub is_starred: bool,
-    /// Anti-blind-pick comparison against starred augments (`<1.5pp` keep starred / `>=3.0pp` dual badge).
-    pub dual_badge: Option<crate::core::midway::augment::StarredAugmentVerdict>,
 }
 
 /// Visual socket-gear scan result for one cell of Dota 2's 3×3 augment socket-picker modal.
@@ -1391,10 +1389,7 @@ pub fn is_socket_picker_modal_by_lines(lines: &[Line]) -> bool {
             return false;
         }
         let raw = l.raw.trim();
-        if raw.contains("选择槽孔")
-            || raw.contains("应用这个强化")
-            || (raw.contains("槽孔") && raw.contains("强化"))
-        {
+        if raw.contains("选择槽孔") || raw.contains("应用这个强化") {
             return true;
         }
         let low = l.s.to_ascii_lowercase();
@@ -1584,8 +1579,7 @@ pub fn resolve_socket_picker_overlay(
 }
 
 /// Star-aware 3×3 socket-picker resolver (`§2.2 ②`):
-/// preserves starred preference when `< 1.5pp` apart and attaches `DualBadgeDataStronger`
-/// when the offered augment beats starred augments by `>= 3.0pp` without mutating `AugmentGoldValue`.
+/// preserves starred preference without mutating `AugmentGoldValue`.
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_socket_picker_overlay_with_stars(
     place: &Place,
@@ -1601,8 +1595,48 @@ pub fn resolve_socket_picker_overlay_with_stars(
     used_sockets: &[(String, i32)],
     slot_gears: Option<&[SocketSlotVisual; 9]>,
     affix_id: &str,
+    affix_hint: &str,
+    starred_augments: &[String],
+) -> SocketPickerOverlay {
+    resolve_socket_picker_overlay_with_stacks(
+        place,
+        db,
+        board,
+        hero_npc,
+        round,
+        item_slots,
+        bag_fallback,
+        has_shard,
+        has_scepter,
+        souvenirs,
+        used_sockets,
+        slot_gears,
+        affix_id,
+        affix_hint,
+        starred_augments,
+        &[],
+    )
+}
+
+/// Full stack-aware 3×3 socket-picker resolver passing live `owned_skill_stacks`.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_socket_picker_overlay_with_stacks(
+    place: &Place,
+    db: &MidwayDb,
+    board: &RecommendationBoard,
+    hero_npc: &str,
+    round: i32,
+    item_slots: &[Option<String>; 9],
+    bag_fallback: &[String],
+    has_shard: bool,
+    has_scepter: bool,
+    souvenirs: &[String],
+    used_sockets: &[(String, i32)],
+    slot_gears: Option<&[SocketSlotVisual; 9]>,
+    affix_id: &str,
     _affix_hint: &str,
     starred_augments: &[String],
+    owned_skill_stacks: &[(String, u32)],
 ) -> SocketPickerOverlay {
     // Prefer authoritative GSI `slot0..slot8`; fall back to `bag_fallback[0..9]` only when all 9 slots are None.
     let mut eff_slots: [Option<String>; 9] = item_slots.clone();
@@ -1659,17 +1693,10 @@ pub fn resolve_socket_picker_overlay_with_stars(
         souvenirs,
         used_sockets,
         slot_filled_counts: visual_slot_counts.as_deref(),
-        owned_skill_stacks: &[],
+        owned_skill_stacks,
     };
     let is_starred =
         crate::core::midway::augment::is_augment_starred(db, affix_id, starred_augments);
-    let dual_badge = crate::core::midway::augment::evaluate_starred_augment_comparison(
-        db,
-        hero_npc,
-        &board.archetype_id,
-        affix_id,
-        starred_augments,
-    );
 
     let slot_has_free_socket = |slot_idx: usize, item_id: &str| -> bool {
         if let Some(gears) = slot_gears {
@@ -1707,7 +1734,6 @@ pub fn resolve_socket_picker_overlay_with_stars(
                     rect: socket_picker_cell_rect(place, slot_idx),
                     tag: SocketHintTag::Socket { reason },
                     is_starred,
-                    dual_badge,
                 }
             } else {
                 SocketPickerOverlay {
@@ -1718,7 +1744,6 @@ pub fn resolve_socket_picker_overlay_with_stars(
                     rect: socket_picker_close_btn_rect(place),
                     tag: SocketHintTag::FullHold,
                     is_starred,
-                    dual_badge,
                 }
             }
         }
@@ -1767,7 +1792,6 @@ pub fn resolve_socket_picker_overlay_with_stars(
                     rect: socket_picker_cell_rect(place, slot_idx),
                     tag: SocketHintTag::InheritTo { final_item_id },
                     is_starred,
-                    dual_badge,
                 }
             } else {
                 SocketPickerOverlay {
@@ -1780,7 +1804,6 @@ pub fn resolve_socket_picker_overlay_with_stars(
                         item_id: final_item_id,
                     },
                     is_starred,
-                    dual_badge,
                 }
             }
         }
@@ -1827,7 +1850,6 @@ pub fn resolve_socket_picker_overlay_with_stars(
                         SocketHintTag::SocketAny
                     },
                     is_starred,
-                    dual_badge,
                 }
             } else {
                 SocketPickerOverlay {
@@ -1844,7 +1866,6 @@ pub fn resolve_socket_picker_overlay_with_stars(
                         )
                     },
                     is_starred,
-                    dual_badge,
                 }
             }
         }
@@ -1856,7 +1877,6 @@ pub fn resolve_socket_picker_overlay_with_stars(
             rect: socket_picker_close_btn_rect(place),
             tag: SocketHintTag::HoldFor { item_id },
             is_starred,
-            dual_badge,
         },
         AugmentPlacement::Unusable(reason) => SocketPickerOverlay {
             affix_id: affix_id.to_string(),
@@ -1866,7 +1886,6 @@ pub fn resolve_socket_picker_overlay_with_stars(
             rect: socket_picker_close_btn_rect(place),
             tag: SocketHintTag::Unusable(reason),
             is_starred,
-            dual_badge,
         },
     }
 }
@@ -2312,6 +2331,25 @@ mod tests {
             h: 0.02,
         }];
         assert!(!is_socket_picker_modal_by_lines(&non_modal_lines));
+        // Secondary visitor modals containing both "槽孔" and "强化" must NOT false-trigger socket picker
+        let false_secondary = vec![Line {
+            s: "FILL AUGMENT SLOTS".into(),
+            raw: "选择槽孔重随强化".into(),
+            x: 0.67,
+            y: 0.635,
+            w: 0.14,
+            h: 0.02,
+        }];
+        let false_shifty = vec![Line {
+            s: "FILL AUGMENT SLOTS".into(),
+            raw: "填满强化槽孔".into(),
+            x: 0.67,
+            y: 0.635,
+            w: 0.14,
+            h: 0.02,
+        }];
+        assert!(is_socket_picker_modal_by_lines(&false_secondary)); // contains explicit "选择槽孔"
+        assert!(!is_socket_picker_modal_by_lines(&false_shifty));
     }
 
     #[test]

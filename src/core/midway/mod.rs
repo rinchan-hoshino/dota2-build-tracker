@@ -17,11 +17,13 @@ use crate::core::midway::archetype::{
     recommend_archetype, star_bucket_key_for_id, ArchetypeRecommendation,
 };
 use crate::core::midway::data::{Archetype, MidwayAffix, MidwayDb, MidwayHero, SkillAffinity};
+use crate::core::midway::mom::build::OwnAug;
 use crate::core::midway::mom::game::Game as MomGame;
 use crate::core::midway::mom_engine::{
-    apply_archetype_reward_deltas_with_ctx, build_mom_overlay_scene_full_with_prefs,
-    compute_skill_gift, embedded_mom_data_zh, recommend_skill_up_gsi_for_arch_with_live_plus_and_prio,
-    CombatDebounce, MidwayCaptureCtx, MomFrameAnalysis, RewardOverlayState, SkillUpHint,
+    apply_archetype_reward_deltas_full, build_mom_overlay_scene_full_with_prefs_and_stacks,
+    compute_skill_gift, embedded_mom_data_zh,
+    recommend_skill_up_gsi_for_arch_with_live_plus_and_prio, CombatDebounce, MidwayCaptureCtx,
+    MomFrameAnalysis, RewardDecisionCtx, RewardOverlayState, SkillUpHint,
 };
 use crate::core::midway::recommend::{
     build_recommendation_board_for_archetype, recommend_hero_picks_with_ids, HeldVisitorItem,
@@ -74,7 +76,27 @@ pub fn is_ditto_visitor_name(name: &str) -> bool {
     if lower.is_empty() {
         return false;
     }
-    lower == "ditto" || lower.contains("ditto") || lower.contains("迪托")
+    lower == "ditto"
+        || lower.contains("ditto")
+        || lower.contains("复印哥")
+        || lower.contains("複印哥")
+        || lower.contains("迪托")
+}
+
+/// Check whether an OCR/localized visitor name refers to Shifty (`老滑头` / `AugmentSmith`,
+/// 2-round item-custody visitor that fills empty augment slots).
+pub fn is_shifty_visitor_name(name: &str) -> bool {
+    let lower = name.trim().to_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    lower == "shifty"
+        || lower == "augmentsmith"
+        || lower.contains("shifty")
+        || lower.contains("augmentsmith")
+        || lower.contains("老滑头")
+        || lower.contains("老滑頭")
+        || lower.contains("希夫蒂")
 }
 
 /// Non-intrusive mid-run suggestion banner (`可转 <流派短名> (<XX%>)` + `×`).
@@ -115,6 +137,10 @@ pub struct MidwaySession {
     pub manually_excluded_auras: HashSet<String>,
     /// Session-tracked used socket counts per item_id (since Valve GSI does not report socketed augments).
     pub estimated_used_sockets: Vec<(String, i32)>,
+    /// Session-tracked owned/socketed augments & Eldritch curses observed via shop purchases & 3×3 picker.
+    pub tracked_augs: Vec<OwnAug>,
+    /// Last active 3×3 socket-picker augment (recorded into `tracked_augs` & `estimated_used_sockets` on apply).
+    pending_socket_picker_aug: Option<(String, usize)>,
     /// Equal 5-dimension cross-match favorites (`§2.1`: items, augments, skill_prio, souvenirs, heroes/archetypes).
     pub midway_prefs: MidwayPrefs,
     /// Active selected archetype (auto-selected from opening recommendation unless manually switched).
@@ -250,6 +276,8 @@ impl MidwaySession {
             teammate_auras: HashSet::new(),
             manually_excluded_auras: HashSet::new(),
             estimated_used_sockets: Vec::new(),
+            tracked_augs: Vec::new(),
+            pending_socket_picker_aug: None,
             midway_prefs,
             selected_archetype: arch,
             archetype_manually_pinned: starred_locked,
@@ -762,6 +790,9 @@ impl MidwaySession {
                 self.rubick_stage1_seen = false;
                 self.held_visitor_items.clear();
                 self.ditto_armed_round = None;
+                self.tracked_augs.clear();
+                self.pending_socket_picker_aug = None;
+                self.estimated_used_sockets.clear();
                 self.prev_gsi_bag.clear();
                 self.temp_shard_until_round = None;
                 self.temp_scepter_until_round = None;
@@ -829,16 +860,64 @@ impl MidwaySession {
 
     /// Record a socketed augment on `item_id` so subsequent socket availability checks account for used slots.
     pub fn record_socket_used(&mut self, db: &MidwayDb, item_id: &str) {
+        let canonical = db.item(item_id).map(|i| i.id.as_str()).unwrap_or(item_id);
         if let Some(entry) = self
             .estimated_used_sockets
             .iter_mut()
-            .find(|(k, _)| k == item_id)
+            .find(|(k, _)| k == canonical)
         {
             entry.1 = entry.1.saturating_add(1);
         } else {
-            self.estimated_used_sockets.push((item_id.to_string(), 1));
+            self.estimated_used_sockets.push((canonical.to_string(), 1));
         }
         self.recompute(db, 0);
+    }
+
+    /// Record an observed owned/socketed augment (or Eldritch curse) for runtime visitor & stack checks.
+    pub fn record_owned_aug(&mut self, db: &MidwayDb, aug: OwnAug) {
+        if aug.id.is_empty() {
+            return;
+        }
+        if let Some(ref on_item) = aug.on {
+            let canonical = db.item(on_item).map(|i| i.id.as_str()).unwrap_or(on_item.as_str());
+            if let Some(entry) = self
+                .estimated_used_sockets
+                .iter_mut()
+                .find(|(k, _)| k == canonical)
+            {
+                entry.1 = entry.1.saturating_add(1);
+            } else {
+                self.estimated_used_sockets.push((canonical.to_string(), 1));
+            }
+        }
+        self.tracked_augs.push(aug);
+        self.recompute(db, 0);
+    }
+
+    /// Derive `(key, stack_count)` pairs from `tracked_augs` covering BOTH Valve's skill target IDs
+    /// (`m_flWeightBonusPerAffix`) and exact affix short IDs (for `affix_stack_decay`).
+    pub fn owned_skill_stacks(&self, db: &MidwayDb) -> Vec<(String, u32)> {
+        let mut counts: HashMap<String, u32> = HashMap::new();
+        for aug in &self.tracked_augs {
+            if aug.id.contains("eldritch") {
+                continue;
+            }
+            if let Some(af) = db.affix(&aug.id) {
+                *counts.entry(af.short.clone()).or_insert(0) += 1;
+                let tgt = af.target.trim();
+                if !tgt.is_empty() && !matches!(af.pool.as_str(), "Item" | "Eldritch" | "EventNPC") {
+                    *counts.entry(tgt.to_string()).or_insert(0) += 1;
+                }
+            } else {
+                let short = aug.id.trim_start_matches("item_dark_carnival_affix_");
+                if !short.is_empty() {
+                    *counts.entry(short.to_string()).or_insert(0) += 1;
+                }
+            }
+        }
+        let mut out: Vec<(String, u32)> = counts.into_iter().collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
     }
 
     pub fn toggle_souvenir(&mut self, db: &MidwayDb, souv_short: &str) {
@@ -872,6 +951,8 @@ impl MidwaySession {
         self.teammate_auras.clear();
         self.manually_excluded_auras.clear();
         self.estimated_used_sockets.clear();
+        self.tracked_augs.clear();
+        self.pending_socket_picker_aug = None;
         self.souvenirs.clear();
         self.expanded_items.clear();
         self.forced_variants.clear();
@@ -1089,7 +1170,54 @@ impl MidwaySession {
                 .as_ref()
                 .is_some_and(|a| a.shop.open);
 
-            // Detect 2-round item-custody handover (Ditto): while armed in the same round,
+            // Track attached augments & Eldritch curses when a newly bought shop part enters GSI bag.
+            if shop_open && self.gold < prev_gold {
+                if let Some(ref analysis) = self.last_mom_analysis {
+                    let newly_added: Vec<&String> = self
+                        .bag
+                        .iter()
+                        .filter(|cur| !prev_bag.iter().any(|old| old == *cur))
+                        .collect();
+                    for added_id in newly_added {
+                        for col in &analysis.shop.cols {
+                            if let Some(part) = col.parts.iter().find(|p| p.id == *added_id && !p.owned) {
+                                if let Some(ref a) = part.aug {
+                                    self.tracked_augs.push(OwnAug {
+                                        id: a.id.clone(),
+                                        tier: a.tier,
+                                        on: Some(added_id.clone()),
+                                    });
+                                    if a.pen.is_some() {
+                                        self.tracked_augs.push(OwnAug {
+                                            id: "item_dark_carnival_affix_eldritch_attached".into(),
+                                            tier: 1,
+                                            on: Some(added_id.clone()),
+                                        });
+                                    }
+                                    if let Some(entry) = self
+                                        .estimated_used_sockets
+                                        .iter_mut()
+                                        .find(|(k, _)| k == added_id)
+                                    {
+                                        entry.1 = entry.1.saturating_add(1);
+                                    } else {
+                                        self.estimated_used_sockets.push((added_id.clone(), 1));
+                                    }
+                                } else if part.eldritch.is_some() {
+                                    self.tracked_augs.push(OwnAug {
+                                        id: "item_dark_carnival_affix_eldritch_curse".into(),
+                                        tier: 1,
+                                        on: Some(added_id.clone()),
+                                    });
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Detect 2-round item-custody handover (Ditto & Shifty): while armed in the same round,
             // a socketed finished item disappears from bag without a gold gain (not scrapped/sold)
             // and without crafting a new finished item.
             if let Some(armed_r) = self.ditto_armed_round {
@@ -1178,6 +1306,9 @@ impl MidwaySession {
                 self.rubick_stage1_seen = false;
                 self.held_visitor_items.clear();
                 self.ditto_armed_round = None;
+                self.tracked_augs.clear();
+                self.pending_socket_picker_aug = None;
+                self.estimated_used_sockets.clear();
                 self.prev_gsi_bag.clear();
                 self.temp_shard_until_round = None;
                 self.temp_scepter_until_round = None;
@@ -1294,7 +1425,10 @@ impl MidwaySession {
         dst.item_slots = self.item_slots.clone();
         dst.scepter = self.has_scepter;
         dst.shard = self.has_shard;
+        dst.perm_scepter = self.has_permanent_scepter();
+        dst.perm_shard = self.has_permanent_shard();
         dst.souvs = self.souvenirs.clone();
+        dst.augs = self.tracked_augs.clone();
         dst.team = self.teammates.clone();
         dst.lives = self.lives;
         dst.ability_points = if self.skill_hint.as_ref().is_some_and(|h| h.ready_now) {
@@ -1378,16 +1512,50 @@ impl MidwaySession {
             self.apply_detected_round(db, r, now_ms);
             self.reconcile_held_visitor_items();
         }
-        // Detect Ditto (2-round item custody visitor) & Rubick dialog sightings
-        let saw_ditto = analysis
-            .reward
-            .as_ref()
-            .is_some_and(|r| is_ditto_visitor_name(&r.npc_en) || is_ditto_visitor_name(&r.npc_zh))
-            || analysis
-                .raw_reward
-                .as_ref()
-                .is_some_and(|r| is_ditto_visitor_name(&r.npc));
-        if saw_ditto {
+        // Sync real visual filled socket counts & track socketed augments from 3×3 socket picker
+        if let Some(ref sp) = analysis.socket_picker_scan {
+            if let Some(ref gears) = sp.slot_gears {
+                let mut counts_by_item: HashMap<String, i32> = HashMap::new();
+                let slots_ref = if self.item_slots.iter().any(|s| s.is_some()) {
+                    &self.item_slots
+                } else {
+                    &analysis.item_slots
+                };
+                for (i, slot) in slots_ref.iter().enumerate() {
+                    if let Some(ref iid) = slot {
+                        if gears[i].filled > 0 {
+                            *counts_by_item.entry(iid.clone()).or_insert(0) += gears[i].filled as i32;
+                        }
+                    }
+                }
+                for (iid, filled) in counts_by_item {
+                    if let Some(e) = self.estimated_used_sockets.iter_mut().find(|(k, _)| k == &iid) {
+                        e.1 = e.1.max(filled);
+                    } else {
+                        self.estimated_used_sockets.push((iid, filled));
+                    }
+                }
+            }
+            self.pending_socket_picker_aug = Some((sp.affix_id.clone(), sp.tier as usize));
+        } else if let Some((affix_id, tier)) = self.pending_socket_picker_aug.take() {
+            // Modal just closed: record the applied augment into session `tracked_augs`.
+            self.tracked_augs.push(OwnAug {
+                id: affix_id,
+                tier,
+                on: None,
+            });
+        }
+
+        // Detect 2-round item-custody visitors (Ditto & Shifty) & Rubick dialog sightings
+        let saw_custody_visitor = analysis.reward.as_ref().is_some_and(|r| {
+            is_ditto_visitor_name(&r.npc_en)
+                || is_ditto_visitor_name(&r.npc_zh)
+                || is_shifty_visitor_name(&r.npc_en)
+                || is_shifty_visitor_name(&r.npc_zh)
+        }) || analysis.raw_reward.as_ref().is_some_and(|r| {
+            is_ditto_visitor_name(&r.npc) || is_shifty_visitor_name(&r.npc)
+        });
+        if saw_custody_visitor {
             self.ditto_armed_round = Some(self.round);
         }
         let saw_any_rubick = analysis.reward.as_ref().is_some_and(|r| {
@@ -1740,29 +1908,42 @@ impl MidwaySession {
             &self.forced_variants,
         );
 
+        let perm_shard = self.has_permanent_shard();
+        let perm_scepter = self.has_permanent_scepter();
+        let owned_stacks = self.owned_skill_stacks(db);
+        let rew_ctx = RewardDecisionCtx {
+            bag: &self.bag,
+            bag_known: self.live_match_active || !self.bag.is_empty(),
+            starred_items: &stars,
+            round: self.round,
+            round_known: self.round_confirmed,
+            lives: self.lives,
+            has_perm_shard: perm_shard,
+            has_perm_scepter: perm_scepter,
+            owned_augs: &self.tracked_augs,
+            used_sockets: &self.estimated_used_sockets,
+            owned_skill_stacks: &owned_stacks,
+        };
+
         if let Some(ref mut rew) = self.reward {
-            apply_archetype_reward_deltas_with_ctx(
+            apply_archetype_reward_deltas_full(
                 db,
                 &self.hero_npc,
                 &self.selected_archetype_id,
-                &self.bag,
-                &stars,
+                &rew_ctx,
                 rew,
             );
         }
 
-        let perm_shard = self.has_permanent_shard();
-        let perm_scepter = self.has_permanent_scepter();
         let _held_item_id = self.held_visitor_items.first().map(|h| h.item_id.clone());
 
         if let Some(ref mut analysis) = self.last_mom_analysis {
             if let Some(ref mut rew) = analysis.reward {
-                apply_archetype_reward_deltas_with_ctx(
+                apply_archetype_reward_deltas_full(
                     db,
                     &self.hero_npc,
                     &self.selected_archetype_id,
-                    &self.bag,
-                    &stars,
+                    &rew_ctx,
                     rew,
                 );
             }
@@ -1783,7 +1964,7 @@ impl MidwaySession {
                 .unread_since_ms
                 .map(|t0| now_ms.saturating_sub(t0))
                 .unwrap_or(0);
-            self.overlay = build_mom_overlay_scene_full_with_prefs(
+            self.overlay = build_mom_overlay_scene_full_with_prefs_and_stacks(
                 analysis,
                 db,
                 &self.board,
@@ -1797,6 +1978,7 @@ impl MidwaySession {
                 &self.estimated_used_sockets,
                 self.lives,
                 Some(&self.midway_prefs),
+                &owned_stacks,
             );
         } else {
             let show_skill = self.live_match_active
@@ -2559,6 +2741,7 @@ mod tests {
             overlaps: vec![],
             neutral_archetypes: vec![],
             augment_item_synergy: BTreeMap::new(),
+            affix_stack_stats: BTreeMap::new(),
             aug_icon_index: BTreeMap::new(),
         };
         MidwayDb::from_data(data)

@@ -92,7 +92,25 @@ pub fn evaluate_augment_gold_value(
     let t_idx = (tier as usize).min(4);
     let tier_gold = TIER_POINTS[t_idx] * 180.0;
     let penalty_gold = if has_penalty { -400.0 } else { 0.0 };
-    let direct_gold = arch_delta * 500.0 + tier_gold + penalty_gold;
+
+    // Apply empirical multi-copy stacking decay when the player already owns >= 1 copy of this exact affix.
+    let owned_exact_copies: u32 = ctx
+        .owned_skill_stacks
+        .iter()
+        .filter(|(k, _)| k == short || k == affix_id)
+        .map(|(_, c)| *c)
+        .sum();
+    let stack_mult = if owned_exact_copies > 0 {
+        let max_stacks = db.affix_max_effective_stacks(short) as u32;
+        if owned_exact_copies >= max_stacks {
+            0.0
+        } else {
+            db.affix_stack_decay(short)
+        }
+    } else {
+        1.0
+    };
+    let direct_gold = (arch_delta * 500.0 + tier_gold) * stack_mult + penalty_gold;
 
     let owned_stacks = if target_skill.is_empty() {
         0

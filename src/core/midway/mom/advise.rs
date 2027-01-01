@@ -107,13 +107,22 @@ pub struct Reward { pub npc: String, pub opts: Vec<Opt>, /// nothing is clearly 
 const NPC: [(&str, &str, &str, &str); 7] = [("event_npc_tiny_", "Tubby", "Tubby", ""), ("event_npc_tonko_", "Tonko", "Keeno", ""), ("event_npc_glass_cannon", "Bashy", "Bashy", "glass_cannon"), ("event_npc_splashy_", "Splashy", "Splashy", ""), ("event_npc_zappy_", "Zappy", "Zappy", ""), ("event_npc_life_broker_", "LifeBroker", "Life Broker", "trade_shop_discount"), ("event_npc_", "", "", "")];
 
 /// Visitors who offer a service or a gamble: (title of the card, visitor, visitor and option in the measured results, name, what it does)
-const CARDS: [(&str, &str, &str, &str, &str, &str); 11] = [
-    ("scrapitem", "Recycleseus", "Scrappy", "scrap", "Scrap Item", "only with an item your build doesn't need"), ("tuneaugments", "Smitty", "AugmentTuner", "reroll", "Tune Augments", "best with augments of skills you hardly use"),
-    ("duplicateaugment", "Ditto", "Ditto", "duplicate", "Duplicate Augment", "best with an item that holds good augments"), ("fillaugmentslots", "Shifty", "AugmentSmith", "fill", "Fill Augment Slots", ""),
-    ("reachforthechest", "Fortuna", "OgreMagi", "random_gold", "Reach for the Chest", "more gold than the safe option in most runs"), ("safeoption", "Fortuna", "OgreMagi", "gain", "Safe Option", ""),
-    ("taketheegg", "Eggmund", "EggKeeper", "take_egg", "Take the Egg", "less healing, gold for the team after the next boss"), ("turnintheegg", "Eggmund", "EggKeeper", "turn_in_egg", "TURN IN THE EGG", "gold for the team now"),
+const CARDS: [(&str, &str, &str, &str, &str, &str); 14] = [
+    ("scrapitem", "Recycleseus", "Scrappy", "scrap", "Scrap Item", "only with an item your build doesn't need"),
+    ("tuneaugments", "Smitty", "AugmentTuner", "reroll", "Tune Augments", "best with augments of skills you hardly use"),
+    ("duplicateaugment", "Ditto", "Ditto", "duplicate", "Duplicate Augment", "best with an item that holds good augments"),
+    ("fillaugmentslots", "Shifty", "AugmentSmith", "fill", "Fill Augment Slots", "best with a multi-socket item with empty slots"),
+    ("collectitem", "Shifty", "AugmentSmith", "collect", "Collect Item", "retrieve your stored item"),
+    ("youleftnothing", "Shifty", "AugmentSmith", "nothing_to_collect", "Leave", ""),
+    ("reachforthechest", "Fortuna", "OgreMagi", "random_gold", "Reach for the Chest", "more gold than the safe option in most runs"),
+    ("safeoption", "Fortuna", "OgreMagi", "gain", "Safe Option", ""),
+    ("taketheegg", "Eggmund", "EggKeeper", "take_egg", "Take the Egg", "less healing, gold for the team after the next boss"),
+    ("turnintheegg", "Eggmund", "EggKeeper", "turn_in_egg", "TURN IN THE EGG", "gold for the team now"),
     ("doubleornothing", "Eggmund", "EggKeeper", "double_or_nothing", "Double or Nothing", "twice the gold if nobody breaks it"),
-    ("purchasethetome", "Rubick", "Rubick", "buy_item_dark_carnival_tome_of_aghanim", "Purchase the Tome", ""), ("purchasethescroll", "Rubick", "Rubick", "buy_item_dark_carnival_scroll_of_aghanim", "Purchase the Scroll", "")];
+    ("rathercurious", "Rubick", "Rubick", "give_item", "Give Item", "offer an idle non-core item"),
+    ("purchasethetome", "Rubick", "Rubick", "buy_item_dark_carnival_tome_of_aghanim", "Purchase the Tome", ""),
+    ("purchasethescroll", "Rubick", "Rubick", "buy_item_dark_carnival_scroll_of_aghanim", "Purchase the Scroll", ""),
+];
 
 fn measured(d: &Data, npc: &str, opt: &str, hero: &str) -> Option<(f64, f64)> { let e = &d.rewards[npc][opt]; let v = e["v"].as_f64()?; Some((e["h"][hero].as_f64().unwrap_or(v), e["n"].as_f64().unwrap_or(0.0))) }
 
@@ -124,39 +133,76 @@ fn souvenir_score(d: &Data, c: &Ctx, id: &str) -> f64 {
     let e = &d.t["ECON_SOUV"][id];
     let left = (14 - c.round.clamp(1, 14)) as f64 / 13.0;
     let gold = e["v"].as_f64().map(|v| { let k = e["keep"].as_f64().unwrap_or(0.0); v * (k + (1.0 - k) * left) }).unwrap_or(0.0);
-    tune::SOUVENIR_POINTS + d.souv_points(&c.hero, id) + gold + if !c.coll.contains(id) { tune::STILL_NEEDED } else { 0.0 }
+    tune::SOUVENIR_POINTS + d.souv_points(&c.hero, id) + gold
 }
 
 pub fn reward(d: &Data, sc: &Screen, c: &Ctx) -> Option<Reward> {
     let k = if sc.ar > 0.5 { sc.ar / (16.0 / 9.0) } else { 1.0 };
     let ls: Vec<(String, &Line)> = sc.lines.iter().map(|l| (norm(&l.s), l)).filter(|(n, l)| n.len() >= 4 && l.y > 0.15 && l.y < 0.85).collect();
     if ls.iter().any(|l| l.0.contains("rerollshop") || l.0.contains("limitedtimeoffer")) { return None; }
-    let has = |t: &str| ls.iter().any(|l| l.0.contains(t)); let title = |s: &str| { let up = s.chars().filter(|c| c.is_ascii_uppercase()).count(); let lo = s.chars().filter(|c| c.is_ascii_lowercase()).count(); up >= 3 && lo * 4 <= up };
+    let has = |t: &str| ls.iter().any(|l| l.0.contains(t));
+    let has_raw = |t: &str| sc.lines.iter().any(|l| l.raw.contains(t) || l.s.contains(t));
+    let title = |s: &str| { let up = s.chars().filter(|c| c.is_ascii_uppercase()).count(); let lo = s.chars().filter(|c| c.is_ascii_lowercase()).count(); up >= 3 && lo * 4 <= up };
     let at = |l: &Line| (0.5 + (l.x + l.w / 2.0 - 0.5) * k, l.y); let mk = |id: &str, name: String, score: f64, why: String, l: &Line| { let (x, y) = at(l); Opt { id: id.into(), name, score: (score * 10.0).round() / 10.0, why, x, y, icon: String::new() } };
     let done = |npc: &str, mut o: Vec<Opt>| { if o.len() < 2 { return None; } o.sort_by(|a, b| b.score.total_cmp(&a.score)); let close = o[0].score - o[1].score < 0.4; Some(Reward { npc: npc.into(), close, opts: o }) };
     let runs = |n: f64| d.say("{n} runs", &[("n", &d.gold(n as i32))]);
-    // a free souvenir: Crumpy, or the door prize
+    // 6a: a free souvenir — Crumpy (including random souvenir card) or Door Prize
     {
         let mut o: Vec<Opt> = Vec::new();
-        for (n, l) in &ls { if !title(&l.s) || l.y < 0.33 || l.y > 0.46 { continue; }
-            if n.contains("souvenir") && n.contains("augment") { let v = if c.souvs.is_empty() { -1.0 } else { measured(d, "SouvenirDealer", "souvenir_augment", &c.hero).map(|m| m.0).unwrap_or(1.0) }; if !o.iter().any(|x| x.id == "augment") { o.push(mk("augment", d.tr("Souvenir augment"), v, if c.souvs.is_empty() { d.tr("you have no souvenir for it") } else { d.tr("for a souvenir you have") }, l)); } continue; }
-            let Some(id) = find(n, d.souvs.values().map(|v| (v.key.as_str(), v.id.as_str()))) else { continue }; if o.iter().any(|x| x.id == id) { continue; }
-            let m = measured(d, "SouvenirDealer", &format!("relic:{}", id.trim_start_matches(REL)), &c.hero); let new = !c.coll.contains(id);
-            let s = if c.souvs.iter().any(|s| s == id) { -5.0 } else { m.map(|m| m.0 * m.1 / (m.1 + 600.0)).unwrap_or(0.0) * 0.5 + d.souv_points(&c.hero, id) * 0.5 + (souvenir_score(d, c, id) - tune::SOUVENIR_POINTS - d.souv_points(&c.hero, id)).max(0.0) };
-            let e = &d.t["ECON_SOUV"][id]["why"]; let mut why = if let Some(w) = e.as_str() { d.tr(w) } else { m.map(|m| runs(m.1)).unwrap_or_default() }; if new { if !why.is_empty() { why += " · "; } why += &d.tr("new for your collection"); } o.push(mk(id, d.name(id), s, why, l)); }
+        for (n, l) in &ls {
+            if l.y < 0.33 || l.y > 0.46 { continue; }
+            let is_random_souv = n.contains("receivearandomsouvenir")
+                || n.contains("randomsouvenir")
+                || l.raw.contains("随机获得一个纪念品");
+            if is_random_souv {
+                if !o.iter().any(|x| x.id == "random_souvenir") {
+                    o.push(mk("random_souvenir", "随机纪念品".into(), 0.0, "random souvenir".into(), l));
+                }
+                continue;
+            }
+            if !title(&l.s) { continue; }
+            if n.contains("souvenir") && n.contains("augment") {
+                let v = if c.souvs.is_empty() { -1.0 } else { measured(d, "SouvenirDealer", "souvenir_augment", &c.hero).map(|m| m.0).unwrap_or(1.0) };
+                if !o.iter().any(|x| x.id == "augment") {
+                    o.push(mk("augment", d.tr("Souvenir augment"), v, if c.souvs.is_empty() { d.tr("you have no souvenir for it") } else { d.tr("for a souvenir you have") }, l));
+                }
+                continue;
+            }
+            let Some(id) = find(n, d.souvs.values().map(|v| (v.key.as_str(), v.id.as_str()))) else { continue };
+            if o.iter().any(|x| x.id == id) { continue; }
+            let m = measured(d, "SouvenirDealer", &format!("relic:{}", id.trim_start_matches(REL)), &c.hero);
+            let s = if c.souvs.iter().any(|s| s == id) {
+                -5.0
+            } else {
+                m.map(|m| m.0 * m.1 / (m.1 + 600.0)).unwrap_or(0.0) * 0.5
+                    + d.souv_points(&c.hero, id) * 0.5
+                    + (souvenir_score(d, c, id) - tune::SOUVENIR_POINTS - d.souv_points(&c.hero, id)).max(0.0)
+            };
+            let e = &d.t["ECON_SOUV"][id]["why"];
+            let why = if let Some(w) = e.as_str() { d.tr(w) } else { m.map(|m| runs(m.1)).unwrap_or_default() };
+            o.push(mk(id, d.name(id), s, why, l));
+        }
         // the choices stand in one row; a list of souvenirs somewhere else on screen does not
-        let row = o.len() >= 2 && o.len() <= 4 && o.iter().all(|x| (x.y - o[0].y).abs() < 0.015) && o.iter().any(|x| x.id != "augment");
+        let row = o.len() >= 2
+            && o.len() <= 4
+            && o.iter().all(|x| (x.y - o[0].y).abs() < 0.015)
+            && o.iter().any(|x| x.id != "augment");
         if row {
-            if let Some(r) = done(if has("crumpy") || has("freesouvenir") { "Crumpy" } else { "Door Prize" }, o) {
+            if let Some(r) = done(if has("crumpy") || has("freesouvenir") || has_raw("炸毛怪") { "Crumpy" } else { "Door Prize" }, o) {
                 return Some(r);
             }
         }
     }
-    // Pogo's augment tools (zero-cost free 3-pick; Upgrader & Cleanser are storable consumables!)
+    // 6b: Pogo's augment tools (zero-cost free 3-pick; Upgrader & Cleanser are storable consumables!)
     let tool = |n: &str| ls.iter().find(|l| close(&l.0, n).is_some()).map(|l| l.1);
-    let t = [("random_affix", "Random Augment", tool("randomaugment")), ("buy", "Augment Upgrader", tool("augmentupgrader")), ("buy_cleanse_tool", "Augment Cleanser", tool("augmentcleanser"))];
+    let t = [
+        ("random_affix", "随机强化", tool("randomaugment")),
+        ("buy", "强化升级工具", tool("augmentupgrader")),
+        ("buy_cleanse_tool", "强化净化工具", tool("augmentcleanser")),
+    ];
     if t.iter().filter(|x| x.2.is_some()).count() >= 2 {
-        let curse = c.augs.iter().any(|a| a.id.contains("eldritch")); let mut o = Vec::new();
+        let curse = c.augs.iter().any(|a| a.id.contains("eldritch"));
+        let mut o = Vec::new();
         for (k, name, l) in t {
             let Some(l) = l else { continue };
             let mut v = measured(d, "ScrollDealer", k, &c.hero).map(|m| m.0).unwrap_or(0.0);
@@ -170,46 +216,57 @@ pub fn reward(d: &Data, sc: &Screen, c: &Ctx) -> Option<Reward> {
             } else {
                 ""
             };
-            o.push(mk(k, d.tr(name), v, d.tr(why), l));
+            o.push(mk(k, name.to_string(), v, d.tr(why), l));
         }
         return done("Pogo", o);
     }
-    // Asmodeal trades a life for an item
-    let has_raw = |t: &str| sc.lines.iter().any(|l| l.raw.contains(t));
+    // 6c+6d unified: Asmodeal (items + Gold + Hexed Bargain on same screen never dropped) & Doozy
     let is_asmodeal_ctx = has("maxlife")
         || has("fleamarket")
         || has("odeal")
+        || has("hexedbargain")
         || has_raw("生命栏位")
-        || has_raw("阿斯摩蒂尔");
-    if let Some(leave) = ls.iter().find(|l| l.0 == "leave") { if is_asmodeal_ctx {
-        let mut o = vec![mk("leave", d.tr("Leave"), 0.0, d.tr("keep your life"), leave.1)];
-        for (n, l) in ls.iter().filter(|l| (l.1.y - leave.1.y).abs() < 0.025 && l.0 != "leave") { if let Some(id) = find(n, d.names.iter().map(|(a, b)| (a.as_str(), b.as_str()))) {
-            let v = if id == "item_dark_carnival_unwavering_condition" { measured(d, "LifeBroker", "trade_unwavering_condition", &c.hero).map(|m| m.0).unwrap_or(-3.0) } else { d.item_points(&c.hero, id, c.diff) + d.cost(id) as f64 / 1000.0 * 0.8 - tune::LIFE_POINTS[1] }; o.push(mk(id, d.name(id), v, d.tr("costs 1 max life"), l)); } }
-        if o.len() > 1 { return done("Asmodeal", o); }
-    } }
-    // two traders whose offers have a price, a life or gold; walking away costs nothing
+        || has_raw("阿斯摩蒂尔")
+        || has_raw("浮士德");
     if let Some(leave) = ls.iter().find(|l| l.0 == "leave") {
-        let mut o = vec![mk("leave", d.tr("Leave"), 0.0, String::new(), leave.1)]; let mut who = "Asmodeal"; let price = |l: &Line| ls_price(sc, l);
-        for (n, l) in &ls { if n == "gold" && title(&l.s) && (l.y - leave.1.y).abs() < 0.025 && is_asmodeal_ctx { o.push(mk("gold", d.tr("Gold"), measured(d, "LifeBroker", "trade_gold", &c.hero).map(|m| m.0).unwrap_or(-0.5), d.tr("costs 1 max life"), l)); }
-            else if n.contains("hexedbargain") && title(&l.s) { let m = measured(d, "LifeBroker", "trade_shop_discount", &c.hero).unwrap_or((0.0, 0.0)); o.push(mk("hexed", d.tr("Hexed Bargain"), m.0, d.tr("cheaper shops, costs 1 max life"), l)); }
-            else if n.contains("itemcharge") && title(&l.s) {
+        let mut o = vec![mk("leave", d.tr("Leave"), 0.0, String::new(), leave.1)];
+        let mut who = "Asmodeal";
+        let price = |l: &Line| ls_price(sc, l);
+        let low_life_block = c.lives.is_some_and(|lv| lv <= 1);
+
+        for (n, l) in &ls {
+            if n == "leave" { continue; }
+            if n == "gold" && title(&l.s) && (l.y - leave.1.y).abs() < 0.025 && is_asmodeal_ctx {
+                let sc_val = if low_life_block {
+                    -5.0
+                } else {
+                    measured(d, "LifeBroker", "trade_gold", &c.hero).map(|m| m.0).unwrap_or(-0.5)
+                };
+                // Never call `d.tr("Gold")` which hits Valve's broken `"金色"` in words.json!
+                o.push(mk("trade_gold", "换取金币".into(), sc_val, d.tr("costs 1 max life"), l));
+            } else if n.contains("hexedbargain") && title(&l.s) {
+                let m = measured(d, "LifeBroker", "trade_shop_discount", &c.hero).unwrap_or((0.0, 0.0));
+                let sc_val = if low_life_block || c.round >= 12 { -5.0 } else { m.0 };
+                o.push(mk("hexed", "诅咒特价强化".into(), sc_val, d.tr("cheaper shops, costs 1 max life"), l));
+            } else if n.contains("itemcharge") && title(&l.s) {
                 who = "Doozy";
                 let p = price(l);
                 let ok = p == 0 || p <= c.gold;
                 let sc_val = if ok {
                     measured(d, "Doozy", "item_extra_charge", &c.hero).map(|m| m.0).unwrap_or(0.5)
                 } else {
-                    -3.0
+                    -5.0
                 };
                 let why = if ok { String::new() } else { d.tr("you can't pay it") };
-                o.push(mk("charge", d.tr("Item charge"), sc_val, why, l));
-            }
-            else if n.contains("augmentamplifier") && title(&l.s) && !o.iter().any(|x| x.id == "amplifier") {
+                o.push(mk("charge", "+1 物品充能强化".into(), sc_val, why, l));
+            } else if n.contains("augmentamplifier") && title(&l.s) && !o.iter().any(|x| x.id == "amplifier") {
                 who = "Doozy";
                 let p = price(l);
                 let enough_augs = c.augs.is_empty() || c.augs.len() >= 3;
-                let ok = p > 0 && p <= c.gold && enough_augs;
-                let sc_val = if ok {
+                let ok = (p == 0 || p <= c.gold) && enough_augs;
+                let sc_val = if p > c.gold {
+                    -5.0
+                } else if ok {
                     measured(d, "Doozy", "universal_amplifier", &c.hero)
                         .map(|m| m.0)
                         .unwrap_or(0.5)
@@ -217,33 +274,113 @@ pub fn reward(d: &Data, sc: &Screen, c: &Ctx) -> Option<Reward> {
                 } else {
                     -1.0
                 };
-                let why = if ok {
+                let why = if p > c.gold {
+                    d.tr("you can't pay it")
+                } else if ok {
                     if c.augs.is_empty() {
                         d.tr("makes your augments stronger")
                     } else {
                         d.say("makes your {n} augments stronger", &[("n", &c.augs.len().to_string())])
                     }
-                } else if p > c.gold {
-                    d.tr("you can't pay it")
                 } else {
                     d.tr("you have few augments")
                 };
-                o.push(mk("amplifier", d.tr("Augment Amplifier"), sc_val, why, l));
-            } }
+                o.push(mk("amplifier", "强化增幅".into(), sc_val, why, l));
+            } else if is_asmodeal_ctx && (l.y - leave.1.y).abs() < 0.025 {
+                if let Some(id) = find(n, d.names.iter().map(|(a, b)| (a.as_str(), b.as_str()))) {
+                    if !o.iter().any(|x| x.id == id) {
+                        let v = if low_life_block || c.bag.iter().any(|b| b == id) {
+                            -5.0
+                        } else if id == "item_dark_carnival_unwavering_condition" {
+                            measured(d, "LifeBroker", "trade_unwavering_condition", &c.hero).map(|m| m.0).unwrap_or(-3.0)
+                        } else {
+                            d.item_points(&c.hero, id, c.diff) + d.cost(id) as f64 / 1000.0 * 0.8 - tune::LIFE_POINTS[1]
+                        };
+                        o.push(mk(id, d.name(id), v, d.tr("costs 1 max life"), l));
+                    }
+                }
+            }
+        }
         if o.len() > 1 { return done(who, o); }
     }
-    // a service for gold or an item, the chest and the egg
+    // 6e: a service for gold or an item, the chest, the egg, Rubick, Shifty collect
     {
-        let mut o: Vec<Opt> = Vec::new(); let mut who = "";
-        for (n, l) in ls.iter().filter(|l| title(&l.1.s) && l.1.y > 0.38 && l.1.y < 0.46) {
-            let Some(k) = CARDS.iter().find(|k| n.contains(k.0) || close(n, k.0).is_some()) else { continue }; if o.iter().any(|x| x.id == k.3) || !who.is_empty() && who != k.1 { continue; } who = k.1;
-            let mut v = measured(d, k.2, k.3, &c.hero).map(|m| m.0).unwrap_or(0.0); let mut why = k.5; let mid = l.x + l.w / 2.0;
-            let price = sc.lines.iter().filter(|x| x.y > l.y && x.y < l.y + 0.24 && (x.x + x.w / 2.0 - mid).abs() < 0.03 && x.s.chars().all(|c| c.is_ascii_digit() || ",. ".contains(c))).flat_map(|x| numbers(&x.s)).find(|n| *n >= 100).unwrap_or(0);
-            if price > c.gold { v = -3.0; why = "you can't pay it"; } else if k.3 == "scrap" { /* the item is gone afterwards */ v -= 1.0; }
-            o.push(mk(k.3, d.tr(k.4), v, d.tr(why), l)); }
-        if !o.is_empty() { if let Some(l) = ls.iter().find(|l| l.0 == "leave" && l.1.y > 0.38 && l.1.y < 0.46) { let why = if who == "Recycleseus" { "keep your items" } else if o.iter().all(|x| x.score <= -3.0) { "you can't pay it" } else { "" }; o.push(mk("leave", d.tr("Leave"), 0.0, d.tr(why), l.1)); } return done(who, o); }
+        let mut o: Vec<Opt> = Vec::new();
+        let mut who = "";
+        for (n, l) in ls.iter().filter(|l| l.1.y > 0.35 && l.1.y < 0.48) {
+            let matched_card = CARDS.iter().find(|k| {
+                let is_sentence = matches!(k.3, "give_item" | "nothing_to_collect" | "collect");
+                if !is_sentence && !title(&l.s) {
+                    return false;
+                }
+                n.contains(k.0)
+                    || close(n, k.0).is_some()
+                    || (k.3 == "give_item" && (n.contains("whatdoyouoffer") || l.raw.contains("你能给我什么")))
+                    || (k.3 == "nothing_to_collect" && (n.contains("nothingtocollect") || l.raw.contains("什么也没给我留下")))
+                    || (k.3 == "collect" && (l.raw.contains("取回") || l.raw.contains("拿回")))
+            });
+            let Some(k) = matched_card else { continue };
+            if o.iter().any(|x| x.id == k.3) || (!who.is_empty() && who != k.1) { continue; }
+            who = k.1;
+            let mut v = if k.3 == "collect" {
+                10.0
+            } else if k.3 == "nothing_to_collect" {
+                0.0
+            } else {
+                measured(d, k.2, k.3, &c.hero).map(|m| m.0).unwrap_or(0.0)
+            };
+            let mut why = k.5;
+            let price = service_price(sc, l);
+            if price > 0 && price > c.gold && !matches!(k.3, "collect" | "nothing_to_collect" | "give_item" | "take_egg" | "turn_in_egg" | "double_or_nothing" | "random_gold" | "gain") {
+                v = -5.0;
+                why = "you can't pay it";
+            }
+            if k.3 == "buy_item_dark_carnival_scroll_of_aghanim" && c.perm_shard {
+                v = -5.0;
+            }
+            if k.3 == "buy_item_dark_carnival_tome_of_aghanim" && c.perm_scepter {
+                v = -5.0;
+            }
+            let display_name = match k.3 {
+                "scrap" => "报废物品".to_string(),
+                "reroll" => "调整强化".to_string(),
+                "duplicate" => "复制强化".to_string(),
+                "fill" => "填满强化镶孔".to_string(),
+                "collect" => "取回物品".to_string(),
+                "nothing_to_collect" => "离开".to_string(),
+                "give_item" => "献祭物品".to_string(),
+                _ => d.tr(k.4),
+            };
+            o.push(mk(k.3, display_name, v, d.tr(why), l));
+        }
+        if !o.is_empty() {
+            let leave_line = ls.iter().find(|l| {
+                l.1.y > 0.35 && l.1.y < 0.48 && (
+                    l.0 == "leave"
+                        || l.0.contains("nointerestinyou")
+                        || l.0.contains("declineegg")
+                        || l.1.raw.contains("对你和你的蛋都没兴趣")
+                        || (who == "Shifty" && (l.0.contains("youleftnothing") || l.1.raw.contains("什么也没给我留下")))
+                )
+            });
+            if let Some(l) = leave_line {
+                if !o.iter().any(|x| x.id == "leave" || x.id == "nothing_to_collect") {
+                    let why = if who == "Recycleseus" {
+                        "keep your items"
+                    } else if o.iter().all(|x| x.score <= -3.0) {
+                        "you can't pay it"
+                    } else {
+                        ""
+                    };
+                    o.push(mk("leave", d.tr("Leave"), 0.0, d.tr(why), l.1));
+                }
+            }
+            if let Some(res) = done(who, o) {
+                return Some(res);
+            }
+        }
     }
-    // the clowns: an effect with a downside, or gold
+    // 6f: the clowns: an effect with a downside, or gold
     let mut o: Vec<Opt> = Vec::new(); let mut npc = ("", "");
     for (n, l) in &ls { let key = n.trim_end_matches("augment");
         for a in d.affixes.iter().filter(|a| a.pool == "EventNPC") { /* the card leaves out whose effect it is: "COOLDOWN REDUCTION" for "Keeno's Cooldown Reduction" */ let own = a.key.trim_start_matches("keenos").trim_start_matches("zappys"); let card = own != a.key && title(&l.s) && l.y > 0.38 && l.y < 0.46 && close(key, own).is_some();
@@ -256,7 +393,10 @@ pub fn reward(d: &Data, sc: &Screen, c: &Ctx) -> Option<Reward> {
     for (n, l) in &ls { let kind = if n.starts_with("plungeaug") { "plunge" } else if n.starts_with("splashaug") { "splash" } else { continue }; let mid = l.x + l.w / 2.0;
         let mut below: Vec<&Line> = sc.lines.iter().filter(|x| x.y > l.y && x.y < l.y + 0.07 && (x.x + x.w / 2.0 - mid).abs() < 0.06).collect(); below.sort_by(|a, b| a.y.total_cmp(&b.y)); let txt = below.iter().map(|x| x.s.to_lowercase()).collect::<Vec<_>>().join(" ");
         let mut at: Vec<(usize, &str)> = [("streng", "str"), ("agil", "agi"), ("intel", "int")].iter().filter_map(|(w, k)| txt.find(w).map(|i| (i, *k))).collect(); at.sort(); if at.len() != 2 { continue; }
-        let opt = format!("{kind}_{}_{}", at[0].1, at[1].1); let Some(m) = measured(d, "Splashy", &opt, &c.hero) else { continue }; npc = ("Splashy", "Splashy"); let up = |k: &str| match k { "str" => "Strength", "agi" => "Agility", _ => "Intelligence" }; o.push(mk(&opt, d.tr(if kind == "plunge" { "Plunge" } else { "Splash" }), m.0, d.say("more {a}, less {b}", &[("a", &d.tr(up(at[0].1))), ("b", &d.tr(up(at[1].1)))]), l)); }
+        let opt = format!("{kind}_{}_{}", at[0].1, at[1].1); let Some(m) = measured(d, "Splashy", &opt, &c.hero) else { continue }; npc = ("Splashy", "Splashy"); let up = |k: &str| match k { "str" => "Strength", "agi" => "Agility", _ => "Intelligence" };
+        let zh_attr = |k: &str| match k { "str" => "力量", "agi" => "敏捷", _ => "智力" };
+        let title_zh = format!("+{} / -{}", zh_attr(at[0].1), zh_attr(at[1].1));
+        o.push(mk(&opt, title_zh, m.0, d.say("more {a}, less {b}", &[("a", &d.tr(up(at[0].1))), ("b", &d.tr(up(at[1].1)))]), l)); }
     if o.is_empty() { return None; }
     if let Some((_, l)) = ls.iter().find(|l| l.0.contains("takethegold") || l.0.contains("takegold")) { let amount = ls.iter().filter(|x| x.1.y > l.y && x.1.y < l.y + 0.07 && (x.1.x - l.x).abs() < 0.08).flat_map(|x| numbers(&x.1.s)).find(|n| *n >= 100).unwrap_or(0);
         let m = measured(d, npc.0, if npc.0 == "LifeBroker" { "trade_gold" } else { "gold" }, &c.hero).unwrap_or((0.0, 0.0)); o.push(mk("gold", if amount > 0 { d.say("{g} gold", &[("g", &d.gold(amount))]) } else { d.tr("The gold") }, m.0, d.tr("goes into your build"), l)); }
@@ -264,3 +404,23 @@ pub fn reward(d: &Data, sc: &Screen, c: &Ctx) -> Option<Reward> {
 }
 /// the number right under a title
 fn ls_price(sc: &Screen, l: &Line) -> i32 { sc.lines.iter().filter(|x| x.y > l.y && x.y < l.y + 0.045 && (x.x + x.w / 2.0 - l.x - l.w / 2.0).abs() < 0.05).flat_map(|x| numbers(&x.s)).find(|n| *n >= 100).unwrap_or(0) }
+/// Tightened price scanner for service cards (Ditto / Shifty / Smitty / Recycleseus / Rubick):
+/// rejects lines with description prose, `%`, `+`, `-`, `:` so flavor numbers are never misread as gold cost.
+fn service_price(sc: &Screen, l: &Line) -> i32 {
+    let mid = l.x + l.w / 2.0;
+    sc.lines
+        .iter()
+        .filter(|x| {
+            x.y > l.y
+                && x.y < l.y + 0.19
+                && (x.x + x.w / 2.0 - mid).abs() < 0.035
+                && !x.s.trim().is_empty()
+                && !x.s.contains(['%', '+', '-', ':', '：'])
+                && x.s
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || ",. ".contains(c))
+        })
+        .flat_map(|x| numbers(&x.s))
+        .find(|n| (100..=10000).contains(n))
+        .unwrap_or(0)
+}

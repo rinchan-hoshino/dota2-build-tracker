@@ -350,7 +350,11 @@ fn render_reward_overlay(
         let reason_txt = format_reward_reason(lang, &card.reason);
 
         if is_winner {
-            let opt_name = if lang == Language::ZhCn && !card.name_zh.is_empty() {
+            // Single source of truth via `visitor_option_name`; preserve dynamic clown gold amounts in zh-CN.
+            let opt_name = if lang == Language::ZhCn
+                && card.id == "gold"
+                && !card.name_zh.is_empty()
+            {
                 card.name_zh.clone()
             } else {
                 visitor_option_name(lang, &card.id)
@@ -363,16 +367,26 @@ fn render_reward_overlay(
             let line1_txt = win_prefix.to_string();
             let line2_txt = if reason_txt.is_empty() {
                 opt_name
+            } else if matches!(
+                card.reason,
+                crate::core::midway::mom_engine::RewardReasonTag::ClownTradeoff(
+                    crate::core::midway::mom_engine::ClownEffectKind::SplashySwap { .. }
+                )
+            ) {
+                // `opt_name` already carries tier prefix ("深潜 +敏捷 / -智力") while `reason_txt` carries exact signed numbers ("+30敏捷 / -20智力"):
+                // combine cleanly as "<tier> · +30敏捷 / -20智力" with zero attribute-name repetition.
+                let prefix = opt_name.split_whitespace().next().unwrap_or(&opt_name);
+                format!("{prefix} · {reason_txt}")
             } else if reason_txt.starts_with('→') {
                 format!("{opt_name} {reason_txt}")
             } else {
                 format!("{opt_name} · {reason_txt}")
             };
-            let max_win_w = col_cap.clamp(124.0, 270.0);
+            let max_win_w = col_cap.clamp(140.0, 320.0);
             let est_w = estimate_label_width(&line1_txt, 11.5)
                 .max(estimate_label_width(&line2_txt, 10.0))
                 .add_pad(26.0)
-                .clamp(124.0, max_win_w);
+                .clamp(132.0, max_win_w);
             let ch = 46.0f32;
             let left = (cx - est_w * 0.5).clamp(8.0, (w_dip - est_w - 8.0).max(8.0));
             let top = (anchor_y - 22.0 - ch).max(8.0);
@@ -404,8 +418,8 @@ fn render_reward_overlay(
             draw_text_simple(dc, gfx, &line2_txt, f_sub, l2, TEXT_MUTED);
         } else if !reason_txt.is_empty() {
             let pill_txt = reason_txt;
-            let max_pill_w = col_cap.clamp(76.0, 210.0);
-            let pw = (estimate_label_width(&pill_txt, 10.0) + 18.0).clamp(76.0, max_pill_w);
+            let max_pill_w = col_cap.clamp(84.0, 240.0);
+            let pw = (estimate_label_width(&pill_txt, 10.0) + 18.0).clamp(84.0, max_pill_w);
             let ph = 24.0f32;
             let left = (cx - pw * 0.5).clamp(8.0, (w_dip - pw - 8.0).max(8.0));
             let top = (anchor_y - 12.0 - ph).max(8.0);

@@ -219,6 +219,129 @@ pub struct AugmentItemSynergy {
     pub sample_n: u32,
 }
 
+/// Empirical multi-copy stacking profile for an augment baked from Diff 5+ runs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AffixStackStat {
+    /// Highest copy count observed in cleared D5+ runs (`1` = effectively non-stacking).
+    pub max_effective_stacks: u8,
+    /// Marginal value decay factor for a 2nd+ copy (`0.0..=1.0`; `1.0` = full value, `< 0.95` = diminishing returns).
+    pub stack_decay: f32,
+    /// EB-shrunk win-rate delta (percentage points) of holding 2+ copies vs 1 copy.
+    pub multi_wr_delta: f32,
+    /// Share (%) of cleared holders carrying 2+ copies.
+    pub multi_share_pct: f32,
+}
+
+/// Official primary attribute (`"str" | "agi" | "int" | "uni"`) for all 31 Midway heroes
+/// (single source of truth matching `mom_data/tables.json["PRIMARY"]`).
+pub fn hero_primary_attr(hero_npc: &str) -> &'static str {
+    let short = hero_npc.trim().trim_start_matches("npc_dota_hero_");
+    match short {
+        "legion_commander" | "largo" | "shredder" | "mars" | "kunkka" | "axe" | "dawnbreaker"
+        | "spirit_breaker" => "str",
+        "hoodwink" | "sniper" | "gyrocopter" | "troll_warlord" | "arc_warden" | "kez" | "ursa" => {
+            "agi"
+        }
+        "dark_seer" | "oracle" | "muerta" | "lina" | "keeper_of_the_light" | "crystal_maiden" => {
+            "int"
+        }
+        "marci" | "venomancer" | "windrunner" | "mirana" | "snapfire" | "void_spirit" | "bex"
+        | "dazzle" | "techies" | "invoker" => "uni",
+        _ => "uni",
+    }
+}
+
+/// Parse a Splashy swap option key (`(plunge|splash)_{gain}_{lose}` or full affix ID) into
+/// `(is_plunge, gain_attr, lose_attr)` where attrs are `"str" | "agi" | "int"`.
+pub fn parse_splashy_swap(opt: &str) -> Option<(bool, &'static str, &'static str)> {
+    let s = opt
+        .trim()
+        .to_ascii_lowercase();
+    let s = s
+        .strip_prefix("item_dark_carnival_affix_event_npc_splashy_")
+        .unwrap_or(&s);
+    let (is_plunge, rest) = if let Some(r) = s.strip_prefix("plunge_") {
+        (true, r)
+    } else if let Some(r) = s.strip_prefix("splash_") {
+        (false, r)
+    } else {
+        return None;
+    };
+    let (g, l) = rest.split_once('_')?;
+    let norm_attr = |a: &str| match a {
+        "str" => Some("str"),
+        "agi" => Some("agi"),
+        "int" => Some("int"),
+        _ => None,
+    };
+    Some((is_plunge, norm_attr(g)?, norm_attr(l)?))
+}
+
+/// Physical sanity cap/adjustment for Splashy's 12 attribute swaps based on hero primary attribute
+/// and active archetype role. Shared by offline baker (`midway_n5.rs`) and runtime (`mom_engine.rs`)
+/// so a pure Agility physical carry like Sniper NEVER receives a positive score for `+INT / -AGI`.
+pub fn apply_splashy_sanity_gate(
+    primary_attr: &str,
+    role: Archetype,
+    opt: &str,
+    raw_val: f32,
+) -> f32 {
+    let Some((is_plunge, gain, lose)) = parse_splashy_swap(opt) else {
+        return raw_val;
+    };
+    let mut v = raw_val;
+    let plunge_extra = if is_plunge { 1.0 } else { 0.0 };
+    match (primary_attr, role, gain, lose) {
+        // Pure AGI carry losing primary AGI for INT (e.g. Sniper +INT/-AGI): strictly harmful
+        ("agi", Archetype::Physical, "int", "agi") => {
+            v = v.min(-2.5 - plunge_extra);
+        }
+        // Pure AGI physical carry gaining INT at the cost of STR (HP): harmful
+        ("agi", Archetype::Physical, "int", "str") => {
+            v = v.min(-0.8 - 0.7 * plunge_extra);
+        }
+        // Pure AGI hero losing primary AGI for STR in physical build: generally negative
+        ("agi", Archetype::Physical, "str", "agi") => {
+            v = v.min(-1.2 - 0.5 * plunge_extra);
+        }
+        // Pure AGI hero losing AGI in any non-magic role
+        ("agi", _, "int", "agi") if role != Archetype::Magic => {
+            v = v.min(-1.8 - plunge_extra);
+        }
+        // Pure STR hero losing primary STR (HP + base dmg) for INT or AGI in physical/frontline builds
+        ("str", Archetype::Physical | Archetype::Frontline, "int", "str") => {
+            v = v.min(-2.0 - plunge_extra);
+        }
+        ("str", Archetype::Physical | Archetype::Frontline, "agi", "str") => {
+            v = v.min(-1.0 - 0.5 * plunge_extra);
+        }
+        // Pure INT caster/support losing primary INT
+        ("int", Archetype::Magic | Archetype::Support, "agi", "int") => {
+            v = v.min(-1.5 - plunge_extra);
+        }
+        ("int", Archetype::Magic | Archetype::Support, "str", "int") => {
+            v = v.min(-0.8 - 0.5 * plunge_extra);
+        }
+        // Universal physical carry (e.g. Snapfire/Windrunner/Marci) losing AGI/STR for INT
+        ("uni", Archetype::Physical, "int", "agi") => {
+            v = v.min(-1.5 - plunge_extra);
+        }
+        ("uni", Archetype::Physical, "int", "str") => {
+            v = v.min(-0.8 - 0.5 * plunge_extra);
+        }
+        // Universal physical carry losing AGI (AS + armor) for STR: cap modest positive noise
+        ("uni", Archetype::Physical, "str", "agi") => {
+            v = v.min(1.0);
+        }
+        // Universal magic/support losing INT for AGI
+        ("uni", Archetype::Magic | Archetype::Support, "agi", "int") => {
+            v = v.min(-1.0 - 0.5 * plunge_extra);
+        }
+        _ => {}
+    }
+    ((v * 10.0).round() / 10.0).clamp(-12.0, 12.0)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HeroBuildArchetype {
     /// Stable slug ID (e.g. `"kunkka_magic_ship"`, `"hoodwink_phys_acorn"`).
@@ -521,6 +644,9 @@ pub struct MidwayData {
     /// Empirical `(augment_short -> compatible items)` synergy table for `Item`-pool augments.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub augment_item_synergy: BTreeMap<String, Vec<AugmentItemSynergy>>,
+    /// Empirical multi-copy stacking profile per augment short ID (`max_effective_stacks`, `stack_decay`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub affix_stack_stats: BTreeMap<String, AffixStackStat>,
     /// Canonical icon key (`ability_id`, `item_affix_id`, `souvenir_id`) -> `u16` ID inside `assets/midway_aug_icons.bin`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub aug_icon_index: BTreeMap<String, u16>,
@@ -1178,6 +1304,28 @@ impl MidwayDb {
         self.augment_item_synergies(affix_short)
             .iter()
             .find(|e| e.item_id == canonical)
+    }
+
+    /// Empirical stacking profile for an affix ID or short ID.
+    pub fn affix_stack_stat(&self, affix_id_or_short: &str) -> Option<&AffixStackStat> {
+        let short = affix_id_or_short
+            .trim()
+            .trim_start_matches("item_dark_carnival_affix_");
+        self.raw.affix_stack_stats.get(short)
+    }
+
+    /// Marginal value multiplier for a 2nd+ copy of `affix_id_or_short` (`1.0` when no decay observed).
+    pub fn affix_stack_decay(&self, affix_id_or_short: &str) -> f32 {
+        self.affix_stack_stat(affix_id_or_short)
+            .map(|s| s.stack_decay.clamp(0.0, 1.0))
+            .unwrap_or(1.0)
+    }
+
+    /// Effective stack cap for `affix_id_or_short` (`99` when unconstrained).
+    pub fn affix_max_effective_stacks(&self, affix_id_or_short: &str) -> u8 {
+        self.affix_stack_stat(affix_id_or_short)
+            .map(|s| s.max_effective_stacks.max(1))
+            .unwrap_or(99)
     }
 
     /// Three-level counterfactual missing-item drop `D_miss in [-0.5, +0.5]`
