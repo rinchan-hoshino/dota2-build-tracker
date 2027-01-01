@@ -1241,7 +1241,7 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "강화", "Augments", "Améliorations", "Mejoras", "Aprimoramentos",
         ],
         UiKey::MidwaySecSkillRoute => [
-            "加点路线", "加點路線", "Skill Route", "Прокачка", "スキル振り",
+            "加点路线", "加點路線", "Ability Build", "Прокачка", "スキル振り",
             "스킬 순서", "Skill-Route", "Ordre sorts", "Habilidades", "Habilidades",
         ],
         UiKey::MidwaySecSouvenirs => [
@@ -3416,6 +3416,7 @@ mod tests {
         assert_eq!(tr(Language::ZhCn, UiKey::KitsSectionTitle), "出装方案");
         assert_eq!(tr(Language::ZhCn, UiKey::MidwaySecAugments), "强化");
         assert_eq!(tr(Language::ZhCn, UiKey::MidwaySecSkillRoute), "加点路线");
+        assert_eq!(tr(Language::EnUs, UiKey::MidwaySecSkillRoute), "Ability Build");
         assert_eq!(tr(Language::ZhCn, UiKey::MidwaySecSouvenirs), "纪念品");
         assert_eq!(tr(Language::ZhCn, UiKey::HeroRecsTitle), "英雄选择");
         assert_eq!(tr(Language::ZhCn, UiKey::PickRecs), "优选英雄");

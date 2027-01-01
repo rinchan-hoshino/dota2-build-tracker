@@ -88,7 +88,10 @@ impl PreviewView {
         };
 
         let mut session = MidwaySession::new(&midway_db, BTreeMap::new(), false);
-        session.select_hero(&midway_db, "npc_dota_hero_invoker");
+        // Use a standard 4-ability hero with multi-word EN/ZH ability names and an upgradable
+        // ultimate so collapsed icons, wrapping Lv 1-3 opening strip, and ultimate tags are all
+        // exercised in review captures.
+        session.select_hero(&midway_db, "npc_dota_hero_snapfire");
 
         let mut transient = MidwayViewTransientState::default();
         match scenario {

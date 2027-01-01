@@ -2377,7 +2377,7 @@ where
         .flex_wrap()
         .items_center()
         .gap_x(px(4.5))
-        .gap_y(px(2.0))
+        .gap_y(px(4.0))
         .child(
             div()
                 .font_family(FONT_UI)
@@ -2434,6 +2434,7 @@ where
                 .line_height(px(15.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.text_ivory)
+                .whitespace_nowrap()
                 .child(SharedString::from(name.clone())),
         );
         open3_flow = open3_flow.child(step_chip);
@@ -2442,9 +2443,10 @@ where
     let d_rst = dispatch.clone();
     let opening_row = div()
         .w_full()
+        .flex_shrink_0()
         .min_h(px(28.0))
         .px(px(8.0))
-        .py(px(4.5))
+        .py(px(5.5))
         .flex()
         .items_center()
         .justify_between()
