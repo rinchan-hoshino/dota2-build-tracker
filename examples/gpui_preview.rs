@@ -58,6 +58,11 @@ enum PreviewScenario {
     V071HoodwinkCustomPhysical,
     V071HoodwinkCustomMagic,
     V071HoodwinkCustomFrontline,
+    HdrHoodwinkCollapsed,
+    HdrHoodwinkOpen3,
+    HdrLegionKitCollapsed,
+    HdrLegionCustomStarred,
+    HdrPtCollapsed,
     RankedBpParity,
 }
 
@@ -81,6 +86,11 @@ impl PreviewScenario {
             "v071-hoodwink-custom-physical" => Self::V071HoodwinkCustomPhysical,
             "v071-hoodwink-custom-magic" => Self::V071HoodwinkCustomMagic,
             "v071-hoodwink-custom-frontline" => Self::V071HoodwinkCustomFrontline,
+            "hdr-hoodwink-collapsed" => Self::HdrHoodwinkCollapsed,
+            "hdr-hoodwink-open3" => Self::HdrHoodwinkOpen3,
+            "hdr-legion-kit-collapsed" => Self::HdrLegionKitCollapsed,
+            "hdr-legion-custom-starred" => Self::HdrLegionCustomStarred,
+            "hdr-pt-collapsed" => Self::HdrPtCollapsed,
             "ranked-bp" => Self::RankedBpParity,
             other => {
                 eprintln!("Unknown scenario: {other}");
@@ -118,6 +128,7 @@ impl PreviewView {
             PreviewScenario::V070EnCustomLocale
             | PreviewScenario::V070UpdateAvailableEn
             | PreviewScenario::V071AboutUpdateEn => (Language::EnUs, AppMode::Midway),
+            PreviewScenario::HdrPtCollapsed => (Language::PtBr, AppMode::Midway),
             PreviewScenario::RankedBpParity => (Language::ZhCn, AppMode::DraftBp),
             _ => (Language::ZhCn, AppMode::Midway),
         };
@@ -271,6 +282,79 @@ impl PreviewView {
                     _ => OtherCategory::Frontline,
                 };
                 transient.kits_open = true;
+                transient.augments_open = false;
+                transient.skill_route_open = false;
+            }
+            PreviewScenario::HdrHoodwinkCollapsed => {
+                session.select_hero(&midway_db, "npc_dota_hero_hoodwink");
+                session.select_archetype_id(&midway_db, "hoodwink_phys_acorn");
+                if let Some(first_id) = session
+                    .board
+                    .active_kit()
+                    .and_then(|k| k.slots.first())
+                    .map(|s| s.item_id.clone())
+                {
+                    session.bag = vec![first_id];
+                    session.recompute(&midway_db, 0);
+                }
+                transient.kits_open = false;
+                transient.augments_open = false;
+                transient.skill_route_open = false;
+            }
+            PreviewScenario::HdrHoodwinkOpen3 => {
+                session.select_hero(&midway_db, "npc_dota_hero_hoodwink");
+                session.select_archetype_id(&midway_db, "hoodwink_phys_acorn");
+                session.set_skill_mode(&midway_db, MidwaySectionMode::Custom);
+                transient.kits_open = false;
+                transient.augments_open = false;
+                transient.skill_route_open = true;
+            }
+            PreviewScenario::HdrLegionKitCollapsed | PreviewScenario::HdrPtCollapsed => {
+                session.select_hero(&midway_db, "npc_dota_hero_legion_commander");
+                session.select_archetype_id(&midway_db, "legion_commander_legion_commander_moment");
+                if let Some(first_id) = session
+                    .board
+                    .active_kit()
+                    .and_then(|k| k.slots.first())
+                    .map(|s| s.item_id.clone())
+                {
+                    session.bag = vec![first_id];
+                    session.recompute(&midway_db, 0);
+                }
+                transient.kits_open = false;
+                transient.augments_open = false;
+                transient.skill_route_open = false;
+            }
+            PreviewScenario::HdrLegionCustomStarred => {
+                session.select_hero(&midway_db, "npc_dota_hero_legion_commander");
+                session.select_archetype_id(&midway_db, "legion_commander_legion_commander_moment");
+                session.set_items_mode(&midway_db, MidwaySectionMode::Custom);
+                let opt_ids: Vec<String> = session
+                    .board
+                    .all_optional_items()
+                    .into_iter()
+                    .take(6)
+                    .map(|it| it.item_id.clone())
+                    .collect();
+                if let Some(first_id) = opt_ids.first() {
+                    session.bag = vec![first_id.clone()];
+                }
+                for id in &opt_ids {
+                    session.toggle_star(&midway_db, id);
+                }
+                session.set_augments_mode(&midway_db, MidwaySectionMode::Custom);
+                let sample_augs: Vec<String> = midway_db
+                    .raw
+                    .affixes
+                    .iter()
+                    .filter(|a| a.hero == "npc_dota_hero_legion_commander" && a.pool == "Ability")
+                    .take(6)
+                    .map(|a| a.short.clone())
+                    .collect();
+                for a in sample_augs {
+                    session.toggle_augment_star(&midway_db, &a);
+                }
+                transient.kits_open = false;
                 transient.augments_open = false;
                 transient.skill_route_open = false;
             }

@@ -1818,49 +1818,91 @@ where
     let d_toggle = dispatch.clone();
     let d_mode = dispatch.clone();
 
-    let summary_txt = if items_mode.is_custom() {
-        let names: Vec<String> = session
+    let summary_el = (!open).then(|| {
+        let (items, overflow): (Vec<(u16, bool)>, usize) = if items_mode.is_custom() {
+            let starred: Vec<_> = session
+                .board
+                .all_optional_items()
+                .into_iter()
+                .filter(|it| it.starred)
+                .collect();
+            let total = starred.len();
+            let picked = starred
+                .into_iter()
+                .take(5)
+                .map(|it| (it.icon_id, it.craft.completed || it.craft.root.owned))
+                .collect();
+            (picked, total.saturating_sub(5))
+        } else if let Some(active) = session
             .board
-            .all_optional_items()
-            .into_iter()
-            .filter(|it| it.starred)
-            .take(2)
-            .map(|it| {
-                let en_fb = props
-                    .midway_db
-                    .item(&it.item_id)
-                    .map(|d| d.en.as_str())
-                    .unwrap_or(&it.item_id);
-                item_name(lang, &it.item_id, &it.zh, en_fb)
-            })
-            .collect();
-        names.join(" · ")
-    } else if let Some(active) = session.board.active_kit().or_else(|| session.board.kits.first()) {
-        let names: Vec<String> = active
-            .slots
-            .iter()
-            .take(3)
-            .map(|s| item_name(lang, &s.item_id, &s.zh, &s.en))
-            .collect();
-        format!("{}…", names.join(" · "))
-    } else {
-        String::new()
-    };
-    let summary_el = (!open && !summary_txt.is_empty()).then(|| {
-        div()
-            .font_family(FONT_UI)
-            .text_size(px(11.0))
-            .line_height(px(15.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(if items_mode.is_custom() {
-                t.accent_gold_coin
+            .active_kit()
+            .or_else(|| session.board.kits.first())
+        {
+            let picked = active
+                .slots
+                .iter()
+                .take(6)
+                .map(|s| (s.icon_id, s.owned))
+                .collect();
+            (picked, 0)
+        } else {
+            (Vec::new(), 0)
+        };
+
+        if items.is_empty() {
+            return None;
+        }
+
+        let mut strip = div()
+            .flex()
+            .items_center()
+            .gap(px(2.5))
+            .flex_shrink_0();
+        for (icon_id, owned) in items {
+            let border_col = if owned {
+                hex_alpha(0x3CA362, t.alphas.border_alpha)
             } else {
-                t.text_sand
-            })
-            .truncate()
-            .child(SharedString::from(summary_txt))
-            .into_any_element()
-    });
+                t.accent_brass_line
+            };
+            let mut slot_el = div()
+                .w(px(22.0))
+                .h(px(16.5))
+                .rounded(px(2.0))
+                .overflow_hidden()
+                .flex_shrink_0()
+                .bg(t.socket_frame_black)
+                .border_1()
+                .border_color(border_col)
+                .flex()
+                .items_center()
+                .justify_center();
+            if let Some(im) = props.assets.item_icon(icon_id) {
+                slot_el = slot_el.child(
+                    img(im)
+                        .w(px(20.0))
+                        .h(px(14.5))
+                        .rounded(px(2.0))
+                        .object_fit(ObjectFit::Fill),
+                );
+            }
+            strip = strip.child(slot_el);
+        }
+        if overflow > 0 {
+            strip = strip.child(
+                div()
+                    .font_family(FONT_NUM)
+                    .font_features(tnum_features())
+                    .text_size(px(10.0))
+                    .line_height(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.text_sand)
+                    .flex_shrink_0()
+                    .child(SharedString::from(format!("+{overflow}"))),
+            );
+        }
+        Some(strip.into_any_element())
+    })
+    .flatten();
 
     let star_pill = (items_mode.is_custom() && session.starred_count() > 0)
         .then(|| rounded_star_pill(session.starred_count(), t));
@@ -2419,68 +2461,98 @@ where
     };
     let total_cnt = visible_rows.len();
 
-    let carrier_sep = if matches!(
-        lang,
-        Language::ZhCn | Language::ZhTw | Language::JaJp | Language::KoKr
-    ) {
-        "·"
-    } else {
-        " · "
-    };
-
-    let summary_txt = if custom_mode && star_cnt > 0 {
-        let names: Vec<String> = vms
-            .augments
-            .iter()
-            .filter(|r| r.starred)
-            .take(2)
-            .map(|r| {
-                if r.carrier_badge.is_empty()
-                    || r.group == AugmentGroupTab::NeutralPool
-                    || r.display_name.starts_with(&r.carrier_badge)
-                {
-                    r.display_name.clone()
+    let summary_el = (!open)
+        .then(|| {
+            let (icons, overflow) = if custom_mode {
+                if star_cnt == 0 {
+                    (Vec::new(), 0)
                 } else {
-                    format!("{}{}{}", r.carrier_badge, carrier_sep, r.display_name)
+                    let picked = vms
+                        .augments
+                        .iter()
+                        .filter(|r| r.starred)
+                        .take(5)
+                        .map(|r| {
+                            let rim = rarity_meta(r.rarity, lang, t)
+                                .map(|(bar, _, _)| bar)
+                                .unwrap_or(t.accent_brass_line);
+                            (r.icon_id, rim)
+                        })
+                        .collect();
+                    (picked, star_cnt.saturating_sub(5))
                 }
-            })
-            .collect();
-        names.join(" · ")
-    } else if let Some(top) = visible_rows.first() {
-        let lift = top
-            .win_lift_pp
-            .map(format_win_lift)
-            .unwrap_or_default();
-        if top.carrier_badge.is_empty()
-            || top.group == AugmentGroupTab::NeutralPool
-            || top.display_name.starts_with(&top.carrier_badge)
-        {
-            format!("{} {lift}", top.display_name)
-        } else {
-            format!(
-                "{}{}{} {lift}",
-                top.carrier_badge, carrier_sep, top.display_name
-            )
-        }
-    } else {
-        String::new()
-    };
-
-    let summary_el = (!open && !summary_txt.is_empty()).then(|| {
-        div()
-            .font_family(FONT_UI)
-            .text_size(px(11.0))
-            .line_height(px(15.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(if custom_mode && star_cnt > 0 {
-                t.accent_gold_coin
             } else {
-                t.text_sand
-            })
-            .truncate()
-            .child(SharedString::from(summary_txt))
-            .into_any_element()
-    });
+                let mut seen_icons = Vec::with_capacity(6);
+                let mut picked = Vec::with_capacity(6);
+                for r in &visible_rows {
+                    if picked.len() >= 6 {
+                        break;
+                    }
+                    if let Some(id) = r.icon_id {
+                        if seen_icons.contains(&id) {
+                            continue;
+                        }
+                        seen_icons.push(id);
+                    }
+                    let rim = rarity_meta(r.rarity, lang, t)
+                        .map(|(bar, _, _)| bar)
+                        .unwrap_or(t.accent_brass_line);
+                    picked.push((r.icon_id, rim));
+                }
+                (picked, 0)
+            };
+
+            if icons.is_empty() {
+                return None;
+            }
+
+            let mut strip = div()
+                .flex()
+                .items_center()
+                .gap(px(3.5))
+                .flex_shrink_0();
+            for (icon_opt, rim) in icons {
+                let mut circle = div()
+                    .w(px(18.0))
+                    .h(px(18.0))
+                    .rounded_full()
+                    .overflow_hidden()
+                    .flex_shrink_0()
+                    .bg(rgba_scaled(0x140E14EC, t.alphas.card_alpha))
+                    .border_1()
+                    .border_color(rim)
+                    .flex()
+                    .items_center()
+                    .justify_center();
+                if let Some(icon_img) = icon_opt.and_then(|id| props.assets.aug_icon(id)) {
+                    circle = circle.child(
+                        img(icon_img)
+                            .w_full()
+                            .h_full()
+                            .rounded_full()
+                            .object_fit(ObjectFit::Cover),
+                    );
+                } else {
+                    circle = circle.child(diamond_emblem(8.0, rim));
+                }
+                strip = strip.child(circle);
+            }
+            if overflow > 0 {
+                strip = strip.child(
+                    div()
+                        .font_family(FONT_NUM)
+                        .font_features(tnum_features())
+                        .text_size(px(10.0))
+                        .line_height(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text_sand)
+                        .flex_shrink_0()
+                        .child(SharedString::from(format!("+{overflow}"))),
+                );
+            }
+            Some(strip.into_any_element())
+        })
+        .flatten();
 
     let star_pill = (custom_mode && star_cnt > 0).then(|| rounded_star_pill(star_cnt, t));
     let d_toggle = dispatch.clone();
@@ -2657,7 +2729,13 @@ where
                     .bg(rgba_scaled(0x140E14EC, t.alphas.card_alpha))
                     .border_1()
                     .border_color(rim)
-                    .child(img(icon_img).w_full().h_full().object_fit(ObjectFit::Cover)),
+                    .child(
+                        img(icon_img)
+                            .w_full()
+                            .h_full()
+                            .rounded_full()
+                            .object_fit(ObjectFit::Cover),
+                    ),
             );
         } else {
             seq_summary = seq_summary.child(
@@ -2857,7 +2935,13 @@ where
                         .bg(rgba_scaled(0x140E14EC, t.alphas.card_alpha))
                         .border_1()
                         .border_color(t.accent_brass_line)
-                        .child(img(img_arc).w_full().h_full().object_fit(ObjectFit::Cover)),
+                        .child(
+                            img(img_arc)
+                                .w_full()
+                                .h_full()
+                                .rounded_full()
+                                .object_fit(ObjectFit::Cover),
+                        ),
                 );
             }
             step_chip = step_chip.child(
