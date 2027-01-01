@@ -1367,36 +1367,78 @@ pub fn scan_socket_picker_gears_in_rects(
 }
 
 /// Scan all 9 cells of Dota 2's full-screen 3×3 socket-picker modal using `socket_picker_cell_rect`.
+/// Auto-detects small horizontal modal offsets (e.g. `0.4776` vs `0.4937` depending on shop/borderless
+/// framing) by locating cell 0's left inner border (`rgb≈21..32` right after a `lum<10` frame edge),
+/// so gear k=0 never drifts into the item icon and red Eldritch + empty sockets always read cleanly.
 pub fn scan_socket_picker_gears(shot: &Shot, place: &Place) -> [SocketSlotVisual; 9] {
+    let nr0 = socket_picker_cell_rect(place, 0);
+    let default_x0 = (nr0.x as f64 * shot.w as f64).round() as i32;
+    let probe_y = (((nr0.y + nr0.h * 0.14) as f64) * shot.h as f64)
+        .round()
+        .clamp(0.0, (shot.h - 1).max(0) as f64) as i32;
+    let search_lo = (default_x0 - (0.015 * shot.w as f64) as i32).max(1);
+    let search_hi = (default_x0 + (0.025 * shot.w as f64) as i32).min(shot.w - 8);
+    let mut x_shift = 0i32;
+    if shot.w > 200 && shot.h > 200 && search_lo < search_hi {
+        // Cell 0's left edge has a sharp black border (`r,g,b < 8`) immediately followed by
+        // flat dark-slate cell header interior (`18..=36`, low saturation).
+        let is_black = |x: i32| {
+            let (r, g, b) = shot.px(x, probe_y);
+            r < 10.0 && g < 10.0 && b < 10.0
+        };
+        let is_cell_bg = |x: i32| {
+            let (r, g, b) = shot.px(x, probe_y);
+            let sat = r.max(g).max(b) - r.min(g).min(b);
+            (18.0..=36.0).contains(&r)
+                && (18.0..=36.0).contains(&g)
+                && (18.0..=38.0).contains(&b)
+                && sat <= 8.0
+        };
+        for x in search_lo..search_hi {
+            if is_black(x - 1) && is_cell_bg(x) && is_cell_bg(x + 2) && is_cell_bg(x + 5) {
+                x_shift = x - default_x0;
+                break;
+            }
+        }
+    }
+
     let mut rects = [PixelRect::new(0, 0, 0, 0); 9];
     for (idx, slot_rect) in rects.iter_mut().enumerate() {
         let nr = socket_picker_cell_rect(place, idx);
-        let x = (nr.x as f64 * shot.w as f64).round() as i32;
+        let x = ((nr.x as f64 * shot.w as f64).round() as i32 + x_shift).clamp(0, shot.w - 1);
         let y = (nr.y as f64 * shot.h as f64).round() as i32;
         let w = (nr.w as f64 * shot.w as f64).round().max(0.0) as i32;
         let h = (nr.h as f64 * shot.h as f64).round().max(0.0) as i32;
-        *slot_rect = PixelRect::new(x, y, x + w, y + h);
+        *slot_rect = PixelRect::new(x, y, (x + w).min(shot.w), (y + h).min(shot.h));
     }
     scan_socket_picker_gears_in_rects(shot, &rects)
 }
 
-/// Detect whether Dota 2's 3×3 augment socket-picker modal is currently open from OCR lines.
-/// Strictly checks the modal title ROI (`x in 0.44..=0.96, y in 0.57..=0.68`) so normal gameplay
-/// incurs zero false positives.
-pub fn is_socket_picker_modal_by_lines(lines: &[Line]) -> bool {
-    lines.iter().any(|l| {
-        if !(0.44..=0.96).contains(&l.x) || !(0.57..=0.68).contains(&l.y) {
-            return false;
+/// Find the normalized Y coordinate of Dota 2's 3×3 augment socket-picker modal title line.
+/// Covers both closed-shop and shop-overlaid positions across 16:9 / 16:10 / 21:9 aspect ratios.
+pub fn find_socket_picker_title_y(lines: &[Line]) -> Option<f64> {
+    lines.iter().find_map(|l| {
+        if !(0.35..=0.98).contains(&l.x) || !(0.35..=0.76).contains(&l.y) {
+            return None;
         }
         let raw = l.raw.trim();
-        if raw.contains("选择槽孔") || raw.contains("应用这个强化") {
-            return true;
+        if raw.contains("选择槽孔") || raw.contains("应用这个强化") || raw.contains("選擇槽孔") {
+            return Some(l.y);
         }
         let low = l.s.to_ascii_lowercase();
-        low.contains("select a socket")
+        if low.contains("select a socket")
             || low.contains("apply this augment")
             || low.contains("socket to apply")
+        {
+            return Some(l.y);
+        }
+        None
     })
+}
+
+/// Detect whether Dota 2's 3×3 augment socket-picker modal is currently open from OCR lines.
+pub fn is_socket_picker_modal_by_lines(lines: &[Line]) -> bool {
+    find_socket_picker_title_y(lines).is_some()
 }
 
 /// Exact screen-normalized bounding box of cell `slot_index` (`0..9`) inside Dota 2's 3×3
@@ -1812,6 +1854,8 @@ pub fn resolve_socket_picker_overlay_with_stacks(
             // 1) Starred finished item in bag with free socket (+200_000)
             // 2) Recursive component/intermediate of a starred kit item with free socket (+100_000, inherits on craft)
             // 3) Other bag items ONLY when `starred_ids` is empty (avoid wasting skill augments on sold transitions).
+            // Within each tier, rank by role-weighted real `stat_passive_gold_value` (never blind `it.cost`!).
+            let arch_role = db.archetype_role(hero_npc, &board.archetype_id);
             let best_slot = eff_slots
                 .iter()
                 .enumerate()
@@ -1833,7 +1877,13 @@ pub fn resolve_socket_picker_overlay_with_stacks(
                     };
                     let main_bag_bonus = if i < 6 { 10_000 } else { 0 };
                     let is_comp = tier_bonus == 100_000;
-                    Some((i, id.to_string(), is_comp, tier_bonus + main_bag_bonus + it.cost))
+                    let stat_score = it.stat_passive_gold_value_for_role(arch_role).round() as i32;
+                    Some((
+                        i,
+                        id.to_string(),
+                        is_comp,
+                        tier_bonus + main_bag_bonus + stat_score,
+                    ))
                 })
                 .max_by_key(|&(_, _, _, score)| score);
 
@@ -2221,7 +2271,8 @@ mod tests {
             "item_dark_carnival_affix_item_stat_bonus",
             "物品属性加成",
         );
-        assert_eq!(ov_stat_tied.kind, SocketPickerKind::AnySocket);
+        assert_eq!(ov_stat_tied.kind, SocketPickerKind::BestItem);
+        assert_eq!(ov_stat_tied.target_item_id.as_deref(), Some("item_dc_ballista"));
 
         let single_stat_stars: HashSet<String> = ["item_dc_ballista".to_string()].into_iter().collect();
         let single_stat_board = build_recommendation_board(
@@ -2473,6 +2524,128 @@ mod tests {
             ov.target_slot,
             Some(0),
             "full-socket Power Treads must be hard-filtered"
+        );
+    }
+
+    #[test]
+    fn baked_199_items_and_r14_kez_stat_bonus_picks_daedalus_over_watchers_gaze() {
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("embedded db");
+        assert_eq!(db.raw.items.len(), 199);
+
+        // 1. All 4 PASSIVE socket tools must have active == false
+        for tool_id in [
+            "item_dark_carnival_socket_tool_extract",
+            "item_dark_carnival_socket_tool_cleanse",
+            "item_dark_carnival_socket_tool_upgrade",
+            "item_dark_carnival_socket_tool_duplicate",
+        ] {
+            let it = db.item(tool_id).expect("socket tool exists");
+            assert!(!it.active, "{tool_id} is PASSIVE and must not have active=true");
+        }
+        assert!(db.item("item_echo_sabre").unwrap().has_passive_cd);
+        assert!(db.item("item_dc_ballista").unwrap().has_passive_cd);
+        assert!(db.item("item_radiance").unwrap().is_aoe_scalable);
+
+        // 2. Real stat+passive valuation strips Scepter/Refresher/BKB active premiums;
+        //    Daedalus crushes Watchers Gaze, Scepter, Satanic, Echo Sabre, Power Treads on Physical role.
+        let phys = |id: &str| {
+            db.item(id)
+                .unwrap()
+                .stat_passive_gold_value_for_role(Archetype::Physical)
+        };
+        assert!(phys("item_greater_crit") > phys("item_watchers_gaze"));
+        assert!(phys("item_greater_crit") > phys("item_satanic"));
+        assert!(phys("item_greater_crit") > phys("item_ultimate_scepter") * 3.0);
+        assert!(phys("item_desolator") > phys("item_refresher"));
+        assert!(phys("item_echo_sabre") > phys("item_ultimate_scepter"));
+        assert!(phys("item_satanic") > phys("item_black_king_bar"));
+
+        // 3. R14 Kez bag + visual gear state (matches real 4K screenshot 1588416592927260885)
+        let slots: [Option<String>; 9] = [
+            Some("item_power_treads".into()),
+            Some("item_echo_sabre".into()),
+            Some("item_satanic".into()),
+            Some("item_greater_crit".into()),
+            Some("item_watchers_gaze".into()),
+            Some("item_ultimate_scepter".into()),
+            None,
+            None,
+            None,
+        ];
+        let bag: Vec<String> = slots.iter().flatten().cloned().collect();
+        let stars: HashSet<String> = bag.iter().cloned().collect();
+        let board = crate::core::midway::recommend::build_recommendation_board(
+            &db,
+            "npc_dota_hero_kez",
+            Archetype::Physical,
+            &bag,
+            &stars,
+            &HashSet::new(),
+            &std::collections::HashMap::new(),
+        );
+        let place = Place::of(PixelRect::new(0, 0, 3836, 2156));
+        let gears = [
+            SocketSlotVisual { filled: 2, empty: 1 },
+            SocketSlotVisual { filled: 3, empty: 1 },
+            SocketSlotVisual { filled: 3, empty: 0 },
+            SocketSlotVisual { filled: 2, empty: 1 },
+            SocketSlotVisual { filled: 0, empty: 4 },
+            SocketSlotVisual { filled: 2, empty: 1 },
+            SocketSlotVisual::default(),
+            SocketSlotVisual::default(),
+            SocketSlotVisual::default(),
+        ];
+
+        // Path A: item_stat_bonus (+50% Stats & Passives) -> strictly slot 3 (Daedalus)
+        let ov_stat = resolve_socket_picker_overlay(
+            &place,
+            &db,
+            &board,
+            "npc_dota_hero_kez",
+            14,
+            &slots,
+            &bag,
+            true,
+            true,
+            &[],
+            &[],
+            Some(&gears),
+            "item_stat_bonus",
+            "+50% 属性和被动加成",
+        );
+        assert_eq!(ov_stat.kind, SocketPickerKind::BestItem);
+        assert_eq!(
+            ov_stat.target_slot,
+            Some(3),
+            "R14 item_stat_bonus MUST pick Daedalus (slot 3), NOT Watchers Gaze (slot 4); got {:?}",
+            ov_stat
+        );
+        assert_eq!(ov_stat.target_item_id.as_deref(), Some("item_greater_crit"));
+
+        // Path B: AnySocket fallback (skill augment) -> ALSO ranks Daedalus > Watchers Gaze by real stat value
+        let ov_any = resolve_socket_picker_overlay(
+            &place,
+            &db,
+            &board,
+            "npc_dota_hero_kez",
+            14,
+            &slots,
+            &bag,
+            true,
+            true,
+            &[],
+            &[],
+            Some(&gears),
+            "kez_echo_slash_katana_strikes",
+            "回音斩连击次数",
+        );
+        assert_eq!(ov_any.kind, SocketPickerKind::AnySocket);
+        assert_eq!(
+            ov_any.target_slot,
+            Some(3),
+            "AnySocket fallback on Physical Kez MUST prefer Daedalus (slot 3) over Watchers Gaze (slot 4); got {:?}",
+            ov_any
         );
     }
 }

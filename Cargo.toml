@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "dbt"
-version = "0.6.2"
+version = "0.6.3"
 edition = "2021"
 authors = ["RinChan"]
 description = "Dota 2 Build Tracker (DBT) — Zero-login native GPUI & DirectComposition Dota 2 Midway of Madness & Draft overlay assistant"
@@ -16,6 +16,13 @@ default = []
 # Optional compile-time private update/models mirror channel (e.g. regional CDN).
 # Requires compile-time env vars: DBT_UPDATE_BASE_URL, DBT_LATEST_MANIFEST_URL, DBT_MODELS_URL.
 custom-update-channel = []
+# Optional macOS-only GPUI preview harness for local @2x visual verification (zero impact on Windows release).
+macos-gpui-preview = ["dep:gpui", "dep:gpui-component", "dep:gpui_platform"]
+
+[[example]]
+name = "gpui_preview"
+path = "examples/gpui_preview.rs"
+required-features = ["macos-gpui-preview"]
 
 [package.metadata.icon]
 png = "assets/icon.png"
@@ -41,6 +48,11 @@ zune-jpeg = "0.5"
 
 [dev-dependencies]
 proptest = "1.5"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui = { version = "0.3.0", optional = true }
+gpui-component = { version = "1.2.0", optional = true }
+gpui_platform = { version = "0.3.0", optional = true, features = ["runtime_shaders", "font-kit"] }
 
 [target.'cfg(windows)'.dependencies]
 async-channel = "2.5"

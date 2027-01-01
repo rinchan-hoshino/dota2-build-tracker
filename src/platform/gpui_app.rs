@@ -457,6 +457,7 @@ struct BootstrapRuntime {
     hero_selection_flag: Arc<AtomicBool>,
     bp_capture_suppressed: Arc<AtomicBool>,
     midway_active_flag: Arc<AtomicBool>,
+    model_download_approved: Arc<AtomicBool>,
     midway_shared_ctx: Arc<Mutex<MidwayCaptureCtx>>,
     midway_overlay: Option<MidwayOverlayWindow>,
     single_instance: Option<SingleInstanceGuard>,
@@ -497,6 +498,7 @@ pub struct DbtView {
     midway_overlay: Option<MidwayOverlayWindow>,
     midway_shared_ctx: Arc<Mutex<MidwayCaptureCtx>>,
     midway_active_flag: Arc<AtomicBool>,
+    model_download_approved: Arc<AtomicBool>,
     midway_transient: MidwayViewTransientState,
     midway_scroll: ScrollHandle,
     hero_search_input: Entity<InputState>,
@@ -690,6 +692,7 @@ impl DbtView {
             midway_overlay: rt.midway_overlay,
             midway_shared_ctx: rt.midway_shared_ctx,
             midway_active_flag: rt.midway_active_flag,
+            model_download_approved: rt.model_download_approved,
             midway_transient: MidwayViewTransientState::default(),
             midway_scroll: ScrollHandle::new(),
             hero_search_input,
@@ -1487,6 +1490,13 @@ impl DbtView {
                 self.settings_open = false;
                 self.trigger_update_action(cx);
             }
+            ChromeAction::DownloadModels => {
+                let lang = self.lang();
+                self.model_download_approved.store(true, Ordering::Relaxed);
+                self.model_sync_status = ModelSyncStatus::Syncing;
+                self.status_toast = Some(tr(lang, UiKey::SyncingModels).to_string());
+                cx.notify();
+            }
             ChromeAction::OpenAbout => {
                 self.settings_open = false;
                 self.about_open = true;
@@ -1585,6 +1595,14 @@ impl DbtView {
                     !self.midway_transient.show_all_souvenirs;
                 cx.notify();
             }
+            MidwayAction::ToggleExpandSouvenir(short) => {
+                if self.midway_transient.expanded_souvenir_short.as_deref() == Some(short.as_str()) {
+                    self.midway_transient.expanded_souvenir_short = None;
+                } else {
+                    self.midway_transient.expanded_souvenir_short = Some(short);
+                }
+                cx.notify();
+            }
             MidwayAction::ToggleAugmentStar(aug_key) => {
                 self.midway_session
                     .toggle_augment_star(&self.midway_db, &aug_key);
@@ -1601,23 +1619,15 @@ impl DbtView {
                 self.sync_midway_overlay();
                 cx.notify();
             }
-            MidwayAction::ResetDimStars(dim) => {
-                self.midway_session.reset_dim_stars(&self.midway_db, dim);
+            MidwayAction::ResetSkillPrio => {
+                self.midway_session.reset_skill_prio(&self.midway_db);
                 self.sync_prefs_from_shell();
                 save_prefs(&self.prefs);
                 self.sync_midway_overlay();
                 cx.notify();
             }
-            MidwayAction::ResetArchStars => {
-                self.midway_session.reset_arch_stars(&self.midway_db);
-                self.sync_prefs_from_shell();
-                save_prefs(&self.prefs);
-                self.sync_midway_overlay();
-                cx.notify();
-            }
-            MidwayAction::ToggleKitStar(kit_items) => {
-                self.midway_session
-                    .toggle_kit_star(&self.midway_db, &kit_items);
+            MidwayAction::SelectKit(kit_idx) => {
+                self.midway_session.select_kit(&self.midway_db, kit_idx);
                 self.sync_prefs_from_shell();
                 save_prefs(&self.prefs);
                 self.sync_midway_overlay();
@@ -1963,18 +1973,13 @@ impl DbtView {
             match ev {
                 UpdateEvent::CheckFinished { silent, outcome } => match outcome {
                     Ok(Some(manifest)) => {
-                        let total = manifest.exe_size;
+                        // Strict user-consent invariant: NEVER auto-download updates in background.
+                        // Always surface `Available(manifest)` and wait for explicit user click.
                         self.auto_restart_after_download = false;
-                        self.update_state = UpdateState::Downloading { received: 0, total };
+                        self.update_state = UpdateState::Available(manifest);
                         if !silent {
                             self.status_toast = Some(tr(lang, UiKey::StatusUpdateFound).to_string());
                         }
-                        spawn_update_download(
-                            self.bridge_hwnd_raw,
-                            self.update_tx.clone(),
-                            manifest,
-                            silent,
-                        );
                     }
                     Ok(None) => {
                         if silent {
@@ -2519,11 +2524,13 @@ fn run_app_inner() -> Result<(), String> {
     let mut initial_capture_ctx = MidwayCaptureCtx::default();
     init_mw_session.sync_capture_ctx(&midway_db, &mut initial_capture_ctx);
     let midway_shared_ctx = Arc::new(Mutex::new(initial_capture_ctx));
+    let model_download_approved = Arc::new(AtomicBool::new(false));
     let (mw_vis_tx, midway_vision_rx) = mpsc::channel();
     spawn_midway_vision_scanner(
         bridge_hwnd_raw,
         midway_db.clone(),
         midway_active_flag.clone(),
+        model_download_approved.clone(),
         midway_shared_ctx.clone(),
         mw_vis_tx,
     );
@@ -2563,6 +2570,7 @@ fn run_app_inner() -> Result<(), String> {
         hero_selection_flag,
         bp_capture_suppressed,
         midway_active_flag,
+        model_download_approved,
         midway_shared_ctx,
         midway_overlay,
         single_instance: Some(guard),

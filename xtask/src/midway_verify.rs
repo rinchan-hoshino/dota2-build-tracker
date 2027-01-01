@@ -11,7 +11,7 @@ use dbt::core::i18n::Language;
 use dbt::core::midway::data::{ItemCategory, MidwayDb};
 use dbt::core::midway::recipe::CraftNode;
 use dbt::core::midway::recommend::{
-    format_clear_share, format_compact_sample_n, format_kit_clear_share, format_share_int,
+    format_clear_share, format_kit_clear_share, format_share_int,
     item_matches_other_category, OtherCategory, RecommendedItem,
 };
 use dbt::core::midway::{search_midway_heroes, MidwaySession};
@@ -593,6 +593,7 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
             HighlightKind::PrimaryBuy => Rgba([62, 224, 134, 255]),
             HighlightKind::SuggestPin => Rgba([186, 152, 255, 255]),
             HighlightKind::SuggestUnpin => Rgba([244, 174, 72, 255]),
+            HighlightKind::ExtraPin => Rgba([255, 184, 48, 255]),
         };
         canvas.stroke_rect(bx, by, bw, bh, 2, col);
         let lbl = dbt::core::i18n::format_overlay_tag(Language::ZhCn, &b.tag);
@@ -1644,6 +1645,12 @@ fn render_midway_overlay_exact(
                 false,
                 2,
             ),
+            HighlightKind::ExtraPin => (
+                Rgba([255, 184, 48, 245]),
+                Rgba([255, 184, 48, 24]),
+                false,
+                2,
+            ),
         };
 
         c.fill_rect(bx, by, bw, bh, fill_col);
@@ -1665,6 +1672,7 @@ fn render_midway_overlay_exact(
             HighlightKind::PrimaryBuy => (Rgba([62, 224, 134, 250]), Rgba([10, 24, 16, 255])),
             HighlightKind::SuggestPin => (Rgba([186, 152, 255, 242]), Rgba([20, 14, 34, 255])),
             HighlightKind::SuggestUnpin => (Rgba([244, 174, 72, 242]), Rgba([28, 16, 4, 255])),
+            HighlightKind::ExtraPin => (Rgba([255, 184, 48, 245]), Rgba([24, 16, 4, 255])),
         };
         c.fill_rect(px, py, pw, ph, bg);
         c.stroke_rect(px, py, pw, ph, 1, frame_col);
@@ -4983,28 +4991,24 @@ fn draw_n5_window2_tile(
             break;
         }
         let is_exp = session.expanded_kit_idx == Some(kit_idx);
-        cv.fill_rect(ox + pad, cy, content_w, 56, if kit.all_starred { C_BRONZE_WELL } else { C_SLATE_1 });
-        cv.stroke_rect(ox + pad, cy, content_w, 56, 1, if kit.all_starred || is_exp { C_BRONZE } else { C_BRONZE_DIM });
+        cv.fill_rect(ox + pad, cy, content_w, 56, if kit.selected { C_BRONZE_WELL } else { C_SLATE_1 });
+        cv.stroke_rect(ox + pad, cy, content_w, 56, 1, if kit.selected || is_exp { C_BRONZE } else { C_BRONZE_DIM });
 
         // Header row
         let hy = cy + 4;
         cv.draw_text_clipped(&format!("#{}", kit_idx + 1), ox + pad + 8, hy + 3, 24, 10.0, C_BRONZE);
         let wr_col = if kit_idx == 0 || kit.kit.pick_pct >= 20.0 { C_BRONZE } else { Rgba([232, 223, 206, 255]) };
-        let wr_lbl = format!(
-            "{}  {}",
-            format_kit_clear_share(kit.kit.pick_pct, kit.kit.sample_n),
-            format_compact_sample_n(kit.kit.sample_n)
-        );
+        let wr_lbl = format_kit_clear_share(kit.kit.pick_pct, kit.kit.sample_n);
         let wr_w = (cv.measure_text(&wr_lbl, 11.0) + 6.0).clamp(64.0, 140.0) as i32;
         cv.draw_text_clipped(&wr_lbl, ox + pad + 32, hy + 2, wr_w, 11.0, wr_col);
 
         let right = ox + pad + content_w;
-        let star_lbl = if kit.all_starred {
+        let star_lbl = if kit.selected {
             tr(lang, UiKey::UnstarWholeKit)
         } else {
             tr(lang, UiKey::StarWholeKit)
         };
-        draw_chip_box(cv, right - 84, hy, 56, 18, star_lbl, kit.all_starred);
+        draw_chip_box(cv, right - 84, hy, 56, 18, star_lbl, kit.selected);
         cv.draw_text_centered(if is_exp { "▴" } else { "▾" }, right - 24, hy, 20, 18, 10.0, if is_exp { C_BRONZE } else { Rgba([160, 164, 174, 255]) });
 
         // 6 clickable `66×26` slots
@@ -5229,8 +5233,8 @@ pub fn cmd_render_n5_ui_grid(repo_root: &Path, args: &[String]) -> Result<(), St
 
     let mut sess_exp = MidwaySession::new(&db, BTreeMap::new(), false);
     sess_exp.select_hero(&db, &hero_npc);
-    if let Some(first_kit) = sess_exp.board.kits.first().map(|k| k.kit.items.clone()) {
-        sess_exp.toggle_kit_star(&db, &first_kit);
+    if let Some(_first_kit) = sess_exp.board.kits.first().map(|k| k.kit.items.clone()) {
+        sess_exp.select_kit(&db, 0);
     }
     sess_exp.expanded_kit_idx = Some(0);
 
@@ -5455,8 +5459,8 @@ pub fn cmd_render_v031_verify(root: &Path, args: &[String]) -> Result<(), String
     println!("Panel 5 (Shop E) single-frame analysis elapsed: {shop_e_ms}ms (downsampled {}x{})", shot_e.w, shot_e.h);
     let mut sess_e = MidwaySession::new(&db, BTreeMap::new(), false);
     sess_e.select_hero(&db, "npc_dota_hero_lina");
-    if let Some(first_kit) = sess_e.board.kits.first().map(|k| k.kit.items.clone()) {
-        sess_e.toggle_kit_star(&db, &first_kit);
+    if let Some(_first_kit) = sess_e.board.kits.first().map(|k| k.kit.items.clone()) {
+        sess_e.select_kit(&db, 0);
     }
     let scene_e = build_mom_overlay_scene_full(
         &res_e,
@@ -5500,8 +5504,8 @@ pub fn cmd_render_v031_verify(root: &Path, args: &[String]) -> Result<(), String
     // Panel 6: Lina Window 2 (dual archetypes + `满装/占比`) + Single-Box `+` Skill-Up crop
     let mut sess_lina = MidwaySession::new(&db, BTreeMap::new(), false);
     sess_lina.select_hero(&db, "npc_dota_hero_lina");
-    if let Some(first_kit) = sess_lina.board.kits.first().map(|k| k.kit.items.clone()) {
-        sess_lina.toggle_kit_star(&db, &first_kit);
+    if let Some(_first_kit) = sess_lina.board.kits.first().map(|k| k.kit.items.clone()) {
+        sess_lina.select_kit(&db, 0);
     }
     let mut win2_cv = Canvas::new(460, 600, C_BG_OUTER)?;
     draw_n5_window2_tile(
@@ -5681,14 +5685,14 @@ pub fn cmd_render_v031_verify(root: &Path, args: &[String]) -> Result<(), String
         let mut sess_hw = MidwaySession::new(&db, BTreeMap::new(), false);
         sess_hw.select_hero(&db, "npc_dota_hero_hoodwink");
         sess_hw.select_archetype_id(&db, "hoodwink_phys_acorn");
-        if let Some(mj_kit) = sess_hw
+        if let Some(_mj_kit) = sess_hw
             .board
             .kits
             .iter()
             .find(|k| k.kit.items.iter().any(|id| id == "item_mjollnir"))
             .map(|k| k.kit.items.clone())
         {
-            sess_hw.toggle_kit_star(&db, &mj_kit);
+            sess_hw.select_kit(&db, 0);
         }
         let scene_hw = build_mom_overlay_scene_full(
             &res_hw,
@@ -5816,8 +5820,8 @@ pub fn cmd_render_v032_verify(root: &Path, args: &[String]) -> Result<(), String
     let res_v = engine.analyze_shot_with_skill_points(&shot_v, &v_ctx, 1.0, false)?;
     let mut sess_v = MidwaySession::new(&db, BTreeMap::new(), false);
     sess_v.select_hero(&db, "npc_dota_hero_venomancer");
-    if let Some(k0) = sess_v.board.kits.first().map(|k| k.kit.items.clone()) {
-        sess_v.toggle_kit_star(&db, &k0);
+    if let Some(_k0) = sess_v.board.kits.first().map(|k| k.kit.items.clone()) {
+        sess_v.select_kit(&db, 0);
     }
     let scene_v = build_mom_overlay_scene_full(
         &res_v,
@@ -5881,8 +5885,8 @@ pub fn cmd_render_v032_verify(root: &Path, args: &[String]) -> Result<(), String
     let res_d = engine.analyze_shot_with_skill_points(&shot_d, &d_ctx, 1.0, false)?;
     let mut sess_d = MidwaySession::new(&db, BTreeMap::new(), false);
     sess_d.select_hero(&db, "npc_dota_hero_dawnbreaker");
-    if let Some(k0) = sess_d.board.kits.first().map(|k| k.kit.items.clone()) {
-        sess_d.toggle_kit_star(&db, &k0);
+    if let Some(_k0) = sess_d.board.kits.first().map(|k| k.kit.items.clone()) {
+        sess_d.select_kit(&db, 0);
     }
     let scene_d = build_mom_overlay_scene_full(
         &res_d,
@@ -6539,8 +6543,8 @@ pub fn cmd_render_hover_audit(repo_root: &Path, args: &[String]) -> Result<(), S
         let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
         sess.select_hero(&db, hero_npc);
         sess.mark_rubick_stage1_seen(&db);
-        if let Some(first_kit) = sess.board.kits.first().map(|k| k.kit.items.clone()) {
-            sess.toggle_kit_star(&db, &first_kit);
+        if let Some(_first_kit) = sess.board.kits.first().map(|k| k.kit.items.clone()) {
+            sess.select_kit(&db, 0);
         }
 
         // Archetype capsules (showing normal + active hover + Aghanim Accent hover)
@@ -6577,9 +6581,8 @@ pub fn cmd_render_hover_audit(repo_root: &Path, args: &[String]) -> Result<(), S
             cv.stroke_rect(x + 12, ky, 444, 62, 1, C_BRONZE);
             cv.draw_text_clipped(
                 &format!(
-                    "#1  {}  {}",
+                    "#1  {}",
                     format_kit_clear_share(kit.kit.pick_pct, kit.kit.sample_n),
-                    format_compact_sample_n(kit.kit.sample_n)
                 ),
                 x + 20,
                 ky + 6,
@@ -7287,6 +7290,246 @@ mod tests {
             )
             .is_some(),
             "recommended skill slot must resolve to a real `+` rect on the 4K Kunkka screenshot"
+        );
+    }
+
+    #[test]
+    fn real_4k_r14_kez_socket_picker_gears_and_daedalus_pick() {
+        let r14_path = std::path::Path::new(
+            "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1588416592927260885/input/0-image.png",
+        );
+        if !r14_path.is_file() {
+            return;
+        }
+        let rgba = image::open(r14_path)
+            .expect("open R14 Kez 4K screenshot")
+            .to_rgba8();
+        let shot = dbt::core::midway::mom_place::Shot::from_rgba_scaled(
+            rgba.width(),
+            rgba.height(),
+            rgba.as_raw(),
+            0,
+        );
+        let place = dbt::core::midway::mom_place::Place::of(
+            dbt::core::midway::mom_place::PixelRect::new(0, 0, shot.w, shot.h),
+        );
+        let gears = dbt::core::midway::pregame::scan_socket_picker_gears(&shot, &place);
+        assert_eq!(
+            gears[3],
+            dbt::core::midway::pregame::SocketSlotVisual { filled: 2, empty: 1 },
+            "R14 Daedalus (slot 3) must detect 2 red eldritch + 1 empty gear; got {:?}",
+            gears
+        );
+        assert_eq!(gears[2].empty, 0, "R14 Satanic (slot 2) is 3/3 full");
+        assert_eq!(gears[4].empty, 4, "R14 Watchers Gaze (slot 4) has 4 empty sockets");
+
+        let db = dbt::core::midway::data::MidwayDb::from_json(include_bytes!(
+            "../../assets/midway_data.json"
+        ))
+        .expect("embedded midway_data.json");
+        let slots: [Option<String>; 9] = [
+            Some("item_power_treads".into()),
+            Some("item_echo_sabre".into()),
+            Some("item_satanic".into()),
+            Some("item_greater_crit".into()),
+            Some("item_watchers_gaze".into()),
+            Some("item_ultimate_scepter".into()),
+            None,
+            None,
+            None,
+        ];
+        let bag: Vec<String> = slots.iter().flatten().cloned().collect();
+        let stars: std::collections::HashSet<String> = bag.iter().cloned().collect();
+        let board = dbt::core::midway::recommend::build_recommendation_board(
+            &db,
+            "npc_dota_hero_kez",
+            dbt::core::midway::data::Archetype::Physical,
+            &bag,
+            &stars,
+            &std::collections::HashSet::new(),
+            &std::collections::HashMap::new(),
+        );
+        let ov = dbt::core::midway::pregame::resolve_socket_picker_overlay(
+            &place,
+            &db,
+            &board,
+            "npc_dota_hero_kez",
+            14,
+            &slots,
+            &bag,
+            true,
+            true,
+            &[],
+            &[],
+            Some(&gears),
+            "item_stat_bonus",
+            "+50% 属性和被动加成",
+        );
+        assert_eq!(
+            ov.kind,
+            dbt::core::midway::pregame::SocketPickerKind::BestItem
+        );
+        assert_eq!(
+            ov.target_slot,
+            Some(3),
+            "R14 Kez +50% stat_bonus must pick Daedalus (slot 3), NOT Watchers Gaze; got {:?}",
+            ov
+        );
+        assert_eq!(ov.target_item_id.as_deref(), Some("item_greater_crit"));
+    }
+
+    #[test]
+    fn pillar4_real4k_r12_kez_recycleseus_boxes_leave_card() {
+        let r12_path = std::path::Path::new(
+            "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1588412121656598608/input/0-image.png",
+        );
+        if !r12_path.is_file() {
+            return;
+        }
+        let rgba = image::open(r12_path)
+            .expect("open R12 Kez Recycleseus 4K screenshot")
+            .to_rgba8();
+        let shot = dbt::core::midway::mom_place::Shot::from_rgba_scaled(
+            rgba.width(),
+            rgba.height(),
+            rgba.as_raw(),
+            0,
+        );
+
+        // 1. Verify bottom-HUD 6-slot visual dot scanner with GSI item slots:
+        //    R12 Kez carries Magic Wand (slot 4) with 0 filled sockets, while Power Treads /
+        //    Daedalus / Trident in slots 0..3 & 5 carry all filled sockets (`used_sockets > 0`).
+        let gsi_slots: [Option<String>; 9] = [
+            Some("item_power_treads".into()),
+            Some("item_trident".into()),
+            Some("item_greater_crit".into()),
+            Some("item_echo_sabre".into()),
+            Some("item_magic_wand".into()),
+            Some("item_satanic".into()),
+            None,
+            None,
+            None,
+        ];
+        let bar_slots =
+            dbt::core::midway::mom_icons::scan_bar_inventory_and_sockets(&shot, Some(&gsi_slots));
+        assert_eq!(
+            bar_slots[4].item_id.as_deref(),
+            Some("item_magic_wand"),
+            "slot 4 must carry Magic Wand"
+        );
+        assert_eq!(
+            bar_slots[4].used_sockets, 0,
+            "R12 Kez Magic Wand (slot 4) must detect 0 filled sockets; got {:?}",
+            bar_slots
+        );
+        assert!(
+            bar_slots[0].used_sockets > 0
+                && bar_slots[1].used_sockets > 0
+                && bar_slots[2].used_sockets > 0,
+            "Power Treads / Trident / Daedalus (slots 0..2) must detect used_sockets > 0; got {:?}",
+            bar_slots
+        );
+
+        // 2. Run Recycleseus reward pipeline with the real visual bottom-bar socket scan:
+        //    if local PP-OCR weights are present, run full `MomVisionEngine::analyze_shot`;
+        //    otherwise construct the exact R12 Recycleseus 2-card (`scrap` + `leave`) overlay
+        //    through `advise::reward` + `reward_to_overlay` and feed the live visual `bar_slots`.
+        let db = dbt::core::midway::data::MidwayDb::from_json(include_bytes!(
+            "../../assets/midway_data.json"
+        ))
+        .expect("embedded midway_data.json");
+        let bag: Vec<String> = gsi_slots.iter().flatten().cloned().collect();
+        let place = dbt::core::midway::mom_place::Place::of(
+            dbt::core::midway::mom_place::PixelRect::new(0, 0, shot.w, shot.h),
+        );
+
+        let models_dir = super::default_models_dir();
+        let mut sess =
+            dbt::core::midway::MidwaySession::new_with_prefs(&db, Default::default(), false);
+        sess.select_hero(&db, "npc_dota_hero_kez");
+        sess.round = 12;
+        sess.round_confirmed = true;
+        sess.item_slots = gsi_slots.clone();
+        sess.bag = bag.clone();
+
+        if dbt::core::midway::ocr_nn::has_all_models(&models_dir) {
+            let engine = dbt::core::midway::mom_engine::MomVisionEngine::load_from_dir(&models_dir)
+                .expect("load local OCR models");
+            let mut ctx = dbt::core::midway::mom::build::Ctx::default();
+            ctx.hero = "npc_dota_hero_kez".into();
+            ctx.round = 12;
+            ctx.bag = bag.clone();
+            let analysis = engine
+                .analyze_shot(&shot, &ctx, 1.0)
+                .expect("analyze R12 Kez Recycleseus 4K frame");
+            assert!(
+                analysis.reward.is_some(),
+                "R12 Kez Recycleseus popup must be recognized"
+            );
+            sess.apply_mom_analysis(&db, analysis, 1000);
+        } else {
+            let mom = dbt::core::midway::mom_engine::embedded_mom_data_zh();
+            let sc = dbt::core::midway::mom::read::Screen {
+                ar: 16.0 / 9.0,
+                lines: vec![
+                    dbt::core::midway::mom::read::Line {
+                        s: "SCRAP ITEM".into(),
+                        raw: "报废物品".into(),
+                        x: 0.36,
+                        y: 0.42,
+                        w: 0.12,
+                        h: 0.025,
+                    },
+                    dbt::core::midway::mom::read::Line {
+                        s: "LEAVE".into(),
+                        raw: "离开".into(),
+                        x: 0.62,
+                        y: 0.42,
+                        w: 0.08,
+                        h: 0.025,
+                    },
+                ],
+                icons: vec![],
+                pins: vec![],
+            };
+            let mut ctx = dbt::core::midway::mom::build::Ctx::default();
+            ctx.hero = "npc_dota_hero_kez".into();
+            ctx.round = 12;
+            ctx.bag = bag.clone();
+            let raw_rew = dbt::core::midway::mom::advise::reward(mom, &sc, &ctx)
+                .expect("Recycleseus 2-card dialog must parse");
+            let rew_ov = dbt::core::midway::mom_engine::reward_to_overlay(&raw_rew, &place);
+            sess.bar_item_sockets = bar_slots
+                .iter()
+                .filter_map(|s| s.item_id.clone().map(|id| (id, s.used_sockets, s.empty_sockets)))
+                .collect();
+            sess.reward = Some(rew_ov);
+            sess.recompute(&db, 1000);
+        }
+
+        let rew = sess
+            .overlay
+            .reward
+            .as_ref()
+            .expect("Recycleseus reward overlay must be active");
+        assert_eq!(rew.npc_en, "Recycleseus");
+        assert!(
+            !rew.skip,
+            "Recycleseus must directly box Leave card (skip == false): {:?}",
+            rew
+        );
+        assert!(
+            rew.banner.is_none(),
+            "Recycleseus must NOT show top skip banner: {:?}",
+            rew
+        );
+        let pick_idx = rew
+            .pick_idx
+            .expect("Recycleseus must have pick_idx pointing to Leave card");
+        assert_eq!(
+            rew.cards[pick_idx].id, "leave",
+            "R12 Kez Recycleseus with 0-socket Magic Wand must directly box right-side Leave card; got {:?}",
+            rew
         );
     }
 }

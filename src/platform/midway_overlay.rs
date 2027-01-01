@@ -9,9 +9,9 @@
 //! - 100% i18n typed formatters (zero bare CJK literals)
 
 use crate::core::i18n::{
-    format_overlay_tag, format_reroll_tag, format_reward_banner, format_reward_pick_prefix,
-    format_reward_reason, format_save_gold_note, format_skill_up_label, format_socket_hint, tr,
-    visitor_option_name, Language, UiKey,
+    format_held_visitor_note, format_overlay_tag, format_reroll_tag, format_reward_banner,
+    format_reward_pick_prefix, format_reward_reason, format_save_gold_note,
+    format_skill_up_label, format_socket_hint, tr, visitor_option_name, Language, UiKey,
 };
 use crate::core::midway::mom_engine::{RewardOverlayState, SkillUpHint};
 use crate::core::midway::mom_place::{PixelRect, Place};
@@ -41,9 +41,9 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SetWindowPos, ShowWindow,
     CS_HREDRAW, CS_VREDRAW, HTTRANSPARENT, HWND_TOPMOST, MA_NOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOOWNERZORDER, SWP_SHOWWINDOW, SW_HIDE, WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    SWP_NOOWNERZORDER, SWP_SHOWWINDOW, SW_HIDE, WM_DPICHANGED, WM_MOUSEACTIVATE, WM_NCHITTEST,
+    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const OVERLAY_CLASS_NAME: &str = "DbtMidwayOverlayClass";
@@ -55,11 +55,18 @@ const OVERLAY_CLASS_NAME: &str = "DbtMidwayOverlayClass";
 // - Save note: quiet dark `#141019` single-line pill with amber border left of gold readout
 const BUY_GREEN_FRAME: D2D1_COLOR_F = rgba(74, 222, 128, 0.98); // #4ADE80
 const BUY_GREEN_PILL_BG: D2D1_COLOR_F = rgba(74, 222, 128, 0.96); // #4ADE80
+const PIN_LAVENDER_FRAME: D2D1_COLOR_F = rgba(196, 161, 255, 0.92); // #C4A1FF
 const PIN_LAVENDER_PILL_BG: D2D1_COLOR_F = rgba(196, 161, 255, 0.96); // #C4A1FF
 const UNPIN_AMBER_PILL_BG: D2D1_COLOR_F = rgba(251, 191, 36, 0.96); // #FBBF24
+const CURSED_RED_FRAME: D2D1_COLOR_F = rgba(248, 113, 113, 0.98); // #F87171
+const CURSED_RED_PILL_BG: D2D1_COLOR_F = rgba(220, 38, 38, 0.96); // #DC2626
+const RISK_AMBER_FRAME: D2D1_COLOR_F = rgba(251, 146, 60, 0.98); // #FB923C
+const RISK_AMBER_PILL_BG: D2D1_COLOR_F = rgba(234, 88, 12, 0.96); // #EA580C
+const LIGHT_INK: D2D1_COLOR_F = rgba(250, 250, 252, 0.98);
 const DARK_INK: D2D1_COLOR_F = rgba(11, 15, 20, 1.0); // #0B0F14
 const SAVE_NOTE_BG: D2D1_COLOR_F = rgba(20, 16, 25, 0.92); // #141019
 const SAVE_NOTE_BORDER: D2D1_COLOR_F = rgba(251, 191, 36, 0.85); // #FBBF24
+const HELD_BANNER_BORDER: D2D1_COLOR_F = rgba(196, 161, 255, 0.90); // #C4A1FF
 
 // Non-shop overlays (Reward / Hero Pick / Perk Tree / Socket Picker / Skill Up)
 const PRIMARY_GOLD_FRAME: D2D1_COLOR_F = rgba(243, 195, 90, 0.98); // #F3C35A
@@ -81,6 +88,7 @@ unsafe extern "system" fn overlay_wndproc(
     match msg {
         WM_NCHITTEST => return LRESULT(HTTRANSPARENT as isize),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_DPICHANGED => return LRESULT(0),
         _ => {}
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -178,7 +186,9 @@ impl MidwayOverlayWindow {
         }
 
         unsafe {
-            if self.client_rect != (x, y, w, h) || !self.visible {
+            let cur_dpi = GetDpiForWindow(self.hwnd).max(96) as f32;
+            let dpi_changed = (cur_dpi - self.target.dpi).abs() > 0.5;
+            if self.client_rect != (x, y, w, h) || !self.visible || dpi_changed {
                 let _ = SetWindowPos(
                     self.hwnd,
                     HWND_TOPMOST,
@@ -711,24 +721,25 @@ pub fn render_midway_overlay(
         return;
     };
 
-    // 1. Non-shop overlays: Reward / Hero Pick Grid / 8x8 Perk Tree / 3x3 Socket Picker / Skill-Up
+    // 1. Top-level modals ALWAYS take strict priority over underlying shop layer!
+    // (In-game clicking an augment inside the open shop overlays the 3×3 socket picker above the shop.)
+    if let Some(ref picker) = scene.socket_picker {
+        render_socket_picker_overlay(dc, gfx, picker, w_dip, h_dip, &f_sub, lang);
+        return;
+    }
+    if let Some(ref reward) = scene.reward {
+        render_reward_overlay(dc, gfx, lang, reward, (w_dip, h_dip), &f_bold, &f_sub);
+        return;
+    }
+    if let Some(ref grid) = scene.hero_pick_grid {
+        render_hero_pick_grid_overlay(dc, gfx, grid, w_dip, h_dip, &f_bold);
+        return;
+    }
+    if let Some(ref tree) = scene.perk_tree {
+        render_perk_tree_overlay(dc, gfx, tree, w_dip, h_dip, &f_bold);
+        return;
+    }
     if !scene.shop_open {
-        if let Some(ref reward) = scene.reward {
-            render_reward_overlay(dc, gfx, lang, reward, (w_dip, h_dip), &f_bold, &f_sub);
-            return;
-        }
-        if let Some(ref grid) = scene.hero_pick_grid {
-            render_hero_pick_grid_overlay(dc, gfx, grid, w_dip, h_dip, &f_bold);
-            return;
-        }
-        if let Some(ref tree) = scene.perk_tree {
-            render_perk_tree_overlay(dc, gfx, tree, w_dip, h_dip, &f_bold);
-            return;
-        }
-        if let Some(ref picker) = scene.socket_picker {
-            render_socket_picker_overlay(dc, gfx, picker, w_dip, h_dip, &f_sub, lang);
-            return;
-        }
         if let Some(ref hint) = scene.skill_hint {
             render_skill_up_direct(
                 dc,
@@ -745,25 +756,39 @@ pub fn render_midway_overlay(
         return;
     }
 
-    // 2. Minimalist original-tool shop marks (ONLY buyable clicks draw a bright-green rounded frame;
-    // Pin/Unpin draw ONLY a compact pill +4 DIP right of the pin icon with ZERO column box; zero legend bar!)
+    // 2. Shop marks:
+    // - PrimaryBuy: bright green frame + solid pill
+    // - SuggestPin: crisp lavender frame + `锁定` pill
+    // - SuggestUnpin: compact amber `解锁` pill
+    // - ExtraPin: amber-gold frame + `★自选` pill (pure mechanical reminder outside active kit)
     for b in &scene.boxes {
         let r = shop_norm_to_dip_rect(&place, b.rect, w_dip, h_dip);
         let disp_label = format_overlay_tag(lang, &b.tag);
-        let desired_w = (estimate_label_width(&disp_label, 10.5) + 14.0).clamp(44.0, 160.0);
+        let desired_w = (estimate_label_width(&disp_label, 10.5) + 16.0).clamp(44.0, 185.0);
         let is_pin_kind = matches!(
             b.kind,
             HighlightKind::SuggestPin | HighlightKind::SuggestUnpin
         );
-        let pin_btn = if is_pin_kind && b.rect.y < 0.20 {
-            let cx = (r.left + r.right) * 0.5;
+        let pin_btn = if is_pin_kind {
             let pin_half = 9.0_f32;
-            Some(OverlayDipRect::new(
-                cx - pin_half,
-                r.top - pin_half,
-                cx + pin_half,
-                r.top + pin_half,
-            ))
+            if b.rect.y < 0.20 {
+                // Top-row equipment column pin sits centered on the top edge of the header card
+                let cx = (r.left + r.right) * 0.5;
+                Some(OverlayDipRect::new(
+                    cx - pin_half,
+                    r.top - pin_half,
+                    cx + pin_half,
+                    r.top + pin_half,
+                ))
+            } else {
+                // Right-column standalone augment pin sits at the top-right corner of the augment card
+                Some(OverlayDipRect::new(
+                    r.right - 22.0,
+                    r.top - pin_half,
+                    r.right - 4.0,
+                    r.top + pin_half,
+                ))
+            }
         } else {
             None
         };
@@ -775,7 +800,6 @@ pub fn render_midway_overlay(
 
         match b.kind {
             HighlightKind::PrimaryBuy => {
-                // Crisp 2.6px bright-green rounded frame (`#4ADE80`, r=5px, zero fill wash) + solid pill
                 stroke_round_rect(dc, r, 5.0, DARK_HALO, 4.4);
                 stroke_round_rect(dc, r, 5.0, BUY_GREEN_FRAME, 2.6);
                 fill_round_rect(dc, pill, 4.0, BUY_GREEN_PILL_BG);
@@ -783,14 +807,22 @@ pub fn render_midway_overlay(
                 draw_text_simple(dc, gfx, &disp_label, &f_bold, pill, DARK_INK);
             }
             HighlightKind::SuggestPin => {
-                // STRICTLY NO COLUMN BOX — compact lavender pill `锁定` at +4 DIP right of pin button
+                // Clear lavender card/header frame + solid `锁定` pill so players never miss a pin call!
+                stroke_round_rect(dc, r, 5.0, DARK_HALO, 3.8);
+                stroke_round_rect(dc, r, 5.0, PIN_LAVENDER_FRAME, 2.2);
                 fill_round_rect(dc, pill, 4.0, PIN_LAVENDER_PILL_BG);
                 stroke_round_rect(dc, pill, 4.0, DARK_INK, 1.2);
                 draw_text_simple(dc, gfx, &disp_label, &f_bold, pill, DARK_INK);
             }
             HighlightKind::SuggestUnpin => {
-                // STRICTLY NO COLUMN BOX — compact amber pill `解锁` at +4 DIP right of pin button
                 fill_round_rect(dc, pill, 4.0, UNPIN_AMBER_PILL_BG);
+                stroke_round_rect(dc, pill, 4.0, DARK_INK, 1.2);
+                draw_text_simple(dc, gfx, &disp_label, &f_bold, pill, DARK_INK);
+            }
+            HighlightKind::ExtraPin => {
+                stroke_round_rect(dc, r, 5.0, DARK_HALO, 3.6);
+                stroke_round_rect(dc, r, 5.0, AMBER_STAR_FRAME, 2.2);
+                fill_round_rect(dc, pill, 4.0, AMBER_STAR_FRAME);
                 stroke_round_rect(dc, pill, 4.0, DARK_INK, 1.2);
                 draw_text_simple(dc, gfx, &disp_label, &f_bold, pill, DARK_INK);
             }
@@ -845,8 +877,37 @@ pub fn render_midway_overlay(
         draw_text_simple(dc, gfx, &note, &f_sub, pill, TEXT_MUTED);
     }
 
-    // 4. Only global shop hint allowed (`DIVERGE_DESIGN.md` §4.5):
-    // 0-Star empty-state bright-gold banner strictly centered 6.0 DIP above the main shop wood frame.
+    // 5. 2-round visitor-custody reminder banner (Ditto / Shifty) above shop frame
+    if let Some(ref held_item_id) = scene.held_visitor_item_id {
+        let held_lbl = format_held_visitor_note(lang, held_item_id);
+        let frame_top_anchor = shop_norm_to_dip_rect(
+            &place,
+            NormRect {
+                x: 0.20,
+                y: 0.125,
+                w: 0.60,
+                h: 0.01,
+            },
+            w_dip,
+            h_dip,
+        );
+        let pill_w = (estimate_label_width(&held_lbl, 11.0) + 28.0).clamp(180.0, 420.0);
+        let pill_h = 26.0f32;
+        let shop_cx = (frame_top_anchor.left + frame_top_anchor.right) * 0.5;
+        let y_top = if scene.no_starred_targets {
+            (frame_top_anchor.top - 40.0).max(8.0 + pill_h)
+        } else {
+            frame_top_anchor.top
+        };
+        let tip = from_dip_rect(shop_empty_star_banner_rect(
+            y_top, shop_cx, pill_w, pill_h, w_dip,
+        ));
+        fill_round_rect(dc, tip, 4.0, SAVE_NOTE_BG);
+        stroke_round_rect(dc, tip, 4.0, HELD_BANNER_BORDER, 1.5);
+        draw_text_simple(dc, gfx, &held_lbl, &f_sub, tip, PIN_LAVENDER_PILL_BG);
+    }
+
+    // 6. 0-Star empty-state bright-gold banner strictly centered 6.0 DIP above the main shop wood frame.
     if scene.no_starred_targets {
         let frame_top_anchor = shop_norm_to_dip_rect(
             &place,

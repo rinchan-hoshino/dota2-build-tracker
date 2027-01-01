@@ -340,12 +340,12 @@ pub fn role_name_i18n(idx: usize, lang: Language) -> &'static str {
 
 pub fn dim_name_i18n(idx: usize, lang: Language) -> &'static str {
     const TABLE: [[&str; 6]; 10] = [
-        ["先手", "前排", "推进", "团战", "打盾", "对线"],
-        ["先手", "前排", "推進", "團戰", "打盾", "對線"],
+        ["先手", "承伤", "推进", "团战", "打盾", "对线"],
+        ["先手", "承傷", "推進", "團戰", "打盾", "對線"],
         ["Initiation", "Frontline", "Push", "Teamfight", "DPS / Roshan", "Laning"],
-        ["Инициация", "Танк", "Пуш", "Тимфайт", "Рошан", "Лайнинг"],
-        ["イニシエート", "前衛", "プッシュ", "集団戦", "ロシャン", "レーン"],
-        ["이니시", "전열", "푸시", "한타", "로샨", "라인전"],
+        ["Инициация", "Стойкость", "Пуш", "Тимфайт", "Рошан", "Лайнинг"],
+        ["イニシエート", "耐久", "プッシュ", "集団戦", "ロシャン", "レーン"],
+        ["이니시", "내구력", "푸시", "한타", "로샨", "라인전"],
         ["Initiation", "Frontline", "Push", "Teamfight", "Roshan", "Laning"],
         ["Initiation", "Frontline", "Push", "Teamfight", "Roshan", "Laning"],
         ["Iniciación", "Vanguardia", "Empuje", "Pelea", "Roshan", "Línea"],
@@ -517,6 +517,8 @@ pub enum UiKey {
     MidwaySkillUltTag,
     MidwaySouvOwnedCountPrefix,
     MidwaySouvNeutralArchTag,
+    MidwaySouvUpgradeRec,
+    MidwaySouvBaseOnly,
     MidwayGoldBuyable,
     MidwayGoldRemaining,
     MidwayAntiqueDropHint,
@@ -691,6 +693,8 @@ impl UiKey {
         UiKey::MidwaySkillUltTag,
         UiKey::MidwaySouvOwnedCountPrefix,
         UiKey::MidwaySouvNeutralArchTag,
+        UiKey::MidwaySouvUpgradeRec,
+        UiKey::MidwaySouvBaseOnly,
         UiKey::MidwayGoldBuyable,
         UiKey::MidwayGoldRemaining,
         UiKey::MidwayAntiqueDropHint,
@@ -889,12 +893,12 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "물리", "Physisch", "Physique", "Físico", "Físico",
         ],
         UiKey::CatMagic => [
-            "法系", "法系", "Magic", "Магия", "魔法",
+            "魔法", "魔法", "Magic", "Магия", "魔法",
             "마법", "Magie", "Magie", "Magia", "Magia",
         ],
         UiKey::CatFrontline => [
-            "前排", "前排", "Frontline", "Защита", "前衛",
-            "전열", "Abwehr", "Frontline", "Tanque", "Tanque",
+            "承伤", "承傷", "Durability", "Стойкость", "耐久",
+            "내구력", "Abwehr", "Résistance", "Resistencia", "Resistência",
         ],
         UiKey::CatSupport => [
             "辅助", "輔助", "Support", "Поддержка", "サポート",
@@ -1053,8 +1057,8 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "이니시 부족", "Braucht Initiation", "Manque d'initiation", "Falta iniciación", "Falta iniciação",
         ],
         UiKey::DraftGapFrontline => [
-            "缺少前排承伤", "缺少前排承傷", "Needs Frontline", "Нужен танк", "前衛タンク不足",
-            "전열 탱커 부족", "Braucht Frontline", "Manque de frontline", "Falta vanguardia", "Falta linha de frente",
+            "缺少承伤英雄", "缺少承傷英雄", "Needs Durability", "Нужна стойкость", "耐久役不足",
+            "내구력 부족", "Braucht Widerstandskraft", "Manque de résistance", "Falta resistencia", "Falta resistência",
         ],
         UiKey::DraftGapPhysical => [
             "缺少物理输出", "缺少物理輸出", "Needs Physical DPS", "Нужен физический урон", "物理火力不足",
@@ -1173,15 +1177,15 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "고난이도 주력 빌드", "Top-Build für hohe Schwierigkeit", "Meilleur build haute difficulté", "Mejor build de alta dificultad", "Melhor build de alta dificuldade",
         ],
         UiKey::MidwayArchTeamFrontline => [
-            "前排", "前排", "Frontline", "Танк", "前衛",
-            "전열", "Frontline", "Frontline", "Vanguardia", "Vanguarda",
+            "承伤", "承傷", "Durability", "Стойкость", "耐久",
+            "내구력", "Widerstand", "Résistance", "Resistencia", "Resistência",
         ],
         UiKey::MidwayArchTeamPhysical => [
-            "物理", "物理", "Physical", "Физ", "物理",
+            "物理", "物理", "Physical", "Физический", "物理",
             "물리", "Physisch", "Physique", "Físico", "Físico",
         ],
         UiKey::MidwayArchTeamMagic => [
-            "法系", "法系", "Magic", "Магия", "魔法",
+            "魔法", "魔法", "Magic", "Магия", "魔法",
             "마법", "Magie", "Magie", "Magia", "Magia",
         ],
         UiKey::MidwayArchTeamHeal => [
@@ -1197,15 +1201,15 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "팀 보강: ", "Ergänzt Team: ", "Complète l'équipe : ", "Cubre equipo: ", "Completa time: ",
         ],
         UiKey::MidwayHeroPickGapFront => [
-            "补前排抗伤", "補前排抗傷", "Fills frontline", "Нужен танк", "前衛補強",
-            "전열 탱커 보강", "Ergänzt Frontline", "Renforce la frontline", "Cubre vanguardia", "Reforça linha de frente",
+            "补承伤耐久", "補承傷耐久", "Fills durability", "Нужна стойкость", "耐久を補強",
+            "내구력 보강", "Ergänzt Widerstandskraft", "Renforce la résistance", "Cubre resistencia", "Reforça resistência",
         ],
         UiKey::MidwayHeroPickGapRphys => [
-            "补远程物理输出", "補遠程物理輸出", "Fills ranged physical", "Нужен дальний физ-урон", "遠距離物理を補強",
+            "补远程物理输出", "補遠程物理輸出", "Fills ranged physical", "Нужен дальний физ. урон", "遠距離物理を補強",
             "원거리 물리 딜 보강", "Ergänzt Fernkampf-Schaden", "Ajoute des dégâts physiques", "Cubre daño físico a distancia", "Reforça dano físico à distância",
         ],
         UiKey::MidwayHeroPickGapMagic => [
-            "补法系清场", "補法系清場", "Fills magic waveclear", "Нужна магическая зачистка", "魔法範囲火力を補強",
+            "补魔法清场", "補魔法清場", "Fills magic waveclear", "Нужна магическая зачистка", "魔法範囲火力を補強",
             "마법 광역 딜 보강", "Ergänzt Magie-Flächenschaden", "Ajoute du nettoyage magique", "Cubre limpieza mágica", "Reforça limpeza mágica",
         ],
         UiKey::MidwayHeroPickGapHeal => [
@@ -1221,15 +1225,15 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "아군과 시너지 강함", "Starke Team-Synergie", "Forte synergie d'équipe", "Gran sinergia con aliados", "Ótima sinergia com aliados",
         ],
         UiKey::MidwayHeroPickRoleFront => [
-            "前排承伤核心", "前排承傷核心", "Frontline tank core", "Основной танк", "前衛タンク要員",
-            "전열 탱킹 핵심", "Frontline-Tank-Kern", "Tank principal", "Núcleo de vanguardia", "Núcleo de linha de frente",
+            "耐久承伤核心", "耐久承傷核心", "Durability core", "Ядро стойкости", "耐久要員",
+            "내구력 핵심", "Widerstandskern", "Noyau de résistance", "Núcleo de resistencia", "Núcleo de resistência",
         ],
         UiKey::MidwayHeroPickRoleHeal => [
             "团队治疗续航", "團隊治療續航", "Team healing sustain", "Лечение и сустейн", "チーム回復維持",
             "팀 치유 및 유지력", "Team-Heilung & Sustain", "Soin et tenue d'équipe", "Curación y aguante", "Cura e sustentação",
         ],
         UiKey::MidwayHeroPickRoleMagic => [
-            "法系爆发清场", "法系爆發清場", "Magic burst clear", "Магический урон и зачистка", "魔法バースト殲滅",
+            "魔法爆发清场", "魔法爆發清場", "Magic burst clear", "Магический урон и зачистка", "魔法バースト殲滅",
             "마법 폭딜 광역", "Magie-Burst-Clear", "Burst magique de zone", "Daño mágico en área", "Explosão mágica em área",
         ],
         UiKey::MidwayHeroPickRoleRphys => [
@@ -1301,8 +1305,8 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "4순위", "Prio 4", "4e", "4ª", "4ª",
         ],
         UiKey::MidwaySkillUltTag => [
-            "大招", "大招", "Ult", "Ульт", "究極",
-            "궁극", "Ult", "Ulti", "Ulti", "Ult",
+            "终极技能", "終極技能", "Ultimate", "Ультимейт", "アルティメット",
+            "궁극기", "Ultimate", "Ultime", "Definitiva", "Ultimate",
         ],
         UiKey::MidwaySouvOwnedCountPrefix => [
             "已持有", "已持有", "Owned", "Получено", "所持",
@@ -1311,6 +1315,14 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
         UiKey::MidwaySouvNeutralArchTag => [
             "体系核心", "體系核心", "Build Core", "Ядро ветки", "軸コア",
             "빌드 핵심", "Build-Kern", "Cœur build", "Núcleo", "Núcleo",
+        ],
+        UiKey::MidwaySouvUpgradeRec => [
+            "推荐强化", "推薦強化", "Upgrade", "Усилить", "強化推奨",
+            "강화 추천", "Aufwerten", "Améliorer", "Mejorar", "Aprimorar",
+        ],
+        UiKey::MidwaySouvBaseOnly => [
+            "仅本体", "僅本體", "Base Only", "Только база", "本体のみ",
+            "본체만", "Nur Basis", "Base seule", "Solo base", "Só base",
         ],
         UiKey::MidwayGoldBuyable => [
             "可购买", "可購買", "Affordable", "Доступно", "購入可能",
@@ -1783,6 +1795,19 @@ pub fn format_overlay_tag(
             Language::PtBr => "DESAFIXAR",
         }
         .to_string(),
+        OverlayTag::ExtraPin => match lang {
+            Language::ZhCn => "★自选",
+            Language::ZhTw => "★自選",
+            Language::EnUs => "★ PINNED",
+            Language::RuRu => "★ ВЫБОР",
+            Language::JaJp => "★選択",
+            Language::KoKr => "★직접선택",
+            Language::DeDe => "★ MERKER",
+            Language::FrFr => "★ CHOIX",
+            Language::EsEs => "★ ELEGIDO",
+            Language::PtBr => "★ ESCOLHA",
+        }
+        .to_string(),
     }
 }
 
@@ -1800,6 +1825,23 @@ pub fn format_save_gold_note(lang: Language, item_id: &str) -> String {
         Language::FrFr => format!("Économiser pour {item}"),
         Language::EsEs => format!("Ahorra para {item}"),
         Language::PtBr => format!("Guarde para {item}"),
+    }
+}
+
+/// Format 2-round visitor-custody reminder banner (Ditto / Shifty) in shop overlay.
+pub fn format_held_visitor_note(lang: Language, item_id: &str) -> String {
+    let item = item_name_by_id(lang, item_id);
+    match lang {
+        Language::ZhCn => format!("访客代管中：{item}（勿重复买）"),
+        Language::ZhTw => format!("訪客代管中：{item}（勿重複買）"),
+        Language::EnUs => format!("Visitor holding: {item} (don't rebuy)"),
+        Language::RuRu => format!("На хранении: {item} (не покупай заново)"),
+        Language::JaJp => format!("預け中: {item}（重複購入注意）"),
+        Language::KoKr => format!("보관 중: {item} (중복 구매 주의)"),
+        Language::DeDe => format!("Verwahrt: {item} (nicht neu kaufen)"),
+        Language::FrFr => format!("En garde : {item} (ne pas racheter)"),
+        Language::EsEs => format!("En custodia: {item} (no recompres)"),
+        Language::PtBr => format!("Em custódia: {item} (não compre outro)"),
     }
 }
 
@@ -2177,10 +2219,16 @@ pub fn format_reward_reason(
             "仅报废非核心闲置件", "僅報廢非核心閒置件", "Scrap Idle Non-Core Only", "Только лишний предмет", "非コア余剰装備のみ",
             "비핵심 잉여 장비만", "Nur Neben-Item zerlegen", "Recycler objet secondaire", "Solo objeto prescindible", "Apenas item secundário",
         ]),
+        RewardReasonTag::ScrapTargetItem { item_id } => {
+            format!("→{}", item_name_by_id(lang, item_id))
+        }
         RewardReasonTag::GiveIdleItem => pick([
             "仅交闲置非核心装", "僅交閒置非核心裝", "Offer Idle Non-Core Item", "Отдайте лишний предмет", "非コア余剰装備のみ",
             "비핵심 잉여 장비 제출", "Nur Neben-Item geben", "Offrir objet secondaire", "Dar objeto secundario", "Entregar item secundário",
         ]),
+        RewardReasonTag::GiveTargetItem { item_id } => {
+            format!("→{}", item_name_by_id(lang, item_id))
+        }
         RewardReasonTag::CollectCustodyItem => pick([
             "取回寄存装备", "取回寄存裝備", "Collect Stored Item", "Забрать предмет", "預けた装備を回収",
             "보관 장비 수령", "Item abholen", "Récupérer l'objet", "Recoger objeto", "Retirar item",
@@ -2235,12 +2283,12 @@ pub fn format_reward_reason(
                 "+65이속 / -10%체력", "+65 Tempo / -10% LP", "+65 Vit. / -10% PV", "+65 Vel. / -10% Vida", "+65 Vel. / -10% Vida",
             ]),
             ClownEffectKind::KeenoCdr => pick([
-                "+9%冷缩 / -30范围", "+9%冷縮 / -30範圍", "+9% CDR / -30 AoE", "+9% КД / -30 радиус", "+9%CD短縮 / -30範囲",
-                "+9%쿨감 / -30범위", "+9% CDR / -30 Fläche", "+9% CDR / -30 Zone", "+9% CDR / -30 Área", "+9% CDR / -30 Área",
+                "+9%冷却缩减 / -30范围", "+9%冷卻縮減 / -30範圍", "+9% Cooldown Reduction / -30 AoE", "+9% снижение перезарядки / -30 радиус", "+9%クールダウン短縮 / -30範囲",
+                "+9%쿨다운 감소 / -30범위", "+9% Abklingzeit-Reduktion / -30 Fläche", "+9% Réduction de recharge / -30 Zone", "+9% Reducción de recarga / -30 Área", "+9% Redução de recarga / -30 Área",
             ]),
             ClownEffectKind::KeenoAoe => pick([
-                "+65范围 / -8%冷缩", "+65範圍 / -8%冷縮", "+65 AoE / -8% CDR", "+65 радиус / -8% КД", "+65範囲 / -8%CD短縮",
-                "+65범위 / -8%쿨감", "+65 Fläche / -8% CDR", "+65 Zone / -8% CDR", "+65 Área / -8% CDR", "+65 Área / -8% CDR",
+                "+65范围 / -8%冷却缩减", "+65範圍 / -8%冷卻縮減", "+65 AoE / -8% Cooldown Reduction", "+65 радиус / -8% снижение перезарядки", "+65範囲 / -8%クールダウン短縮",
+                "+65범위 / -8%쿨다운 감소", "+65 Fläche / -8% Abklingzeit-Reduktion", "+65 Zone / -8% Réduction de recharge", "+65 Área / -8% Reducción de recarga", "+65 Área / -8% Redução de recarga",
             ]),
             ClownEffectKind::BashyGlassCannon => pick([
                 "+10%输出 / +10%承伤", "+10%輸出 / +10%承傷", "+10% Dmg / +10% Taken", "+10% урон / +10% по себе", "+10%与ダメ / +10%被ダメ",

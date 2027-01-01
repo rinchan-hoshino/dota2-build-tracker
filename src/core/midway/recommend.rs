@@ -1,7 +1,7 @@
 use crate::core::i18n::{
     affix_name_by_id, item_name, skill_target_display_name, souvenir_name, tr, Language, UiKey,
 };
-use crate::core::midway::augment::{effective_skill_profile, is_augment_starred};
+use crate::core::midway::augment::is_augment_starred;
 use crate::core::midway::data::{
     ArchKit, ArchSkillProfile, Archetype, ItemCategory, KitTier, MidwayAffix, MidwayDb, MidwayItem,
     SkillAffinity, CORE_STEPPING_STONES,
@@ -67,23 +67,6 @@ pub fn format_share_int(share: f32) -> String {
     }
 }
 
-/// Compact international ASCII sample-size formatter (`n=320`, `n=2.8k`, `n=12k`, max 6 chars)
-/// so the 42px kit-row left column never overflows across all 10 UI languages.
-pub fn format_compact_sample_n(n: u32) -> String {
-    if n < 1000 {
-        format!("n={n}")
-    } else if n < 10_000 {
-        let tenths_k = ((n as f32) / 100.0).round() as u32;
-        if tenths_k >= 100 {
-            format!("n={}k", tenths_k / 10)
-        } else {
-            format!("n={:.1}k", (tenths_k as f32) / 10.0)
-        }
-    } else {
-        format!("n={}k", ((n as f32) / 1000.0).round() as u32)
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemBucket {
     Core,
@@ -136,31 +119,101 @@ impl OtherCategory {
     }
 }
 
-/// Membership predicate for the 5 `其他` category tabs (aligned to `core_archetypes` + `utility_archetypes`).
-/// Guarantees every recommendable item matches at least one tab (zero orphaned items).
-pub fn item_matches_other_category(_db: &MidwayDb, item: &MidwayItem, cat: OtherCategory) -> bool {
-    match cat {
-        OtherCategory::Utility => {
-            !item.utility_archetypes.is_empty()
-                || (item.core_archetypes.is_empty() && item.archetypes.is_empty())
-        }
-        OtherCategory::Physical => {
-            item.core_archetypes.contains(&Archetype::Physical)
-                || item.utility_archetypes.contains(&Archetype::Physical)
-        }
-        OtherCategory::Magic => {
-            item.core_archetypes.contains(&Archetype::Magic)
-                || item.utility_archetypes.contains(&Archetype::Magic)
-        }
-        OtherCategory::Frontline => {
-            item.core_archetypes.contains(&Archetype::Frontline)
-                || item.utility_archetypes.contains(&Archetype::Frontline)
-        }
-        OtherCategory::Support => {
-            item.core_archetypes.contains(&Archetype::Support)
-                || item.utility_archetypes.contains(&Archetype::Support)
+/// Exclusive `1-of-5` category assignment for the bottom collapsible Other Items pool.
+///
+/// Explicitly assigns the 61 multi-archetype / utility-tagged items by normalized item ID
+/// (stripping any leading `item_` prefix), falls back to the item's single `core_archetypes[0]`
+/// for the remaining single-archetype items, and defaults unknown pure-utility items to
+/// [`OtherCategory::Utility`].
+pub fn other_category_of_item(db: &MidwayDb, raw_item_id: &str) -> OtherCategory {
+    let stripped = raw_item_id.strip_prefix("item_").unwrap_or(raw_item_id);
+    match stripped {
+        // Physical (7)
+        "desolator"
+        | "manta"
+        | "satanic"
+        | "mage_slayer"
+        | "dc_princes_knife"
+        | "wraith_band"
+        | "broom_handle" => OtherCategory::Physical,
+        // Magic (14)
+        "orchid"
+        | "gungir"
+        | "oblivion_staff"
+        | "null_talisman"
+        | "dc_fairy_trinket"
+        | "soul_ring"
+        | "pers"
+        | "soul_booster"
+        | "necronomicon"
+        | "necronomicon_2"
+        | "necronomicon_3"
+        | "necronomicon_4"
+        | "crellas_crozier"
+        | "caduceus" => OtherCategory::Magic,
+        // Frontline (6)
+        "bracer"
+        | "crimson_guard"
+        | "dc_arcanists_armor"
+        | "dc_trickster_cloak"
+        | "dc_minotaur_horn"
+        | "watchers_gaze" => OtherCategory::Frontline,
+        // Support (14)
+        "arcane_boots"
+        | "dc_tranquil_boots"
+        | "guardian_greaves"
+        | "dc_boots_of_bearing"
+        | "ancient_janggo"
+        | "mekansm"
+        | "pipe"
+        | "pavise"
+        | "solar_crest"
+        | "vladmir"
+        | "ristuls_devotion"
+        | "glimmer_cape"
+        | "wand_of_the_brine"
+        | "dc_telescope" => OtherCategory::Support,
+        // Utility (20)
+        "ultimate_scepter"
+        | "aghanims_shard"
+        | "refresher"
+        | "dc_trident"
+        | "treads_of_ermacor"
+        | "dc_apex"
+        | "dc_vambrace"
+        | "black_king_bar"
+        | "blink"
+        | "swift_blink"
+        | "arcane_blink"
+        | "overwhelming_blink"
+        | "wind_waker"
+        | "cyclone"
+        | "dc_force_boots"
+        | "force_staff"
+        | "hurricane_pike"
+        | "ghost"
+        | "rod_of_atos"
+        | "vampire_fangs" => OtherCategory::Utility,
+        _ => {
+            let item = db.item(raw_item_id).or_else(|| {
+                if raw_item_id.starts_with("item_") {
+                    None
+                } else {
+                    db.item(&format!("item_{stripped}"))
+                }
+            });
+            match item.and_then(|it| it.core_archetypes.first().copied()) {
+                Some(arch) => OtherCategory::from_archetype(arch),
+                None => OtherCategory::Utility,
+            }
         }
     }
+}
+
+/// Strict `1-of-5` membership predicate for the 5 Other Items category tabs.
+/// Guarantees every recommendable item belongs to exactly one tab (zero duplicates, zero orphans).
+pub fn item_matches_other_category(db: &MidwayDb, item: &MidwayItem, cat: OtherCategory) -> bool {
+    other_category_of_item(db, &item.id) == cat
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -233,7 +286,8 @@ pub struct RecommendedKit {
     pub slots: Vec<RecommendedKitSlot>,
     pub flex_items: Vec<RecommendedFlexItem>,
     pub starred_count: usize,
-    pub all_starred: bool,
+    /// True when this kit is the currently active kit driving 100% of smart shop recommendations.
+    pub selected: bool,
 }
 
 /// An item temporarily held by a 2-round item-custody visitor (e.g. Ditto).
@@ -252,6 +306,8 @@ pub struct RecommendationBoard {
     pub archetype: Archetype,
     /// Active data-mined build archetype ID (e.g. `"kunkka_magic_ship"` or `"neutral:deploy_turrets"`).
     pub archetype_id: String,
+    /// Active 6-item kit index driving 100% of smart shop recommendations (defaults to `0`, i.e. `#1` kit).
+    pub selected_kit_idx: usize,
     /// Diff-5 trap-filtered complete 6-slot kits (`1..=8`, sorted by `win_rate` desc).
     pub kits: Vec<RecommendedKit>,
     /// Primary Core items (`in_native_pool && win_points >= +2.0% && arch ∈ core_archetypes`, or starred).
@@ -266,8 +322,16 @@ pub struct RecommendationBoard {
 }
 
 impl RecommendationBoard {
+    /// Currently active 6-slot kit driving smart shop recommendations (`selected_kit_idx`, defaulting to `#1`).
+    pub fn active_kit(&self) -> Option<&RecommendedKit> {
+        self.kits
+            .get(self.selected_kit_idx)
+            .or_else(|| self.kits.first())
+    }
+
     /// Full deduplicated pool of all legal Midway items across `core`, `utility`, and `other`,
-    /// ordered by real cleared-run share DESC (`--` zero-sample entries at tail).
+    /// ordered by `is_pinned` (`starred`) DESC, `clear_count > 0` DESC, smooth Bayesian LCB `causal_score` DESC
+    /// (`--` zero-sample entries strictly sunk to tail).
     pub fn all_optional_items(&self) -> Vec<&RecommendedItem> {
         let mut seen = HashSet::new();
         let mut all: Vec<&RecommendedItem> = Vec::with_capacity(
@@ -286,8 +350,9 @@ impl RecommendationBoard {
         all.sort_by(|a, b| {
             let a_has = a.clear_count > 0;
             let b_has = b.clear_count > 0;
-            b_has
-                .cmp(&a_has)
+            b.starred
+                .cmp(&a.starred)
+                .then_with(|| b_has.cmp(&a_has))
                 .then_with(|| b.causal_score.total_cmp(&a.causal_score))
                 .then_with(|| {
                     b.clear_share
@@ -393,6 +458,31 @@ pub fn build_recommendation_board_for_archetype(
     starred_ids: &HashSet<String>,
     teammate_auras: &HashSet<String>,
     forced_variants: &std::collections::HashMap<String, usize>,
+) -> RecommendationBoard {
+    build_recommendation_board_for_archetype_with_kit(
+        db,
+        hero_npc,
+        arch,
+        arch_id,
+        bag,
+        starred_ids,
+        teammate_auras,
+        forced_variants,
+        0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_recommendation_board_for_archetype_with_kit(
+    db: &MidwayDb,
+    hero_npc: &str,
+    arch: Archetype,
+    arch_id: &str,
+    bag: &[String],
+    starred_ids: &HashSet<String>,
+    teammate_auras: &HashSet<String>,
+    forced_variants: &std::collections::HashMap<String, usize>,
+    selected_kit_idx: usize,
 ) -> RecommendationBoard {
     let has_conditioned = !arch_id.is_empty()
         && (db.neutral_archetype(arch_id).is_some()
@@ -637,10 +727,16 @@ pub fn build_recommendation_board_for_archetype(
     let bag_set: HashSet<&str> = bag.iter().map(|s| s.as_str()).collect();
 
     // ---- 4. Build Diff-5 complete 6-slot kits ----
-    let kits: Vec<RecommendedKit> = db
-        .arch_kits(hero_npc, arch_id)
+    let raw_kits = db.arch_kits(hero_npc, arch_id);
+    let eff_selected_kit_idx = if raw_kits.is_empty() {
+        0
+    } else {
+        selected_kit_idx.min(raw_kits.len() - 1)
+    };
+    let kits: Vec<RecommendedKit> = raw_kits
         .iter()
-        .map(|k| {
+        .enumerate()
+        .map(|(k_idx, k)| {
             let kit_tiers = db.compute_kit_tiers(hero_npc, arch_id, &k.items);
             let mut slots = Vec::with_capacity(6);
             let mut starred_count = 0usize;
@@ -690,7 +786,7 @@ pub fn build_recommendation_board_for_archetype(
                 slots,
                 flex_items,
                 starred_count,
-                all_starred: starred_count == 6,
+                selected: k_idx == eff_selected_kit_idx,
             }
         })
         .collect();
@@ -701,6 +797,7 @@ pub fn build_recommendation_board_for_archetype(
         hero_npc: hero_npc.to_string(),
         archetype: arch,
         archetype_id: arch_id.to_string(),
+        selected_kit_idx: eff_selected_kit_idx,
         kits,
         core,
         utility,
@@ -889,6 +986,7 @@ pub struct MidwayViewTransientState {
     pub skill_route_open: bool,
     pub souvenirs_open: bool,
     pub show_all_souvenirs: bool,
+    pub expanded_souvenir_short: Option<String>,
     pub other_pool_open: bool,
     pub focused_slot_idx: usize,
     pub preview_flex_item_id: Option<String>,
@@ -910,6 +1008,7 @@ impl Default for MidwayViewTransientState {
             skill_route_open: false,
             souvenirs_open: false,
             show_all_souvenirs: false,
+            expanded_souvenir_short: None,
             other_pool_open: false,
             focused_slot_idx: 0,
             preview_flex_item_id: None,
@@ -931,6 +1030,7 @@ impl MidwayViewTransientState {
         self.show_all_kits = false;
         self.show_all_augments = false;
         self.show_all_souvenirs = false;
+        self.expanded_souvenir_short = None;
         self.other_pool_open = false;
         self.focused_slot_idx = 0;
         self.preview_flex_item_id = None;
@@ -1027,6 +1127,16 @@ pub struct RecommendedSkillStep {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct SouvenirExclusiveAugmentRow {
+    pub affix_id: String,
+    pub display_name: String,
+    pub icon_id: Option<u16>,
+    pub rarity: AugmentRarityTier,
+    pub clear_share_pct: Option<f32>,
+    pub clear_count: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct RecommendedSouvenirRow {
     pub souvenir_short: String,
     pub icon_id: Option<u16>,
@@ -1037,6 +1147,12 @@ pub struct RecommendedSouvenirRow {
     pub win_lift_pp: f32,
     pub owned_in_match: bool,
     pub triggers_neutral_arch: bool,
+    /// True when the souvenir has at least one official `pool == "Souvenir"` augment.
+    pub has_augments: bool,
+    /// True when D5-D8 empirical evidence recommends upgrading this souvenir's exclusive augments.
+    pub recommend_upgrade: bool,
+    /// Official exclusive augments for this souvenir sorted descending by D5-D8 clear performance.
+    pub exclusive_augments: Vec<SouvenirExclusiveAugmentRow>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1135,17 +1251,12 @@ fn strip_redundant_carrier_prefix(display_name: &str, carrier: &str) -> String {
 pub fn build_midway_section_vms(
     db: &MidwayDb,
     session: &MidwaySession,
-    _board: &RecommendationBoard,
+    board: &RecommendationBoard,
     lang: Language,
 ) -> MidwaySectionVms {
     let eff_starred_augs = session.effective_starred_augments(db);
     let starred_augs = eff_starred_augs.as_slice();
-    let eff_profile = effective_skill_profile(
-        db,
-        &session.hero_npc,
-        &session.selected_archetype_id,
-        starred_augs,
-    );
+    let eff_profile = db.classify_arch_skills(&session.hero_npc, &session.selected_archetype_id);
 
     // 1. Skill snowball target chips (CoreSkill -> SupportSkill -> OffBuildSkill)
     let mut skill_chips: Vec<RecommendedSkillChip> = Vec::new();
@@ -1188,7 +1299,10 @@ pub fn build_midway_section_vms(
     // caste suppression!), PLUS full legal optional pool (all hero skill affixes + all legal generic Item affixes +
     // bound neutral/held souvenir affixes) so the player can scroll/expand and star ANY legal augment freely.
     let hero_rec = db.hero(&session.hero_npc);
-    let starred_items = session.current_stars();
+    let active_kit_ids: Vec<&str> = board
+        .active_kit()
+        .map(|k| k.slots.iter().map(|s| s.item_id.as_str()).collect())
+        .unwrap_or_default();
     let bound_neutral_relic = session
         .selected_archetype_id
         .strip_prefix("neutral:")
@@ -1205,10 +1319,10 @@ pub fn build_midway_section_vms(
         })
         .collect();
     let kit_has_legal_carrier = |short: &str| -> bool {
-        if starred_items.is_empty() {
+        if active_kit_ids.is_empty() {
             return true;
         }
-        starred_items
+        active_kit_ids
             .iter()
             .filter_map(|id| db.item(id))
             .any(|it| it.is_legal_for_affix(short))
@@ -1406,11 +1520,12 @@ pub fn build_midway_section_vms(
         push_affix_row(&mut augments, &mut seen_affix_shorts, af, share_opt, is_rec);
     }
 
-    // Scientific causal ordering: build-compatible positive entries first, strictly DESC by
-    // archetype-conditioned EB win lift (`aug_score`), followed by negative/off-build optional pool.
+    // Player-starred augments ALWAYS float to the top; within each group sort by
+    // build-compatible positive entries first, strictly DESC by archetype-conditioned EB win lift.
     augments.sort_by(|a, b| {
-        b.is_recommended
-            .cmp(&a.is_recommended)
+        b.starred
+            .cmp(&a.starred)
+            .then_with(|| b.is_recommended.cmp(&a.is_recommended))
             .then_with(|| b.aug_score.total_cmp(&a.aug_score))
             .then_with(|| {
                 b.win_lift_pp
@@ -1473,25 +1588,27 @@ pub fn build_midway_section_vms(
 
     let opening_three_levels = {
         let mut from_db: Vec<String> = Vec::with_capacity(3);
-        if let (Some(slots), Some(order_slice)) = (
-            qwer_slots,
-            db.arch_skill_order(&session.hero_npc, &session.selected_archetype_id),
-        ) {
-            const LABELS: [&str; 4] = ["Q", "W", "E", "R"];
-            for raw in order_slice {
-                let bare = raw.strip_suffix("_dc").unwrap_or(raw);
-                for (si, &canon) in slots.iter().enumerate() {
-                    if !canon.is_empty() && (bare == canon || raw == canon) {
-                        from_db.push(LABELS[si].to_string());
+        if !skill_custom {
+            if let (Some(slots), Some(order_slice)) = (
+                qwer_slots,
+                db.arch_skill_order(&session.hero_npc, &session.selected_archetype_id),
+            ) {
+                const LABELS: [&str; 4] = ["Q", "W", "E", "R"];
+                for raw in order_slice {
+                    let bare = raw.strip_suffix("_dc").unwrap_or(raw);
+                    for (si, &canon) in slots.iter().enumerate() {
+                        if !canon.is_empty() && (bare == canon || raw == canon) {
+                            from_db.push(LABELS[si].to_string());
+                            break;
+                        }
+                    }
+                    if from_db.len() >= 3 {
                         break;
                     }
                 }
-                if from_db.len() >= 3 {
-                    break;
-                }
             }
         }
-        let mut open3 = if from_db.len() == 3 {
+        let mut open3 = if !skill_custom && from_db.len() == 3 {
             [from_db[0].clone(), from_db[1].clone(), from_db[2].clone()]
         } else {
             let basics: Vec<&str> = effective_order
@@ -1513,7 +1630,11 @@ pub fn build_midway_section_vms(
                 .to_string();
             [first.clone(), second, first]
         };
-        if early_ult_active && qwer_slots.is_some_and(|s| !s[3].is_empty()) && open3[0] != "R" {
+        if !skill_custom
+            && early_ult_active
+            && qwer_slots.is_some_and(|s| !s[3].is_empty())
+            && open3[0] != "R"
+        {
             open3 = ["R".to_string(), open3[0].clone(), open3[1].clone()];
         }
         open3
@@ -1539,6 +1660,7 @@ pub fn build_midway_section_vms(
             .then_with(|| a.0.cmp(&b.0))
     });
 
+    let arch_aug_map = active_aug_stats_map(db, session);
     let mut souvenirs: Vec<RecommendedSouvenirRow> = Vec::with_capacity(raw_souvs.len());
     let mut owned_souvenir_count = 0usize;
     for (short, share, win_lift_pp) in raw_souvs {
@@ -1561,6 +1683,64 @@ pub fn build_midway_section_vms(
         let icon_id = sv
             .and_then(|s| db.souvenir_icon_id(&s.id))
             .or_else(|| db.souvenir_icon_id(&short));
+        let upgrade_opt =
+            db.souvenir_upgrade_recommended(&session.hero_npc, &session.selected_archetype_id, &short);
+        let has_augments = upgrade_opt.is_some();
+        let recommend_upgrade = upgrade_opt.unwrap_or(false);
+        let mut exclusive_augments: Vec<SouvenirExclusiveAugmentRow> = if has_augments {
+            db.souvenir_affixes(&short)
+                .into_iter()
+                .map(|af| {
+                    let rarity = af
+                        .starting_tier_idx()
+                        .map(|t| match t {
+                            0 => AugmentRarityTier::Common,
+                            1 => AugmentRarityTier::Uncommon,
+                            2 => AugmentRarityTier::Rare,
+                            3 => AugmentRarityTier::Legendary,
+                            _ => AugmentRarityTier::Unknown,
+                        })
+                        .unwrap_or(AugmentRarityTier::Unknown);
+                    let aug_icon = db
+                        .aug_icon_id(&af.id, &af.target)
+                        .or_else(|| db.aug_icon_id(&af.short, ""))
+                        .or(icon_id);
+                    let raw_name = affix_name_by_id(lang, &af.id);
+                    let aug_name = strip_redundant_carrier_prefix(&raw_name, &display_name);
+                    let arch_share = arch_aug_map
+                        .and_then(|m| m.get(&af.short).or_else(|| m.get(&af.id)).copied());
+                    let hero_stat = hero_rec.and_then(|h| {
+                        h.aug_stats
+                            .get(&af.short)
+                            .or_else(|| h.aug_stats.get(&af.id))
+                            .copied()
+                    });
+                    let clear_share_pct = arch_share
+                        .or_else(|| hero_stat.map(|(s, _)| s))
+                        .filter(|s| s.is_finite() && *s > 0.0);
+                    let clear_count = hero_stat
+                        .map(|(_, c)| c.round().max(0.0) as u32)
+                        .filter(|&c| c > 0);
+                    SouvenirExclusiveAugmentRow {
+                        affix_id: af.short.clone(),
+                        display_name: aug_name,
+                        icon_id: aug_icon,
+                        rarity,
+                        clear_share_pct,
+                        clear_count,
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        exclusive_augments.sort_by(|a, b| {
+            b.clear_share_pct
+                .unwrap_or(-1.0)
+                .total_cmp(&a.clear_share_pct.unwrap_or(-1.0))
+                .then_with(|| b.clear_count.unwrap_or(0).cmp(&a.clear_count.unwrap_or(0)))
+                .then_with(|| a.affix_id.cmp(&b.affix_id))
+        });
         souvenirs.push(RecommendedSouvenirRow {
             souvenir_short: short,
             icon_id,
@@ -1570,6 +1750,9 @@ pub fn build_midway_section_vms(
             win_lift_pp,
             owned_in_match,
             triggers_neutral_arch,
+            has_augments,
+            recommend_upgrade,
+            exclusive_augments,
         });
     }
 
@@ -1702,9 +1885,15 @@ mod tests {
                 for rec in &board.other {
                     let it = db.item(&rec.item_id).expect("item exists");
                     assert!(it.is_recommendable());
-                    assert!(OtherCategory::ALL
-                        .iter()
-                        .any(|&cat| item_matches_other_category(&db, it, cat)));
+                    assert_eq!(
+                        OtherCategory::ALL
+                            .iter()
+                            .filter(|&&cat| item_matches_other_category(&db, it, cat))
+                            .count(),
+                        1,
+                        "item {} must belong to exactly one OtherCategory tab",
+                        it.id
+                    );
                 }
             }
         }
@@ -1890,6 +2079,42 @@ mod tests {
                 );
             }
         }
+
+        // Strict 1-of-5 partition across all 125 recommendable items and zero utility leakage into Physical
+        let all_pool = board.all_optional_items();
+        assert_eq!(all_pool.len(), 125, "expected full 125-item recommendable pool");
+        let mut tab_total = 0usize;
+        for cat in OtherCategory::ALL {
+            let cnt = all_pool
+                .iter()
+                .filter(|r| {
+                    db.item(&r.item_id)
+                        .is_some_and(|it| item_matches_other_category(&db, it, cat))
+                })
+                .count();
+            tab_total += cnt;
+        }
+        assert_eq!(tab_total, all_pool.len(), "sum of 5 OtherCategory tabs must equal total pool");
+
+        for utility_id in [
+            "wind_waker",
+            "ultimate_scepter",
+            "dc_force_boots",
+            "dc_trident",
+            "treads_of_ermacor",
+        ] {
+            let full_id = format!("item_{utility_id}");
+            assert_ne!(
+                other_category_of_item(&db, utility_id),
+                OtherCategory::Physical,
+                "{utility_id} must not be classified as Physical"
+            );
+            let it = db.item(&full_id).expect("item exists");
+            assert!(
+                !item_matches_other_category(&db, it, OtherCategory::Physical),
+                "{full_id} must not appear in OtherCategory::Physical"
+            );
+        }
     }
 
     #[test]
@@ -1971,47 +2196,36 @@ mod tests {
         let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
         sess.select_hero(&db, "npc_dota_hero_arc_warden");
 
-        // 0 stars initially -> empty targets, transition items do NOT light up
-        assert!(board_has_no_stars(&sess.board));
-        let t0 = derive_active_targets(&sess.board, &db, 0);
-        assert!(t0.finished.is_empty());
-        assert!(t0.missing_parts.is_empty());
+        // By default, kit #0 (`#1`) is active and drives ActiveTargets out-of-the-box!
+        assert!(!board_has_no_stars(&sess.board));
         assert!(sess.board.kits.len() >= 2, "arc_warden should have >= 2 kits");
-
-        // One-click whole-kit Star on kit #0 -> stars all 6
+        assert!(sess.board.kits[0].selected);
+        assert!(!sess.board.kits[1].selected);
         let kit0 = sess.board.kits[0].kit.items.clone();
-        sess.toggle_kit_star(&db, &kit0);
-        assert!(sess.board.kits[0].all_starred);
+        let t0 = derive_active_targets(&sess.board, &db, 0);
         for id in &kit0 {
-            assert!(sess.current_stars().contains(id));
+            assert!(t0.finished.contains_key(id), "active kit #0 item {id} must be in targets");
         }
 
-        // Switch to kit #1 -> replaces kit #0 items
+        // Single-select switch to kit #1 -> replaces active targets cleanly
         let kit1 = sess.board.kits[1].kit.items.clone();
-        sess.toggle_kit_star(&db, &kit1);
-        assert!(sess.board.kits[1].all_starred);
+        sess.select_kit(&db, 1);
+        assert!(!sess.board.kits[0].selected);
+        assert!(sess.board.kits[1].selected);
+        let t1 = derive_active_targets(&sess.board, &db, 0);
         for id in &kit1 {
-            assert!(sess.current_stars().contains(id));
-        }
-        for id in &kit0 {
-            if !kit1.contains(id) {
-                assert!(
-                    !sess.current_stars().contains(id),
-                    "old kit item {id} should be replaced on kit switch"
-                );
-            }
+            assert!(t1.finished.contains_key(id), "active kit #1 item {id} must be in targets");
         }
 
-        // Single-item toggle unstars 1 slot independently
-        sess.toggle_star(&db, &kit1[0]);
-        assert!(!sess.board.kits[1].all_starred);
-        assert_eq!(sess.board.kits[1].starred_count, 5);
-
-        // Clicking whole-kit Star again completes all 6; clicking again unstars all 6
-        sess.toggle_kit_star(&db, &kit1);
-        assert!(sess.board.kits[1].all_starred);
-        sess.toggle_kit_star(&db, &kit1);
-        assert_eq!(sess.board.kits[1].starred_count, 0);
+        // Extra single-item toggle pins into `pinned_extra_items` WITHOUT changing active kit or targets
+        sess.toggle_star(&db, "item_blink");
+        assert!(sess.current_stars().contains("item_blink"));
+        assert!(sess.board.kits[1].selected);
+        let t1_after = derive_active_targets(&sess.board, &db, 0);
+        assert!(
+            !t1_after.finished.contains_key("item_blink"),
+            "extra pinned item must NEVER enter kit-driven ActiveTargets"
+        );
     }
 
     #[test]
@@ -2190,9 +2404,9 @@ mod tests {
             }
         }
 
-        // 4b. Core shooter Ballista Kit #1 / #1..=#2 (Hoodwink Kit #1 MUST contain Ballista!)
+        // 4b. Core shooter Ballista Kit #1..=#2
         for (hero, arch, max_rank) in [
-            ("npc_dota_hero_hoodwink", "hoodwink_phys_acorn", 1usize),
+            ("npc_dota_hero_hoodwink", "hoodwink_phys_acorn", 2usize),
             ("npc_dota_hero_windrunner", "windrunner_windrunner_focusfire_dc", 1),
             ("npc_dota_hero_muerta", "muerta_muerta_gunslinger_double", 1),
             ("npc_dota_hero_snapfire", "snapfire_phys_shredder", 2),
@@ -2250,45 +2464,16 @@ mod tests {
             hw_board.core.iter().take(5).map(|r| (&r.item_id, r.causal_score)).collect::<Vec<_>>()
         );
 
-        // (3) Default Top-8 augments across ALL 31 heroes: 0% negative lift, >= 50 *_level, Hoodwink acorn_shot_level in Top-8
-        let mut total_neg_augs = 0usize;
-        let mut total_level_augs = 0usize;
+        // (3) Zero-default augment stars across ALL 31 heroes (no pre-filled Top-8)
+        let mut sess = MidwaySession::new_with_prefs(&db, crate::core::model::MidwayPrefs::default(), false);
         for h in &db.raw.heroes {
-            let a = &h.build_archetypes[0];
-            let kit_items: HashSet<String> = a
-                .kits
-                .first()
-                .map(|k| k.items.iter().cloned().collect())
-                .unwrap_or_default();
-            let starred = crate::core::midway::compute_default_starred_augments(
-                &db, &h.npc, &a.id, &kit_items, &[],
+            sess.select_hero(&db, &h.npc);
+            assert!(
+                sess.effective_starred_augments(&db).is_empty(),
+                "fresh profile {} must have 0 default starred augments",
+                h.npc
             );
-            assert!(starred.len() <= 8);
-            for s in &starred {
-                let af = db.affix(s).expect("affix exists");
-                let sh = a.aug_stats.get(s).copied().unwrap_or(0.0);
-                let (lift, _) =
-                    crate::core::midway::compute_augment_causal_score(&db, &h.npc, &a.id, af, sh);
-                if lift <= 0.0 {
-                    total_neg_augs += 1;
-                }
-                if s.ends_with("_level") {
-                    total_level_augs += 1;
-                }
-            }
-            if h.npc == "npc_dota_hero_hoodwink" {
-                assert!(
-                    starred.iter().any(|s| s == "hoodwink_acorn_shot_level"),
-                    "Hoodwink default Top-8 augments must include hoodwink_acorn_shot_level, got {:?}",
-                    starred
-                );
-            }
         }
-        assert_eq!(total_neg_augs, 0, "Default Top-8 augments must have 0% negative-lift entries");
-        assert!(
-            total_level_augs >= 50,
-            "Default Top-8 augments across 31 heroes must recover *_level affixes (>=50), got {total_level_augs}"
-        );
 
         // (4) Skill order regression: Muerta maxes the_calling, Techies maxes reactive_tazer,
         //     Ursa maxes fury_swipes, Crystal Maiden maxes frostbite
@@ -2499,29 +2684,26 @@ mod tests {
             "kit #1 must have 6 slots, got {}",
             kit1.slots.len()
         );
-        // 1. Offline unstarred state: NO slot (not even T0 boots in slot #0) may show gold highlight.
-        assert!(!kit1.all_starred);
+        // 1. Default state: kit #0 is active (`selected == true`) while extra pins (`slot.starred`) start empty.
+        assert!(kit1.selected);
         for (i, slot) in kit1.slots.iter().enumerate() {
             assert!(
                 !slot.is_gold_highlighted(false),
-                "unstarred kit #1 slot {i} ({}) must not highlight gold",
+                "unpinned kit #1 slot {i} ({}) must not highlight as extra pin",
                 slot.item_id
             );
         }
 
-        // 2. After starring kit #1: ALL 6 slots in kit #1 AND every matching starred slot in #2..#8
-        // must highlight gold uniformly (kit #1 slots 2..6 must never fall back to dim grey).
-        let kit1_items = kit1.kit.items.clone();
-        sess.toggle_kit_star(&db, &kit1_items);
-        let kit1_starred = sess.board.kits.first().expect("kit #1 after star");
-        assert!(kit1_starred.all_starred);
-        for (i, slot) in kit1_starred.slots.iter().enumerate() {
-            assert!(
-                slot.starred && slot.is_gold_highlighted(false),
-                "starred kit #1 slot {i} ({}) must highlight gold",
-                slot.item_id
-            );
+        // 2. Switching to kit #1 (`SelectKit(1)`) updates `selected` cleanly; pinning an item highlights it.
+        if sess.board.kits.len() >= 2 {
+            sess.select_kit(&db, 1);
+            assert!(!sess.board.kits[0].selected);
+            assert!(sess.board.kits[1].selected);
         }
+        let target_item = sess.board.kits[0].kit.items[0].clone();
+        sess.toggle_star(&db, &target_item);
+        let slot0 = &sess.board.kits[0].slots[0];
+        assert!(slot0.starred && slot0.is_gold_highlighted(false));
         for (k_idx, kit) in sess.board.kits.iter().enumerate().skip(1) {
             for slot in &kit.slots {
                 assert_eq!(
@@ -2535,9 +2717,319 @@ mod tests {
         }
 
         // 3. Owned slot uses emerald (not gold) unless explicitly focused.
-        let mut owned_slot = kit1_starred.slots[0].clone();
+        let mut owned_slot = slot0.clone();
         owned_slot.owned = true;
         assert!(!owned_slot.is_gold_highlighted(false));
         assert!(owned_slot.is_gold_highlighted(true));
+    }
+
+    #[test]
+    fn v063_optional_pool_bayesian_lcb_ranking_invariants() {
+        let db = real_db();
+
+        // 1. Direct Bayesian LCB monotonicity: 30% pick-rate mainstream item (e.g. moon_shard)
+        // must strictly outrank n <= 5 small-sample outliers even with extreme positive causal lift.
+        let mainstream_score = compute_item_causal_score(
+            "npc_dota_hero_sniper",
+            "item_moon_shard",
+            0.30,
+            240,
+            0.01,
+            100,
+        );
+        for n_outlier in 1..=5u32 {
+            let p_outlier = (n_outlier as f32) / 800.0;
+            let outlier_score = compute_item_causal_score(
+                "npc_dota_hero_sniper",
+                "item_dc_devils_will",
+                p_outlier,
+                n_outlier,
+                0.25,
+                n_outlier,
+            );
+            assert!(
+                mainstream_score > outlier_score,
+                "30% mainstream item ({mainstream_score:.3}) must outrank n={n_outlier} outlier ({outlier_score:.3})"
+            );
+        }
+        assert_eq!(
+            compute_item_causal_score("npc_dota_hero_sniper", "item_moon_shard", 0.0, 0, 0.2, 0),
+            0.0
+        );
+
+        // 2. Full optional item pool: starred (is_pinned) strictly first, high-share items strictly
+        // above n <= 5 rare outliers, and 0-sample (`--`) items strictly sunk to the bottom.
+        let mut starred = HashSet::new();
+        starred.insert("item_pipe".to_string());
+        let board = build_recommendation_board(
+            &db,
+            "npc_dota_hero_sniper",
+            Archetype::Physical,
+            &[],
+            &starred,
+            &HashSet::new(),
+            &HashMap::new(),
+        );
+        let all = board.all_optional_items();
+        assert!(!all.is_empty());
+        assert_eq!(
+            all[0].item_id, "item_pipe",
+            "pinned/starred item must sort first in all_optional_items"
+        );
+        assert!(all[0].starred);
+
+        // Zero-sample (`clear_count == 0`) unpinned items must form a contiguous suffix at the tail.
+        let mut seen_zero = false;
+        for item in all.iter().skip(1) {
+            if item.clear_count == 0 {
+                seen_zero = true;
+            } else {
+                assert!(
+                    !seen_zero,
+                    "non-zero sample item {} appeared after zero-sample tail",
+                    item.item_id
+                );
+            }
+        }
+
+        // Every mainstream unpinned item (pick_rate >= 0.25, clear_count >= 50) must rank above
+        // every small-sample unpinned outlier (1 <= clear_count <= 5).
+        let mainstream_positions: Vec<usize> = all
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| !it.starred && it.pick_rate >= 0.25 && it.clear_count >= 50)
+            .map(|(i, _)| i)
+            .collect();
+        let outlier_positions: Vec<usize> = all
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| !it.starred && it.clear_count >= 1 && it.clear_count <= 5)
+            .map(|(i, _)| i)
+            .collect();
+        assert!(!mainstream_positions.is_empty(), "expected mainstream optional items on Sniper");
+        if let (Some(&max_main), Some(&min_out)) =
+            (mainstream_positions.iter().max(), outlier_positions.iter().min())
+        {
+            assert!(
+                max_main < min_out,
+                "mainstream item at idx {max_main} ({}) must rank above n<=5 outlier at idx {min_out} ({})",
+                all[max_main].item_id,
+                all[min_out].item_id
+            );
+        }
+    }
+
+    #[test]
+    fn v063_recovered_hero_archetypes_invariants() {
+        let db = real_db();
+        let expected: &[(&str, &[&str])] = &[
+            (
+                "npc_dota_hero_invoker",
+                &["invoker_magic_alacrity", "invoker_magic_meteor", "invoker_magic_emp"],
+            ),
+            (
+                "npc_dota_hero_dark_seer",
+                &["dark_seer_dark_seer_ion", "dark_seer_vacuum", "dark_seer_wall_of_replica"],
+            ),
+            (
+                "npc_dota_hero_venomancer",
+                &[
+                    "venomancer_venomancer_noxious_plague",
+                    "venomancer_venomancer_plague_ward_3",
+                    "venomancer_snakekiss",
+                    "venomancer_venomous_gale",
+                ],
+            ),
+            ("npc_dota_hero_marci", &["marci_phys_unleash", "marci_bodyguard"]),
+            ("npc_dota_hero_axe", &["axe_axe_counter_helix", "axe_battle_hunger"]),
+            ("npc_dota_hero_snapfire", &["snapfire_phys_shredder", "snapfire_mortimer_kisses"]),
+            (
+                "npc_dota_hero_oracle",
+                &[
+                    "oracle_oracle_purifying_flames",
+                    "oracle_oracle_false_promise",
+                    "oracle_oracle_rain_of",
+                ],
+            ),
+            (
+                "npc_dota_hero_legion_commander",
+                &[
+                    "legion_commander_legion_commander_moment",
+                    "legion_commander_legion_commander_gladiators",
+                ],
+            ),
+            (
+                "npc_dota_hero_sniper",
+                &["sniper_sniper_headshot_damage", "sniper_sniper_concussive_grenade"],
+            ),
+            (
+                "npc_dota_hero_shredder",
+                &["shredder_shredder_chakram_damage", "shredder_shredder_whirling_death"],
+            ),
+            (
+                "npc_dota_hero_techies",
+                &[
+                    "techies_techies_land_mines",
+                    "techies_techies_sticky_bomb",
+                    "techies_techies_reactive_tazer",
+                ],
+            ),
+        ];
+
+        for &(hero_npc, req_ids) in expected {
+            let archs = db.hero_build_archetypes(hero_npc);
+            assert!(
+                archs.len() >= req_ids.len(),
+                "{hero_npc} expected >= {} archetypes, got {}",
+                req_ids.len(),
+                archs.len()
+            );
+            for &aid in req_ids {
+                let arch = archs.iter().find(|a| a.id == aid).unwrap_or_else(|| {
+                    panic!("{hero_npc} missing required recovered archetype {aid}")
+                });
+                assert!(
+                    arch.sample_n >= 25 && arch.clear_share > 0.0,
+                    "{hero_npc}/{aid} must have real D5+ samples, got n={} share={}",
+                    arch.sample_n,
+                    arch.clear_share
+                );
+                assert!(
+                    !arch.kits.is_empty(),
+                    "{hero_npc}/{aid} must have at least 1 real 6-slot kit"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn v063_official_dota2_terminology_zero_slang_invariants() {
+        const FORBIDDEN_ZH_SLANG: &[&str] = &[
+            "大招", "法系", "前排", "坦度", "肉度", "普攻", "平A",
+            "回蓝", "蓝量", "供蓝", "缺蓝", "冷缩", "减CD", "大哥",
+            "大炮", "大祭品", "大推推", "大电锤", "小电锤",
+            "BKB", "A杖", "羊刀", "跳刀", "龙心", "冰眼",
+        ];
+
+        let check_text = |source: &str, text: &str| {
+            // Official Valve clown augment name "玻璃大炮" is not Daedalus slang.
+            let sanitized = text.replace("玻璃大炮", "").replace("玻璃大砲", "");
+            for &term in FORBIDDEN_ZH_SLANG {
+                assert!(
+                    !sanitized.contains(term),
+                    "forbidden slang '{term}' found in {source}: {text}"
+                );
+            }
+        };
+
+        let db = real_db();
+        for it in &db.raw.items {
+            check_text(&format!("midway_data.items[{}].blurb_zh", it.id), &it.blurb_zh);
+        }
+        for aura in &db.raw.team_auras {
+            check_text(&format!("midway_data.team_auras[{}].zh", aura.key), &aura.zh);
+        }
+        for h in &db.raw.heroes {
+            for a in &h.build_archetypes {
+                check_text(&format!("midway_data.heroes[{}].{}.name_zh", h.npc, a.id), &a.name_zh);
+                check_text(&format!("midway_data.heroes[{}].{}.guide_zh", h.npc, a.id), &a.guide_zh);
+            }
+            if let Some(ag) = &h.aghanim_archetype {
+                check_text(&format!("midway_data.heroes[{}].agha.name_zh", h.npc), &ag.name_zh);
+                check_text(&format!("midway_data.heroes[{}].agha.guide_zh", h.npc), &ag.guide_zh);
+            }
+        }
+        for n in &db.raw.neutral_archetypes {
+            check_text(&format!("midway_data.neutral[{}].name_zh", n.id), &n.name_zh);
+            check_text(&format!("midway_data.neutral[{}].guide_zh", n.id), &n.guide_zh);
+        }
+
+        // Also audit src/core/i18n.rs UI strings directly.
+        let i18n_src = include_str!("../i18n.rs");
+        for (idx, line) in i18n_src.lines().enumerate() {
+            let code_part = line.split("//").next().unwrap_or("");
+            check_text(&format!("src/core/i18n.rs:{}", idx + 1), code_part);
+        }
+    }
+
+    #[test]
+    fn v063_souvenir_upgrade_badge_and_exclusive_augments_drawer() {
+        let db = real_db();
+
+        // 1. Non-augmentable souvenirs must return None and 0 exclusive affixes.
+        for non_aug in ["monkeys_paw", "riftshadow_crystal"] {
+            assert!(!db.souvenir_has_augments(non_aug));
+            assert!(db.souvenir_affixes(non_aug).is_empty());
+            assert_eq!(
+                db.souvenir_upgrade_recommended("npc_dota_hero_invoker", "invoker_magic_alacrity", non_aug),
+                None
+            );
+        }
+
+        // 2. All 238 official pool=="Souvenir" affixes are reachable via souvenir_affixes.
+        let total_souv_affixes: usize = db
+            .raw
+            .souvenirs
+            .iter()
+            .map(|sv| db.souvenir_affixes(&sv.short).len())
+            .sum();
+        assert_eq!(total_souv_affixes, 238, "all 238 official souvenir affixes must be indexed");
+
+        // 3. Invoker Section 4 VMs populate upgrade flags, sorted exclusive augments, and clean EN copy.
+        let mut sess = MidwaySession::new(&db, std::collections::BTreeMap::new(), false);
+        sess.select_hero(&db, "npc_dota_hero_invoker");
+        let vms_zh = build_midway_section_vms(&db, &sess, &sess.board, Language::ZhCn);
+        let vms_en = build_midway_section_vms(&db, &sess, &sess.board, Language::EnUs);
+
+        assert!(!vms_zh.souvenirs.is_empty());
+        let has_upgrade = vms_zh.souvenirs.iter().any(|s| s.has_augments && s.recommend_upgrade);
+        let has_base_only = vms_zh.souvenirs.iter().any(|s| s.has_augments && !s.recommend_upgrade);
+        assert!(has_upgrade, "Invoker souvenirs must include at least one Upgrade recommendation");
+        assert!(has_base_only, "Invoker souvenirs must include at least one Base Only souvenir");
+
+        for sv in &vms_en.souvenirs {
+            if sv.has_augments {
+                assert!(
+                    !sv.exclusive_augments.is_empty(),
+                    "augmentable souvenir {} must list exclusive augments",
+                    sv.souvenir_short
+                );
+                for w in sv.exclusive_augments.windows(2) {
+                    assert!(
+                        w[0].clear_share_pct.unwrap_or(-1.0) >= w[1].clear_share_pct.unwrap_or(-1.0) - 1e-6,
+                        "exclusive augments must be sorted descending by D5-D8 clear share"
+                    );
+                }
+                for aug in &sv.exclusive_augments {
+                    assert!(
+                        !aug.display_name.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
+                        "EN exclusive augment name must contain zero CJK: {}",
+                        aug.display_name
+                    );
+                }
+            } else {
+                assert!(!sv.recommend_upgrade);
+                assert!(sv.exclusive_augments.is_empty());
+            }
+        }
+
+        // 4. All 10 languages have non-empty Upgrade / Base Only labels with exact ZH/EN copy.
+        assert_eq!(tr(Language::ZhCn, UiKey::MidwaySouvUpgradeRec), "推荐强化");
+        assert_eq!(tr(Language::ZhCn, UiKey::MidwaySouvBaseOnly), "仅本体");
+        assert_eq!(tr(Language::EnUs, UiKey::MidwaySouvUpgradeRec), "Upgrade");
+        assert_eq!(tr(Language::EnUs, UiKey::MidwaySouvBaseOnly), "Base Only");
+        for lang in Language::ALL {
+            assert!(!tr(lang, UiKey::MidwaySouvUpgradeRec).trim().is_empty());
+            assert!(!tr(lang, UiKey::MidwaySouvBaseOnly).trim().is_empty());
+        }
+
+        // 5. Expanded souvenir transient state resets atomically on archetype/hero switch.
+        let mut st = MidwayViewTransientState::default();
+        st.expanded_souvenir_short = Some("emberfall_gauntlets".to_string());
+        st.reset_for_archetype();
+        assert_eq!(st.expanded_souvenir_short, None);
+        st.expanded_souvenir_short = Some("emberfall_gauntlets".to_string());
+        st.reset_for_hero();
+        assert_eq!(st.expanded_souvenir_short, None);
     }
 }

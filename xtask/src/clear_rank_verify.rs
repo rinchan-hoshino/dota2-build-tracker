@@ -20,7 +20,7 @@ use dbt::core::midway::mom_engine::{
     apply_archetype_reward_deltas, RewardCardOverlay, RewardOverlayState, RewardReasonTag,
 };
 use dbt::core::midway::recommend::{
-    build_recommendation_board_for_archetype, format_clear_share, format_compact_sample_n,
+    build_recommendation_board_for_archetype, format_clear_share,
     format_kit_clear_share, format_share_int, item_matches_other_category, recommend_hero_picks,
     OtherCategory, RecommendedItem, RecommendedKit,
 };
@@ -365,7 +365,7 @@ fn build_focus_snapshot(db: &MidwayDb, hero_npc: &str, arch_id: &str) -> Archety
         .map(|(i, k)| KitAuditRow {
             rank: i + 1,
             share_display: format_kit_clear_share(k.kit.pick_pct, k.kit.sample_n),
-            sample_display: format_compact_sample_n(k.kit.sample_n),
+            sample_display: format!("{}", k.kit.sample_n),
             pick_pct: k.kit.pick_pct,
             sample_n: k.kit.sample_n,
             items: k.kit.items.to_vec(),
@@ -443,17 +443,17 @@ fn draw_kit_card(
     w: i32,
 ) {
     let h = MIDWAY_KIT_ROW_H_DIP as i32; // 56px locked
-    cv.fill_rect(x, y, w, h, if kit.all_starred { Rgba([0x25, 0x1C, 0x36, 0xFF]) } else { BG_CARD });
-    cv.stroke_rect(x, y, w, h, 1, if kit.all_starred { GOLD_PLATE_BORDER } else { BRONZE_HAIRLINE });
+    cv.fill_rect(x, y, w, h, if kit.selected { Rgba([0x25, 0x1C, 0x36, 0xFF]) } else { BG_CARD });
+    cv.stroke_rect(x, y, w, h, 1, if kit.selected { GOLD_PLATE_BORDER } else { BRONZE_HAIRLINE });
 
     // Left 44px column: [☆ #1] / 52% ▾ / n=1.5k
     let lx = x + 4;
-    let star_bg = if kit.all_starred { GOLD_PLATE_BG } else { BG_RECESSED };
-    let star_bd = if kit.all_starred { GOLD_BRIGHT } else { BRONZE_HAIRLINE };
+    let star_bg = if kit.selected { GOLD_PLATE_BG } else { BG_RECESSED };
+    let star_bd = if kit.selected { GOLD_BRIGHT } else { BRONZE_HAIRLINE };
     cv.fill_rect(lx + 2, y + 3, 40, 18, star_bg);
     cv.stroke_rect(lx + 2, y + 3, 40, 18, 1, star_bd);
-    let star_lbl = format!("{} #{}", if kit.all_starred { "★" } else { "☆" }, idx + 1);
-    cv.draw_text_centered(&star_lbl, lx + 2, y + 3, 40, 18, 9.0, if kit.all_starred { GOLD_BRIGHT } else { TEXT_MUTED });
+    let star_lbl = format!("{} #{}", if kit.selected { "★" } else { "☆" }, idx + 1);
+    cv.draw_text_centered(&star_lbl, lx + 2, y + 3, 40, 18, 9.0, if kit.selected { GOLD_BRIGHT } else { TEXT_MUTED });
 
     let share_col = if idx == 0 || kit.kit.pick_pct >= 20.0 {
         GOLD_BRIGHT
@@ -466,7 +466,7 @@ fn draw_kit_card(
     cv.draw_text_centered(&share_str, lx, y + 23, 44, 14, 9.8, share_col);
 
     let sample_col = if kit.kit.sample_n < 15 { TEXT_DIM } else { TEXT_MUTED };
-    let sample_str = format_compact_sample_n(kit.kit.sample_n);
+    let sample_str = format!("{}", kit.kit.sample_n);
     cv.draw_text_centered(&sample_str, lx, y + 39, 44, 13, 8.2, sample_col);
 
     // 6-slot horizontal strip
@@ -823,8 +823,8 @@ pub fn cmd_verify_clear_rank(repo_root: &Path, args: &[String]) -> Result<(), St
                     .buckets
                     .get("npc_dota_hero_lina|lina_magic_fiery")
                     .is_some_and(|b| {
-                        b.items.contains(&"item_octarine_core".to_string())
-                            && b.augments.contains(&"lina_laguna_blade_damage".to_string())
+                        b.pinned_extra_items.contains(&"item_octarine_core".to_string())
+                            && b.pinned_extra_augments.contains(&"lina_laguna_blade_damage".to_string())
                             && b.skill_prio == vec!["W", "Q", "E", "R"]
                     })
         })
@@ -885,6 +885,7 @@ pub fn cmd_verify_clear_rank(repo_root: &Path, args: &[String]) -> Result<(), St
         targets: &r5_targets,
         bag: &[],
         starred_targets: &r5_kit.items,
+        pinned_extra_items: &[],
         starred_augments: &[],
         gold: 2200,
         round: 5,
@@ -905,6 +906,7 @@ pub fn cmd_verify_clear_rank(repo_root: &Path, args: &[String]) -> Result<(), St
                     price: 1000,
                     owned: false,
                     cursed: false,
+                    eldritch_text: None,
                     rect: NormRect { x: 0.1, y: 0.2, w: 0.05, h: 0.05 },
                     aug_rect: None,
                     aug: None,
@@ -914,6 +916,7 @@ pub fn cmd_verify_clear_rank(repo_root: &Path, args: &[String]) -> Result<(), St
                     price: 450,
                     owned: false,
                     cursed: false,
+                    eldritch_text: None,
                     rect: NormRect { x: 0.16, y: 0.2, w: 0.05, h: 0.05 },
                     aug_rect: None,
                     aug: None,
@@ -1311,8 +1314,8 @@ pub fn cmd_verify_clear_rank(repo_root: &Path, args: &[String]) -> Result<(), St
     let mut sess_hw = MidwaySession::new(&db, BTreeMap::new(), false);
     sess_hw.select_hero(&db, "npc_dota_hero_hoodwink");
     sess_hw.select_archetype_id(&db, "hoodwink_phys_acorn");
-    if let Some(k0) = sess_hw.board.kits.first().map(|k| k.kit.items.clone()) {
-        sess_hw.toggle_kit_star(&db, &k0);
+    if let Some(_k0) = sess_hw.board.kits.first().map(|k| k.kit.items.clone()) {
+        sess_hw.select_kit(&db, 0);
     }
     cv.draw_text_clipped("B. 460×600 展开窗 · 森海飞霞 · 物理爆栗 (#1 52% n=1.5k / #3 大炮+水晶剑保留)", 500, 38, 460, 11.0, TEXT_IVORY);
     draw_expanded_window(

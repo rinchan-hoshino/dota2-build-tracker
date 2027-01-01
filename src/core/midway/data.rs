@@ -2,6 +2,9 @@ use crate::core::i18n::{tr, Language, UiKey};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
+/// Fixed atlas icon ID in `assets/midway_items.bin` reserved for the official generic recipe scroll (`ui.recipe`).
+pub const RECIPE_SCROLL_ICON_ID: u16 = 9000;
+
 /// Four player-facing build archetypes in Midway of Madness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -262,10 +265,9 @@ pub fn parse_splashy_swap(opt: &str) -> Option<(bool, &'static str, &'static str
         .unwrap_or(&s);
     let (is_plunge, rest) = if let Some(r) = s.strip_prefix("plunge_") {
         (true, r)
-    } else if let Some(r) = s.strip_prefix("splash_") {
-        (false, r)
     } else {
-        return None;
+        let r = s.strip_prefix("splash_")?;
+        (false, r)
     };
     let (g, l) = rest.split_once('_')?;
     let norm_attr = |a: &str| match a {
@@ -495,6 +497,163 @@ pub struct MidwayHero {
     pub aug_stats: BTreeMap<String, (f32, f32)>,
 }
 
+#[inline]
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
+
+/// Exact Eldritch curse affix predicate (NEVER matches hero Bex's `bex_eldritch_grasp_*` skill affixes).
+#[inline]
+pub fn is_eldritch_curse_affix_id(id: &str) -> bool {
+    id.starts_with("item_dark_carnival_affix_eldritch_")
+        || id.starts_with("eldritch_")
+        || id == "item_affix_gear_eldritch"
+}
+
+/// Structured official panel stats & passive values baked from `mom_data/items.json`
+/// for all 199 Midway of Madness items (strips out active-skill premiums like Scepter upgrade / Refresher / BKB).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ItemStats {
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub damage: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub str_: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub agi: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub int_: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub all_stats: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub attack_speed: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub armor: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub magic_resist: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub health: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub mana: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub health_regen: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub mana_regen: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub move_speed: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub move_speed_pct: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub evasion: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub spell_amp: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub cast_range: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub status_resist: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub lifesteal: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub spell_lifesteal: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub manacost_reduction: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub cooldown_reduction: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub crit_chance: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub crit_mult: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub corruption_armor: f32,
+    /// Equivalent gold value of scaling DPS passives (crit, armor corruption, cleave, chain lightning, burn, echo strike).
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub passive_dps_gold: f32,
+    /// Equivalent gold value of scaling utility passives (auras, attack range, block, regen amp, slow/restoration reduction).
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub passive_util_gold: f32,
+}
+
+impl ItemStats {
+    pub fn phys_gold_value(&self) -> f32 {
+        self.damage * 42.0
+            + self.attack_speed * 22.0
+            + (self.agi + self.all_stats * 0.7) * 55.0
+            + self.lifesteal * 45.0
+            + self.passive_dps_gold
+    }
+
+    pub fn magic_gold_value(&self) -> f32 {
+        (self.int_ + self.all_stats * 0.7) * 50.0
+            + self.spell_amp * 140.0
+            + self.cast_range * 5.5
+            + self.cooldown_reduction * 120.0
+            + self.manacost_reduction * 45.0
+            + self.spell_lifesteal * 55.0
+            + self.mana_regen * 110.0
+            + self.mana * 1.4
+    }
+
+    pub fn tank_gold_value(&self) -> f32 {
+        (self.str_ + self.all_stats * 0.7) * 55.0
+            + self.armor * 120.0
+            + self.magic_resist * 42.0
+            + self.health * 2.2
+            + self.health_regen * 65.0
+            + self.evasion * 48.0
+            + self.status_resist * 55.0
+            + self.passive_util_gold
+    }
+
+    pub fn general_gold_value(&self) -> f32 {
+        self.all_stats * 95.0
+            + (self.str_ + self.agi + self.int_) * 55.0
+            + self.damage * 42.0
+            + self.attack_speed * 22.0
+            + self.armor * 120.0
+            + self.magic_resist * 42.0
+            + self.health * 2.2
+            + self.mana * 1.2
+            + self.health_regen * 65.0
+            + self.mana_regen * 110.0
+            + self.move_speed * 10.0
+            + self.move_speed_pct * 35.0
+            + self.evasion * 48.0
+            + self.spell_amp * 140.0
+            + self.cast_range * 5.5
+            + self.status_resist * 55.0
+            + self.lifesteal * 45.0
+            + self.spell_lifesteal * 55.0
+            + self.manacost_reduction * 45.0
+            + self.cooldown_reduction * 120.0
+            + self.passive_dps_gold
+            + self.passive_util_gold
+    }
+
+    pub fn role_gold_value(&self, role: Archetype) -> f32 {
+        match role {
+            Archetype::Physical => {
+                self.phys_gold_value() * 1.0
+                    + self.tank_gold_value() * 0.22
+                    + self.magic_gold_value() * 0.12
+            }
+            Archetype::Magic => {
+                self.magic_gold_value() * 1.0
+                    + self.tank_gold_value() * 0.30
+                    + self.phys_gold_value() * 0.12
+            }
+            Archetype::Frontline => {
+                self.tank_gold_value() * 1.0
+                    + self.phys_gold_value() * 0.40
+                    + self.magic_gold_value() * 0.25
+            }
+            Archetype::Support => {
+                self.magic_gold_value() * 0.70
+                    + self.tank_gold_value() * 0.75
+                    + self.phys_gold_value() * 0.20
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MidwayItem {
     pub id: String,
@@ -518,6 +677,25 @@ pub struct MidwayItem {
     /// True for toggle-only items (e.g. Armlet, Radiance, Berserker's Sabatons) that have no timed active.
     #[serde(default)]
     pub is_toggle: bool,
+    /// Official Valve `DOTA_ABILITY_BEHAVIOR_*` string from `mom_data/items.json`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub behavior: String,
+    /// Official mana cost (0 if none).
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub mana_cost: f32,
+    /// True when `!active && !is_toggle && cooldown > 0.0` (automatically extracted from official data).
+    #[serde(default)]
+    pub has_passive_cd: bool,
+    /// True when any value in `mom_data/items.json` has `affected_by_aoe_increase == 1`.
+    #[serde(default)]
+    pub is_aoe_scalable: bool,
+    /// Structured official panel stats & passive values.
+    #[serde(default)]
+    pub stats: ItemStats,
+    /// True gold-equivalent value of stats & passives that scale with `item_stat_bonus` (`+50%`),
+    /// stripping out non-scaling active premiums (Scepter upgrade, Refresher reset, BKB Avatar, etc.).
+    #[serde(default)]
+    pub stat_passive_gold_value: f32,
     /// Combined archetype affinities (`core_archetypes ∪ utility_archetypes`).
     pub archetypes: Vec<Archetype>,
     /// Archetypes where this item is a primary Core item ("出得越多越好 / 核心数值或核心职责").
@@ -541,6 +719,21 @@ impl MidwayItem {
                 || self.id == "item_aghanims_shard"
                 || self.id == "item_blink"
                 || self.id == "item_ghost")
+    }
+
+    /// Role-weighted real panel stat + passive gold value (falls back to `stat_passive_gold_value`
+    /// or minimal cost fallback only for synthetic test items with empty stats).
+    #[inline]
+    pub fn stat_passive_gold_value_for_role(&self, role: Archetype) -> f32 {
+        let role_val = self.stats.role_gold_value(role);
+        let gen_val = self.stat_passive_gold_value.max(self.stats.general_gold_value());
+        if gen_val > 1.0 {
+            // Blend 75% role-weighted stat/passive value + 25% general stat/passive value
+            (role_val * 0.75 + gen_val * 0.25).max(1.0)
+        } else {
+            // Synthetic test DB fallback (unbaked items)
+            (self.cost.max(0) as f32 * if self.active && !self.is_toggle { 0.55 } else { 0.85 }).max(1.0)
+        }
     }
 
     /// Single-source-of-truth legality predicate for socketing `affix_short` into this item.
@@ -781,7 +974,118 @@ impl MidwayDb {
                 return Some(id);
             }
         }
+        if is_eldritch_curse_affix_id(affix_id) {
+            if let Some(&id) = idx.get("eldritch") {
+                return Some(id);
+            }
+        }
         None
+    }
+
+    /// True if the given souvenir has at least one official `pool == "Souvenir"` augment
+    /// (excludes `monkeys_paw` and `riftshadow_crystal` which have 0 souvenir augments).
+    pub fn souvenir_has_augments(&self, souv_id_or_short: &str) -> bool {
+        let Some(sv) = self.souvenir(souv_id_or_short) else {
+            return false;
+        };
+        self.raw
+            .affixes
+            .iter()
+            .any(|af| af.pool == "Souvenir" && (af.target == sv.id || af.target == sv.short))
+    }
+
+    /// Return all official `pool == "Souvenir"` exclusive affixes belonging to the given souvenir.
+    pub fn souvenir_affixes(&self, souv_id_or_short: &str) -> Vec<&MidwayAffix> {
+        let Some(sv) = self.souvenir(souv_id_or_short) else {
+            return Vec::new();
+        };
+        self.raw
+            .affixes
+            .iter()
+            .filter(|af| af.pool == "Souvenir" && (af.target == sv.id || af.target == sv.short))
+            .collect()
+    }
+
+    /// Evaluate whether a souvenir's exclusive augments are worth upgrading in D5-D8.
+    /// Returns `None` when the souvenir has 0 exclusive augments (`!souvenir_has_augments`),
+    /// `Some(true)` for Upgrade, and `Some(false)` for Base Only.
+    pub fn souvenir_upgrade_recommended(
+        &self,
+        hero_npc: &str,
+        arch_id: &str,
+        souv_id_or_short: &str,
+    ) -> Option<bool> {
+        let affixes = self.souvenir_affixes(souv_id_or_short);
+        if affixes.is_empty() {
+            return None;
+        }
+        let ev_pts = self
+            .owned_souvenir_augment_ev(hero_npc, arch_id, &[souv_id_or_short.to_string()])
+            .map(|(mean_ev, max_ev, _)| mean_ev * 0.65 + max_ev * 0.35)
+            .unwrap_or(0.0);
+        if ev_pts >= 0.8 {
+            return Some(true);
+        }
+        let mut gd_sum = 0.0f32;
+        let mut gd_max = f32::NEG_INFINITY;
+        for af in &affixes {
+            gd_sum += af.global_delta;
+            if af.global_delta > gd_max {
+                gd_max = af.global_delta;
+            }
+        }
+        let gd_mean = gd_sum / affixes.len() as f32;
+        let gd_pts = gd_mean * 0.65 + gd_max * 0.35;
+        Some(gd_pts >= 0.8)
+    }
+
+    /// Dynamic expected value of rolling a souvenir augment given the player's currently owned souvenirs.
+    /// Returns `Some((mean_delta, max_delta, count))` across all `pool == "Souvenir"` affixes belonging to
+    /// `owned_souvenirs`, or `None` when the player owns 0 augmentable souvenirs (e.g. empty or only
+    /// `monkeys_paw` / `riftshadow_crystal`).
+    pub fn owned_souvenir_augment_ev(
+        &self,
+        hero_npc: &str,
+        arch_id: &str,
+        owned_souvenirs: &[String],
+    ) -> Option<(f32, f32, usize)> {
+        if owned_souvenirs.is_empty() {
+            return None;
+        }
+        let owned_ids: std::collections::HashSet<&str> = owned_souvenirs
+            .iter()
+            .filter_map(|s| self.souvenir(s).map(|sv| sv.id.as_str()))
+            .collect();
+        if owned_ids.is_empty() {
+            return None;
+        }
+        let mut sum = 0.0f32;
+        let mut max_d = f32::NEG_INFINITY;
+        let mut cnt = 0usize;
+        for af in &self.raw.affixes {
+            if af.pool != "Souvenir" {
+                continue;
+            }
+            if !owned_ids.contains(af.target.as_str()) {
+                continue;
+            }
+            let arch_u = self.arch_aug_utility(hero_npc, arch_id, &af.short);
+            let d = if arch_u.abs() > 0.001 {
+                arch_u
+            } else {
+                af.global_delta
+            };
+            sum += d;
+            if d > max_d {
+                max_d = d;
+            }
+            cnt += 1;
+        }
+        if cnt == 0 {
+            None
+        } else {
+            Some((sum / cnt as f32, max_d, cnt))
+        }
     }
 
     /// Resolve official souvenir icon ID from `aug_icon_index`.
@@ -1220,6 +1524,62 @@ impl MidwayDb {
         })
     }
 
+    /// Smooth continuous early-buy opportunity-cost discount `∈ [0.35, 1.0]` when `round < p25`
+    /// and empirical `item_timings` shows later rounds outperform early rushing.
+    /// Smoothly yields gold priority to earlier-maturing core transitions without hard-banning
+    /// `B_pin` locking or high-discount closures.
+    pub fn early_opportunity_discount(
+        &self,
+        hero_npc: &str,
+        arch_id: &str,
+        item_id: &str,
+        round: i32,
+    ) -> f32 {
+        if round <= 0 || round >= 13 {
+            return 1.0;
+        }
+        let timing = self
+            .arch_item_timing(hero_npc, arch_id, item_id)
+            .cloned()
+            .or_else(|| self.global_item_timing(item_id));
+        let Some(t) = timing else {
+            return 1.0;
+        };
+        let p25 = t.p25_round as i32;
+        if round >= p25 || p25 <= 1 {
+            return 1.0;
+        }
+        let early_gap = (p25 - round) as f32;
+        let wr_gap = (t.mid_wr.max(t.late_wr) - t.early_wr).clamp(0.0, 12.0);
+        // Smooth decay: mild baseline `0.07/round` + empirical WR-gap slope, floored at `0.35`
+        (1.0 - early_gap * (0.07 + 0.015 * wr_gap)).clamp(0.35, 1.0)
+    }
+
+    /// Universal rhythm maturity gate covering ALL categories (Normal big items like Satanic as well as Antiques).
+    /// Returns `true` when empirical `item_timings` proves the item matures late AND rushing it early
+    /// suffers a severe win-rate penalty (`p50 >= 10 && round < p25 && max(mid_wr, late_wr) >= early_wr + 4.0`).
+    pub fn is_early_maturity_trap(
+        &self,
+        hero_npc: &str,
+        arch_id: &str,
+        item_id: &str,
+        round: i32,
+    ) -> bool {
+        if round <= 0 || round >= 13 {
+            return false;
+        }
+        let timing = self
+            .arch_item_timing(hero_npc, arch_id, item_id)
+            .cloned()
+            .or_else(|| self.global_item_timing(item_id));
+        let Some(t) = timing else {
+            return false;
+        };
+        t.p50_round >= 10
+            && round < t.p25_round as i32
+            && t.mid_wr.max(t.late_wr) >= t.early_wr + 4.0
+    }
+
     /// Data-driven gate for late-scaling antiques (e.g. high-cost endgame antiques):
     /// returns `true` ONLY when empirical Diff-5 `item_timings` proves BOTH:
     /// 1. Global cross-archetype consensus confirms the item is genuinely late-scaling
@@ -1418,13 +1778,26 @@ impl MidwayDb {
         let entries: Vec<TierEntry<'_>> = unique_ids
             .iter()
             .map(|&id| {
-                let cost = self.item(id).map(|x| x.cost).unwrap_or(0);
+                let it = self.item(id);
+                let cost = it.map(|x| x.cost).unwrap_or(0);
+                let is_boots = it.is_some_and(|x| x.is_boots);
                 let p50_round = self
                     .arch_item_timing(hero_npc, arch_id, id)
                     .map(|t| t.p50_round)
                     .or_else(|| self.global_item_timing(id).map(|t| t.p50_round))
                     .unwrap_or(99);
-                let miss_drop = self.item_miss_drop(hero_npc, arch_id, item_ids, id);
+                let raw_drop = self.item_miss_drop(hero_npc, arch_id, item_ids, id);
+                // Custom off-template starred core items absent from archetype stats receive
+                // a core-grade floor so user-starred items are never demoted to T3 junk.
+                let miss_drop = if raw_drop <= 0.0
+                    && !is_boots
+                    && cost >= 2400
+                    && self.arch_item_stat(hero_npc, arch_id, id).is_none()
+                {
+                    0.045
+                } else {
+                    raw_drop
+                };
                 TierEntry {
                     id,
                     miss_drop,

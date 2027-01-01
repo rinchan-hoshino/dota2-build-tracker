@@ -800,13 +800,15 @@ pub fn spawn_vision_scanner(
 /// Mode 2 (Midway of Madness) vision scanner powered by `MomVisionEngine` (`rten 0.28` + `PP-OCRv6`).
 /// - Strictly single-path WGC (`WindowCaptureSurface`), zero WinRT `Windows.Media.Ocr` fallback.
 /// - Sleeps at 0 CPU when `AppMode != Midway` or Dota 2 is unfocused / minimized.
-/// - Auto-downloads `midway-models-v1.zip` from personal COS allowlist with SHA-256 verification
-///   if `models/` is missing locally, then hot-initializes `MomVisionEngine`.
+/// - Never downloads `midway-models-v1.zip` silently: reports `ModelSyncStatus::Missing` until the
+///   user explicitly approves download via UI (`model_download_approved`), then downloads with
+///   SHA-256 verification and hot-initializes `MomVisionEngine`.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_midway_vision_scanner(
     hwnd_raw: isize,
     midway_db: Arc<MidwayDb>,
     midway_active: Arc<AtomicBool>,
+    model_download_approved: Arc<AtomicBool>,
     shared_ctx: Arc<Mutex<MidwayCaptureCtx>>,
     tx: Sender<MidwayVisionUpdate>,
 ) {
@@ -889,6 +891,8 @@ pub fn spawn_midway_vision_scanner(
                                 );
                             }
                             Err(_) => {
+                                model_sync_started = false;
+                                model_download_approved.store(false, Ordering::Relaxed);
                                 report_sync_status(
                                     ModelSyncStatus::Failed,
                                     &mut last_sync_status,
@@ -899,6 +903,8 @@ pub fn spawn_midway_vision_scanner(
                             }
                         },
                         Err(_) => {
+                            model_sync_started = false;
+                            model_download_approved.store(false, Ordering::Relaxed);
                             report_sync_status(
                                 ModelSyncStatus::Failed,
                                 &mut last_sync_status,
@@ -938,7 +944,7 @@ pub fn spawn_midway_vision_scanner(
                 continue;
             }
 
-            // Lazy-init PP-OCRv6 engine when Mode 2 is active; download from COS allowlist if missing.
+            // Lazy-init PP-OCRv6 engine when Mode 2 is active; NEVER download without explicit user consent.
             if engine.is_none() && model_sync_rx.is_none() {
                 match MomVisionEngine::load_auto() {
                     Ok(eng) => {
@@ -951,7 +957,7 @@ pub fn spawn_midway_vision_scanner(
                             last_rect,
                         );
                     }
-                    Err(_) if !model_sync_started => {
+                    Err(_) if model_download_approved.load(Ordering::Relaxed) && !model_sync_started => {
                         model_sync_started = true;
                         report_sync_status(
                             ModelSyncStatus::Syncing,
@@ -961,6 +967,17 @@ pub fn spawn_midway_vision_scanner(
                             last_rect,
                         );
                         model_sync_rx = Some(spawn_models_sync_download());
+                    }
+                    Err(_) if !model_download_approved.load(Ordering::Relaxed) => {
+                        if last_sync_status.is_none() {
+                            report_sync_status(
+                                ModelSyncStatus::Missing,
+                                &mut last_sync_status,
+                                last_rect.is_some(),
+                                last_fg,
+                                last_rect,
+                            );
+                        }
                     }
                     Err(_) => {}
                 }

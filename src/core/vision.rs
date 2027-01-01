@@ -440,6 +440,7 @@ pub fn copy_padded_bgra_rows(
 
 /// Slice a client-area ROI `(cx, cy, w, h)` from a tightly packed BGRA32 window buffer
 /// `(buf_w, buf_h)` with client origin offset `(client_dx, client_dy)` into tightly packed RGB24.
+#[allow(clippy::too_many_arguments)]
 pub fn slice_bgra_client_rgb24(
     bgra: &[u8],
     buf_w: u32,
@@ -473,7 +474,7 @@ pub fn slice_bgra_client_rgb24(
     for row in 0..(h as usize) {
         let row_off = ((y0 as usize) + row) * stride + (x0 as usize) * 4;
         let row_slice = &bgra[row_off..row_off + (w as usize) * 4];
-        for px in row_slice.chunks_exact(4) {
+        for px in row_slice.as_chunks::<4>().0 {
             rgb.push(px[2]); // R
             rgb.push(px[1]); // G
             rgb.push(px[0]); // B

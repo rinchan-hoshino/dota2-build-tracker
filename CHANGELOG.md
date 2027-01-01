@@ -2,6 +2,14 @@
 
 All notable changes to Dota 2 Build Tracker (DBT) are documented in this file.
 
+## [0.6.3] - 2027-01-01
+
+### Changed
+- **Set-Driven Midway Recommendation Engine**: Kit selection (archetype + 6-item build row) now drives unified item ordering, column pinning, off-kit high-value augment picks, dynamic held-souvenir augment scoring, anti-synergy filtering, and best-in-slot stat + passive socket placement. Manual off-kit pins operate as orthogonal mechanical highlights without skewing recommendation math; removed false-positive Eldritch curse avoidance.
+- **Midway Visitors & 4K Socket-Dot Vision**: Direct screen-card highlight boxing (`leave` card) across all 17 visitor events and 4K bottom-bar 6-slot socket-dot detection.
+- **74 Hero Archetypes & 1-of-5 Optional Item Pool**: Recovered 12 missing D5-D8+ hero archetypes (74 hero archetypes / 110 total across 10 locales), ranked optional items via 95% Wilson LCB + Empirical Bayes, partitioned all 125 optional items into 5 strictly mutually exclusive equipment tabs (Physical 37 / Magic 39 / Frontline 15 / Support 14 / Utility 20), and standardized formal Dota 2 terminology across all 10 locales.
+- **Souvenir Upgrade Drawers & GPUI Layout Polish**: Added 10-locale Souvenir `Upgrade` / `Base Only` badges with expandable 238-affix inline drawers (badge-free for non-augmentable souvenirs), clean 2-line wrapping for long localized item names and Ranked BP synergy chips, collapsed/expanded header summary deduplication, and pixel-locked `Draft` / `Midway` top-bar mode switcher.
+
 ## [0.6.0] - 2027-01-01
 
 ### Changed

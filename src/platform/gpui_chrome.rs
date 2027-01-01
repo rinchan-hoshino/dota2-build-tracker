@@ -61,6 +61,7 @@ pub enum ChromeAction {
     ResetPanel,
     RefreshMeta,
     TriggerUpdate,
+    DownloadModels,
     OpenAbout,
     CloseAbout,
     CloseSettings,
@@ -143,11 +144,17 @@ where
         _ => None,
     };
     let syncing_models = matches!(props.model_sync_status, ModelSyncStatus::Syncing);
+    let models_need_consent = is_mw
+        && matches!(
+            props.model_sync_status,
+            ModelSyncStatus::Missing | ModelSyncStatus::Failed
+        );
 
     let d_drag = dispatch.clone();
     let d_bp = dispatch.clone();
     let d_mw = dispatch.clone();
     let d_upd = dispatch.clone();
+    let d_mdl = dispatch.clone();
     let d_ct = dispatch.clone();
     let d_pin = dispatch.clone();
     let d_cfg = dispatch.clone();
@@ -158,39 +165,26 @@ where
                        label: &'static str,
                        active: bool,
                        on_click: Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>| {
-        let face = if active {
-            div()
-                .px(px(8.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(4.0))
-                .child(diamond_emblem(4.5, theme.accent_gold_crown))
-                .child(
-                    div()
-                        .font_family(FONT_UI)
-                        .text_size(px(12.0))
-                        .line_height(px(16.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(theme.text_ivory)
-                        .child(SharedString::from(label)),
-                )
-                .child(diamond_emblem(4.5, theme.accent_gold_crown))
-                .into_any_element()
-        } else {
-            div()
-                .px(px(8.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .font_family(FONT_UI)
-                .text_size(px(12.0))
-                .line_height(px(16.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text_ash)
-                .child(SharedString::from(label))
-                .into_any_element()
-        };
+        let face = div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .font_family(FONT_UI)
+            .text_size(px(12.0))
+            .line_height(px(16.0))
+            .font_weight(if active {
+                FontWeight::BOLD
+            } else {
+                FontWeight::SEMIBOLD
+            })
+            .text_color(if active {
+                theme.text_ivory
+            } else {
+                theme.text_ash
+            })
+            .child(SharedString::from(label))
+            .into_any_element();
 
         let tone = if active {
             BevelTone::CrimsonVelvetGold
@@ -200,7 +194,9 @@ where
 
         panorama_bevel_control(
             id,
-            BevelSpec::new(px(26.0), tone).active(active),
+            BevelSpec::new(px(26.0), tone)
+                .width(px(64.0))
+                .active(active),
             theme,
             face,
             None,
@@ -480,7 +476,43 @@ where
                                     .child(SharedString::from(tr(lang, UiKey::SyncingModels))),
                             )
                         })
-                        .when(!syncing_models, |el| {
+                        .when(models_need_consent, |el| {
+                            let d_mdl = d_mdl.clone();
+                            el.child(
+                                div()
+                                    .max_w(px(142.0))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .child(panorama_bevel_control(
+                                        "top-models-pill",
+                                        BevelSpec::new(px(22.0), BevelTone::BuyableGold),
+                                        theme,
+                                        div()
+                                            .px(px(6.0))
+                                            .font_family(FONT_UI)
+                                            .text_size(px(10.5))
+                                            .line_height(px(14.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.accent_gold_coin)
+                                            .truncate()
+                                            .child(SharedString::from(format!(
+                                                "↓ {}",
+                                                tr(lang, UiKey::StatusModelMissing)
+                                            )))
+                                            .into_any_element(),
+                                        None,
+                                        Some(
+                                            move |_: &gpui::ClickEvent,
+                                                  w: &mut Window,
+                                                  cx: &mut App| {
+                                                d_mdl(ChromeAction::DownloadModels, w, cx);
+                                            },
+                                        ),
+                                    )),
+                            )
+                        })
+                        .when(!syncing_models && !models_need_consent, |el| {
                             el.when_some(update_pill_text, |el, pill_label| {
                                 let d_upd = d_upd.clone();
                                 let is_installing =

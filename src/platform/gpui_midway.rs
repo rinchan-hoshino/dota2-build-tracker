@@ -31,19 +31,19 @@ use gpui_component::input::{Input, InputState};
 
 use crate::core::gsi::GamePhase;
 use crate::core::i18n::{
-    archetype_guide, archetype_name, format_visitor_custody, hero_name, item_name, tr, Language,
+    archetype_guide, archetype_name, hero_name, item_name, tr, Language,
     UiKey,
 };
 use crate::core::midway::data::{ItemCategory, MidwayDb};
 use crate::core::midway::recipe::{resolve_craft_tree, CraftNode, CraftTree};
 use crate::core::midway::recommend::{
-    build_midway_section_vms, format_clear_share, format_compact_sample_n, format_kit_clear_share,
+    build_midway_section_vms, format_clear_share, format_kit_clear_share,
     format_share_int, format_win_lift, item_matches_other_category, AugmentGroupTab,
     AugmentRarityTier, MidwaySectionId, MidwaySectionVms, MidwayViewTransientState, OtherCategory,
     RecommendedAugmentRow, RecommendedItem, RecommendedKit, RecommendedKitSlot,
 };
 use crate::core::midway::{search_midway_heroes, MidwaySession};
-use crate::core::model::{HeroDb, MidwayStarDim};
+use crate::core::model::HeroDb;
 use crate::core::ui_nav::{
     MIDWAY_ARCH_CAPSULE_H_DIP, MIDWAY_KIT_ICON_H_PX, MIDWAY_KIT_ICON_W_PX,
     MIDWAY_KIT_NAME_FONT_PX, MIDWAY_KIT_ROW_H_DIP, MIDWAY_SECTION_BAR_H_DIP,
@@ -78,11 +78,11 @@ pub enum MidwayAction {
     ToggleShowAllKits,
     ToggleShowAllAugments,
     ToggleShowAllSouvenirs,
+    ToggleExpandSouvenir(String),
     ToggleAugmentStar(String),
     MoveSkillPrio { skill_key: String, delta: i8 },
-    ResetDimStars(MidwayStarDim),
-    ResetArchStars,
-    ToggleKitStar([String; 6]),
+    ResetSkillPrio,
+    SelectKit(usize),
     ToggleExpandKit(usize),
     FocusKitSlot { kit_idx: usize, slot_idx: usize },
     PreviewFlexItem { kit_idx: usize, item_id: String },
@@ -158,44 +158,6 @@ fn rarity_meta(rarity: AugmentRarityTier, lang: Language, t: &PanoramaTheme) -> 
         )),
         AugmentRarityTier::Unknown => None,
     }
-}
-
-/// Rounded subtle antique-bronze star ratio pill (`★ selected / total`) for right-aligned counts.
-fn rounded_star_ratio_pill(selected: usize, total: usize, t: &PanoramaTheme) -> AnyElement {
-    div()
-        .h(px(16.0))
-        .px(px(6.5))
-        .rounded_full()
-        .bg(rgba_scaled(0x2B1F14D8, t.alphas.card_alpha))
-        .border_1()
-        .border_color(rgba_scaled(0xC8A05B88, t.alphas.border_alpha))
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(px(3.0))
-        .flex_shrink_0()
-        .child(star_icon(8.5, selected > 0, t.accent_gold_coin))
-        .child(
-            div()
-                .font_family(FONT_NUM)
-                .font_features(tnum_features())
-                .text_size(px(10.0))
-                .line_height(px(12.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(t.accent_gold_coin)
-                .child(SharedString::from(selected.to_string())),
-        )
-        .child(
-            div()
-                .font_family(FONT_NUM)
-                .font_features(tnum_features())
-                .text_size(px(9.5))
-                .line_height(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(t.text_ash)
-                .child(SharedString::from(format!("/ {total}"))),
-        )
-        .into_any_element()
 }
 
 /// Rounded subtle antique-bronze star pill (`★ N`) for right-aligned starred counts (zero 90° hard boxes).
@@ -332,11 +294,12 @@ where
 
     // Header left: optional `[← Back]` when drilled + item name + `[↻ Recipe i/N]` + `[Star]`
     let mut hdr_left = div()
+        .flex_1()
         .flex()
+        .flex_wrap()
         .items_center()
-        .gap(px(6.0))
-        .min_w(px(0.0))
-        .overflow_hidden();
+        .gap(px(5.0))
+        .min_w(px(0.0));
 
     if drilled_from_parent {
         let d_back = dispatch.clone();
@@ -885,10 +848,9 @@ fn render_kit_meta_col<F>(
 where
     F: Fn(MidwayAction, &mut Window, &mut App) + Clone + 'static,
 {
-    let locked = kit.all_starred;
+    let locked = kit.selected;
     let rank_label = format!("#{}", kit_idx + 1);
     let pct_label = format_kit_clear_share(kit.kit.pick_pct, kit.kit.sample_n);
-    let kit_items = kit.kit.items.clone();
     let ca = t.alphas.card_alpha;
     let ba = t.alphas.border_alpha;
 
@@ -1028,7 +990,7 @@ where
                     .pt(px(1.0))
             })
             .on_click(move |_, w, cx| {
-                dispatch(MidwayAction::ToggleKitStar(kit_items.clone()), w, cx);
+                dispatch(MidwayAction::SelectKit(kit_idx), w, cx);
             });
     }
     cell.into_any_element()
@@ -1173,13 +1135,13 @@ where
         .group(slot_group)
         .flex_1()
         .min_w(px(0.0))
-        .h(px(54.0))
+        .h(px(60.0))
         .rounded(px(2.0))
         .flex()
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(2.5))
+        .gap(px(1.5))
         .child(socket);
     if t.click_through {
         slot_el = slot_el.cursor(CursorStyle::Arrow);
@@ -1201,20 +1163,27 @@ where
             });
     }
     slot_el
-        // Exact 9.5 DIP crisp localized item name (19px @2x) — zero '...' truncation
+        // Exact 9.5 DIP crisp localized item name — clamped to 2 clean lines with ellipsis (never clips half-lines)
         .child(
             div()
                 .w_full()
-                .h(px(13.0))
+                .h(px(23.0))
+                .pt(px(0.5))
+                .px(px(1.0))
                 .flex()
-                .items_center()
+                .items_start()
                 .justify_center()
                 .overflow_hidden()
                 .child(
                     div()
+                        .w_full()
+                        .text_center()
                         .font_family(FONT_UI)
                         .text_size(px(MIDWAY_KIT_NAME_FONT_PX))
-                        .line_height(px(13.0))
+                        .line_height(px(11.0))
+                        .line_clamp(2)
+                        .text_ellipsis()
+                        .overflow_hidden()
                         .font_weight(if is_focused || is_primary_gold {
                             FontWeight::SEMIBOLD
                         } else {
@@ -1229,7 +1198,6 @@ where
                         } else {
                             hex_alpha(0xDDD3C4, t.alphas.foreground_alpha)
                         })
-                        .whitespace_nowrap()
                         .child(SharedString::from(slot_name)),
                 ),
         )
@@ -1324,7 +1292,7 @@ where
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .when(expanded || kit.all_starred, |el| {
+                .when(expanded || kit.selected, |el| {
                     el.child(div().w(px(2.5)).h(px(40.0)).bg(t.accent_gold_crown))
                 }),
         )
@@ -1349,7 +1317,7 @@ where
 {
     if !expanded || kit.slots.is_empty() {
         // Strict `MIDWAY_KIT_ROW_H_DIP = 56.0` borderless recessed shelf row inside parent wood well
-        let row_wash = if kit.all_starred {
+        let row_wash = if kit.selected {
             Some(linear_gradient(
                 90.0,
                 linear_color_stop(rgba_scaled(0xE8BC6620, t.alphas.card_alpha), 0.0),
@@ -1364,6 +1332,10 @@ where
             .flex()
             .items_center()
             .when_some(row_wash, |el, bg| el.bg(bg))
+            .when(kit.selected, |el| {
+                el.border_1()
+                    .border_color(rgba_scaled(0xD8AE5878, t.alphas.border_alpha))
+            })
             .child(render_kit_main_strip(
                 kit_idx,
                 kit,
@@ -1518,14 +1490,14 @@ where
         )
     };
 
-    // Flexible replacements strip (`32.0 DIP`)
+    // Flexible replacements strip (wraps cleanly so long localized names never clip on the right)
     let mut flex_capsules = div()
         .flex_1()
         .min_w(px(0.0))
         .flex()
+        .flex_wrap()
         .items_center()
-        .gap(px(5.0))
-        .overflow_hidden();
+        .gap(px(5.0));
 
     for (f_idx, fl) in kit.flex_items.iter().take(4).enumerate() {
         let fid_l = fl.item_id.clone();
@@ -1609,8 +1581,9 @@ where
 
     let flex_bar = div()
         .w_full()
-        .h(px(32.0))
+        .min_h(px(32.0))
         .px(px(8.0))
+        .py(px(4.0))
         .flex()
         .items_center()
         .gap(px(6.0))
@@ -1629,7 +1602,7 @@ where
     let bay_h = KIT_EXPANDED_H_DIP;
     div()
         .w_full()
-        .h(px(bay_h))
+        .min_h(px(bay_h))
         .rounded(px(1.0))
         .overflow_hidden()
         .flex()
@@ -1706,7 +1679,7 @@ where
             .take(3)
             .map(|s| item_name(lang, &s.item_id, &s.zh, &s.en))
             .collect();
-        let prefix = if first.all_starred { "★ #1 " } else { "#1 " };
+        let prefix = if first.selected { "★ #1 " } else { "#1 " };
         format!("{prefix}{}…", names.join(" · "))
     } else {
         String::new()
@@ -1717,7 +1690,7 @@ where
             .text_size(px(11.0))
             .line_height(px(15.0))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(if session.board.kits.first().is_some_and(|k| k.all_starred) {
+            .text_color(if session.board.kits.first().is_some_and(|k| k.selected) {
                 t.accent_gold_coin
             } else {
                 t.text_sand
@@ -1941,10 +1914,6 @@ where
     } else {
         t.text_sand
     };
-    let sub_metric = row
-        .clear_count
-        .map(format_compact_sample_n)
-        .or_else(|| row.clear_share_pct.map(format_share_int));
     let aug_group = SharedString::from(format!("mw-aug-row-{idx}"));
     let hover_bg = linear_gradient(
         90.0,
@@ -2065,7 +2034,7 @@ where
                         }),
                 ),
         )
-        // Right numeric metrics: tabular causal win lift (+X.X%) + sample count
+        // Right numeric metric: tabular causal win lift (+X.X%)
         .child(
             div()
                 .flex()
@@ -2082,18 +2051,7 @@ where
                         .font_weight(FontWeight::BOLD)
                         .text_color(lift_col)
                         .child(SharedString::from(lift_str)),
-                )
-                .when_some(sub_metric, |el, cs| {
-                    el.child(
-                        div()
-                            .font_family(FONT_NUM)
-                            .font_features(tnum_features())
-                            .text_size(px(9.5))
-                            .line_height(px(11.5))
-                            .text_color(t.text_muted)
-                            .child(SharedString::from(cs)),
-                    )
-                }),
+                ),
         )
         // Far-right star collection toggle badge (brightens on row hover)
         .child(
@@ -2144,6 +2102,15 @@ where
     let open = props.transient.augments_open;
     let show_all = props.transient.show_all_augments;
 
+    let carrier_sep = if matches!(
+        lang,
+        Language::ZhCn | Language::ZhTw | Language::JaJp | Language::KoKr
+    ) {
+        "·"
+    } else {
+        " · "
+    };
+
     let summary_txt = if star_cnt > 0 {
         let mut names: Vec<String> = vms
             .augments
@@ -2157,7 +2124,7 @@ where
                 {
                     r.display_name.clone()
                 } else {
-                    format!("{}·{}", r.carrier_badge, r.display_name)
+                    format!("{}{}{}", r.carrier_badge, carrier_sep, r.display_name)
                 }
             })
             .collect();
@@ -2178,7 +2145,10 @@ where
         {
             format!("{} {lift}", top.display_name)
         } else {
-            format!("{}·{} {lift}", top.carrier_badge, top.display_name)
+            format!(
+                "{}{}{} {lift}",
+                top.carrier_badge, carrier_sep, top.display_name
+            )
         }
     } else {
         String::new()
@@ -2200,13 +2170,13 @@ where
             .into_any_element()
     });
 
-    let ratio_pill = (total_cnt > 0).then(|| rounded_star_ratio_pill(star_cnt, total_cnt, t));
+    let star_pill = (star_cnt > 0).then(|| rounded_star_pill(star_cnt, t));
     let d_toggle = dispatch.clone();
     let header_bar = render_midway_section_bar(
         "mw-sec-augments",
         tr(lang, UiKey::MidwaySecAugments),
         None,
-        ratio_pill,
+        star_pill,
         summary_el,
         open,
         t,
@@ -2404,18 +2374,20 @@ where
                 .truncate()
                 .child(SharedString::from(open3_str)),
         )
-        .child(panorama_bevel_control(
-            "mw-sk-dim-reset",
-            BevelSpec::new(px(21.0), BevelTone::Danger)
-                .width(px(24.0))
-                .disabled(!vms.skill_custom || t.click_through),
-            t,
-            cycle_arrow_icon(11.0, false, t.text_sand),
-            None,
-            Some(move |_: &gpui::ClickEvent, w: &mut Window, cx: &mut App| {
-                d_rst(MidwayAction::ResetDimStars(MidwayStarDim::SkillPrio), w, cx);
-            }),
-        ));
+        .when(vms.skill_custom, |el| {
+            el.child(panorama_bevel_control(
+                "mw-sk-dim-reset",
+                BevelSpec::new(px(21.0), BevelTone::Danger)
+                    .width(px(24.0))
+                    .disabled(t.click_through),
+                t,
+                cycle_arrow_icon(11.0, false, t.text_sand),
+                None,
+                Some(move |_: &gpui::ClickEvent, w: &mut Window, cx: &mut App| {
+                    d_rst(MidwayAction::ResetSkillPrio, w, cx);
+                }),
+            ))
+        });
 
     let mut well = div()
         .w_full()
@@ -2650,11 +2622,17 @@ where
         .souvenirs
         .iter()
         .take(2)
-        .map(|s| format!("{} {}", s.display_name, format_win_lift(s.win_lift_pp)))
+        .map(|s| {
+            format!(
+                "{} {}",
+                s.display_name,
+                format_clear_share(Some(s.clear_share_pct), s.clear_count.unwrap_or(1))
+            )
+        })
         .collect::<Vec<_>>()
         .join(" · ");
 
-    let summary_el = (!top2_summary.is_empty()).then(|| {
+    let summary_el = (!open && !top2_summary.is_empty()).then(|| {
         div()
             .font_family(FONT_UI)
             .font_features(tnum_features())
@@ -2715,8 +2693,10 @@ where
         return header_bar;
     }
 
-    // Strictly plain read-only `div()` rows inside recessed dark wood well — ZERO stars,
-    // ZERO PointingHand, ZERO click/hover handlers (`rejected:star_archetype_keepsake_hero`).
+    // Non-augmentable souvenirs (`!sv.has_augments`, e.g. Monkey's Paw, Riftshadow Crystal) remain
+    // strictly plain read-only rows (no badge, no chevron, non-clickable).
+    // Augmentable souvenirs (`sv.has_augments`) show a compact Upgrade / Base Only micro-badge and
+    // smoothly expand an inline sub-drawer listing their official exclusive augments (clear share & count only).
     let default_limit = 6usize;
     let visible_limit = if show_all {
         total_souvs
@@ -2737,25 +2717,14 @@ where
         if idx > 0 {
             well = well.child(fading_hairline_divider(*t));
         }
-        let lift_str = format_win_lift(sv.win_lift_pp);
-        let lift_col = if sv.owned_in_match {
+        let share_str = format_clear_share(Some(sv.clear_share_pct), sv.clear_count.unwrap_or(1));
+        let share_col = if sv.owned_in_match {
             t.text_emerald_bright
-        } else if idx < 2 && sv.win_lift_pp >= 0.05 {
-            t.accent_gold_coin
-        } else if sv.win_lift_pp >= 0.05 {
-            t.text_emerald_bright
-        } else if sv.win_lift_pp <= -0.05 {
-            t.text_dire_red
+        } else if idx < 2 {
+            t.accent_gold_crown
         } else {
             t.text_sand
         };
-        let sub_metric = sv
-            .clear_count
-            .map(format_compact_sample_n)
-            .or_else(|| {
-                (sv.clear_share_pct.is_finite() && sv.clear_share_pct > 0.0)
-                    .then(|| format_share_int(sv.clear_share_pct))
-            });
         let rim_col = if sv.owned_in_match {
             t.text_emerald_bright
         } else if idx < 2 {
@@ -2765,12 +2734,21 @@ where
         };
         let souv_img = sv.icon_id.and_then(|id| props.assets.aug_icon(id));
         let medallion = circular_augment_medallion(souv_img, rim_col, 24.0, *t);
+        let is_expanded = sv.has_augments
+            && props.transient.expanded_souvenir_short.as_deref()
+                == Some(sv.souvenir_short.as_str());
 
         let row_wash = if sv.owned_in_match {
             Some(linear_gradient(
                 90.0,
                 linear_color_stop(rgba_scaled(0x2ECC711E, t.alphas.card_alpha), 0.0),
                 linear_color_stop(rgba_scaled(0x2ECC7100, t.alphas.card_alpha), 0.48),
+            ))
+        } else if is_expanded {
+            Some(linear_gradient(
+                90.0,
+                linear_color_stop(rgba_scaled(0x46332238, t.alphas.card_alpha), 0.0),
+                linear_color_stop(rgba_scaled(0x24191818, t.alphas.card_alpha), 1.0),
             ))
         } else if idx < 2 {
             Some(linear_gradient(
@@ -2782,14 +2760,61 @@ where
             None
         };
 
-        let row = div()
+        let upgrade_badge = sv.has_augments.then(|| {
+            let (badge_bg, badge_border, badge_text_col, badge_key) = if sv.recommend_upgrade {
+                (
+                    rgba_scaled(0x3D2D18D8, t.alphas.card_alpha),
+                    rgba_scaled(0xD8AE5898, t.alphas.border_alpha),
+                    t.accent_gold_coin,
+                    UiKey::MidwaySouvUpgradeRec,
+                )
+            } else {
+                (
+                    rgba_scaled(0x1E1B24CC, t.alphas.card_alpha),
+                    rgba_scaled(0x6E615472, t.alphas.border_alpha),
+                    t.text_ash,
+                    UiKey::MidwaySouvBaseOnly,
+                )
+            };
+            div()
+                .h(px(16.0))
+                .px(px(5.5))
+                .rounded(px(2.0))
+                .bg(badge_bg)
+                .border_1()
+                .border_color(badge_border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .font_family(FONT_UI)
+                        .text_size(px(9.5))
+                        .line_height(px(11.0))
+                        .font_weight(if sv.recommend_upgrade {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(badge_text_col)
+                        .whitespace_nowrap()
+                        .child(SharedString::from(tr(lang, badge_key))),
+                )
+                .into_any_element()
+        });
+
+        let mut row = div()
+            .id(ElementId::Name(SharedString::from(format!(
+                "mw-souv-row-{idx}"
+            ))))
             .w_full()
             .h(px(34.0))
             .pr(px(8.0))
             .when_some(row_wash, |el, bg| el.bg(bg))
             .flex()
             .items_center()
-            .gap(px(6.5))
+            .gap(px(6.0))
             .child(
                 div()
                     .w(px(2.5))
@@ -2797,12 +2822,14 @@ where
                     .rounded_r(px(1.0))
                     .flex_shrink_0()
                     .when(sv.owned_in_match, |el| el.bg(t.text_emerald_bright))
-                    .when(!sv.owned_in_match && idx < 2, |el| el.bg(t.accent_gold_crown)),
+                    .when(!sv.owned_in_match && (idx < 2 || is_expanded), |el| {
+                        el.bg(t.accent_gold_crown)
+                    }),
             )
-            // Left rank + owned checkmark (`30.0 DIP`)
+            // Left rank + owned checkmark (`28.0 DIP`)
             .child(
                 div()
-                    .w(px(30.0))
+                    .w(px(28.0))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -2829,7 +2856,7 @@ where
             )
             // Official circular souvenir icon (`24x24 DIP`)
             .child(medallion)
-            // Middle souvenir formal name + optional neutral-arch synergy tag
+            // Middle souvenir formal name
             .child(
                 div()
                     .flex_1()
@@ -2842,7 +2869,11 @@ where
                             .font_family(FONT_UI)
                             .text_size(px(11.5))
                             .line_height(px(15.0))
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(if is_expanded {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
                             .text_color(if sv.owned_in_match {
                                 t.text_emerald_soft
                             } else {
@@ -2850,61 +2881,155 @@ where
                             })
                             .truncate()
                             .child(SharedString::from(sv.display_name.clone())),
-                    )
-                    .when(sv.triggers_neutral_arch, |el| {
-                        el.child(
-                            div()
-                                .px(px(4.5))
-                                .py(px(1.0))
-                                .bg(rgba_scaled(0x3D2E1FD8, t.alphas.card_alpha))
-                                .border_1()
-                                .border_color(t.accent_gold_rim)
-                                .rounded(px(2.0))
-                                .font_family(FONT_UI)
-                                .text_size(px(9.5))
-                                .line_height(px(12.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.accent_gold_crown)
-                                .flex_shrink_0()
-                                .child(SharedString::from(tr(
-                                    lang,
-                                    UiKey::MidwaySouvNeutralArchTag,
-                                ))),
-                        )
-                    }),
+                    ),
             )
-            // Right `74.0 DIP` `tnum` causal win lift (+X.X%) + sample count (NO star button!)
+            // Compact Upgrade / Base Only micro-badge (omitted when `!sv.has_augments`)
+            .when_some(upgrade_badge, |el, badge| el.child(badge))
+            // Right tabular D5-D8 clear share (strictly zero red/green win-rate delta)
             .child(
                 div()
-                    .w(px(74.0))
+                    .w(px(40.0))
                     .flex_shrink_0()
                     .flex()
-                    .flex_col()
-                    .items_end()
-                    .justify_center()
+                    .items_center()
+                    .justify_end()
                     .child(
                         div()
                             .font_family(FONT_NUM)
                             .font_features(tnum_features())
-                            .text_size(px(11.5))
+                            .text_size(px(11.0))
                             .line_height(px(14.0))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(lift_col)
-                            .child(SharedString::from(lift_str)),
-                    )
-                    .when_some(sub_metric, |el, cs| {
-                        el.child(
-                            div()
-                                .font_family(FONT_NUM)
-                                .font_features(tnum_features())
-                                .text_size(px(9.5))
-                                .line_height(px(11.5))
-                                .text_color(t.text_muted)
-                                .child(SharedString::from(cs)),
-                        )
+                            .text_color(share_col)
+                            .child(SharedString::from(share_str)),
+                    ),
+            )
+            // Far-right fold chevron slot (fixed 12 DIP spacer kept for `!sv.has_augments` so percentage columns stay pixel-aligned)
+            .child(
+                div()
+                    .w(px(12.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(sv.has_augments, |el| {
+                        el.child(fold_chevron_icon(
+                            8.5,
+                            8.5,
+                            is_expanded,
+                            if is_expanded {
+                                t.accent_gold_rim
+                            } else {
+                                t.text_ash
+                            },
+                        ))
                     }),
             );
+
+        if sv.has_augments && !t.click_through {
+            let short_key = sv.souvenir_short.clone();
+            let d_exp = dispatch.clone();
+            let hover_bg = linear_gradient(
+                90.0,
+                linear_color_stop(rgba_scaled(0x4C372B74, t.alphas.card_alpha), 0.0),
+                linear_color_stop(rgba_scaled(0x2A1F2250, t.alphas.card_alpha), 1.0),
+            );
+            let press_bg = rgba_scaled(0x160E12BC, t.alphas.card_alpha);
+            row = row
+                .cursor(CursorStyle::PointingHand)
+                .hover(move |s| s.bg(hover_bg))
+                .active(move |s| s.bg(press_bg).pt(px(1.0)))
+                .on_click(move |_, w, cx| {
+                    d_exp(MidwayAction::ToggleExpandSouvenir(short_key.clone()), w, cx);
+                });
+        } else {
+            row = row.cursor(CursorStyle::Arrow);
+        }
+
         well = well.child(row);
+
+        // Smooth inline sub-drawer listing official exclusive augments for this souvenir
+        // (strictly clear share + clear count only, zero red/green win-rate delta).
+        if is_expanded && !sv.exclusive_augments.is_empty() {
+            let mut drawer = div()
+                .w_full()
+                .bg(rgba_scaled(0x09060CD8, t.alphas.card_alpha))
+                .border_t_1()
+                .border_color(rgba_scaled(0x523F2B58, t.alphas.border_alpha))
+                .pl(px(34.0))
+                .pr(px(10.0))
+                .py(px(4.0))
+                .flex()
+                .flex_col()
+                .gap(px(2.0));
+
+            for (ai, aug) in sv.exclusive_augments.iter().enumerate() {
+                if ai > 0 {
+                    drawer = drawer.child(fading_hairline_divider(*t));
+                }
+                let (rarity_bar_col, _, _) = rarity_meta(aug.rarity, lang, t)
+                    .unwrap_or((t.accent_brass_line, t.text_ash, ""));
+                let aug_img = aug.icon_id.and_then(|id| props.assets.aug_icon(id));
+                let aug_medallion = circular_augment_medallion(aug_img, rarity_bar_col, 18.0, *t);
+                let aug_share_str =
+                    format_clear_share(aug.clear_share_pct, aug.clear_count.unwrap_or(0));
+                let stat_str = match aug.clear_count {
+                    Some(c) if c > 0 => format!("{aug_share_str} · {c}"),
+                    _ => aug_share_str,
+                };
+
+                drawer = drawer.child(
+                    div()
+                        .w_full()
+                        .h(px(24.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .w(px(2.0))
+                                .h(px(16.0))
+                                .rounded_r(px(1.0))
+                                .bg(rarity_bar_col)
+                                .flex_shrink_0(),
+                        )
+                        .child(aug_medallion)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .font_family(FONT_UI)
+                                .text_size(px(10.5))
+                                .line_height(px(14.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(t.text_ivory)
+                                .truncate()
+                                .child(SharedString::from(aug.display_name.clone())),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .font_family(FONT_NUM)
+                                .font_features(tnum_features())
+                                .text_size(px(10.0))
+                                .line_height(px(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if aug.clear_count.unwrap_or(0) > 0 {
+                                    t.text_sand
+                                } else {
+                                    t.text_ash
+                                })
+                                .child(SharedString::from(stat_str)),
+                        ),
+                );
+            }
+
+            well = well.child(drawer.with_animation(
+                ElementId::Name(SharedString::from(format!("mw-souv-drawer-{idx}"))),
+                Animation::new(Duration::from_millis(150)).with_easing(ease_out_quint()),
+                |el, delta| el.opacity(0.25 + 0.75 * delta),
+            ));
+        }
     }
 
     if total_souvs > default_limit || show_all {
@@ -3028,7 +3153,6 @@ where
     }
 
     let share_str = format_clear_share(item.clear_share, item.clear_count);
-    let count_str = (item.clear_count > 0).then(|| format_compact_sample_n(item.clear_count));
     let hover_bg = linear_gradient(
         90.0,
         linear_color_stop(rgba_scaled(0x4C372B74, t.alphas.card_alpha), 0.0),
@@ -3146,18 +3270,7 @@ where
                             t.text_muted
                         })
                         .child(SharedString::from(share_str)),
-                )
-                .when_some(count_str, |el, cs| {
-                    el.child(
-                        div()
-                            .font_family(FONT_NUM)
-                            .font_features(tnum_features())
-                            .text_size(px(9.5))
-                            .line_height(px(12.0))
-                            .text_color(t.text_ash)
-                            .child(SharedString::from(cs)),
-                    )
-                }),
+                ),
         );
     if t.click_through {
         exp_body = exp_body.cursor(CursorStyle::Arrow);
@@ -3429,6 +3542,8 @@ where
         .child(portrait_frame)
         .child(
             div()
+                .flex_1()
+                .min_w(px(0.0))
                 .flex()
                 .items_center()
                 .gap(px(5.0))
@@ -3439,7 +3554,7 @@ where
                         .line_height(px(20.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(t.text_ivory)
-                        .whitespace_nowrap()
+                        .truncate()
                         .child(SharedString::from(h_name)),
                 )
                 .child(chevron_icon(10.0, 10.0, ChevronDir::Down, t.accent_gold_rim)),
@@ -3604,7 +3719,6 @@ where
     let mut row = div()
         .w_full()
         .h(px(MIDWAY_ARCH_CAPSULE_H_DIP))
-        .px(px(CONTENT_PAD_X_DIP))
         .flex()
         .items_center()
         .gap(px(4.0));
@@ -3673,172 +3787,7 @@ where
         ));
     }
 
-    if session.current_bucket_has_any_stars() {
-        let d_rst = dispatch;
-        row = row.child(panorama_bevel_control(
-            "mw-arch-bucket-reset",
-            BevelSpec::new(px(MIDWAY_ARCH_CAPSULE_H_DIP), BevelTone::DarkIron).width(px(28.0)),
-            t,
-            cycle_arrow_icon(14.0, false, t.text_sand),
-            None,
-            Some(move |_: &gpui::ClickEvent, w: &mut Window, cx: &mut App| {
-                d_rst(MidwayAction::ResetArchStars, w, cx);
-            }),
-        ));
-    }
-
     Some(row.into_any_element())
-}
-
-/// Conditional single-priority tactical banner (`0.0 DIP` at rest; `24.0 DIP` when triggered).
-fn render_tactical_banner<F>(
-    props: &MidwayViewProps<'_>,
-    t: &PanoramaTheme,
-    dispatch: F,
-) -> Option<AnyElement>
-where
-    F: Fn(MidwayAction, &mut Window, &mut App) + Clone + 'static,
-{
-    let lang = props.lang;
-    let session = props.session;
-
-    // Priority 1: Archetype switch suggestion
-    if let Some(ref hint) = session.switch_hint {
-        let d_acc = dispatch.clone();
-        let d_dis = dispatch;
-        let target_name = archetype_name(lang, &hint.archetype_id, &hint.name_zh);
-        let msg = format!(
-            "{} {} {}",
-            tr(lang, UiKey::SwitchHintPrefix),
-            target_name,
-            format_share_int(hint.clear_share)
-        );
-        return Some(
-            div()
-                .w_full()
-                .px(px(CONTENT_PAD_X_DIP))
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(24.0))
-                        .px(px(7.0))
-                        .bg(rgba_scaled(0x2F231BD8, t.alphas.card_alpha))
-                        .border_1()
-                        .border_color(t.accent_gold_rim)
-                        .rounded(px(1.0))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(5.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .font_family(FONT_UI)
-                                .text_size(px(11.0))
-                                .line_height(px(14.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.text_ivory)
-                                .truncate()
-                                .child(SharedString::from(msg)),
-                        )
-                        .child(panorama_bevel_control(
-                            "mw-switch-accept",
-                            BevelSpec::new(px(19.0), BevelTone::RivetedBronzeActive),
-                            t,
-                            div()
-                                .px(px(7.0))
-                                .font_family(FONT_UI)
-                                .text_size(px(10.5))
-                                .line_height(px(13.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.accent_gold_coin)
-                                .child(SharedString::from(tr(lang, UiKey::MidwaySwitchBtn)))
-                                .into_any_element(),
-                            None,
-                            Some(move |_: &gpui::ClickEvent, w: &mut Window, cx: &mut App| {
-                                d_acc(MidwayAction::AcceptSwitchHint, w, cx);
-                            }),
-                        ))
-                        .child(panorama_bevel_control(
-                            "mw-switch-dismiss",
-                            BevelSpec::new(px(19.0), BevelTone::Danger).width(px(19.0)),
-                            t,
-                            topbar_icon(TopbarIcon::Close, t.text_sand),
-                            None,
-                            Some(move |_: &gpui::ClickEvent, w: &mut Window, cx: &mut App| {
-                                d_dis(MidwayAction::DismissSwitchHint, w, cx);
-                            }),
-                        )),
-                )
-                .into_any_element(),
-        );
-    }
-
-    // Priority 2: Held visitor custody (Ditto)
-    if let Some(held) = session.held_visitor_items.first() {
-        let msg = format!(
-            "{} (R{})",
-            format_visitor_custody(lang, &held.item_id),
-            held.expire_round
-        );
-        return Some(
-            div()
-                .w_full()
-                .px(px(CONTENT_PAD_X_DIP))
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(24.0))
-                        .px(px(8.0))
-                        .bg(rgba_scaled(0x231732D8, t.alphas.card_alpha))
-                        .border_1()
-                        .border_color(t.antique_purple)
-                        .rounded(px(1.0))
-                        .flex()
-                        .items_center()
-                        .font_family(FONT_UI)
-                        .text_size(px(11.0))
-                        .line_height(px(14.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(t.text_ivory)
-                        .truncate()
-                        .child(SharedString::from(msg)),
-                )
-                .into_any_element(),
-        );
-    }
-
-    // Priority 3: Zero-star empty guidance
-    if session.starred_count() == 0 {
-        return Some(
-            div()
-                .w_full()
-                .px(px(CONTENT_PAD_X_DIP))
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(24.0))
-                        .px(px(8.0))
-                        .bg(rgba_scaled(0x2A2116D0, t.alphas.card_alpha))
-                        .border_1()
-                        .border_color(t.accent_gold_rim)
-                        .rounded(px(1.0))
-                        .flex()
-                        .items_center()
-                        .font_family(FONT_UI)
-                        .text_size(px(10.5))
-                        .line_height(px(14.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(t.accent_gold_crown)
-                        .truncate()
-                        .child(SharedString::from(tr(lang, UiKey::EmptyStarBanner))),
-                )
-                .into_any_element(),
-        );
-    }
-
-    None
 }
 
 /// Borderless playstyle core inscription directly on dark timber (`18.0..32.0 DIP`, zero `...`).
@@ -3863,7 +3812,7 @@ fn render_guide_inscription(props: &MidwayViewProps<'_>, t: &PanoramaTheme) -> O
     Some(
         div()
             .w_full()
-            .px(px(CONTENT_PAD_X_DIP + 2.0))
+            .px(px(2.0))
             .min_h(px(18.0))
             .max_h(px(34.0))
             .overflow_hidden()
@@ -4066,21 +4015,6 @@ where
                                 t.text_ivory
                             })
                             .child(SharedString::from(format_win_lift(rec.score))),
-                    )
-                    .child(
-                        div()
-                            .font_family(FONT_NUM)
-                            .font_features(tnum_features())
-                            .text_size(px(10.5))
-                            .line_height(px(13.0))
-                            .text_color(t.text_ash)
-                            .child(SharedString::from(format_compact_sample_n(
-                                if rec.total_runs > 0 {
-                                    rec.total_runs
-                                } else {
-                                    rec.clear_count
-                                },
-                            ))),
                     ),
             )
             .into_any_element();
@@ -4310,7 +4244,7 @@ where
         && !session.manual_hero_preview
         && !session.hero_pick_recs.is_empty();
 
-    let mut fixed_top = div()
+    let fixed_top = div()
         .w_full()
         .flex_shrink_0()
         .pt(px(3.0))
@@ -4319,18 +4253,6 @@ where
         .flex_col()
         .gap(px(5.0))
         .child(render_hero_stage_header(props, theme, dispatch.clone()));
-
-    if !in_hero_pick_view {
-        if let Some(arch_row) = render_archetype_plaques(props, theme, dispatch.clone()) {
-            fixed_top = fixed_top.child(arch_row);
-        }
-        if let Some(banner) = render_tactical_banner(props, theme, dispatch.clone()) {
-            fixed_top = fixed_top.child(banner);
-        }
-        if let Some(guide) = render_guide_inscription(props, theme) {
-            fixed_top = fixed_top.child(guide);
-        }
-    }
 
     let mut scroll_stage = div()
         .id("midway-main-scroll")
@@ -4349,6 +4271,12 @@ where
     if in_hero_pick_view {
         scroll_stage = scroll_stage.child(render_opening_hero_recs(props, theme, dispatch.clone()));
     } else {
+        if let Some(arch_row) = render_archetype_plaques(props, theme, dispatch.clone()) {
+            scroll_stage = scroll_stage.child(div().w_full().flex_shrink_0().child(arch_row));
+        }
+        if let Some(guide) = render_guide_inscription(props, theme) {
+            scroll_stage = scroll_stage.child(div().w_full().flex_shrink_0().child(guide));
+        }
         let vms = build_midway_section_vms(
             props.midway_db,
             session,

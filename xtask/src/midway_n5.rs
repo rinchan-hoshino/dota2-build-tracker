@@ -618,67 +618,292 @@ fn finalize_cleared_kits(
     *kits = selected;
 }
 
-/// Normalize archetype buckets & role classifications before streaming/baking.
+fn arch_skill_seed_prefixes(arch_id: &str) -> Option<&'static [&'static str]> {
+    match arch_id {
+        // Invoker
+        "invoker_magic_alacrity" => Some(&["invoker_alacrity_"]),
+        "invoker_magic_meteor" => Some(&["invoker_chaos_meteor_"]),
+        "invoker_magic_emp" => Some(&["invoker_emp_"]),
+        // Dark Seer
+        "dark_seer_dark_seer_ion" => Some(&["dark_seer_ion_shell_"]),
+        "dark_seer_vacuum" => Some(&["dark_seer_vacuum_"]),
+        "dark_seer_wall_of_replica" => Some(&["dark_seer_wall_of_replica_"]),
+        // Venomancer
+        "venomancer_venomancer_noxious_plague" => Some(&["venomancer_noxious_plague_"]),
+        "venomancer_venomancer_plague_ward_3" => {
+            Some(&["venomancer_plague_ward_", "venomancer_poison_sting_"])
+        }
+        "venomancer_snakekiss" => Some(&["venomancer_snakekiss_"]),
+        "venomancer_venomous_gale" => Some(&["venomancer_venomous_gale_"]),
+        // Marci
+        "marci_phys_unleash" => Some(&["marci_unleash_"]),
+        "marci_bodyguard" => Some(&["marci_bodyguard_"]),
+        // Axe
+        "axe_axe_counter_helix" => Some(&["axe_counter_helix_"]),
+        "axe_battle_hunger" => Some(&["axe_battle_hunger_"]),
+        // Snapfire
+        "snapfire_phys_shredder" => Some(&["snapfire_lil_shredder_"]),
+        "snapfire_mortimer_kisses" => Some(&["snapfire_mortimer_kisses_"]),
+        // Oracle
+        "oracle_oracle_purifying_flames" => Some(&["oracle_purifying_flames_"]),
+        "oracle_oracle_false_promise" => Some(&["oracle_false_promise_"]),
+        "oracle_oracle_rain_of" => Some(&["oracle_rain_of_destiny_"]),
+        // Techies
+        "techies_techies_land_mines" => Some(&["techies_land_mines_"]),
+        "techies_techies_sticky_bomb" => Some(&["techies_sticky_bomb_"]),
+        "techies_techies_reactive_tazer" => Some(&["techies_reactive_tazer_"]),
+        _ => None,
+    }
+}
+
+fn push_seed_archetype(
+    archs: &mut Vec<HeroBuildArchetype>,
+    id: &str,
+    name_zh: &str,
+    role: Archetype,
+    skill_order: &[&str],
+    guide_zh: &str,
+) {
+    if archs.iter().any(|a| a.id == id) {
+        return;
+    }
+    archs.push(HeroBuildArchetype {
+        id: id.to_string(),
+        name_zh: name_zh.to_string(),
+        role_archetype: role,
+        clear_share: 0.0,
+        sample_n: 0,
+        full6_n: 0,
+        kits: Vec::new(),
+        transitions: Vec::new(),
+        item_timings: BTreeMap::new(),
+        opening_souvenirs: Vec::new(),
+        opening_souvenir_share: BTreeMap::new(),
+        opening_souvenir_n: BTreeMap::new(),
+        item_stats: BTreeMap::new(),
+        aug_stats: BTreeMap::new(),
+        souv_stats: BTreeMap::new(),
+        visitor_stats: BTreeMap::new(),
+        lto_stats: BTreeMap::new(),
+        skill_order: skill_order.iter().map(|s| (*s).to_string()).collect(),
+        guide_zh: guide_zh.to_string(),
+    });
+}
+
+/// Normalize archetype buckets, restore distinct skill-skeleton archetypes, & role classifications
+/// before streaming/baking.
 fn prepare_archetype_buckets(md: &mut MidwayData) {
     for hero in &mut md.heroes {
         for arch in &mut hero.build_archetypes {
             match arch.id.as_str() {
-                "invoker_magic_alacrity" => arch.role_archetype = Archetype::Magic,
+                "invoker_magic_alacrity" => {
+                    arch.role_archetype = Archetype::Magic;
+                    arch.name_zh = "灵动迅捷".to_string();
+                }
                 "axe_axe_counter_helix" => arch.role_archetype = Archetype::Frontline,
                 "hoodwink_magic_sharpshooter" => arch.role_archetype = Archetype::Physical,
                 "muerta_muerta_the_calling" => arch.role_archetype = Archetype::Physical,
                 "void_spirit_void_spirit_aether" => arch.role_archetype = Archetype::Magic,
+                "kunkka_magic_ghostship" => arch.name_zh = "幽灵船".to_string(),
+                "gyrocopter_magic_missile" => arch.name_zh = "追踪导弹".to_string(),
+                "dawnbreaker_front_solar" => arch.name_zh = "天光现世".to_string(),
+                "dazzle_magic_poison" => arch.name_zh = "暗影波".to_string(),
+                "arc_warden_arc_warden_flux" => arch.name_zh = "乱流".to_string(),
+                "bex_bex_shriek_damage" => arch.name_zh = "魔法尖啸".to_string(),
                 _ => {}
             }
         }
-        if hero.npc == "npc_dota_hero_lina" {
-            if let Some(phys) = hero
-                .build_archetypes
-                .iter_mut()
-                .find(|a| a.id == "lina_phys_fiery")
-            {
-                phys.role_archetype = Archetype::Physical;
+        match hero.npc.as_str() {
+            "npc_dota_hero_lina" => {
+                if let Some(phys) = hero
+                    .build_archetypes
+                    .iter_mut()
+                    .find(|a| a.id == "lina_phys_fiery")
+                {
+                    phys.role_archetype = Archetype::Physical;
+                }
+                push_seed_archetype(
+                    &mut hero.build_archetypes,
+                    "lina_magic_fiery",
+                    "炽魂施法",
+                    Archetype::Magic,
+                    &["lina_dragon_slave", "lina_light_strike_array", "lina_fiery_soul"],
+                    "围绕玲珑心、阿哈利姆神杖与施法古董打高频技能爆发，靠龙破斩和神灭斩清场，补血精石或风之杖拉满续航保命。",
+                );
             }
-            if !hero
-                .build_archetypes
-                .iter()
-                .any(|a| a.id == "lina_magic_fiery")
-            {
-                hero.build_archetypes.push(HeroBuildArchetype {
-                    id: "lina_magic_fiery".to_string(),
-                    name_zh: "法核炽魂".to_string(),
-                    role_archetype: Archetype::Magic,
-                    clear_share: 0.0,
-                    sample_n: 0,
-                    full6_n: 0,
-                    kits: Vec::new(),
-                    transitions: Vec::new(),
-                    item_timings: BTreeMap::new(),
-                    opening_souvenirs: Vec::new(),
-                    opening_souvenir_share: BTreeMap::new(),
-                    opening_souvenir_n: BTreeMap::new(),
-                    item_stats: BTreeMap::new(),
-                    aug_stats: BTreeMap::new(),
-                    souv_stats: BTreeMap::new(),
-                    visitor_stats: BTreeMap::new(),
-                    lto_stats: BTreeMap::new(),
-                    skill_order: vec![
-                        "lina_dragon_slave".to_string(),
-                        "lina_light_strike_array".to_string(),
-                        "lina_fiery_soul".to_string(),
-                    ],
-                    guide_zh: "围绕玲珑心、神杖与法术古董打高频技能爆发，靠龙破斩和神灭斩清场，补血精石或风之杖拉满续航保命。".to_string(),
-                });
+            "npc_dota_hero_invoker" => {
+                push_seed_archetype(
+                    &mut hero.build_archetypes,
+                    "invoker_magic_meteor",
+                    "混沌陨石",
+                    Archetype::Magic,
+                    &["invoker_exort", "invoker_wex", "invoker_quas"],
+                    "围绕混沌陨石燃烧与推进距离强化打大范围持续灼烧，接超震声波推聚怪群，补冷却缩减与技能增强装备持续清场。",
+                );
+                push_seed_archetype(
+                    &mut hero.build_archetypes,
+                    "invoker_magic_emp",
+                    "电磁脉冲",
+                    Archetype::Magic,
+                    &["invoker_wex", "invoker_quas", "invoker_exort"],
+                    "主堆电磁脉冲作用范围与魔法恢复强化，用飓风接电磁脉冲高频轰炸怪潮并稳定续航，配超震声波控场防突进。",
+                );
             }
+            "npc_dota_hero_dark_seer" => {
+                push_seed_archetype(
+                    &mut hero.build_archetypes,
+                    "dark_seer_vacuum",
+                    "真空",
+                    Archetype::Magic,
+                    &["dark_seer_vacuum", "dark_seer_surge", "dark_seer_wall_of_replica"],
+                    "围绕短冷却大范围真空高频聚怪打爆发，配奔腾拉扯走位并接离子外壳与复制之墙瞬间融化怪群。",
+                );
+                push_seed_archetype(
+                    &mut hero.build_archetypes,
+                    "dark_seer_wall_of_replica",
+                    "复制之墙",
+                    Archetype::Magic,
+                    &["dark_seer_wall_of_replica", "dark_seer_vacuum", "dark_seer_surge"],
+                    "主堆复制之墙持续时间与减速伤害强化，先手真空把整波敌群拉撞幻象墙，靠多重幻象与减速光环持续清场。",
+                );
+            }
+            "npc_dota_hero_venomancer" => {
+                push_seed_archetype(
+                    &mut hero.build_archetypes,
+                    "venomancer_venomancer_plague_ward_3",
+                    "瘟疫守卫",
+                    Archetype::Magic,
+                    &["venomancer_plague_ward", "venomancer_snakekiss", "venomancer_noxious_plague"],
+                    "在路口密集布设瘟疫守卫形成火力网并叠加毒刺持续输出，借守卫吸引仇恨并在外圈稳定补伤害。",
+                );
+                push_seed_archetype(
+                    &mut hero.build_archetypes,
+                    "venomancer_snakekiss",
+                    "蛇吻",
+                    Archetype::Support,
+                    &["venomancer_snakekiss", "venomancer_plague_ward", "venomancer_noxious_plague"],
+                    "围绕蛇吻持续时间、攻速移速与治疗强化为全队提供高额续航与机动增益，同时穿插瘟疫守卫与终极技能清场。",
+                );
+                push_seed_archetype(
+                    &mut hero.build_archetypes,
+                    "venomancer_venomous_gale",
+                    "瘴气",
+                    Archetype::Magic,
+                    &["venomancer_venomous_gale", "venomancer_noxious_plague", "venomancer_plague_ward"],
+                    "主堆瘴气冲击与持续伤害并缩短冷却，远距离贯穿整条怪潮挂满减速与剧毒，配合恶性瘟疫连锁收割。",
+                );
+            }
+            "npc_dota_hero_marci" => {
+                push_seed_archetype(
+                    &mut hero.build_archetypes,
+                    "marci_bodyguard",
+                    "护卫术",
+                    Archetype::Support,
+                    &["marci_bodyguard", "marci_companion_run", "marci_unleash"],
+                    "围绕护卫术攻击力加成、吸血与共享护盾强化为核心队友提供高额输出与生存保障，接回身踢与怒拳破反打清场。",
+                );
+            }
+            "npc_dota_hero_axe" => {
+                push_seed_archetype(
+                    &mut hero.build_archetypes,
+                    "axe_battle_hunger",
+                    "战斗饥渴",
+                    Archetype::Magic,
+                    &["axe_battle_hunger", "axe_counter_helix", "axe_culling_blade"],
+                    "主堆战斗饥渴吸血、持续时间与冷却缩减，持续对怪群挂满流血与吸血续航，配狂战士之吼与反击螺旋稳住阵线。",
+                );
+            }
+            "npc_dota_hero_snapfire" => {
+                push_seed_archetype(
+                    &mut hero.build_archetypes,
+                    "snapfire_mortimer_kisses",
+                    "蜥蜴绝吻",
+                    Archetype::Magic,
+                    &["snapfire_mortimer_kisses", "snapfire_scatterblast", "snapfire_firesnap_cookie"],
+                    "主堆蜥蜴绝吻弹道数与灼烧伤害强化，在安全距离覆盖整片怪潮持续炮击，配电光石火与蜥蜴饼干控距防突脸。",
+                );
+            }
+            "npc_dota_hero_oracle" => {
+                push_seed_archetype(
+                    &mut hero.build_archetypes,
+                    "oracle_oracle_false_promise",
+                    "虚妄之诺",
+                    Archetype::Support,
+                    &["oracle_false_promise", "oracle_purifying_flames", "oracle_fates_edict"],
+                    "围绕短冷却长持续虚妄之诺与治疗增幅保核心队友，危急时刻无缝套大延后结算并连续灌注涤罪之焰抬满生命值。",
+                );
+            }
+            "npc_dota_hero_techies" => {
+                push_seed_archetype(
+                    &mut hero.build_archetypes,
+                    "techies_techies_reactive_tazer",
+                    "活性电击",
+                    Archetype::Magic,
+                    &["techies_reactive_tazer", "techies_sticky_bomb", "techies_land_mines"],
+                    "主堆活性电击伤害、持续时间与移速加成，贴身缴械敌群并触发范围电爆清场，穿插粘性炸弹与感应地雷补伤害。",
+                );
+            }
+            _ => {}
         }
     }
 }
 
 fn sanitize_zh_copy(s: &str) -> String {
-    s.replace("——", "，")
+    // Protect official Valve clown augment name "玻璃大炮" from Daedalus item-slang replacement.
+    const GLASS_CANNON_SENTINEL: &str = "\u{E000}GLASS_CANNON\u{E001}";
+    let mut out = s
+        .replace("玻璃大炮", GLASS_CANNON_SENTINEL)
+        .replace("——", "，")
         .replace('—', "，")
         .replace('；', "，")
-        .replace(';', "，")
+        .replace(';', "，");
+
+    // Official Dota 2 Chinese terminology normalization (zero player slang).
+    let replacements: &[(&str, &str)] = &[
+        ("大招", "终极技能"),
+        ("法系怪", "魔法敌人"),
+        ("法系首领", "魔法首领"),
+        ("法系爆发", "魔法爆发"),
+        ("法系", "魔法"),
+        ("前排队友", "承伤队友"),
+        ("最前排", "最前方"),
+        ("前排小怪", "近战小怪"),
+        ("前排掩体", "承伤队友"),
+        ("顶前排", "顶线承伤"),
+        ("顶上前排", "顶线承伤"),
+        ("顶入前排", "顶线承伤"),
+        ("站前排", "站位承伤"),
+        ("前排", "承伤"),
+        ("坦度", "耐久"),
+        ("肉度", "耐久"),
+        ("普攻", "普通攻击"),
+        ("平A", "普通攻击"),
+        ("回蓝", "魔法恢复"),
+        ("蓝量", "魔法值"),
+        ("供蓝", "魔法恢复"),
+        ("缺蓝", "魔法值不足"),
+        ("冷缩", "冷却缩减"),
+        ("减CD", "冷却缩减"),
+        ("大哥", "核心"),
+        ("合成大炮前的输出件", "代达罗斯之殇合成件"),
+        ("大炮", "代达罗斯之殇"),
+        ("大祭品", "统御头盔"),
+        ("大推推", "飓风长戟"),
+        ("大电锤", "雷神之锤"),
+        ("小电锤", "漩涡"),
+        ("BKB", "黑皇杖"),
+        ("A杖", "阿哈利姆神杖"),
+        ("羊刀", "邪恶镰刀"),
+        ("跳刀", "闪烁匕首"),
+        ("龙心", "恐鳌之心"),
+        ("冰眼", "斯嘉蒂之眼"),
+    ];
+    for &(from, to) in replacements {
+        if out.contains(from) {
+            out = out.replace(from, to);
+        }
+    }
+    out.replace(GLASS_CANNON_SENTINEL, "玻璃大炮")
 }
 
 fn is_valid_shop_equipment(it: &MidwayItem) -> bool {
@@ -690,19 +915,31 @@ fn is_valid_shop_equipment(it: &MidwayItem) -> bool {
         && !it.id.starts_with("item_dark_carnival_socket_tool_")
 }
 
-fn sort_kit_items(items: &mut [String; 6], item_map: &HashMap<&str, &MidwayItem>) {
+fn sort_kit_items(
+    items: &mut [String; 6],
+    item_map: &HashMap<&str, &MidwayItem>,
+    timings: &BTreeMap<String, ArchItemTiming>,
+) {
     items.sort_by(|a, b| {
-        let ia = item_map.get(a.as_str());
-        let ib = item_map.get(b.as_str());
-        let rank = |it: Option<&&MidwayItem>| -> (u8, i32) {
-            match it {
-                Some(x) if x.is_boots => (0, -x.cost),
-                Some(x) if x.category == ItemCategory::Antique => (1, -x.cost),
-                Some(x) => (2, -x.cost),
-                None => (3, 0),
-            }
+        let rank = |id: &str| -> (u8, u8, u8, i32) {
+            let it = item_map.get(id).copied();
+            let timing = timings.get(id);
+            let p50 = timing
+                .map(|t| t.p50_round)
+                .filter(|&r| r > 0)
+                .unwrap_or(99);
+            let p25 = timing
+                .map(|t| t.p25_round)
+                .filter(|&r| r > 0)
+                .unwrap_or(p50);
+            let cost = it.map(|x| x.cost).unwrap_or(i32::MAX);
+            let is_early_boots = it.is_some_and(|x| {
+                x.is_boots && (p50 <= 3 || (timing.is_none() && x.cost <= 2200))
+            });
+            let group = if is_early_boots { 0 } else { 1 };
+            (group, p50, p25, cost)
         };
-        rank(ia).cmp(&rank(ib)).then_with(|| a.cmp(b))
+        rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
     });
 }
 
@@ -1105,6 +1342,7 @@ fn cluster_kits_antique_medoid(
     item_map: &HashMap<&str, &MidwayItem>,
     item_costs: &HashMap<&str, i32>,
     non_boots_antiques: &HashSet<&str>,
+    timings: &BTreeMap<String, ArchItemTiming>,
 ) -> Vec<ClusteredKit> {
     let mut variants: Vec<(Vec<String>, EcoStat, i32)> = builds_6slot
         .iter()
@@ -1223,7 +1461,7 @@ fn cluster_kits_antique_medoid(
                 c.rep[4].clone(),
                 c.rep[5].clone(),
             ];
-            sort_kit_items(&mut arr, item_map);
+            sort_kit_items(&mut arr, item_map, timings);
             let rep_set: HashSet<&str> = arr.iter().map(|s| s.as_str()).collect();
 
             let mut swaps: Vec<(String, u64)> = c
@@ -1445,19 +1683,25 @@ pub fn cmd_bake_midway_n5(repo_root: &Path, args: &[String]) -> Result<(), Strin
         &mom_tables,
     )?;
 
-    // Sanitize all Chinese player-facing copy (0 semicolons, 0 em-dashes)
+    // Sanitize all Chinese player-facing copy (official Dota 2 terminology, 0 semicolons, 0 em-dashes)
     for it in &mut md.items {
         it.blurb_zh = sanitize_zh_copy(&it.blurb_zh);
     }
+    for aura in &mut md.team_auras {
+        aura.zh = sanitize_zh_copy(&aura.zh);
+    }
     for h in &mut md.heroes {
         for a in &mut h.build_archetypes {
+            a.name_zh = sanitize_zh_copy(&a.name_zh);
             a.guide_zh = sanitize_zh_copy(&a.guide_zh);
         }
         if let Some(ag) = h.aghanim_archetype.as_mut() {
+            ag.name_zh = sanitize_zh_copy(&ag.name_zh);
             ag.guide_zh = sanitize_zh_copy(&ag.guide_zh);
         }
     }
     for n in &mut md.neutral_archetypes {
+        n.name_zh = sanitize_zh_copy(&n.name_zh);
         n.guide_zh = sanitize_zh_copy(&n.guide_zh);
     }
 
@@ -1602,10 +1846,12 @@ fn build_filtered_transitions_from_agg(
                 return None;
             }
             match role {
-                "magic" => {
+                "magic" | "support" => {
                     let is_strictly_phys = it.core_archetypes.contains(&Archetype::Physical)
                         && !it.core_archetypes.contains(&Archetype::Magic)
-                        && !it.utility_archetypes.contains(&Archetype::Magic);
+                        && !it.utility_archetypes.contains(&Archetype::Magic)
+                        && !it.core_archetypes.contains(&Archetype::Support)
+                        && !it.utility_archetypes.contains(&Archetype::Support);
                     if is_strictly_phys {
                         return None;
                     }
@@ -2534,6 +2780,7 @@ fn apply_eco_pipeline_3step(
                 &item_map,
                 &item_costs,
                 &non_boots_antiques,
+                &arch.item_timings,
             );
             let mut pure: Vec<ClusteredKit> = all_clusters
                 .iter()
@@ -2571,7 +2818,9 @@ fn apply_eco_pipeline_3step(
 
         let mut kept = Vec::with_capacity(hero.build_archetypes.len());
         for (idx, arch) in hero.build_archetypes.drain(..).enumerate() {
-            let keep = idx == 0 || (arch.clear_share >= 8.0 && arch.sample_n >= 25);
+            let keep = idx == 0
+                || (arch.clear_share >= 5.0 && arch.sample_n >= 25)
+                || (arch.clear_share >= 2.0 && arch.sample_n >= 50);
             if keep {
                 kept.push(arch);
             } else {
@@ -2653,6 +2902,7 @@ fn apply_eco_pipeline_3step(
                     &item_map,
                     &item_costs,
                     &non_boots_antiques,
+                    &item_timings,
                 );
                 let mut pure: Vec<ClusteredKit> = all_clusters
                     .iter()
@@ -2763,6 +3013,7 @@ fn apply_eco_pipeline_3step(
             &item_map,
             &item_costs,
             &non_boots_antiques,
+            &narch.item_timings,
         );
         narch.kits = all_clusters.iter().take(8).map(|c| c.kit.clone()).collect();
         pure_clusters_by_arch.insert(narch.id.clone(), all_clusters);
@@ -4491,6 +4742,14 @@ impl HeroArchClassifier {
                                 .map(|&id| (id.to_string(), 0.65))
                                 .collect();
                             (seeds, HashMap::new())
+                        } else if let Some(prefixes) = arch_skill_seed_prefixes(&a.id) {
+                            let mut aw: HashMap<String, f64> = HashMap::new();
+                            for af in &md.affixes {
+                                if prefixes.iter().any(|pf| af.short.starts_with(pf)) {
+                                    aw.insert(af.short.clone(), 0.85);
+                                }
+                            }
+                            (HashMap::new(), aw)
                         } else {
                             let pr = a
                                 .item_stats
@@ -5335,6 +5594,12 @@ mod tests {
             active: false,
             is_toggle: false,
             cooldown: 0.0,
+            behavior: String::new(),
+            mana_cost: 0.0,
+            has_passive_cd: false,
+            is_aoe_scalable: false,
+            stats: Default::default(),
+            stat_passive_gold_value: 0.0,
             archetypes: vec![Archetype::Physical],
             core_archetypes: vec![Archetype::Physical],
             utility_archetypes: Vec::new(),
@@ -5546,11 +5811,13 @@ mod tests {
             EcoStat { win_w: 5_000, raw_wins: 20 },
         );
 
+        let empty_timings: BTreeMap<String, ArchItemTiming> = BTreeMap::new();
         let clusters = cluster_kits_antique_medoid(
             &builds,
             &item_map,
             &item_costs,
             &non_boots_antiques,
+            &empty_timings,
         );
         assert_eq!(
             clusters.len(),

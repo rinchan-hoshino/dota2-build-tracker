@@ -4,10 +4,10 @@ use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use dbt::core::atlas::encode_atlas;
+use dbt::core::atlas::{encode_atlas, PortraitAtlas};
 use dbt::core::midway::data::{
-    Archetype, AuraGroup, ItemCategory, MidwayAffix, MidwayData, MidwayHero, MidwayItem,
-    MidwaySouvenir, OverlapGroup,
+    Archetype, AuraGroup, ItemCategory, ItemStats, MidwayAffix, MidwayData, MidwayHero,
+    MidwayItem, MidwaySouvenir, OverlapGroup, RECIPE_SCROLL_ICON_ID,
 };
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
@@ -46,169 +46,169 @@ fn plain_blurb_zh(id: &str) -> Option<&'static str> {
         "item_circlet" => "全属性+2的万金油合成小配件",
         "item_ring_of_protection" => "前期便宜补护甲的基础小戒指",
         "item_ring_of_regen" => "前期便宜补回血的基础小戒指",
-        "item_sobi_mask" => "前期便宜补回蓝的基础小面罩",
+        "item_sobi_mask" => "前期便宜补魔法恢复的基础小面罩",
         "item_wind_lace" => "便宜提移速，躲技能走位很顺手",
         "item_fluffy_hat" => "便宜直接加最大生命值的过渡小帽",
         "item_wizard_hat" => "便宜直接加最大魔法值的过渡小帽",
-        "item_blight_stone" => "普攻减怪2点护甲，物理前期性价比极高",
-        "item_orb_of_frost" => "普攻带减速还削怪回血，前期风筝好用",
-        "item_orb_of_venom" => "普攻让怪持续掉血，前期补一点魔伤",
-        "item_buckler" => "便宜给全队加护甲光环，前排辅助都能带",
+        "item_blight_stone" => "普通攻击减怪2点护甲，物理前期性价比极高",
+        "item_orb_of_frost" => "普通攻击带减速还削怪回血，前期风筝好用",
+        "item_orb_of_venom" => "普通攻击让怪持续掉血，前期补一点魔伤",
+        "item_buckler" => "便宜给全队加护甲光环，承伤辅助都能带",
         "item_headdress" => "便宜给全队加回血光环，前期稳血好用",
-        "item_ring_of_basilius" => "给全队加回蓝光环，法系开局不缺蓝",
+        "item_ring_of_basilius" => "给全队加魔法恢复光环，魔法开局魔法充裕",
         "item_boots_of_elves" => "加敏捷的中阶属性配件",
         "item_belt_of_strength" => "加力量的中阶属性配件",
         "item_blades_of_attack" => "便宜直接加物理攻击力的基础配件",
         "item_crown" => "全属性都加的中阶合成配件",
         "item_gloves" => "前期直接提攻速的便宜手套",
-        "item_robe" => "加智力的中阶法系属性配件",
-        "item_shawl" => "便宜加魔抗的过渡披巾，防法系怪",
+        "item_robe" => "加智力的中阶施法属性配件",
+        "item_shawl" => "便宜加魔抗的过渡披巾，防魔法敌人",
         "item_boots" => "基础移速鞋，早买早舒服，所有高级鞋底座",
         "item_chainmail" => "直接加护甲的性价比防具配件",
-        "item_bracer" => "前期加血加攻加肉度，近战前排极佳过渡",
-        "item_null_talisman" => "前期加蓝加回蓝加法强，法系极佳过渡",
+        "item_bracer" => "前期加血加攻加耐久，近战承伤极佳过渡",
+        "item_null_talisman" => "前期加魔法值加魔法恢复加技能增强，魔法极佳过渡",
         "item_wraith_band" => "前期加攻速加护甲，物理英雄极佳过渡",
         "item_broom_handle" => "加攻击护甲和近战攻击距离，前期舒服",
-        "item_dc_keen_optic" => "便宜加施法距离和回蓝，远程技能很舒服",
-        "item_voodoo_mask" => "放技能就能吸血续航，法系前期必备小件",
+        "item_dc_keen_optic" => "便宜加施法距离和魔法恢复，远程技能很舒服",
+        "item_voodoo_mask" => "放技能就能吸血续航，施法前期必备小件",
         "item_ring_of_health" => "大幅提高生命回复，前期扛伤稳血配件",
         "item_void_stone" => "大幅提高魔法回复，高频放技能必备配件",
         "item_energy_booster" => "直接加最大魔法值，合成秘法鞋和血精石",
-        "item_soul_ring" => "卖点血换蓝，前期缺蓝英雄稳放技能",
-        "item_dc_fairy_trinket" => "便宜加技能增强并略减耗蓝，法系好过渡",
+        "item_soul_ring" => "卖点血换魔法，前期魔法值不足英雄稳放技能",
+        "item_dc_fairy_trinket" => "便宜加技能增强并略减耗魔，施法好过渡",
         "item_chasm_stone" => "扩大技能作用范围，范围伤害英雄非常顺手",
         "item_cloak" => "直接加魔法抗性，合成笛子与永恒之盘配件",
-        "item_lifesteal" => "普攻吸血稳血线，物理前期最省心过渡件",
+        "item_lifesteal" => "普通攻击吸血稳血线，物理前期最省心过渡件",
         "item_quarterstaff" => "同时加一点攻击和攻速的合成小件",
         "item_shadow_amulet" => "原地隐身避仇恨或保队友，合成微光披风",
         "item_dc_tranquil_boots" => "主动奶目标400血，平时加移速和回血",
         "item_splintmail" => "加护甲的中阶防具，物理减伤过渡配件",
-        "item_helm_of_iron_will" => "同时加护甲和回血，前排硬扛小怪很稳",
+        "item_helm_of_iron_will" => "同时加护甲和回血，承伤硬扛小怪很稳",
         "item_blade_of_alacrity" => "加10点敏捷的高阶属性配件",
         "item_blitz_knuckles" => "直接加大量攻速的物理配件",
         "item_broadsword" => "直接加攻击力的物理合成配件",
         "item_diadem" => "全属性+6的高阶万金油合成配件",
         "item_ogre_axe" => "加10点力量的高阶属性配件",
         "item_staff_of_wizardry" => "加10点智力的高阶属性配件",
-        "item_vitality_booster" => "直接加250点生命值的肉装配件",
-        "item_falcon_blade" => "前期加血加攻加回蓝，物理开局极佳过渡",
-        "item_point_booster" => "同时加血量和蓝量的高阶核心配件",
+        "item_vitality_booster" => "直接加250点生命值的耐久配件",
+        "item_falcon_blade" => "前期加血加攻加魔法恢复，物理开局极佳过渡",
+        "item_point_booster" => "同时加生命值和魔法值的高阶核心配件",
         "item_pavise" => "给队友套250点物理护盾，前期保人好用",
         "item_talisman_of_evasion" => "提供闪避几率，防高攻物理小怪配件",
         "item_claymore" => "加高额攻击力的物理大剑配件",
         "item_aghanims_shard" => "永久解锁英雄魔晶技能升级，性价比极高",
-        "item_pers" => "同时提供高额回血与回蓝的合成件",
+        "item_pers" => "同时提供高额回血与魔法恢复的合成件",
         "item_platemail" => "加10点高额护甲，合成希瓦强袭的核心件",
         "item_power_treads" => "切属性加攻速移速，物理通用性价比鞋",
         "item_phase_boots" => "加速穿人加护甲攻击，近战追怪走位很顺",
-        "item_arcane_boots" => "主动给全队回150蓝，法系和团队续航鞋",
+        "item_arcane_boots" => "主动给全队恢复150点魔法，施法和团队续航鞋",
         "item_ghost" => "变虚无4秒完全免疫物理攻击，保命神小件",
         "item_mithril_hammer" => "加高额攻击力，合成黑皇杖和黯灭的配件",
         "item_ancient_janggo" => "主动全队加攻速移速，团队前期冲锋好装",
-        "item_oblivion_staff" => "加攻速回蓝智力的混合合成件",
-        "item_pelt_of_the_old_wolf" => "加血量与护甲，前排中期撑肉的实用配件",
-        "item_ring_of_tarrasque" => "提供高额回血和血量，肉装关键合成件",
-        "item_tiara_of_selemene" => "提供极高回蓝速度，技能流不再缺蓝",
-        "item_vanguard" => "高几率直接格挡小怪普攻，前排前期神装",
-        "item_veil_of_discord" => "开主动让周围怪多吃8%技能伤害，法系增伤",
+        "item_oblivion_staff" => "加攻速魔法恢复智力的混合合成件",
+        "item_pelt_of_the_old_wolf" => "加血量与护甲，承伤中期撑耐久的实用配件",
+        "item_ring_of_tarrasque" => "提供高额回血和血量，耐久关键合成件",
+        "item_tiara_of_selemene" => "提供极高魔法恢复速度，技能流不再魔法值不足",
+        "item_vanguard" => "高几率直接格挡小怪普通攻击，承伤前期神装",
+        "item_veil_of_discord" => "开主动让周围怪多吃8%技能伤害，魔法增伤",
         "item_mekansm" => "主动给全队瞬间回250血，团队保命奶装",
         "item_mask_of_madness" => "开狂热暴涨100攻速和吸血，但期间会沉默自己",
-        "item_vampire_fangs" => "同时提供普攻吸血与技能吸血的续航好件",
+        "item_vampire_fangs" => "同时提供普通攻击吸血与技能吸血的续航好件",
 
         // Mid & Core normal items
-        "item_lesser_crit" => "普攻30%几率160%暴击，合成大炮前的输出件",
+        "item_lesser_crit" => "普通攻击30%几率160%暴击，代达罗斯之殇合成件",
         "item_dragon_lance" => "远程直接加攻击距离和敏捷血量，站位更安全",
         "item_hyperstone" => "直接加60点超高攻速的大件核心配件",
-        "item_kaya" => "加技能伤害和回蓝，法系核心三刀之一",
+        "item_kaya" => "加技能伤害和魔法恢复，魔法核心三刀之一",
         "item_dc_quickening_charm" => "直接缩短所有技能和物品冷却，万金油神配件",
-        "item_sange" => "加血加状态抗性和吸血增强，前排核心三刀之一",
-        "item_dc_vambrace" => "可切换主属性加15点，附带攻速或法强很百搭",
+        "item_sange" => "加血加状态抗性和吸血增强，承伤核心三刀之一",
+        "item_dc_vambrace" => "可切换主属性加15点，附带攻速或技能增强很百搭",
         "item_yasha" => "加敏捷攻速和移速，物理核心三刀之一",
-        "item_aether_lens" => "大幅加施法距离和回蓝，远程安全丢技能",
+        "item_aether_lens" => "大幅加施法距离和魔法恢复，远程安全丢技能",
         "item_glimmer_cape" => "给队友或自己隐身加魔抗护盾，救人躲技能",
         "item_demon_edge" => "直接加高额攻击力的物理顶级散件",
         "item_force_staff" => "把目标往前推600码，躲首领地板技或救队友",
         "item_vladmir" => "全队20%吸血+18%攻击+护甲光环，队里必出一件",
-        "item_blink" => "1200码瞬间位移，躲首领大招或先手开团",
+        "item_blink" => "1200码瞬间位移，躲首领终极技能或先手开团",
         "item_rod_of_atos" => "远程缠绕定身怪物2秒，稳控高危怪",
         "item_armlet" => "开启暴涨力量攻击和护甲，近战拼命输出装",
-        "item_specialists_array" => "远程普攻30%分裂打多目标，物理清群怪利器",
-        "item_solar_crest" => "给大哥套350物理盾加60攻速护甲，顶级辅助装",
-        "item_consecrated_wraps" => "定期叠层加移速和坦度，前排法系拉扯好用",
+        "item_specialists_array" => "远程普通攻击30%分裂打多目标，物理清群怪利器",
+        "item_solar_crest" => "给核心套350物理盾加60攻速护甲，顶级辅助装",
+        "item_consecrated_wraps" => "定期叠层加移速和耐久，承伤施法拉扯好用",
         "item_cyclone" => "吹风无敌2.5秒躲致命技能，还能驱散负面",
         "item_phylactery" => "单体技能附带额外伤害和减速，技能流前期利器",
-        "item_echo_sabre" => "普攻双连击减速，搭充能+1每刀连击勿急升鱼叉",
-        "item_dc_enchanted_quiver" => "定期强化普攻必中加275魔伤并加远程射程",
+        "item_echo_sabre" => "普通攻击双连击减速，搭充能+1每刀连击勿急升鱼叉",
+        "item_dc_enchanted_quiver" => "定期强化普通攻击必中加275魔伤并加远程射程",
         "item_meteor_hammer" => "引导砸陨星造成大范围眩晕和持续灼烧",
-        "item_witch_blade" => "普攻附带按智力结算的毒伤和减速，智力输出装",
+        "item_witch_blade" => "普通攻击附带按智力结算的毒伤和减速，智力输出装",
         "item_eagle" => "加25点高额敏捷的顶级属性散件",
         "item_mystic_staff" => "加25点高额智力的顶级属性散件",
         "item_reaver" => "加25点高额力量的顶级属性散件",
         "item_ultimate_orb" => "全属性+15的顶级全能合成散件",
-        "item_maelstrom" => "普攻25%触发弹射闪电，物理前期清群怪首选",
+        "item_maelstrom" => "普通攻击25%触发弹射闪电，物理前期清群怪首选",
         "item_dagon" => "一键高额单体魔法爆发并带技能吸血，1级可升级",
-        "item_soul_booster" => "大幅同时加血量与蓝量，合成玲珑心血精石",
-        "item_mage_slayer" => "普攻大幅削弱怪的技能伤害，扛法系首领神装",
+        "item_soul_booster" => "大幅同时加生命值与魔法值，合成玲珑心血精石",
+        "item_mage_slayer" => "普通攻击大幅削弱怪的技能伤害，扛魔法首领神装",
         "item_orchid" => "沉默敌人5秒并在结束时结算30%额外爆发伤害",
         "item_relic" => "直接加超高攻击力的顶级散件，合成辉耀和圣剑类",
-        "item_desolator" => "普攻减怪6点护甲还能叠攻击，物理破防增伤",
+        "item_desolator" => "普通攻击减怪6点护甲还能叠攻击，物理破防增伤",
         "item_crimson_guard" => "开盾让全队7秒内格挡大量物理伤害，抗群怪神装",
-        "item_pipe" => "给全队套425魔法护盾加魔抗光环，扛法系首领神装",
-        "item_ristuls_devotion" => "大祭品升级版，全队物理+技能双吸血加攻击光环",
-        "item_bfury" => "近战普攻带大范围分裂溅射，清怪速度起飞",
-        "item_kaya_and_sange" => "加法强血量和状态抗性，法系既能打又站得住",
+        "item_pipe" => "给全队套425魔法护盾加魔抗光环，扛魔法首领神装",
+        "item_ristuls_devotion" => "统御头盔升级版，全队物理+技能双吸血加攻击光环",
+        "item_bfury" => "近战普通攻击带大范围分裂溅射，清怪速度起飞",
+        "item_kaya_and_sange" => "加技能增强血量和状态抗性，魔法既能打又站得住",
         "item_moon_shard" => "巨额攻速还能直接吃掉腾格子，后期物理拉满",
         "item_sange_and_yasha" => "加移速攻速血量和抗性，物理拉扯手感最顺",
-        "item_yasha_and_kaya" => "加法强施法速度和移速，技能连招丝滑流畅",
+        "item_yasha_and_kaya" => "加技能增强施法速度和移速，技能连招丝滑流畅",
         "item_black_king_bar" => "开启弱驱散+减益免疫+60%魔抗，硬吃技能不暴毙",
-        "item_dagon_2" => "2级红杖，更高单体魔法爆发并带技能吸血",
-        "item_ultimate_scepter" => "全面升级英雄大招或关键技能，多数英雄质变装",
+        "item_dagon_2" => "2级达贡之神力，更高单体魔法爆发并带技能吸血",
+        "item_ultimate_scepter" => "全面升级英雄终极技能或关键技能，多数英雄质变装",
         "item_dc_boots_of_bearing" => "全队加50攻速15%移速且免减速，高级团队冲锋鞋",
-        "item_guardian_greaves" => "大鞋主动全队回血回蓝还能自我驱散，辅助核心",
-        "item_shivas_guard" => "范围冰环减速增伤并削怪回血，前排法系全能甲",
-        "item_hurricane_pike" => "大推推拉开距离且远程连射5下无视距离，保命输出一体",
+        "item_guardian_greaves" => "卫士胫甲主动全队回血恢复魔法还能自我驱散，辅助核心",
+        "item_shivas_guard" => "范围冰环减速增伤并削怪回血，承伤魔法全能甲",
+        "item_hurricane_pike" => "飓风长戟拉开距离且远程连射5下无视距离，保命输出一体",
         "item_manta" => "分身躲技能+自我驱散，还能多两个幻象一起打",
         "item_gungir" => "大范围群体缠绕定怪，控场清群怪两不误",
-        "item_bloodstone" => "开启技能吸血飙到70%外加减魔抗光环，法坦站撸神装",
+        "item_bloodstone" => "开启技能吸血飙到70%外加减魔抗光环，耐久施法神装",
         "item_harpoon" => "回音刃升级版，把怪拉过来直接两连击减速",
-        "item_radiance" => "周围每秒持续灼烧清群怪并带闪避，前排挂机输出",
-        "item_crellas_crozier" => "主动虚无免疫物理4秒并加法强，法系保命增伤杖",
+        "item_radiance" => "周围每秒持续灼烧清群怪并带闪避，承伤持续输出",
+        "item_crellas_crozier" => "主动虚无免疫物理4秒并加技能增强，魔法保命增伤杖",
         "item_butterfly" => "超高敏捷攻速加闪避，敏捷物理后期攻防一体",
         "item_monkey_king_bar" => "80%无视闪避并附带额外魔伤，专治高闪避怪",
-        "item_refresher" => "一键重置全部技能和物品冷却，双大招瞬间清场",
+        "item_refresher" => "一键重置全部技能和物品冷却，双终极技能瞬间清场",
         "item_satanic" => "开启弱驱散+175%超高吸血，残血两下吸满站撸",
-        "item_octarine_core" => "全面缩短技能与物品冷却并加大量血蓝，法系核心",
+        "item_octarine_core" => "全面缩短技能与物品冷却并加大量生命与魔法值，施法核心",
         "item_assault" => "全队加攻速护甲并减怪护甲，团队物理顶级光环",
-        "item_greater_crit" => "普攻30%几率225%超高暴击，物理后期最高输出",
-        "item_dagon_3" => "3级红杖，高额单体魔法爆发并带技能吸血",
+        "item_greater_crit" => "普通攻击30%几率225%超高暴击，物理后期最高输出",
+        "item_dagon_3" => "3级达贡之神力，高额单体魔法爆发并带技能吸血",
         "item_ethereal_blade" => "把目标变虚无并大幅放大其受到的魔法伤害",
-        "item_caduceus" => "推推棒升级版，推人600码同时触发额外技能伤害",
-        "item_mjollnir" => "大电锤高攻速连锁闪电，套电盾挨打也能电全场",
-        "item_skadi" => "普攻大幅减速并削弱首领回血，全属性巨肉输出装",
-        "item_hydras_breath" => "普攻多重箭齐射还带百分比剧毒，远程物理清场神装",
+        "item_caduceus" => "原力法杖升级版，推人600码同时触发额外技能伤害",
+        "item_mjollnir" => "雷神之锤高攻速连锁闪电，套电盾挨打也能电全场",
+        "item_skadi" => "普通攻击大幅减速并削弱首领回血，全属性耐久输出装",
+        "item_hydras_breath" => "普通攻击多重箭齐射还带百分比剧毒，远程物理清场神装",
         "item_berserkers_sabatons" => "臂章鞋开启加攻加力加甲还能穿人，近战物理极品鞋",
-        "item_devastator" => "圣斧普攻挂智力毒伤并大幅减怪魔抗，智力普攻神装",
+        "item_devastator" => "圣斧普通攻击挂智力毒伤并大幅减怪魔抗，智力攻击神装",
         "item_starforge" => "高级陨星锤，更大范围砸晕清群怪并补全属性",
         "item_bloodthorn" => "沉默敌人5秒且期间攻击必中，结束后炸60%总伤",
-        "item_dagon_4" => "4级红杖，超高单体魔法爆发并带技能吸血",
-        "item_arcane_blink" => "1400码超远闪现，落地立刻回血回蓝，法系顶级位移",
-        "item_overwhelming_blink" => "跳进怪堆炸范围伤害并减速，前排开团神位移",
+        "item_dagon_4" => "4级达贡之神力，超高单体魔法爆发并带技能吸血",
+        "item_arcane_blink" => "1400码超远闪现，落地立刻恢复生命与魔法，施法顶级位移",
+        "item_overwhelming_blink" => "跳进怪堆炸范围伤害并减速，承伤开团神位移",
         "item_swift_blink" => "跳完暴涨移速攻速和相位穿人，尾王躲技能输出兼备",
         "item_wind_waker" => "吹起自己能移动躲致命伤，也能救队友，保命天花板",
-        "item_dagon_5" => "满级5级红杖，极致单体魔法瞬间蒸发并大口吸血",
+        "item_dagon_5" => "满级5级达贡之神力，极致单体魔法瞬间蒸发并大口吸血",
 
         // All 28 Active Antiques (zero blank, zero cryptic tags!)
         "item_necronomicon" => "召唤死灵战士与射手协同输出，1级古董召唤书",
-        "item_dc_minotaur_horn" => "带3秒魔免高速冲锋撞晕一路怪，前排切入保命神装",
+        "item_dc_minotaur_horn" => "带3秒减益免疫高速冲锋撞晕一路怪，承伤切入保命神装",
         "item_necronomicon_2" => "2级死灵书，召唤更强双死灵协同清怪并反隐",
         "item_dc_khanda" => "单体技能附带60%攻击力暴击魔伤，物理技能流核爆装",
-        "item_dc_timeless_relic" => "大幅提高技能伤害并延长所有负面控制时间，法系神古董",
-        "item_dc_princes_knife" => "周期普攻直接把怪变羊1.5秒，自带强控的物理古董",
+        "item_dc_timeless_relic" => "大幅提高技能伤害并延长所有负面控制时间，施法神古董",
+        "item_dc_princes_knife" => "周期普通攻击直接把怪变羊1.5秒，自带强控的物理古董",
         "item_dc_force_boots" => "推自己750码还能驱散，且被动+200施法距离的顶级鞋",
         "item_dc_paladin_sword" => "高额攻击力加吸血与治疗增强，物理站撸续航神古董",
         "item_necronomicon_3" => "3级死灵书，召唤高伤死灵小队帮你分摊伤害和清场",
         "item_dc_havoc_hammer" => "把周围怪拉一起重击减速并按力量炸魔伤，力量英雄神装",
-        "item_dc_spell_prism" => "全技能和物品大幅减冷却加全属性，法系通用神器",
+        "item_dc_spell_prism" => "全技能和物品大幅减冷却加全属性，施法通用神器",
         "item_treads_of_ermacor" => "超级动力鞋，可切+30主属性并附带+12其他全属性",
         "item_dc_elven_tunic" => "高额攻速移速与闪避三合一，物理拉扯手感拉满",
         "item_wand_of_the_brine" => "给队友套3秒无敌回血泡泡，极限保人救命的顶级古董",
@@ -219,12 +219,12 @@ fn plain_blurb_zh(id: &str) -> Option<&'static str> {
         "item_watchers_gaze" => "石化前方锥形敌人4秒并让其多吃25%物理伤害，强控增伤",
         "item_dc_vindicators_axe" => "开启加100攻速移速且被控时获高额护甲，狂战输出斧",
         "item_necronomicon_4" => "冥灵书一口气召唤4个大恶魔持续65秒，召唤流毕业神器",
-        "item_dc_ballista" => "远程+350射程，普攻必中加250魔伤还带击退",
-        "item_dc_penta_edged_sword" => "周期普攻必暴185%，还大幅减怪移速和攻速",
-        "item_dc_trident" => "散华夜叉慧光三刀合一，攻速移速法强抗性全属性拉满",
+        "item_dc_ballista" => "远程+350射程，普通攻击必中加250魔伤还带击退",
+        "item_dc_penta_edged_sword" => "周期普通攻击必暴185%，还大幅减怪移速和攻速",
+        "item_dc_trident" => "散华夜叉慧光三刀合一，攻速移速技能增强抗性全属性拉满",
         "item_dc_apex" => "按百分比巨幅放大主属性，后期属性暴涨的毕业神器",
         "item_dc_arcanists_armor" => "开盾给全队套425纯伤护盾加25%反伤，全队减伤神甲",
-        "item_dc_devils_will" => "900魔伤爆发加技能增幅被动，法系单点秒杀毕业古董",
+        "item_dc_devils_will" => "900魔伤爆发加技能增幅被动，魔法单点秒杀毕业古董",
         "item_dc_vermillion_robe" => "给全队套7秒全物理格挡并附带范围灼烧，高难最贵神袍",
         _ => return None,
     };
@@ -834,10 +834,9 @@ pub fn cmd_build_midway(repo_root: &Path, args: &[String]) -> Result<(), String>
             })
             .unwrap_or(0.0) as f32;
         let desc_en = raw["description_en"].as_str().unwrap_or("");
-        let has_active = desc_en.contains("Active:") || desc_en.contains("Use:");
-        let has_toggle = desc_en.contains("Toggle:");
-        let is_toggle = has_toggle && !has_active;
-        let active = has_active && !is_toggle;
+        let meta = extract_item_official_meta(&id, raw);
+        let active = meta.active;
+        let is_toggle = meta.is_toggle;
         let (core_archetypes, utility_archetypes, archetypes) =
             classify_item_taxonomy(&id, raw.get("values"), desc_en);
         let is_boots = has_boots(&id, &boots_ids, 0);
@@ -870,6 +869,12 @@ pub fn cmd_build_midway(repo_root: &Path, args: &[String]) -> Result<(), String>
             active,
             cooldown,
             is_toggle,
+            behavior: meta.behavior,
+            mana_cost: meta.mana_cost,
+            has_passive_cd: meta.has_passive_cd,
+            is_aoe_scalable: meta.is_aoe_scalable,
+            stats: meta.stats,
+            stat_passive_gold_value: meta.stat_passive_gold_value,
             archetypes,
             core_archetypes,
             utility_archetypes,
@@ -1127,7 +1132,7 @@ pub fn cmd_build_midway(repo_root: &Path, args: &[String]) -> Result<(), String>
     let team_auras = vec![
         AuraGroup {
             key: "lifesteal".into(),
-            zh: "大祭品".into(),
+            zh: "统御头盔".into(),
             ids: vec!["item_vladmir".into(), "item_ristuls_devotion".into()],
         },
         AuraGroup {
@@ -1193,6 +1198,27 @@ pub fn cmd_build_midway(repo_root: &Path, args: &[String]) -> Result<(), String>
     let assets_dir = repo_root.join("assets");
     fs::create_dir_all(&assets_dir).map_err(|e| format!("create assets dir: {e}"))?;
 
+    // Append official generic recipe scroll icon (`ui.recipe`) at fixed RECIPE_SCROLL_ICON_ID.
+    if let Some(rel) = icons_v
+        .get("ui")
+        .and_then(|u| u.get("recipe"))
+        .and_then(|v| v.as_str())
+    {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(6))
+            .timeout_read(Duration::from_secs(12))
+            .build();
+        let recipe_jpg = if skip_download {
+            let cf = cache_dir.join("ui_recipe.jpg");
+            fs::read(&cf).ok().filter(|b| b.len() > 200)
+        } else {
+            fetch_or_cache_icon(&agent, &cache_dir, "ui_recipe", Some(rel))
+        };
+        if let Some(jpg) = recipe_jpg {
+            atlas_entries.push((RECIPE_SCROLL_ICON_ID, jpg));
+        }
+    }
+
     let json_bytes = serde_json::to_vec(&midway_data).map_err(|e| format!("serialize midway_data: {e}"))?;
     let data_path = assets_dir.join("midway_data.json");
     fs::write(&data_path, &json_bytes).map_err(|e| format!("write {}: {e}", data_path.display()))?;
@@ -1257,8 +1283,45 @@ fn fetch_or_cache_square_icon(
                     .is_ok()
                     && raw.len() > 100
                 {
-                    if let Ok(img) = image::load_from_memory(&raw) {
-                        let rgba = img.resize_exact(64, 64, FilterType::Lanczos3).to_rgba8();
+                    let decoded_rgba: Option<image::RgbaImage> = if rel_path.ends_with(".svg") {
+                        let opt = resvg::usvg::Options::default();
+                        resvg::usvg::Tree::from_data(&raw, &opt).ok().and_then(|tree| {
+                            let sz = tree.size();
+                            if sz.width() <= 0.0 || sz.height() <= 0.0 {
+                                return None;
+                            }
+                            let mut pixmap = resvg::tiny_skia::Pixmap::new(64, 64)?;
+                            let sx = 64.0 / sz.width();
+                            let sy = 64.0 / sz.height();
+                            let scale = sx.min(sy);
+                            let tx = (64.0 - sz.width() * scale) * 0.5;
+                            let ty = (64.0 - sz.height() * scale) * 0.5;
+                            let xf = resvg::tiny_skia::Transform::from_scale(scale, scale)
+                                .post_translate(tx, ty);
+                            resvg::render(&tree, xf, &mut pixmap.as_mut());
+                            let mut rgba = image::RgbaImage::new(64, 64);
+                            for (i, chunk) in pixmap.data().chunks_exact(4).enumerate() {
+                                let a = chunk[3];
+                                let (r, g, b) = if a == 0 {
+                                    (0, 0, 0)
+                                } else {
+                                    let af = a as f32 / 255.0;
+                                    (
+                                        (chunk[0] as f32 / af).round().min(255.0) as u8,
+                                        (chunk[1] as f32 / af).round().min(255.0) as u8,
+                                        (chunk[2] as f32 / af).round().min(255.0) as u8,
+                                    )
+                                };
+                                rgba.put_pixel((i % 64) as u32, (i / 64) as u32, image::Rgba([r, g, b, a]));
+                            }
+                            Some(rgba)
+                        })
+                    } else {
+                        image::load_from_memory(&raw)
+                            .ok()
+                            .map(|img| img.resize_exact(64, 64, FilterType::Lanczos3).to_rgba8())
+                    };
+                    if let Some(rgba) = decoded_rgba {
                         let mut rgb = image::RgbImage::new(64, 64);
                         for (x, y, px) in rgba.enumerate_pixels() {
                             let a = px[3] as f32 / 255.0;
@@ -1318,16 +1381,24 @@ pub fn cmd_bake_aug_icons(repo_root: &Path, args: &[String]) -> Result<(), Strin
     let icons_v: Value = serde_json::from_str(&manifest_text)
         .map_err(|e| format!("Invalid JSON {}: {e}", manifest_path.display()))?;
 
-    // Collect deterministic sorted list of (key, rel_path) across abilities, souvenirs, and item_affixes.
+    // Collect deterministic sorted list of (key, rel_path) across abilities, souvenirs, item_affixes, event_affixes, and ui.eldritch.
     let mut ordered: BTreeMap<String, String> = BTreeMap::new();
-    for section in ["abilities", "souvenirs", "item_affixes"] {
+    for section in ["abilities", "souvenirs", "item_affixes", "event_affixes"] {
         if let Some(obj) = icons_v.get(section).and_then(|v| v.as_object()) {
             for (k, v) in obj {
-                if let Some(rel) = v.as_str().filter(|s| !s.is_empty() && !s.ends_with(".svg")) {
+                if let Some(rel) = v.as_str().filter(|s| !s.is_empty()) {
                     ordered.insert(k.clone(), rel.to_string());
                 }
             }
         }
+    }
+    if let Some(rel) = icons_v
+        .get("ui")
+        .and_then(|u| u.get("eldritch"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        ordered.insert("eldritch".to_string(), rel.to_string());
     }
 
     let jobs: Vec<(usize, String, String)> = ordered
@@ -1407,6 +1478,50 @@ pub fn cmd_bake_aug_icons(repo_root: &Path, args: &[String]) -> Result<(), Strin
     fs::write(&data_path, &updated_json)
         .map_err(|e| format!("write {}: {e}", data_path.display()))?;
 
+    // Also patch official generic recipe scroll icon (`ui.recipe`) into assets/midway_items.bin
+    // at RECIPE_SCROLL_ICON_ID without disturbing existing item icons or mined midway_data.json.
+    if let Some(rel) = icons_v
+        .get("ui")
+        .and_then(|u| u.get("recipe"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        let item_cache_dir = repo_root.join("target").join("midway_icon_cache");
+        let _ = fs::create_dir_all(&item_cache_dir);
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(6))
+            .timeout_read(Duration::from_secs(12))
+            .build();
+        let recipe_jpg = if skip_download {
+            let cf = item_cache_dir.join("ui_recipe.jpg");
+            fs::read(&cf).ok().filter(|b| b.len() > 200)
+        } else {
+            fetch_or_cache_icon(&agent, &item_cache_dir, "ui_recipe", Some(rel))
+        };
+        let recipe_jpg = recipe_jpg.ok_or_else(|| format!("Failed to fetch ui.recipe ({rel})"))?;
+        let items_bin_path = assets_dir.join("midway_items.bin");
+        let existing_bytes = fs::read(&items_bin_path)
+            .map_err(|e| format!("read {}: {e}", items_bin_path.display()))?;
+        let existing_atlas = PortraitAtlas::parse(&existing_bytes)
+            .map_err(|e| format!("parse {}: {e}", items_bin_path.display()))?;
+        let mut item_entries: Vec<(u16, Vec<u8>)> = existing_atlas
+            .entries()
+            .filter(|(id, _)| *id != RECIPE_SCROLL_ICON_ID)
+            .map(|(id, bytes)| (id, bytes.to_vec()))
+            .collect();
+        item_entries.sort_by_key(|(id, _)| *id);
+        item_entries.push((RECIPE_SCROLL_ICON_ID, recipe_jpg));
+        let new_items_bin = encode_atlas(&item_entries)?;
+        fs::write(&items_bin_path, &new_items_bin)
+            .map_err(|e| format!("write {}: {e}", items_bin_path.display()))?;
+        println!(
+            "Patched ui.recipe (id={RECIPE_SCROLL_ICON_ID}) into {} ({} entries, {:.1} KB)",
+            items_bin_path.display(),
+            item_entries.len(),
+            new_items_bin.len() as f64 / 1024.0
+        );
+    }
+
     println!(
         "Baked {} official ability/souvenir/item-affix icons ({} missing)\n  -> {} ({:.1} KB)\n  -> patched aug_icon_index in {} ({:.1} KB)",
         atlas_entries.len(),
@@ -1419,5 +1534,315 @@ pub fn cmd_bake_aug_icons(repo_root: &Path, args: &[String]) -> Result<(), Strin
     if !missing.is_empty() {
         eprintln!("Missing ({}): {:?}", missing.len(), &missing[..missing.len().min(10)]);
     }
+    Ok(())
+}
+
+struct OfficialItemMeta {
+    active: bool,
+    is_toggle: bool,
+    behavior: String,
+    mana_cost: f32,
+    has_passive_cd: bool,
+    is_aoe_scalable: bool,
+    stats: ItemStats,
+    stat_passive_gold_value: f32,
+}
+
+fn parse_last_num_str(s: &str) -> Option<f32> {
+    s.split_whitespace()
+        .filter_map(|t| t.trim_end_matches('%').parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+        .last()
+}
+
+fn parse_kv_f32(vals: &serde_json::Map<String, Value>, keys: &[&str]) -> f32 {
+    for &k in keys {
+        if let Some(v) = vals.get(k) {
+            let inner = v.as_object().and_then(|o| o.get("value")).unwrap_or(v);
+            if let Some(f) = inner.as_f64() {
+                return f as f32;
+            }
+            if let Some(s) = inner.as_str() {
+                if let Some(f) = parse_last_num_str(s) {
+                    return f;
+                }
+            }
+        }
+    }
+    0.0
+}
+
+fn extract_item_official_meta(id: &str, raw: &Value) -> OfficialItemMeta {
+    let behavior = raw["behavior"].as_str().unwrap_or("").trim().to_string();
+    let desc_en = raw["description_en"].as_str().unwrap_or("");
+    let cooldown = raw["cooldown"]
+        .as_f64()
+        .or_else(|| {
+            raw["cooldown"].as_str().and_then(|s| {
+                s.split_whitespace()
+                    .filter_map(|t| t.parse::<f64>().ok())
+                    .filter(|v| *v > 0.0)
+                    .last()
+            })
+        })
+        .unwrap_or(0.0) as f32;
+    let mana_cost = raw["mana_cost"]
+        .as_f64()
+        .or_else(|| {
+            raw["mana_cost"].as_str().and_then(|s| {
+                s.split_whitespace()
+                    .filter_map(|t| t.parse::<f64>().ok())
+                    .filter(|v| *v > 0.0)
+                    .last()
+            })
+        })
+        .unwrap_or(0.0) as f32;
+
+    let has_active_beh = behavior.contains("NO_TARGET")
+        || behavior.contains("UNIT_TARGET")
+        || behavior.contains("POINT");
+    let is_beh_toggle = behavior.contains("TOGGLE");
+    let is_beh_pure_passive =
+        behavior.contains("PASSIVE") && !has_active_beh && !is_beh_toggle;
+    let has_active_desc = desc_en.contains("Active:") || desc_en.contains("Use:");
+    let has_toggle_desc = desc_en.contains("Toggle:");
+
+    let is_toggle = if is_beh_toggle {
+        true
+    } else if is_beh_pure_passive {
+        false
+    } else {
+        has_toggle_desc && !has_active_desc
+    };
+    let active = if is_beh_pure_passive || is_toggle {
+        false
+    } else if has_active_beh {
+        true
+    } else {
+        has_active_desc
+    };
+    let has_passive_cd = !active && !is_toggle && cooldown > 0.0;
+
+    let empty_map = serde_json::Map::new();
+    let vals = raw
+        .get("values")
+        .and_then(|v| v.as_object())
+        .unwrap_or(&empty_map);
+
+    let is_aoe_scalable = vals.values().any(|v| {
+        v.as_object()
+            .and_then(|o| o.get("affected_by_aoe_increase"))
+            .is_some_and(|flag| {
+                flag.as_str() == Some("1") || flag.as_i64() == Some(1) || flag.as_bool() == Some(true)
+            })
+    });
+
+    let damage = parse_kv_f32(vals, &["bonus_damage", "damage_bonus", "bonus_attack_damage"]);
+    let str_ = parse_kv_f32(vals, &["bonus_strength", "bonus_str"]);
+    let agi = parse_kv_f32(vals, &["bonus_agility", "bonus_agi"]);
+    let int_ = parse_kv_f32(vals, &["bonus_intellect", "bonus_int"]);
+    let all_stats = parse_kv_f32(vals, &["bonus_all_stats", "bonus_stats"]);
+    let attack_speed = parse_kv_f32(vals, &["bonus_attack_speed", "attack_speed"]);
+    let armor = parse_kv_f32(vals, &["bonus_armor", "armor_bonus"]);
+    let magic_resist = parse_kv_f32(
+        vals,
+        &[
+            "bonus_magical_armor",
+            "magical_resistance",
+            "magic_resistance",
+            "bonus_magic_resist",
+        ],
+    );
+    let health = parse_kv_f32(vals, &["bonus_health", "bonus_hp"]);
+    let mana = parse_kv_f32(vals, &["bonus_mana"]);
+    let health_regen = parse_kv_f32(
+        vals,
+        &[
+            "bonus_health_regen",
+            "bonus_hp_regen",
+            "bonus_regen",
+            "health_regen",
+            "hp_regen",
+        ],
+    );
+    let mana_regen = parse_kv_f32(vals, &["bonus_mana_regen", "mana_regen"]);
+    let move_speed = parse_kv_f32(
+        vals,
+        &["bonus_movement_speed", "bonus_movement_speed_melee"],
+    );
+    let move_speed_pct = parse_kv_f32(
+        vals,
+        &["movement_speed_percent_bonus", "bonus_movement_speed_pct"],
+    );
+    let evasion = parse_kv_f32(vals, &["bonus_evasion", "evasion"]);
+    let spell_amp = parse_kv_f32(vals, &["spell_amp", "spell_damage_amp"]);
+    let cast_range = parse_kv_f32(vals, &["cast_range_bonus"]);
+    let status_resist = parse_kv_f32(vals, &["status_resistance"]);
+    let lifesteal = parse_kv_f32(vals, &["lifesteal_percent"]);
+    let spell_lifesteal = parse_kv_f32(vals, &["spell_lifesteal"]);
+    let manacost_reduction = parse_kv_f32(vals, &["manacost_reduction"]);
+    let cooldown_reduction = parse_kv_f32(vals, &["bonus_cooldown", "cooldown_reduction"]);
+    let crit_chance = parse_kv_f32(vals, &["crit_chance"]);
+    let crit_mult = parse_kv_f32(vals, &["crit_multiplier"]);
+    let corruption_armor = parse_kv_f32(vals, &["corruption_armor"]).abs();
+
+    // Scaling passive DPS gold value (scales with `item_stat_bonus` +50% stats & passives!)
+    let crit_gold = if crit_chance > 0.0 && crit_mult > 100.0 {
+        (crit_chance / 100.0) * (crit_mult - 100.0) * 105.0
+    } else {
+        0.0
+    };
+    let corr_gold = corruption_armor * 240.0;
+    let cleave = parse_kv_f32(vals, &["cleave_damage_percent"]);
+    let chain_c = parse_kv_f32(vals, &["chain_chance"]);
+    let chain_d = parse_kv_f32(vals, &["chain_damage"]);
+    let aura_dmg = parse_kv_f32(vals, &["aura_damage"]);
+    let proc_dmg = parse_kv_f32(
+        vals,
+        &[
+            "proc_damage_heroes",
+            "bonus_chance_damage",
+            "bash_damage",
+            "proc_damage",
+            "certain_strike_damage",
+        ],
+    );
+    let mut proc_ch = parse_kv_f32(vals, &["bonus_chance", "bash_chance_melee", "proc_chance"]);
+    if proc_dmg > 0.0 && proc_ch <= 0.0 {
+        proc_ch = 25.0;
+    }
+    let mut extra_dps = cleave * 24.0
+        + (chain_c / 100.0) * chain_d * 30.0
+        + aura_dmg * 32.0
+        + (proc_ch / 100.0) * proc_dmg * 25.0;
+    if matches!(id, "item_echo_sabre" | "item_harpoon") {
+        extra_dps += 1100.0;
+    }
+    let passive_dps_gold = crit_gold + corr_gold + extra_dps;
+
+    let atk_rng = parse_kv_f32(vals, &["base_attack_range", "attack_range_bonus"]);
+    let aura_arm = parse_kv_f32(vals, &["aura_positive_armor", "bonus_aoe_armor"]).abs();
+    let aura_as = parse_kv_f32(vals, &["aura_attack_speed"]).abs();
+    let aura_hr = parse_kv_f32(vals, &["aura_health_regen"]);
+    let aura_mr = parse_kv_f32(vals, &["aura_mana_regen"]);
+    let block = parse_kv_f32(vals, &["block_damage_melee"]);
+    let hp_amp = parse_kv_f32(vals, &["hp_regen_amp"]);
+    let mp_amp = parse_kv_f32(vals, &["mana_regen_multiplier"]);
+    let rest_red = parse_kv_f32(vals, &["restoration_reduction"]);
+    let passive_util_gold = atk_rng * 5.0
+        + aura_arm * 140.0
+        + aura_as * 20.0
+        + aura_hr * 80.0
+        + aura_mr * 140.0
+        + block * 15.0
+        + hp_amp * 20.0
+        + mp_amp * 20.0
+        + rest_red * 18.0;
+
+    let stats = ItemStats {
+        damage,
+        str_,
+        agi,
+        int_,
+        all_stats,
+        attack_speed,
+        armor,
+        magic_resist,
+        health,
+        mana,
+        health_regen,
+        mana_regen,
+        move_speed,
+        move_speed_pct,
+        evasion,
+        spell_amp,
+        cast_range,
+        status_resist,
+        lifesteal,
+        spell_lifesteal,
+        manacost_reduction,
+        cooldown_reduction,
+        crit_chance,
+        crit_mult,
+        corruption_armor,
+        passive_dps_gold,
+        passive_util_gold,
+    };
+    let stat_passive_gold_value = (stats.general_gold_value() * 10.0).round() / 10.0;
+
+    OfficialItemMeta {
+        active,
+        is_toggle,
+        behavior,
+        mana_cost,
+        has_passive_cd,
+        is_aoe_scalable,
+        stats,
+        stat_passive_gold_value,
+    }
+}
+
+/// Patch all 199 `MidwayItem` records in `assets/midway_data.json` from official
+/// `src/core/midway/mom_data/items.json` without disturbing mined archetype/visitor data.
+pub fn cmd_bake_item_stats(repo_root: &Path) -> Result<(), String> {
+    let items_path = repo_root.join("src/core/midway/mom_data/items.json");
+    let items_text = fs::read_to_string(&items_path)
+        .map_err(|e| format!("read {}: {e}", items_path.display()))?;
+    let raw_items: Vec<Value> = serde_json::from_str(&items_text)
+        .map_err(|e| format!("parse {}: {e}", items_path.display()))?;
+    let by_id: HashMap<String, Value> = raw_items
+        .into_iter()
+        .filter_map(|v| {
+            let id = v.get("id")?.as_str()?.to_string();
+            Some((id, v))
+        })
+        .collect();
+
+    let data_path = repo_root.join("assets/midway_data.json");
+    let raw_data = fs::read(&data_path)
+        .map_err(|e| format!("read {}: {e}", data_path.display()))?;
+    let mut midway_data: MidwayData = serde_json::from_slice(&raw_data)
+        .map_err(|e| format!("parse {}: {e}", data_path.display()))?;
+
+    let mut matched = 0usize;
+    let mut fixed_passive_flags = 0usize;
+    let mut passive_cd_count = 0usize;
+    let mut aoe_count = 0usize;
+
+    for it in &mut midway_data.items {
+        let Some(raw) = by_id.get(&it.id) else {
+            return Err(format!("Item `{}` missing from mom_data/items.json!", it.id));
+        };
+        let meta = extract_item_official_meta(&it.id, raw);
+        if it.active && !meta.active && !meta.is_toggle {
+            fixed_passive_flags += 1;
+        }
+        it.active = meta.active;
+        it.is_toggle = meta.is_toggle;
+        it.behavior = meta.behavior;
+        it.mana_cost = meta.mana_cost;
+        it.has_passive_cd = meta.has_passive_cd;
+        it.is_aoe_scalable = meta.is_aoe_scalable;
+        it.stats = meta.stats;
+        it.stat_passive_gold_value = meta.stat_passive_gold_value;
+        if it.has_passive_cd {
+            passive_cd_count += 1;
+        }
+        if it.is_aoe_scalable {
+            aoe_count += 1;
+        }
+        matched += 1;
+    }
+
+    let updated_json = serde_json::to_vec(&midway_data)
+        .map_err(|e| format!("serialize midway_data: {e}"))?;
+    fs::write(&data_path, &updated_json)
+        .map_err(|e| format!("write {}: {e}", data_path.display()))?;
+    println!(
+        "Baked official stats & passives for {matched}/{} items -> {} ({:.1} KB)\n  fixed_passive_active_flags={fixed_passive_flags}, has_passive_cd={passive_cd_count}, is_aoe_scalable={aoe_count}",
+        midway_data.items.len(),
+        data_path.display(),
+        updated_json.len() as f64 / 1024.0
+    );
     Ok(())
 }

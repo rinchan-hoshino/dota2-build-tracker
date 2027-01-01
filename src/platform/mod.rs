@@ -1,6 +1,10 @@
+#[cfg(windows)]
 pub mod app;
+#[cfg(windows)]
 pub mod capture;
+#[cfg(windows)]
 pub mod d2d;
+#[cfg(windows)]
 pub mod gpui_app;
 pub mod gpui_assets;
 pub mod gpui_bevel;
@@ -8,12 +12,19 @@ pub mod gpui_chrome;
 pub mod gpui_draft;
 pub mod gpui_midway;
 pub mod gpui_theme;
+#[cfg(windows)]
 pub mod gsi_server;
+#[cfg(windows)]
 pub mod midway_overlay;
+#[cfg(windows)]
 pub mod single_instance;
+#[cfg(windows)]
 pub mod steam;
+#[cfg(windows)]
 pub mod updater;
+#[cfg(windows)]
 pub mod win32_hwnd_glue;
+#[cfg(windows)]
 pub mod winhttp;
 
 use crate::core::midway::data::MidwayDb;
@@ -38,11 +49,13 @@ pub const EMBEDDED_MIDWAY_AUG_ICONS: &[u8] = include_bytes!("../../assets/midway
 /// Embedded official Dota 2 Build Tracker (DBT) brand icon PNG.
 pub const EMBEDDED_BRAND_ICON: &[u8] = include_bytes!("../../assets/icon.png");
 
+#[cfg(windows)]
 pub fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// Open an HTTPS URL in the user's default browser via `ShellExecuteW`.
+#[cfg(windows)]
 pub fn open_url_in_browser(url: &str) {
     if !url.starts_with("https://") {
         return;
@@ -67,6 +80,7 @@ pub fn open_url_in_browser(url: &str) {
 }
 
 /// Copy UTF-8 text to the Windows clipboard as `CF_UNICODETEXT`.
+#[cfg(windows)]
 pub fn copy_text_to_clipboard(hwnd: windows::Win32::Foundation::HWND, text: &str) -> bool {
     use windows::Win32::Foundation::{GlobalFree, HANDLE};
     use windows::Win32::System::DataExchange::{

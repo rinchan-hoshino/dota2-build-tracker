@@ -54,9 +54,9 @@ pub const MIDWAY_ARCH_CAPSULE_H_DIP: f32 = 30.0;
 #[allow(dead_code)]
 pub const MIDWAY_SECTION_BAR_H_DIP: f32 = 28.0;
 #[allow(dead_code)]
-pub const KIT_EXPANDED_H_DIP: f32 = 198.0;
+pub const KIT_EXPANDED_H_DIP: f32 = 204.0;
 #[allow(dead_code)]
-pub const MIDWAY_KIT_ROW_H_DIP: f32 = 56.0;
+pub const MIDWAY_KIT_ROW_H_DIP: f32 = 62.0;
 #[allow(dead_code)]
 pub const KIT_SLOT_GAP_DIP: f32 = 2.0;
 

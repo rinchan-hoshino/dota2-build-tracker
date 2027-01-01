@@ -1,3 +1,3 @@
 pub mod core;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "macos-gpui-preview"))]
 pub mod platform;

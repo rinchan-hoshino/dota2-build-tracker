@@ -520,6 +520,10 @@ fn archetype_i18n(arch_id: &str) -> Option<[&'static str; 8]> {
             "Counter Helix", "Контратака спиралью", "カウンターヘリックス", "반격의 나선",
             "Gegenspirale", "Contre-hélice", "Contraataque espiral", "Contra-Hélice",
         ],
+        "axe_battle_hunger" => [
+            "Battle Hunger", "Жажда битвы", "バトルハンガー", "전투의 갈망",
+            "Kampfeshunger", "Faim de combat", "Sed de batalla", "Fome de Batalha",
+        ],
         "bex_bex_tendril_damage" => [
             "Eldritch Tendril", "Щупальца бездны", "彼端の触手", "기괴한 촉수",
             "Abgrund-Ranken", "Vrilles sinistres", "Zarcillos abisales", "Gavinhas Abissais",
@@ -543,6 +547,14 @@ fn archetype_i18n(arch_id: &str) -> Option<[&'static str; 8]> {
         "dark_seer_dark_seer_ion" => [
             "Ion Shell", "Ионный щит", "イオンシェル", "이온 껍질",
             "Ionenschild", "Bouclier ionique", "Escudo iónico", "Escudo Iônico",
+        ],
+        "dark_seer_vacuum" => [
+            "Vacuum", "Вакуум", "バキューム", "진공",
+            "Vakuum", "Vide", "Vacío", "Vácuo",
+        ],
+        "dark_seer_wall_of_replica" => [
+            "Wall of Replica", "Стена реплик", "ウォール・オブ・レプリカ", "복제의 벽",
+            "Wand der Repliken", "Mur de répliques", "Muro de réplica", "Muralha da Réplica",
         ],
         "dawnbreaker_phys_luminosity" => [
             "Luminosity", "Свечение", "ルミノシティ", "광휘",
@@ -587,6 +599,14 @@ fn archetype_i18n(arch_id: &str) -> Option<[&'static str; 8]> {
         "invoker_magic_alacrity" => [
             "Alacrity", "Проворство", "アラクリティ", "민첩성",
             "Behendigkeit", "Vivacité", "Presteza", "Prontidão",
+        ],
+        "invoker_magic_meteor" => [
+            "Chaos Meteor", "Метеор хаоса", "カオスメテオ", "혼돈의 유성",
+            "Chaosmeteor", "Météore du chaos", "Meteoro del caos", "Meteoro do Caos",
+        ],
+        "invoker_magic_emp" => [
+            "E.M.P.", "ЭМИ", "E.M.P.", "전자기 펄스",
+            "E.M.P.", "I.E.M.", "P.E.M.", "P.E.M.",
         ],
         "keeper_of_the_light_keeper_of_the_2" => [
             "Illuminate", "Озарение", "イルミネート", "천상의 빛",
@@ -652,6 +672,10 @@ fn archetype_i18n(arch_id: &str) -> Option<[&'static str; 8]> {
             "Unleash", "Освобождение", "アンリーシュ", "해방",
             "Entfesseln", "Déchaînement", "Desatar", "Liberar",
         ],
+        "marci_bodyguard" => [
+            "Bodyguard", "Телохранитель", "ボディガード", "경호원",
+            "Leibwächter", "Garde du corps", "Guardaespaldas", "Guarda-Costas",
+        ],
         "mars_mars_arena_of" => [
             "Arena of Blood", "Арена крови", "血のアリーナ", "피의 투기장",
             "Blutarena", "Arène de sang", "Arena de sangre", "Arena de Sangue",
@@ -703,6 +727,10 @@ fn archetype_i18n(arch_id: &str) -> Option<[&'static str; 8]> {
         "snapfire_phys_shredder" => [
             "Lil' Shredder", "Крошка-шреддер", "リル・シュレッダー", "꼬마 분쇄기",
             "Kleiner Schredder", "Petit broyeur", "Pequeña trituradora", "Pequena Trituradora",
+        ],
+        "snapfire_mortimer_kisses" => [
+            "Mortimer Kisses", "Поцелуи Мортимера", "モーティマーのキス", "모티머의 입맞춤",
+            "Mortimers Küsse", "Baisers de Mortimer", "Besos de Mortimer", "Beijos do Mortimer",
         ],
         "sniper_sniper_headshot_damage" => [
             "Headshot", "Выстрел в голову", "ヘッドショット", "헤드샷",
@@ -757,8 +785,16 @@ fn archetype_i18n(arch_id: &str) -> Option<[&'static str; 8]> {
             "Giftige Seuche", "Peste nocive", "Plaga nociva", "Praga Nociva",
         ],
         "venomancer_venomancer_plague_ward_3" => [
-            "Poison Sting", "Ядовитое жало", "ポイズンスティング", "맹독 침",
-            "Giftstachel", "Piqûre empoisonnée", "Aguijón venenoso", "Picada Venenosa",
+            "Plague Ward", "Чумной тотем", "プレーグワード", "역병 와드",
+            "Seuchenward", "Balise pestiférée", "Guardián de plaga", "Sentinela Pestilenta",
+        ],
+        "venomancer_snakekiss" => [
+            "Snakekiss", "Змеиный поцелуй", "スネークキス", "뱀의 입맞춤",
+            "Schlangenkuss", "Baiser du serpent", "Beso de serpiente", "Beijo da Serpente",
+        ],
+        "venomancer_venomous_gale" => [
+            "Venomous Gale", "Ядовитый порыв", "ヴェノマスゲイル", "맹독 돌풍",
+            "Giftböe", "Rafale venimeuse", "Vendaval venenoso", "Vendaval Venenoso",
         ],
         "void_spirit_void_spirit_aether" => [
             "Aether Remnant", "Эфирная копия", "エーテルレムナント", "에테르 잔영",
@@ -854,67 +890,67 @@ fn build_archetype_guides(
         let has_sig = !sig_str.is_empty();
         out[lang_idx] = match (lang_idx, is_neutral, role_key) {
             // en-US
-            (2, true, _) if has_sig => format!("{aname} relic carry: rush {sig_str} to scale proc DPS and clear bosses."),
-            (2, _, "magic") if has_sig => format!("{aname} caster: prioritize {sig_str}, spell amp, and CDR to cycle bursts."),
-            (2, _, "frontline") if has_sig => format!("{aname} frontline: anchor waves with {sig_str} and hold boss aggro."),
+            (2, true, _) if has_sig => format!("{aname} relic carry: rush {sig_str} to scale proc damage and clear bosses."),
+            (2, _, "magic") if has_sig => format!("{aname} caster: prioritize {sig_str}, spell amplification, and cooldown reduction to cycle bursts."),
+            (2, _, "frontline") if has_sig => format!("{aname} durability: anchor waves with {sig_str} and hold boss aggro."),
             (2, _, "support") if has_sig => format!("{aname} support: pair {sig_str} with team auras and saves."),
-            (2, _, _) if has_sig => format!("{aname} carry: scale {sig_str} for boss DPS and lifesteal sustain."),
+            (2, _, _) if has_sig => format!("{aname} carry: scale {sig_str} for boss damage and lifesteal sustain."),
             (2, _, _) => format!("{aname}: play around core augments and defensive timing on bosses."),
 
             // ru-RU
             (3, true, _) if has_sig => format!("Реликвия {aname}: собирайте {sig_str} для урона по боссам."),
-            (3, _, "magic") if has_sig => format!("Маг {aname}: приоритет {sig_str}, усиление магии и КДР."),
-            (3, _, "frontline") if has_sig => format!("Фронтлайн {aname}: держите волны через {sig_str} и ауры."),
-            (3, _, "support") if has_sig => format!("Саппорт {aname}: {sig_str}, командные ауры и сейв союзников."),
+            (3, _, "magic") if has_sig => format!("Маг {aname}: приоритет {sig_str}, усиление заклинаний и снижение перезарядки."),
+            (3, _, "frontline") if has_sig => format!("Стойкость {aname}: держите волны через {sig_str} и ауры."),
+            (3, _, "support") if has_sig => format!("Поддержка {aname}: {sig_str}, командные ауры и спасение союзников."),
             (3, _, _) if has_sig => format!("Керри {aname}: разгоняйте урон через {sig_str} и вампиризм."),
-            (3, _, _) => format!("{aname}: усиливайте ключевой навык и держите защиту на боссах."),
+            (3, _, _) => format!("{aname}: усиливайте ключевую способность и держите защиту на боссах."),
 
             // ja-JP
             (4, true, _) if has_sig => format!("{aname}軸：{sig_str}を最優先で組み、発動火力でボスを削る。"),
-            (4, _, "magic") if has_sig => format!("{aname}魔法軸：{sig_str}でスペル増幅とCD短縮を伸ばす。"),
-            (4, _, "frontline") if has_sig => format!("{aname}前衛軸：{sig_str}で耐久とオーラを固め前線を維持。"),
+            (4, _, "magic") if has_sig => format!("{aname}魔法軸：{sig_str}でスペル増幅とクールダウン短縮を伸ばす。"),
+            (4, _, "frontline") if has_sig => format!("{aname}耐久軸：{sig_str}で耐久とオーラを固め前線を維持。"),
             (4, _, "support") if has_sig => format!("{aname}支援軸：{sig_str}と味方オーラでパーティを守る。"),
             (4, _, _) if has_sig => format!("{aname}物理軸：{sig_str}を軸に攻撃速度と吸血でボスを削る。"),
             (4, _, _) => format!("{aname}：主力スキルの強化を優先しボス用の防御枠を確保。"),
 
             // ko-KR
             (5, true, _) if has_sig => format!("{aname} 유물 축: {sig_str} 중심으로 발동 화력을 극대화합니다."),
-            (5, _, "magic") if has_sig => format!("{aname} 마법 축: {sig_str}로 주문 증폭과 쿨감을 챙깁니다."),
-            (5, _, "frontline") if has_sig => format!("{aname} 전열 축: {sig_str}로 방어력과 오라를 맞춰 전선을 유지합니다."),
+            (5, _, "magic") if has_sig => format!("{aname} 마법 축: {sig_str}로 주문 증폭과 쿨다운 감소를 챙깁니다."),
+            (5, _, "frontline") if has_sig => format!("{aname} 내구력 축: {sig_str}로 방어력과 오라를 맞춰 전선을 유지합니다."),
             (5, _, "support") if has_sig => format!("{aname} 지원 축: {sig_str}와 팀 오라로 아군 생존을 챙깁니다."),
-            (5, _, _) if has_sig => format!("{aname} 물리 축: {sig_str} 중심으로 보스 DPS와 흡혈을 올립니다."),
+            (5, _, _) if has_sig => format!("{aname} 물리 축: {sig_str} 중심으로 보스 피해량과 흡혈을 올립니다."),
             (5, _, _) => format!("{aname}: 핵심 스킬 강화와 보스전 생존 타이밍에 집중합니다."),
 
             // de-DE
             (6, true, _) if has_sig => format!("{aname}-Relikt: {sig_str} priorisieren für maximalen Boss-Schaden."),
-            (6, _, "magic") if has_sig => format!("{aname}-Magie: {sig_str}, Zauberverstärkung und CDR stapeln."),
-            (6, _, "frontline") if has_sig => format!("{aname}-Frontline: mit {sig_str} und Auren Wellen abfangen."),
-            (6, _, "support") if has_sig => format!("{aname}-Support: {sig_str} mit Team-Auren und Saves kombinieren."),
+            (6, _, "magic") if has_sig => format!("{aname}-Magie: {sig_str}, Zauberverstärkung und Abklingzeit-Reduktion stapeln."),
+            (6, _, "frontline") if has_sig => format!("{aname}-Widerstand: mit {sig_str} und Auren Wellen abfangen."),
+            (6, _, "support") if has_sig => format!("{aname}-Support: {sig_str} mit Team-Auren und Schutz kombinieren."),
             (6, _, _) if has_sig => format!("{aname}-Carry: mit {sig_str} Krit, Tempo und Lebensraub skalieren."),
             (6, _, _) => format!("{aname}: Kern-Augments priorisieren und Schutz für Bosse sichern."),
 
             // fr-FR
-            (7, true, _) if has_sig => format!("Relique {aname} : priorisez {sig_str} pour exploser les boss."),
-            (7, _, "magic") if has_sig => format!("Mage {aname} : combinez {sig_str}, amplification et CDR."),
-            (7, _, "frontline") if has_sig => format!("Frontline {aname} : tenez les vagues avec {sig_str} et auras."),
+            (7, true, _) if has_sig => format!("Relique {aname} : priorisez {sig_str} pour éliminer les boss."),
+            (7, _, "magic") if has_sig => format!("Mage {aname} : combinez {sig_str}, amplification des sorts et réduction de recharge."),
+            (7, _, "frontline") if has_sig => format!("Résistance {aname} : tenez les vagues avec {sig_str} et auras."),
             (7, _, "support") if has_sig => format!("Support {aname} : associez {sig_str} aux auras et sauvegardes."),
-            (7, _, _) if has_sig => format!("Carry {aname} : montez {sig_str} pour DPS boss et vol de vie."),
+            (7, _, _) if has_sig => format!("Carry {aname} : montez {sig_str} pour dégâts boss et vol de vie."),
             (7, _, _) => format!("{aname} : priorisez vos améliorations clés et la survie anti-boss."),
 
             // es-ES
             (8, true, _) if has_sig => format!("Reliquia {aname}: prioriza {sig_str} para derretir jefes."),
-            (8, _, "magic") if has_sig => format!("Mago {aname}: combina {sig_str}, amplificación mágica y CDR."),
-            (8, _, "frontline") if has_sig => format!("Vanguardia {aname}: aguanta oleadas con {sig_str} y auras."),
+            (8, _, "magic") if has_sig => format!("Mago {aname}: combina {sig_str}, amplificación de hechizos y reducción de recarga."),
+            (8, _, "frontline") if has_sig => format!("Resistencia {aname}: aguanta oleadas con {sig_str} y auras."),
             (8, _, "support") if has_sig => format!("Apoyo {aname}: combina {sig_str} con auras y salvaciones."),
-            (8, _, _) if has_sig => format!("Carry {aname}: escala {sig_str} para DPS contra jefes y robo de vida."),
+            (8, _, _) if has_sig => format!("Carry {aname}: escala {sig_str} para daño contra jefes y robo de vida."),
             (8, _, _) => format!("{aname}: prioriza mejoras clave y defensa ante jefes."),
 
             // pt-BR
-            (9, true, _) if has_sig => format!("Relíquia {aname}: priorize {sig_str} para derreter chefes."),
-            (9, _, "magic") if has_sig => format!("Mago {aname}: combine {sig_str}, amplificação mágica e CDR."),
-            (9, _, "frontline") if has_sig => format!("Vanguarda {aname}: segure ondas com {sig_str} e auras."),
+            (9, true, _) if has_sig => format!("Relíquia {aname}: priorize {sig_str} para derrotar chefes."),
+            (9, _, "magic") if has_sig => format!("Mago {aname}: combine {sig_str}, amplificação mágica e redução de recarga."),
+            (9, _, "frontline") if has_sig => format!("Resistência {aname}: segure ondas com {sig_str} e auras."),
             (9, _, "support") if has_sig => format!("Suporte {aname}: combine {sig_str} com auras e proteções."),
-            (9, _, _) if has_sig => format!("Carry {aname}: escale {sig_str} para DPS em chefes e roubo de vida."),
+            (9, _, _) if has_sig => format!("Carry {aname}: escale {sig_str} para dano em chefes e roubo de vida."),
             _ => format!("{aname}: priorize aprimoramentos-chave e defesa contra chefes."),
         };
     }

@@ -64,6 +64,7 @@ fn main() {
         }
         "publish-cos" => cos_publish::cmd_publish_cos(&repo_root(), &args[1..], cmd_package),
         "build-midway" => midway_bake::cmd_build_midway(&repo_root(), &args[1..]),
+        "bake-item-stats" => midway_bake::cmd_bake_item_stats(&repo_root()),
         "bake-aug-icons" => midway_bake::cmd_bake_aug_icons(&repo_root(), &args[1..]),
         "bake-midway-n5" => midway_n5::cmd_bake_midway_n5(&repo_root(), &args[1..]),
         "bake-i18n" => i18n_bake::cmd_bake_i18n(&repo_root()),

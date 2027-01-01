@@ -56,7 +56,12 @@ impl Shot {
         let h = (sh as f64 * k).round().max(1.0) as i32;
         let mut bgra = vec![255u8; (w * h * 4) as usize];
         if (k - 1.0).abs() < 1e-6 && w == sw as i32 && h == sh as i32 {
-            for (dst, src) in bgra.chunks_exact_mut(4).zip(rgba.chunks_exact(4)) {
+            for (dst, src) in bgra
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(rgba.as_chunks::<4>().0)
+            {
                 dst[0] = src[2];
                 dst[1] = src[1];
                 dst[2] = src[0];
@@ -161,7 +166,7 @@ impl Shot {
                 &self.bgra[y0 * row..(y0 + 1) * row],
                 &self.bgra[y1 * row..(y1 + 1) * row],
             );
-            for (p, (x0, x1, fx)) in line.chunks_exact_mut(4).zip(&xs) {
+            for (p, (x0, x1, fx)) in line.as_chunks_mut::<4>().0.iter_mut().zip(&xs) {
                 for c in 0..3 {
                     let g = |r: &[u8]| r[x0 * 4 + c] as u32 * (256 - fx) + r[x1 * 4 + c] as u32 * fx;
                     p[c] = ((g(a) * (256 - fy) + g(b) * fy) >> 16) as u8;

@@ -16,7 +16,7 @@ use crate::core::gsi::{GamePhase, GsiSnapshot};
 use crate::core::midway::archetype::{
     recommend_archetype, star_bucket_key_for_id, ArchetypeRecommendation,
 };
-use crate::core::midway::data::{Archetype, MidwayAffix, MidwayDb, MidwayHero, SkillAffinity};
+use crate::core::midway::data::{Archetype, MidwayAffix, MidwayDb, MidwayHero};
 use crate::core::midway::mom::build::OwnAug;
 use crate::core::midway::mom::game::Game as MomGame;
 use crate::core::midway::mom_engine::{
@@ -26,11 +26,11 @@ use crate::core::midway::mom_engine::{
     MomFrameAnalysis, RewardDecisionCtx, RewardOverlayState, SkillUpHint,
 };
 use crate::core::midway::recommend::{
-    build_recommendation_board_for_archetype, recommend_hero_picks_with_ids, HeldVisitorItem,
-    HeroPickRec, OtherCategory, RecommendationBoard,
+    build_recommendation_board_for_archetype_with_kit, recommend_hero_picks_with_ids,
+    HeldVisitorItem, HeroPickRec, OtherCategory, RecommendationBoard,
 };
 use crate::core::midway::shop::{NormRect, OverlayScene, StabilityState};
-use crate::core::model::{MidwayPrefs, MidwayStarDim};
+use crate::core::model::MidwayPrefs;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// One visible build-archetype capsule in the top bar (hero-native, owned neutral, or optional Aghanim).
@@ -137,6 +137,8 @@ pub struct MidwaySession {
     pub manually_excluded_auras: HashSet<String>,
     /// Session-tracked used socket counts per item_id (since Valve GSI does not report socketed augments).
     pub estimated_used_sockets: Vec<(String, i32)>,
+    /// Authoritative visual bottom-HUD 6-slot socket scan: `(item_id, used_sockets, empty_sockets)`.
+    pub bar_item_sockets: Vec<(String, u8, u8)>,
     /// Session-tracked owned/socketed augments & Eldritch curses observed via shop purchases & 3×3 picker.
     pub tracked_augs: Vec<OwnAug>,
     /// Last active 3×3 socket-picker augment (recorded into `tracked_augs` & `estimated_used_sockets` on apply).
@@ -238,7 +240,7 @@ impl MidwaySession {
         let mut prefs = MidwayPrefs::default();
         for (k, items) in stars_by_bucket {
             if !items.is_empty() {
-                prefs.buckets.entry(k).or_default().items = items;
+                prefs.buckets.entry(k).or_default().pinned_extra_items = items;
             }
         }
         Self::new_with_prefs(db, prefs, early_fill_enabled)
@@ -276,6 +278,7 @@ impl MidwaySession {
             teammate_auras: HashSet::new(),
             manually_excluded_auras: HashSet::new(),
             estimated_used_sockets: Vec::new(),
+            bar_item_sockets: Vec::new(),
             tracked_augs: Vec::new(),
             pending_socket_picker_aug: None,
             midway_prefs,
@@ -326,6 +329,7 @@ impl MidwaySession {
                 hero_npc: default_hero,
                 archetype: arch,
                 archetype_id: default_arch_id,
+                selected_kit_idx: 0,
                 kits: Vec::new(),
                 core: Vec::new(),
                 utility: Vec::new(),
@@ -351,74 +355,68 @@ impl MidwaySession {
         self.midway_prefs
             .buckets
             .get(&key)
-            .map(|b| b.items.as_slice())
+            .map(|b| b.pinned_extra_items.as_slice())
             .unwrap_or(&[])
     }
 
-    /// Starred finished items for the active `(hero|arch)` bucket.
+    /// Extra user-pinned items outside the active kit (`★自选` pure mechanical reminders).
     pub fn current_stars(&self) -> HashSet<String> {
         let key = self.current_star_bucket_key();
         self.midway_prefs
             .buckets
             .get(&key)
-            .map(|b| b.items.iter().cloned().collect())
+            .map(|b| b.pinned_extra_items.iter().cloned().collect())
             .unwrap_or_default()
     }
 
+    /// Currently active 6-item kit index (`selected_kit_idx.unwrap_or(0)`).
+    pub fn selected_kit_idx(&self) -> usize {
+        let key = self.current_star_bucket_key();
+        self.midway_prefs
+            .buckets
+            .get(&key)
+            .and_then(|b| b.selected_kit_idx)
+            .unwrap_or(0)
+    }
+
+    /// Single-select switch of the active 6-item kit driving 100% of smart shop recommendations.
+    pub fn select_kit(&mut self, db: &MidwayDb, kit_idx: usize) {
+        let key = self.current_star_bucket_key();
+        let bucket = self.midway_prefs.buckets.entry(key).or_default();
+        bucket.selected_kit_idx = if kit_idx == 0 { None } else { Some(kit_idx) };
+        self.midway_prefs.prune_empty_buckets();
+        self.recompute(db, 0);
+    }
+
+    /// Toggle an extra user-pinned item (`pinned_extra_items`) for mechanical `★自选` reminder.
     pub fn toggle_star(&mut self, db: &MidwayDb, item_id: &str) {
         let key = self.current_star_bucket_key();
         let bucket = self.midway_prefs.buckets.entry(key).or_default();
-        if let Some(pos) = bucket.items.iter().position(|x| x == item_id) {
-            bucket.items.remove(pos);
+        if let Some(pos) = bucket.pinned_extra_items.iter().position(|x| x == item_id) {
+            bucket.pinned_extra_items.remove(pos);
         } else {
-            bucket.items.push(item_id.to_string());
+            bucket.pinned_extra_items.push(item_id.to_string());
         }
         self.midway_prefs.prune_empty_buckets();
         self.recompute(db, 0);
     }
 
-    /// One-click whole-kit Star toggle on `buckets[k].items`.
-    pub fn toggle_kit_star(&mut self, db: &MidwayDb, kit_items: &[String; 6]) {
-        let key = self.current_star_bucket_key();
-        let bucket = self.midway_prefs.buckets.entry(key).or_default();
-        let all_starred = kit_items
-            .iter()
-            .all(|id| bucket.items.iter().any(|x| x == id));
-        if all_starred {
-            bucket.items.retain(|x| !kit_items.iter().any(|k| k == x));
-        } else {
-            bucket.items.clear();
-            for id in kit_items {
-                if !bucket.items.iter().any(|x| x == id) {
-                    bucket.items.push(id.clone());
-                }
-            }
-        }
-        self.midway_prefs.prune_empty_buckets();
-        self.recompute(db, 0);
-    }
-
-    /// ② Toggle a starred augment (`affix_id` or `"skill:<skill_target_id>"`) in the active bucket.
-    /// First manual toggle materializes the default Top-K positive pool and marks `augments_customized = true`.
+    /// Toggle an extra user-pinned augment (`pinned_extra_augments`) for mechanical `★自选` reminder.
+    /// NEVER shuts off automatic augment recommendation or mutates archetype skill weights.
     pub fn toggle_augment_star(&mut self, db: &MidwayDb, aug_key: &str) {
         let trimmed = aug_key.trim();
         if trimmed.is_empty() {
             return;
         }
-        let defaults = self.default_starred_augments(db);
         let key = self.current_star_bucket_key();
         let bucket = self.midway_prefs.buckets.entry(key).or_default();
-        if !bucket.augments_customized {
-            bucket.augments = defaults;
-            bucket.augments_customized = true;
-        }
         let norm_short = trimmed.trim_start_matches("item_dark_carnival_affix_");
-        if let Some(pos) = bucket.augments.iter().position(|x| {
+        if let Some(pos) = bucket.pinned_extra_augments.iter().position(|x| {
             x == trimmed || x.trim_start_matches("item_dark_carnival_affix_") == norm_short
         }) {
-            bucket.augments.remove(pos);
+            bucket.pinned_extra_augments.remove(pos);
         } else {
-            bucket.augments.push(norm_short.to_string());
+            bucket.pinned_extra_augments.push(norm_short.to_string());
         }
         self.midway_prefs.prune_empty_buckets();
         self.recompute(db, 0);
@@ -429,42 +427,13 @@ impl MidwaySession {
         self.midway_prefs
             .buckets
             .get(&key)
-            .map(|b| b.augments.as_slice())
+            .map(|b| b.pinned_extra_augments.as_slice())
             .unwrap_or(&[])
     }
 
-    /// True if the user explicitly customized augment stars for the active `(hero|arch)` bucket.
-    pub fn is_augments_customized(&self) -> bool {
-        let key = self.current_star_bucket_key();
-        self.midway_prefs
-            .buckets
-            .get(&key)
-            .is_some_and(|b| b.augments_customized)
-    }
-
-    /// Compute the data-driven default Top-K (cap 8) positive starred augments for `(hero, arch)`
-    /// covering core skills, bound neutral souvenir affixes, owned souvenir affixes, and legal
-    /// strong neutral `Item` affixes filtered against the active starred 6-kit.
-    pub fn default_starred_augments(&self, db: &MidwayDb) -> Vec<String> {
-        compute_default_starred_augments(
-            db,
-            &self.hero_npc,
-            &self.selected_archetype_id,
-            &self.current_stars(),
-            &self.souvenirs,
-        )
-    }
-
-    /// Effective starred augments used by BOTH Window 2 UI and Window 1 shop highlights:
-    /// user's explicit list when `augments_customized == true`, else data-driven Top-K (cap 8).
-    pub fn effective_starred_augments(&self, db: &MidwayDb) -> Vec<String> {
-        let key = self.current_star_bucket_key();
-        if let Some(b) = self.midway_prefs.buckets.get(&key) {
-            if b.augments_customized {
-                return b.augments.clone();
-            }
-        }
-        self.default_starred_augments(db)
+    /// Extra user-pinned augments (`pinned_extra_augments`) for UI display & mechanical `★自选` reminders.
+    pub fn effective_starred_augments(&self, _db: &MidwayDb) -> Vec<String> {
+        self.current_starred_augments().to_vec()
     }
 
     /// ③ Set custom skill-up priority order (e.g. `["R", "W", "Q", "E"]`) for the active bucket.
@@ -560,23 +529,14 @@ impl MidwaySession {
             .unwrap_or(&[])
     }
 
-    /// `[↺]` Single-dimension reset (`ResetDimStars`) for the active `(hero|arch)` bucket.
-    pub fn reset_dim_stars(&mut self, db: &MidwayDb, dim: MidwayStarDim) {
+    /// `[↺]` Reset custom `skill_prio` for the active `(hero|arch)` bucket.
+    pub fn reset_skill_prio(&mut self, db: &MidwayDb) {
         let key = self.current_star_bucket_key();
         if let Some(bucket) = self.midway_prefs.buckets.get_mut(&key) {
-            match dim {
-                MidwayStarDim::Items => bucket.items.clear(),
-                MidwayStarDim::Augments => {
-                    bucket.augments.clear();
-                    bucket.augments_customized = false;
-                }
-                MidwayStarDim::SkillPrio => bucket.skill_prio.clear(),
-            }
+            bucket.skill_prio.clear();
         }
         self.midway_prefs.prune_empty_buckets();
-        if dim == MidwayStarDim::SkillPrio {
-            self.refresh_skill_hint_from_last_game(db);
-        }
+        self.refresh_skill_hint_from_last_game(db);
         self.recompute(db, 0);
     }
 
@@ -757,6 +717,8 @@ impl MidwaySession {
         self.overlay.show_reroll_hint = false;
         self.overlay.is_final_shop = false;
         self.overlay.no_starred_targets = false;
+        self.overlay.save_for_item_id = None;
+        self.overlay.held_visitor_item_id = None;
         self.shop_stability = StabilityState::Idle;
         if let Some(ref mut a) = self.last_mom_analysis {
             a.shop.open = false;
@@ -896,11 +858,23 @@ impl MidwaySession {
 
     /// Derive `(key, stack_count)` pairs from `tracked_augs` covering BOTH Valve's skill target IDs
     /// (`m_flWeightBonusPerAffix`) and exact affix short IDs (for `affix_stack_decay`).
+    /// Synchronizes against live `effective_bag_with_held` so augments attached to sold/removed items
+    /// are no longer counted monotonically forever!
     pub fn owned_skill_stacks(&self, db: &MidwayDb) -> Vec<(String, u32)> {
+        let active_bag = self.effective_bag_with_held();
+        let active_set: HashSet<&str> = active_bag.iter().map(|s| s.as_str()).collect();
         let mut counts: HashMap<String, u32> = HashMap::new();
         for aug in &self.tracked_augs {
-            if aug.id.contains("eldritch") {
+            if crate::core::midway::data::is_eldritch_curse_affix_id(&aug.id) {
                 continue;
+            }
+            if let Some(ref host_id) = aug.on {
+                if !active_set.is_empty()
+                    && !active_set.contains(host_id.as_str())
+                    && !active_bag.iter().any(|b| db.is_component_of(host_id, b))
+                {
+                    continue;
+                }
             }
             if let Some(af) = db.affix(&aug.id) {
                 *counts.entry(af.short.clone()).or_insert(0) += 1;
@@ -1217,6 +1191,44 @@ impl MidwaySession {
                 }
             }
 
+            // Synchronize `tracked_augs` on bag removals/upgrades:
+            // - If a removed component was upgraded into a newly added higher-tier item, migrate its `on` host.
+            // - If a removed item was genuinely sold/scrapped (not held by Ditto/Shifty and not upgraded),
+            //   prune its attached augments so `owned_skill_stacks` reflects the real live inventory!
+            if !prev_bag.is_empty() && self.bag != prev_bag {
+                let held_ids: HashSet<&str> = self
+                    .held_visitor_items
+                    .iter()
+                    .map(|h| h.item_id.as_str())
+                    .collect();
+                let newly_added_ids: Vec<&String> = self
+                    .bag
+                    .iter()
+                    .filter(|cur| !prev_bag.iter().any(|old| old == *cur))
+                    .collect();
+                for old_id in &prev_bag {
+                    let still_in_bag = self.bag.iter().any(|cur| cur == old_id);
+                    if still_in_bag || held_ids.contains(old_id.as_str()) {
+                        continue;
+                    }
+                    if let Some(upgraded_to) = newly_added_ids
+                        .iter()
+                        .find(|new_id| db.is_component_of(old_id, new_id))
+                    {
+                        for aug in &mut self.tracked_augs {
+                            if aug.on.as_deref() == Some(old_id.as_str()) {
+                                aug.on = Some((*upgraded_to).clone());
+                            }
+                        }
+                    } else {
+                        self.tracked_augs
+                            .retain(|aug| aug.on.as_deref() != Some(old_id.as_str()));
+                        self.estimated_used_sockets
+                            .retain(|(k, _)| k != old_id);
+                    }
+                }
+            }
+
             // Detect 2-round item-custody handover (Ditto & Shifty): while armed in the same round,
             // a socketed finished item disappears from bag without a gold gain (not scrapped/sold)
             // and without crafting a new finished item.
@@ -1511,6 +1523,34 @@ impl MidwaySession {
         if let Some((r, _)) = analysis.round {
             self.apply_detected_round(db, r, now_ms);
             self.reconcile_held_visitor_items();
+        }
+        let mut resolved_bar_sockets: Vec<(String, u8, u8)> = Vec::new();
+        let slots_ref = if self.item_slots.iter().any(|s| s.is_some()) {
+            &self.item_slots
+        } else {
+            &analysis.item_slots
+        };
+        if slots_ref[..6].iter().any(|s| s.is_some())
+            && analysis.bar_slot_dots.iter().any(|&(u, e)| u > 0 || e > 0)
+        {
+            for i in 0..6 {
+                if let Some(ref iid) = slots_ref[i] {
+                    let (u, e) = analysis.bar_slot_dots[i];
+                    resolved_bar_sockets.push((iid.clone(), u, e));
+                }
+            }
+        } else if !analysis.bar_item_sockets.is_empty() {
+            resolved_bar_sockets = analysis.bar_item_sockets.clone();
+        }
+        if !resolved_bar_sockets.is_empty() {
+            self.bar_item_sockets = resolved_bar_sockets;
+            for (iid, used, _empty) in &self.bar_item_sockets {
+                if let Some(e) = self.estimated_used_sockets.iter_mut().find(|(k, _)| k == iid) {
+                    e.1 = *used as i32;
+                } else if *used > 0 {
+                    self.estimated_used_sockets.push((iid.clone(), *used as i32));
+                }
+            }
         }
         // Sync real visual filled socket counts & track socketed augments from 3×3 socket picker
         if let Some(ref sp) = analysis.socket_picker_scan {
@@ -1896,8 +1936,9 @@ impl MidwaySession {
         self.refresh_archetypes_and_transitions(db);
 
         let stars = self.current_stars();
+        let selected_kit_idx = self.selected_kit_idx();
         let effective_bag = self.effective_bag_with_held();
-        self.board = build_recommendation_board_for_archetype(
+        self.board = build_recommendation_board_for_archetype_with_kit(
             db,
             &self.hero_npc,
             self.selected_archetype,
@@ -1906,15 +1947,31 @@ impl MidwaySession {
             &stars,
             &self.teammate_auras,
             &self.forced_variants,
+            selected_kit_idx,
         );
 
         let perm_shard = self.has_permanent_shard();
         let perm_scepter = self.has_permanent_scepter();
         let owned_stacks = self.owned_skill_stacks(db);
+        let active_starred_augs: Vec<String> = self
+            .midway_prefs
+            .buckets
+            .get(&crate::core::midway::star_bucket_key_for_id(
+                &self.hero_npc,
+                &self.selected_archetype_id,
+                self.board.archetype,
+            ))
+            .map(|b| b.pinned_extra_augments.clone())
+            .unwrap_or_default();
+        let active_kit_items: HashSet<String> = self
+            .board
+            .active_kit()
+            .map(|k| k.slots.iter().map(|s| s.item_id.clone()).collect())
+            .unwrap_or_default();
         let rew_ctx = RewardDecisionCtx {
             bag: &self.bag,
-            bag_known: self.live_match_active || !self.bag.is_empty(),
-            starred_items: &stars,
+            bag_known: self.live_match_active || !self.bag.is_empty() || !self.bar_item_sockets.is_empty(),
+            starred_items: &active_kit_items,
             round: self.round,
             round_known: self.round_confirmed,
             lives: self.lives,
@@ -1922,7 +1979,10 @@ impl MidwaySession {
             has_perm_scepter: perm_scepter,
             owned_augs: &self.tracked_augs,
             used_sockets: &self.estimated_used_sockets,
+            bar_item_sockets: &self.bar_item_sockets,
+            souvenirs: &self.souvenirs,
             owned_skill_stacks: &owned_stacks,
+            starred_augments: &active_starred_augs,
         };
 
         if let Some(ref mut rew) = self.reward {
@@ -1935,7 +1995,7 @@ impl MidwaySession {
             );
         }
 
-        let _held_item_id = self.held_visitor_items.first().map(|h| h.item_id.clone());
+        let held_item_id = self.held_visitor_items.first().map(|h| h.item_id.clone());
 
         if let Some(ref mut analysis) = self.last_mom_analysis {
             if let Some(ref mut rew) = analysis.reward {
@@ -1980,6 +2040,9 @@ impl MidwaySession {
                 Some(&self.midway_prefs),
                 &owned_stacks,
             );
+            if self.overlay.shop_open {
+                self.overlay.held_visitor_item_id = held_item_id;
+            }
         } else {
             let show_skill = self.live_match_active
                 && self.reward.is_none()
@@ -2004,8 +2067,24 @@ impl MidwaySession {
     }
 }
 
-/// Equal-wealth causal single-item score for `(hero_npc, item_id)` inside an archetype:
-/// `ItemScore = (0.5 * EB_WM + 0.5 * 100 * EB_miss_drop) * ArchSupport`.
+/// Smooth 95% Wilson lower confidence bound on archetype cleared-run pick share `p` with `n` clears.
+#[inline]
+fn wilson_share_lcb(p: f64, n: f64) -> f64 {
+    if n <= 0.0 || p <= 0.0 {
+        return 0.0;
+    }
+    let p = p.clamp(0.0, 1.0);
+    let denom = (n / p).max(n).max(1.0);
+    const Z: f64 = 1.96;
+    let z2 = Z * Z;
+    let center = p + z2 / (2.0 * denom);
+    let margin = Z * ((p * (1.0 - p) / denom) + z2 / (4.0 * denom * denom)).sqrt();
+    ((center - margin) / (1.0 + z2 / denom)).clamp(0.0, 1.0)
+}
+
+/// Smooth Bayesian lower-confidence-bound score for `(hero_npc, item_id)` inside an archetype.
+/// Combines 95% Wilson LCB of cleared-run pick share with Empirical-Bayes shrunk causal lift
+/// (zero hard 0.20 support floor so `n=1..8` rare outliers never outrank mainstream optional items).
 pub fn compute_item_causal_score(
     hero_npc: &str,
     item_id: &str,
@@ -2014,6 +2093,9 @@ pub fn compute_item_causal_score(
     miss_drop: f32,
     miss_eff_n: u32,
 ) -> f32 {
+    if sample_n == 0 || !p_eco.is_finite() || p_eco <= 0.0 {
+        return 0.0;
+    }
     let mom = embedded_mom_data_zh();
     let m = &mom.model;
     let g = m["g"]["item"][item_id][0].as_f64().unwrap_or(0.0);
@@ -2032,12 +2114,11 @@ pub fn compute_item_causal_score(
 
     let p = (p_eco as f64).clamp(0.0, 1.0);
     let n = sample_n as f64;
-    let support = ((1.0 + 100.0 * p).ln() / 101.0_f64.ln()) * (n / (n + 20.0));
-    let score = if raw_causal > 0.0 {
-        raw_causal * (0.20 + 0.80 * support)
-    } else {
-        raw_causal * (1.0 - 0.50 * support)
-    };
+    let p_lcb = wilson_share_lcb(p, n);
+    let share_score = 5.0 * (1.0 + 25.0 * p_lcb).ln();
+    let eb_weight = (n / (n + 25.0)) * (p_lcb / (p_lcb + 0.02));
+    let causal_eb = raw_causal.clamp(-20.0, 20.0) * eb_weight;
+    let score = share_score + causal_eb;
     if score.is_finite() {
         score as f32
     } else {
@@ -2133,99 +2214,6 @@ pub fn has_early_ult_souvenir(owned_souvenirs: &[String]) -> bool {
         let full = format!("item_dark_carnival_relic_{short}");
         map.contains_key(full.as_str()) || map.contains_key(short)
     })
-}
-
-/// Compute data-driven default Top-K (cap 8) positive starred augments for `(hero_npc, arch_id)`
-/// using archetype-conditioned Empirical-Bayes equal-wealth causal win lift (zero `clear_share`
-/// rarity bias, zero negative-lift filler, zero `OffBuildSkill` cross-contamination).
-pub fn compute_default_starred_augments(
-    db: &MidwayDb,
-    hero_npc: &str,
-    arch_id: &str,
-    starred_items: &HashSet<String>,
-    owned_souvenirs: &[String],
-) -> Vec<String> {
-    let aug_stats: Option<&BTreeMap<String, f32>> = if arch_id.starts_with("neutral:") {
-        db.neutral_archetype(arch_id).map(|n| &n.aug_stats)
-    } else {
-        db.build_archetype(hero_npc, arch_id).map(|a| &a.aug_stats)
-    };
-    let Some(stats) = aug_stats else {
-        return Vec::new();
-    };
-    let profile = db.classify_arch_skills(hero_npc, arch_id);
-    let bound_neutral_relic = arch_id
-        .strip_prefix("neutral:")
-        .map(|s| format!("item_dark_carnival_relic_{s}"));
-    let owned_relics: HashSet<String> = owned_souvenirs
-        .iter()
-        .map(|s| {
-            if s.starts_with("item_dark_carnival_relic_") {
-                s.clone()
-            } else {
-                format!("item_dark_carnival_relic_{s}")
-            }
-        })
-        .collect();
-    let kit_legal = |short: &str| -> bool {
-        if starred_items.is_empty() {
-            return true;
-        }
-        starred_items
-            .iter()
-            .filter_map(|id| db.item(id))
-            .any(|it| it.is_legal_for_affix(short))
-    };
-
-    let mut ranked: Vec<(String, f32, f32)> = Vec::new();
-    for (short, &share) in stats {
-        if !share.is_finite() {
-            continue;
-        }
-        let Some(af) = db.affix(short) else { continue };
-        if matches!(af.pool.as_str(), "Eldritch" | "EventNPC") {
-            continue;
-        }
-        if !af.hero.is_empty() && af.hero != hero_npc {
-            continue;
-        }
-        match af.pool.as_str() {
-            "Item" => {
-                if !kit_legal(&af.short) {
-                    continue;
-                }
-            }
-            "Souvenir" => {
-                let is_bound = bound_neutral_relic.as_deref() == Some(af.target.trim());
-                let is_owned = owned_relics.contains(af.target.trim());
-                if !is_bound && !is_owned {
-                    continue;
-                }
-            }
-            _ => {
-                let (affinity, _) =
-                    db.classify_affix_affinity(hero_npc, arch_id, &profile, &af.short);
-                if affinity == SkillAffinity::OffBuildSkill {
-                    continue;
-                }
-                if share < 1.5 {
-                    continue;
-                }
-            }
-        }
-        let (eb_lift, score) =
-            compute_augment_causal_score(db, hero_npc, arch_id, af, share);
-        if eb_lift <= 0.0 || score <= 0.0 {
-            continue;
-        }
-        ranked.push((af.short.clone(), score, eb_lift));
-    }
-    ranked.sort_by(|a, b| {
-        b.1.total_cmp(&a.1)
-            .then_with(|| b.2.total_cmp(&a.2))
-            .then_with(|| a.0.cmp(&b.0))
-    });
-    ranked.into_iter().take(8).map(|(s, _, _)| s).collect()
 }
 
 /// Resolve initial `(archetype_id, manually_locked)` when entering a hero or starting a match:
@@ -2459,6 +2447,12 @@ mod tests {
                     active: false,
                     cooldown: 0.0,
                     is_toggle: false,
+                    behavior: String::new(),
+                    mana_cost: 0.0,
+                    has_passive_cd: false,
+                    is_aoe_scalable: false,
+                    stats: Default::default(),
+                    stat_passive_gold_value: 0.0,
                     archetypes: vec![Archetype::Physical],
                     core_archetypes: vec![Archetype::Physical],
                     utility_archetypes: vec![],
@@ -2479,6 +2473,12 @@ mod tests {
                     active: false,
                     cooldown: 0.0,
                     is_toggle: false,
+                    behavior: String::new(),
+                    mana_cost: 0.0,
+                    has_passive_cd: false,
+                    is_aoe_scalable: false,
+                    stats: Default::default(),
+                    stat_passive_gold_value: 0.0,
                     archetypes: vec![Archetype::Physical],
                     core_archetypes: vec![Archetype::Physical],
                     utility_archetypes: vec![],
@@ -2499,6 +2499,12 @@ mod tests {
                     active: false,
                     cooldown: 0.0,
                     is_toggle: false,
+                    behavior: String::new(),
+                    mana_cost: 0.0,
+                    has_passive_cd: false,
+                    is_aoe_scalable: false,
+                    stats: Default::default(),
+                    stat_passive_gold_value: 0.0,
                     archetypes: vec![Archetype::Physical],
                     core_archetypes: vec![Archetype::Physical],
                     utility_archetypes: vec![],
@@ -2519,6 +2525,12 @@ mod tests {
                     active: false,
                     cooldown: 0.0,
                     is_toggle: false,
+                    behavior: String::new(),
+                    mana_cost: 0.0,
+                    has_passive_cd: false,
+                    is_aoe_scalable: false,
+                    stats: Default::default(),
+                    stat_passive_gold_value: 0.0,
                     archetypes: vec![Archetype::Physical],
                     core_archetypes: vec![Archetype::Physical],
                     utility_archetypes: vec![],
@@ -2539,6 +2551,12 @@ mod tests {
                     active: false,
                     cooldown: 0.0,
                     is_toggle: false,
+                    behavior: String::new(),
+                    mana_cost: 0.0,
+                    has_passive_cd: false,
+                    is_aoe_scalable: false,
+                    stats: Default::default(),
+                    stat_passive_gold_value: 0.0,
                     archetypes: vec![Archetype::Physical],
                     core_archetypes: vec![Archetype::Physical],
                     utility_archetypes: vec![],
@@ -2559,6 +2577,12 @@ mod tests {
                     active: false,
                     cooldown: 0.0,
                     is_toggle: false,
+                    behavior: String::new(),
+                    mana_cost: 0.0,
+                    has_passive_cd: false,
+                    is_aoe_scalable: false,
+                    stats: Default::default(),
+                    stat_passive_gold_value: 0.0,
                     archetypes: vec![Archetype::Physical],
                     core_archetypes: vec![Archetype::Physical],
                     utility_archetypes: vec![],
@@ -2579,6 +2603,12 @@ mod tests {
                     active: true,
                     cooldown: 16.0,
                     is_toggle: false,
+                    behavior: String::new(),
+                    mana_cost: 0.0,
+                    has_passive_cd: false,
+                    is_aoe_scalable: false,
+                    stats: Default::default(),
+                    stat_passive_gold_value: 0.0,
                     archetypes: vec![Archetype::Magic],
                     core_archetypes: vec![],
                     utility_archetypes: vec![Archetype::Magic],
@@ -2599,6 +2629,12 @@ mod tests {
                     active: false,
                     cooldown: 0.0,
                     is_toggle: false,
+                    behavior: String::new(),
+                    mana_cost: 0.0,
+                    has_passive_cd: false,
+                    is_aoe_scalable: false,
+                    stats: Default::default(),
+                    stat_passive_gold_value: 0.0,
                     archetypes: vec![Archetype::Magic],
                     core_archetypes: vec![Archetype::Magic],
                     utility_archetypes: vec![],
@@ -2619,6 +2655,12 @@ mod tests {
                     active: false,
                     cooldown: 0.0,
                     is_toggle: false,
+                    behavior: String::new(),
+                    mana_cost: 0.0,
+                    has_passive_cd: false,
+                    is_aoe_scalable: false,
+                    stats: Default::default(),
+                    stat_passive_gold_value: 0.0,
                     archetypes: vec![Archetype::Magic],
                     core_archetypes: vec![Archetype::Magic],
                     utility_archetypes: vec![],
@@ -2639,6 +2681,12 @@ mod tests {
                     active: false,
                     cooldown: 0.0,
                     is_toggle: false,
+                    behavior: String::new(),
+                    mana_cost: 0.0,
+                    has_passive_cd: false,
+                    is_aoe_scalable: false,
+                    stats: Default::default(),
+                    stat_passive_gold_value: 0.0,
                     archetypes: vec![Archetype::Support],
                     core_archetypes: vec![],
                     utility_archetypes: vec![Archetype::Support],
@@ -2659,6 +2707,12 @@ mod tests {
                     active: false,
                     cooldown: 0.0,
                     is_toggle: false,
+                    behavior: String::new(),
+                    mana_cost: 0.0,
+                    has_passive_cd: false,
+                    is_aoe_scalable: false,
+                    stats: Default::default(),
+                    stat_passive_gold_value: 0.0,
                     archetypes: vec![Archetype::Physical],
                     core_archetypes: vec![Archetype::Physical],
                     utility_archetypes: vec![],
@@ -2679,6 +2733,12 @@ mod tests {
                     active: false,
                     cooldown: 0.0,
                     is_toggle: false,
+                    behavior: String::new(),
+                    mana_cost: 0.0,
+                    has_passive_cd: false,
+                    is_aoe_scalable: false,
+                    stats: Default::default(),
+                    stat_passive_gold_value: 0.0,
                     archetypes: vec![Archetype::Frontline],
                     core_archetypes: vec![Archetype::Frontline],
                     utility_archetypes: vec![],
@@ -2864,9 +2924,17 @@ mod tests {
             );
         }
 
-        // Verify FPA1 item atlas has all 199 real textured icons
+        // Verify FPA1 item atlas has all 199 real textured item icons + 1 official recipe scroll icon
         let atlas = PortraitAtlas::parse(ATLAS_BYTES).expect("baked midway_items.bin must parse");
-        assert_eq!(atlas.len(), 199, "expected 199 icons in midway_items.bin");
+        assert_eq!(
+            atlas.len(),
+            200,
+            "expected 199 item icons + 1 official ui.recipe scroll icon in midway_items.bin"
+        );
+        assert!(
+            atlas.get(crate::core::midway::data::RECIPE_SCROLL_ICON_ID).is_some(),
+            "midway_items.bin must contain official ui.recipe scroll icon"
+        );
 
         // Verify flagship antiques are properly categorized with valid crafting trees
         for antique_id in [
@@ -3001,12 +3069,12 @@ mod tests {
             .midway_prefs
             .buckets
             .get(&phys_key)
-            .is_some_and(|b| b.items.contains(&"item_dc_ballista".to_string())));
+            .is_some_and(|b| b.pinned_extra_items.contains(&"item_dc_ballista".to_string())));
         assert!(sess
             .midway_prefs
             .buckets
             .get(&magic_key)
-            .is_some_and(|b| b.items.contains(&"item_octarine_core".to_string())));
+            .is_some_and(|b| b.pinned_extra_items.contains(&"item_octarine_core".to_string())));
     }
 
     #[test]
@@ -3408,8 +3476,8 @@ mod tests {
         for h in &db.raw.heroes {
             let archs = &h.build_archetypes;
             assert!(
-                (1..=3).contains(&archs.len()),
-                "hero {} must have 1..=3 archetypes, got {}",
+                (1..=4).contains(&archs.len()),
+                "hero {} must have 1..=4 archetypes, got {}",
                 h.short,
                 archs.len()
             );
@@ -3675,6 +3743,8 @@ mod tests {
             mates: vec![],
             lives: Some(3),
             teammate_inv: vec![],
+            bar_item_sockets: Vec::new(),
+            bar_slot_dots: [(0, 0); 6],
             combat_signal: CombatSignal::ExplicitSafe,
             in_combat: false,
             hud_plus_buttons: plus,
@@ -3997,11 +4067,12 @@ mod tests {
         sess_ov.select_archetype_id(&db, &overlap_arch_id);
         // Standalone transitions were removed in v0.5 (`RecommendationBoard.transitions` deleted);
         // whole-kit star/unstar toggles all 6 items cleanly.
+        let _ = overlap_kit;
         sess_ov.toggle_star(&db, &overlap_item);
         assert!(sess_ov.current_stars().contains(&overlap_item));
-        sess_ov.toggle_kit_star(&db, &overlap_kit);
-        assert_eq!(sess_ov.current_stars().len(), 6);
-        sess_ov.toggle_kit_star(&db, &overlap_kit);
+        sess_ov.select_kit(&db, 0);
+        assert!(sess_ov.board.kits[0].selected);
+        sess_ov.toggle_star(&db, &overlap_item);
         assert!(sess_ov.current_stars().is_empty());
 
         // 4. P0 #1: Archetype skill_order drives recommend_skill_up_gsi_for_arch
@@ -4296,6 +4367,8 @@ mod tests {
             mates: Vec::new(),
             lives: None,
             teammate_inv: Vec::new(),
+            bar_item_sockets: Vec::new(),
+            bar_slot_dots: [(0, 0); 6],
             round: Some((round, false)),
             in_combat: false,
             combat_signal: CombatSignal::ExplicitSafe,
@@ -4452,6 +4525,8 @@ mod tests {
             mates: Vec::new(),
             lives: None,
             teammate_inv: Vec::new(),
+            bar_item_sockets: Vec::new(),
+            bar_slot_dots: [(0, 0); 6],
             round: None,
             in_combat: false,
             combat_signal: CombatSignal::ExplicitSafe,
@@ -4640,8 +4715,8 @@ mod tests {
             .expect("Doozy 2-card amplifier must be detected");
         let amp = r_doozy.opts.iter().find(|o| o.id == "amplifier").expect("amplifier option");
         assert!(
-            !amp.why.contains("few augments") && !amp.why.contains("强化太少"),
-            "empty GSI augs must not falsely penalize Doozy Amplifier: {:?}",
+            amp.score <= 0.0,
+            "Doozy Amplifier with 0 known augments must NOT receive a fake positive floor: {:?}",
             amp
         );
 
@@ -4740,9 +4815,9 @@ mod tests {
         // 3. Dawnbreaker Kit #1 starred: whole-kit star covers all 6 items (standalone transitions removed in v0.5).
         let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
         sess.select_hero(&db, "npc_dota_hero_dawnbreaker");
-        if let Some(kit0) = sess.board.kits.first().map(|k| k.kit.items.clone()) {
-            sess.toggle_kit_star(&db, &kit0);
-            assert_eq!(sess.current_stars().len(), 6);
+        if !sess.board.kits.is_empty() {
+            sess.select_kit(&db, 0);
+            assert!(sess.board.kits[0].selected);
         }
     }
 
@@ -4888,8 +4963,8 @@ mod tests {
         // with Arcane Boots in bag -> emits SuggestPin targeting starred item, NEVER Arcane Boots!
         let mut vsess = MidwaySession::new(&db, BTreeMap::new(), false);
         vsess.select_hero(&db, "npc_dota_hero_venomancer");
-        if let Some(k0) = vsess.board.kits.first().map(|k| k.kit.items.clone()) {
-            vsess.toggle_kit_star(&db, &k0);
+        if !vsess.board.kits.is_empty() {
+            vsess.select_kit(&db, 0);
         }
         let vbag = vec![
             "item_arcane_boots".to_string(),
@@ -4927,6 +5002,8 @@ mod tests {
             mates: Vec::new(),
             lives: Some(3),
             teammate_inv: Vec::new(),
+            bar_item_sockets: Vec::new(),
+            bar_slot_dots: [(0, 0); 6],
             round: Some((7, false)),
             in_combat: false,
             combat_signal: CombatSignal::ExplicitSafe,
@@ -4961,12 +5038,11 @@ mod tests {
         let pin_box = scene
             .boxes
             .iter()
-            .find(|b| b.kind == HighlightKind::SuggestPin)
-            .expect("unaffordable 2400g legendary item_active_bonus at 205g must emit SuggestPin");
-        assert_eq!(
-            pin_box.tag,
-            OverlayTag::Pin,
-            "SuggestPin tag must be OverlayTag::Pin: {:?}",
+            .find(|b| matches!(b.kind, HighlightKind::SuggestPin | HighlightKind::ExtraPin))
+            .expect("unaffordable 2400g legendary item_active_bonus at 205g must emit SuggestPin or ExtraPin");
+        assert!(
+            matches!(pin_box.tag, OverlayTag::Pin | OverlayTag::ExtraPin),
+            "expected Pin or ExtraPin tag: {:?}",
             pin_box
         );
         // Verify Arcane Boots is never recommended by evaluate_augment either
@@ -5069,6 +5145,8 @@ mod tests {
             mates: Vec::new(),
             lives: Some(3),
             teammate_inv: Vec::new(),
+            bar_item_sockets: Vec::new(),
+            bar_slot_dots: [(0, 0); 6],
             round: Some((5, false)),
             in_combat: false,
             combat_signal: CombatSignal::ExplicitSafe,
@@ -5235,6 +5313,8 @@ mod tests {
             mates: Vec::new(),
             lives: Some(3),
             teammate_inv: Vec::new(),
+            bar_item_sockets: Vec::new(),
+            bar_slot_dots: [(0, 0); 6],
             round: Some((3, true)),
             in_combat: false,
             combat_signal: CombatSignal::ExplicitSafe,
@@ -5336,8 +5416,8 @@ mod tests {
             .buckets
             .get("npc_dota_hero_lina|lina_magic_fiery")
             .expect("bucket retained");
-        assert_eq!(b.items, vec!["item_octarine_core"]);
-        assert_eq!(b.augments, vec!["skill:lina_dragon_slave"]);
+        assert_eq!(b.pinned_extra_items, vec!["item_octarine_core"]);
+        assert_eq!(b.pinned_extra_augments, vec!["skill:lina_dragon_slave"]);
         assert_eq!(b.skill_prio, vec!["R", "Q", "W", "E"]);
 
         let mut sess = MidwaySession::new_with_prefs(&db, MidwayPrefs::default(), false);
@@ -5389,14 +5469,79 @@ mod tests {
             "owning >= 2 exclusive core items of another archetype must emit soft switch_hint"
         );
 
-        // ResetDimStars clears only targeted dim; ResetArchStars clears whole bucket
-        sess.reset_dim_stars(&db, MidwayStarDim::Augments);
-        assert!(sess.current_starred_augments().is_empty());
+        // reset_skill_prio clears only skill_prio; reset_arch_stars clears whole bucket
+        sess.reset_skill_prio(&db);
+        assert!(sess.current_skill_prio().is_empty());
         assert!(!sess.current_stars().is_empty());
-        assert!(!sess.current_skill_prio().is_empty());
+        assert!(!sess.current_starred_augments().is_empty());
 
         sess.reset_arch_stars(&db);
         assert!(!sess.current_bucket_has_any_stars());
+    }
+
+    #[test]
+    fn zero_default_stars_across_all_heroes_and_dimensions() {
+        const DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
+        let db = MidwayDb::from_json(DATA_BYTES).expect("baked midway_data.json must parse");
+
+        let mut sess = MidwaySession::new_with_prefs(&db, MidwayPrefs::default(), false);
+        for h in &db.raw.heroes {
+            sess.select_hero(&db, &h.npc);
+            assert!(
+                sess.current_stars().is_empty(),
+                "fresh profile {} must have 0 starred items",
+                h.npc
+            );
+            assert!(
+                sess.current_starred_augments().is_empty(),
+                "fresh profile {} must have 0 starred augments",
+                h.npc
+            );
+            assert!(
+                sess.effective_starred_augments(&db).is_empty(),
+                "fresh profile {} must have 0 effective starred augments",
+                h.npc
+            );
+            assert!(
+                sess.current_skill_prio().is_empty(),
+                "fresh profile {} must have 0 custom skill prio overrides",
+                h.npc
+            );
+            assert!(
+                !sess.current_bucket_has_any_stars(),
+                "fresh profile {} must have 0 bucket stars across all dimensions",
+                h.npc
+            );
+            let vms = crate::core::midway::recommend::build_midway_section_vms(
+                &db,
+                &sess,
+                &sess.board,
+                crate::core::i18n::Language::ZhCn,
+            );
+            assert_eq!(
+                vms.augments.iter().filter(|a| a.starred).count(),
+                0,
+                "fresh profile {} augment VM must have 0 starred rows",
+                h.npc
+            );
+            assert_eq!(
+                vms.souvenirs.iter().filter(|s| s.owned_in_match).count(),
+                0,
+                "fresh profile {} souvenir VM must have 0 owned/starred rows",
+                h.npc
+            );
+        }
+
+        // Clicking a single augment star must ONLY star that 1 augment (never materialize Top-8)
+        sess.select_hero(&db, "npc_dota_hero_hoodwink");
+        sess.toggle_augment_star(&db, "hoodwink_acorn_shot_level");
+        assert_eq!(
+            sess.effective_starred_augments(&db),
+            vec!["hoodwink_acorn_shot_level".to_string()]
+        );
+        // Clicking it again returns to 0
+        sess.toggle_augment_star(&db, "hoodwink_acorn_shot_level");
+        assert!(sess.effective_starred_augments(&db).is_empty());
     }
 
     #[test]

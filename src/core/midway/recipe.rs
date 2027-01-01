@@ -86,6 +86,25 @@ fn shop_branch_match_score(
     score
 }
 
+/// True when `item_id` has already been upgraded into a strictly higher-cost item currently in `bag`
+/// (e.g. `item_echo_sabre` -> `item_harpoon`, `item_lesser_crit` -> `item_greater_crit`,
+/// `item_orchid` -> `item_bloodthorn`, `item_blink` -> `item_overwhelming_blink`).
+fn is_upgraded_in_bag(db: &MidwayDb, item_id: &str, bag: &[String]) -> bool {
+    let Some(it) = db.item(item_id) else {
+        return false;
+    };
+    if it.recipes.is_empty() && !it.is_boots && it.cost < 2000 {
+        return false;
+    }
+    bag.iter().any(|b| {
+        if b == item_id {
+            return false;
+        }
+        db.item(b)
+            .is_some_and(|bag_it| bag_it.cost > it.cost && db.is_component_of(item_id, b))
+    })
+}
+
 fn resolve_craft_tree_inner(
     db: &MidwayDb,
     item_id: &str,
@@ -96,8 +115,8 @@ fn resolve_craft_tree_inner(
     let it = db.item(item_id)?;
     let variant_count = it.recipes.len().max(1);
 
-    // Already completed in bag?
-    if bag.iter().any(|b| b == item_id) {
+    // Already completed in bag (either exact item or upgraded into a higher-tier item)?
+    if bag.iter().any(|b| b == item_id) || is_upgraded_in_bag(db, item_id, bag) {
         return Some(CraftTree {
             item_id: it.id.clone(),
             variant_index: 0,
@@ -156,6 +175,7 @@ fn resolve_craft_tree_inner(
         _ => (0..it.recipes.len()).collect(),
     };
 
+    #[allow(clippy::type_complexity)]
     let mut best: Option<(
         i32,
         i32,
@@ -192,7 +212,7 @@ fn resolve_craft_tree_inner(
             children.push(CraftNode {
                 item_id: format!("recipe:{}", it.id),
                 zh: tr(Language::ZhCn, UiKey::MidwayRecipeScroll).to_string(),
-                icon_id: 0,
+                icon_id: crate::core::midway::data::RECIPE_SCROLL_ICON_ID,
                 cost: it.recipe_cost,
                 owned: false,
                 is_recipe_scroll: true,
@@ -350,6 +370,7 @@ fn build_node_inner(
     // Choose cheapest sub-variant against current bag; when `shop_available` is provided, pick
     // ONE single winning branch (by lowest remaining cost, then highest shop match score) so
     // mutually exclusive branches are never highlighted simultaneously in the same shop.
+    #[allow(clippy::type_complexity)]
     let mut best: Option<(
         i32,
         i32,
@@ -386,7 +407,7 @@ fn build_node_inner(
             children.push(CraftNode {
                 item_id: format!("recipe:{}", item.id),
                 zh: tr(Language::ZhCn, UiKey::MidwayRecipeScroll).to_string(),
-                icon_id: 0,
+                icon_id: crate::core::midway::data::RECIPE_SCROLL_ICON_ID,
                 cost: item.recipe_cost,
                 owned: false,
                 is_recipe_scroll: true,
@@ -691,6 +712,82 @@ mod tests {
         assert!(
             ks ^ yk,
             "Trident w/ Kaya in bag MUST NOT highlight both Kaya&Sange and Yasha&Kaya simultaneously (ks={ks}, yk={yk})"
+        );
+    }
+
+    #[test]
+    fn all_craft_nodes_and_all_affixes_have_valid_non_empty_icons() {
+        const DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
+        const ITEMS_BIN: &[u8] = include_bytes!("../../../assets/midway_items.bin");
+        const AUG_BIN: &[u8] = include_bytes!("../../../assets/midway_aug_icons.bin");
+
+        let db = MidwayDb::from_json(DATA_BYTES).expect("midway_data.json must parse");
+        let item_atlas = crate::core::atlas::PortraitAtlas::parse(ITEMS_BIN)
+            .expect("midway_items.bin must parse");
+        let aug_atlas = crate::core::atlas::PortraitAtlas::parse(AUG_BIN)
+            .expect("midway_aug_icons.bin must parse");
+
+        fn check_node(
+            node: &CraftNode,
+            atlas: &crate::core::atlas::PortraitAtlas,
+            recipe_scroll_count: &mut usize,
+        ) {
+            assert!(
+                node.icon_id > 0,
+                "craft node {} has icon_id == 0 (black box!)",
+                node.item_id
+            );
+            let bytes = atlas.get(node.icon_id).unwrap_or_else(|| {
+                panic!(
+                    "craft node {} icon_id={} missing from midway_items.bin",
+                    node.item_id, node.icon_id
+                )
+            });
+            assert!(
+                !bytes.is_empty(),
+                "craft node {} icon_id={} decoded empty bytes",
+                node.item_id,
+                node.icon_id
+            );
+            if node.is_recipe_scroll {
+                *recipe_scroll_count += 1;
+                assert_eq!(
+                    node.icon_id,
+                    crate::core::midway::data::RECIPE_SCROLL_ICON_ID
+                );
+            }
+            for ch in &node.children {
+                check_node(ch, atlas, recipe_scroll_count);
+            }
+        }
+
+        let mut recipe_scroll_count = 0usize;
+        for it in &db.raw.items {
+            if let Some(tree) = resolve_craft_tree(&db, &it.id, &[], None) {
+                check_node(&tree.root, &item_atlas, &mut recipe_scroll_count);
+            }
+        }
+        assert!(
+            recipe_scroll_count >= 90,
+            "expected >= 90 recipe scroll nodes with official ui.recipe icon, got {recipe_scroll_count}"
+        );
+
+        let mut missing_augs = Vec::new();
+        for af in &db.raw.affixes {
+            let icon_id = db
+                .aug_icon_id(&af.id, &af.target)
+                .or_else(|| db.aug_icon_id(&af.short, ""));
+            match icon_id {
+                Some(id) if id > 0 && aug_atlas.get(id).is_some_and(|b| !b.is_empty()) => {}
+                _ => missing_augs.push(format!("{} ({})", af.id, af.pool)),
+            }
+        }
+        assert!(
+            missing_augs.is_empty(),
+            "all {} affixes must resolve to non-empty icons in midway_aug_icons.bin, missing {}: {:?}",
+            db.raw.affixes.len(),
+            missing_augs.len(),
+            &missing_augs[..missing_augs.len().min(10)]
         );
     }
 }

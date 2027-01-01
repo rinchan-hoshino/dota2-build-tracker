@@ -174,6 +174,82 @@ type ItemFp = [f32; GX * GY * 3];
 static ITEM_ATLAS_BYTES: &[u8] = include_bytes!("../../../assets/midway_items.bin");
 static MIDWAY_DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
 static ITEM_FPS: OnceLock<Vec<(String, ItemFp)>> = OnceLock::new();
+static BAR_ITEM_ZFPS: OnceLock<Vec<(String, ItemFp)>> = OnceLock::new();
+static EMBEDDED_MIDWAY_DB: OnceLock<Option<MidwayDb>> = OnceLock::new();
+
+fn embedded_midway_db() -> Option<&'static MidwayDb> {
+    EMBEDDED_MIDWAY_DB
+        .get_or_init(|| MidwayDb::from_json(MIDWAY_DATA_BYTES).ok())
+        .as_ref()
+}
+
+/// Z-score normalized inner-crop item fingerprint (avoids top-left hotkey badge & right-edge socket dots,
+/// and is invariant to uniform brightness dimming when a visitor modal overlays the bottom HUD).
+fn item_grid_zscore(px: impl Fn(f64, f64) -> (f32, f32, f32)) -> Option<ItemFp> {
+    let mut f = [0f32; GX * GY * 3];
+    for gy in 0..GY {
+        for gx in 0..GX {
+            let (mut r, mut g, mut b, mut n) = (0f32, 0f32, 0f32, 0f32);
+            for sy in 0..3 {
+                for sx in 0..3 {
+                    let u = 0.14 + 0.62 * (gx as f64 + (sx as f64 + 0.5) / 3.0) / GX as f64;
+                    let v = 0.14 + 0.66 * (gy as f64 + (sy as f64 + 0.5) / 3.0) / GY as f64;
+                    let (pr, pg, pb) = px(u, v);
+                    r += pr;
+                    g += pg;
+                    b += pb;
+                    n += 1.0;
+                }
+            }
+            let i = (gy * GX + gx) * 3;
+            f[i] = r / n;
+            f[i + 1] = g / n;
+            f[i + 2] = b / n;
+        }
+    }
+    let m = f.iter().sum::<f32>() / f.len() as f32;
+    let var = f.iter().map(|x| (x - m) * (x - m)).sum::<f32>() / f.len() as f32;
+    let sd = var.sqrt();
+    if sd < 4.0 {
+        return None;
+    }
+    for x in &mut f {
+        *x = (*x - m) / sd;
+    }
+    Some(f)
+}
+
+fn bar_item_zfps() -> &'static Vec<(String, ItemFp)> {
+    BAR_ITEM_ZFPS.get_or_init(|| {
+        let Ok(atlas) = PortraitAtlas::parse(ITEM_ATLAS_BYTES) else {
+            return vec![];
+        };
+        let Some(db) = embedded_midway_db() else {
+            return vec![];
+        };
+        let mut out = Vec::with_capacity(db.raw.items.len());
+        for it in &db.raw.items {
+            let Some(jpg) = atlas.get(it.icon_id) else {
+                continue;
+            };
+            let Some((w, h, rgb)) = decode_jpeg_rgb(jpg) else {
+                continue;
+            };
+            if w == 0 || h == 0 || rgb.len() < w * h * 3 {
+                continue;
+            }
+            if let Some(fp) = item_grid_zscore(|u, v| {
+                let x = ((u * w as f64) as usize).min(w - 1);
+                let y = ((v * h as f64) as usize).min(h - 1);
+                let o = (y * w + x) * 3;
+                (rgb[o] as f32, rgb[o + 1] as f32, rgb[o + 2] as f32)
+            }) {
+                out.push((it.id.clone(), fp));
+            }
+        }
+        out
+    })
+}
 
 fn item_grid(px: impl Fn(f64, f64) -> (f32, f32, f32)) -> ItemFp {
     let mut f = [0f32; GX * GY * 3];
@@ -394,6 +470,163 @@ pub fn scan_inventory(shot: &Shot) -> Vec<String> {
             out.push(best.1.to_string());
         }
     }
+    out
+}
+
+/// Visual socket-dot scan result for one of the 6 main bottom-HUD inventory slots (`slot 0..6`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BarSlotSockets {
+    pub slot_idx: usize,
+    pub item_id: Option<String>,
+    pub max_sockets: u8,
+    pub used_sockets: u8,
+    pub empty_sockets: u8,
+}
+
+/// Scan the 6 main bottom-HUD inventory slots (`0..6`) for item identity (preferring GSI `known_slots`
+/// when available, falling back to `item_fps()` icon matching) AND real right-edge augment socket dots.
+///
+/// Calibrated 4K geometry:
+/// - Slot `s ∈ 0..6`: `col = s % 3, row = s / 3`, `x0 = w/2 + (294 + 132*col)*k`, `y0 = (1885 + 97.5*row)*k`,
+///   `iw = 121*k`, `ih = 91*k` (`k = h / 2160.0`).
+/// - Socket dot `k ∈ 0..max_sockets`: center `xr = if k % 2 == 0 { 0.875 } else { 0.995 }`,
+///   `yr = 0.885 - k * 0.0925`, sample radius `rx = 0.032 * iw`, `ry = 0.044 * ih`.
+/// - Empty dot: uniform dark gray (`r,g,b ∈ [28, 66] && sat <= 14`).
+/// - Filled dot: colored or bright dot (`sat >= 42 || lum >= 135`).
+pub fn scan_bar_inventory_and_sockets(
+    shot: &Shot,
+    known_slots: Option<&[Option<String>; 9]>,
+) -> [BarSlotSockets; 6] {
+    let mut out: [BarSlotSockets; 6] = std::array::from_fn(|i| BarSlotSockets {
+        slot_idx: i,
+        ..Default::default()
+    });
+    if shot.w <= 0 || shot.h <= 0 {
+        return out;
+    }
+    let Some(db) = embedded_midway_db() else {
+        return out;
+    };
+    let zfps = bar_item_zfps();
+    let (w, h) = (shot.w as f64, shot.h as f64);
+    let k = h / 2160.0;
+    let cx = w / 2.0;
+
+    for (slot, entry) in out.iter_mut().enumerate() {
+        let (col, row) = (slot % 3, slot / 3);
+        let x0 = cx + (294.0 + 132.0 * col as f64) * k;
+        let y0 = (1885.0 + 97.5 * row as f64) * k;
+        let iw = 121.0 * k;
+        let ih = 91.0 * k;
+        if x0 < 0.0 || y0 < 0.0 || x0 + iw >= w || y0 + ih >= h {
+            continue;
+        }
+
+        // 1. Identify item: prefer authoritative GSI slot, fallback to dimming-invariant z-score icon matching
+        let item_id = known_slots
+            .and_then(|slots| slots[slot].as_ref())
+            .map(|id| db.item(id).map(|it| it.id.clone()).unwrap_or_else(|| id.clone()))
+            .or_else(|| {
+                if zfps.is_empty() {
+                    return None;
+                }
+                let fp = item_grid_zscore(|u, v| {
+                    shot.px((x0 + u * iw) as i32, (y0 + v * ih) as i32)
+                })?;
+                let mut best = (f32::MAX, "");
+                let mut second = f32::MAX;
+                for (id, f) in zfps.iter() {
+                    let d = l1_dist(&fp, f);
+                    if d < best.0 {
+                        if id != best.1 {
+                            second = best.0;
+                        }
+                        best = (d, id);
+                    } else if d < second && id != best.1 {
+                        second = d;
+                    }
+                }
+                if best.0 < 0.58 && (second - best.0 > 0.06 || best.0 < 0.35) {
+                    Some(best.1.to_string())
+                } else {
+                    None
+                }
+            });
+
+        let (max_sockets, stop_on_non_dot) = if let Some(id) = item_id {
+            let ms = db
+                .item(&id)
+                .map(|it| it.sockets.clamp(0, 8) as u8)
+                .unwrap_or(2);
+            entry.item_id = Some(id);
+            entry.max_sockets = ms;
+            (ms, false)
+        } else {
+            // Even when GSI slot ID is unavailable (e.g. dimmed offline screenshot), scan contiguous
+            // right-edge socket dots from k=0..4 so `MidwaySession::apply_mom_analysis` can zip with GSI slots.
+            (4u8, true)
+        };
+
+        if max_sockets == 0 {
+            continue;
+        }
+
+        let rx = (0.032 * iw).round().max(1.0) as i32;
+        let ry = (0.044 * ih).round().max(1.0) as i32;
+        let mut used = 0u8;
+        let mut empty = 0u8;
+
+        for dot_k in 0..max_sockets {
+            let xr = if dot_k % 2 == 0 { 0.875_f64 } else { 0.995_f64 };
+            let yr = 0.885_f64 - (dot_k as f64) * 0.0925_f64;
+            let dcx = (x0 + xr * iw).round() as i32;
+            let dcy = (y0 + yr * ih).round() as i32;
+
+            let (mut r_sum, mut g_sum, mut b_sum, mut sat_sum, mut lum_sum, mut n) =
+                (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            for yy in (dcy - ry).max(0)..=(dcy + ry).min(shot.h - 1) {
+                for xx in (dcx - rx).max(0)..=(dcx + rx).min(shot.w - 1) {
+                    let (r, g, b) = shot.px(xx, yy);
+                    let sat = r.max(g).max(b) - r.min(g).min(b);
+                    let lum = 0.299 * r + 0.587 * g + 0.114 * b;
+                    r_sum += r;
+                    g_sum += g;
+                    b_sum += b;
+                    sat_sum += sat;
+                    lum_sum += lum;
+                    n += 1.0;
+                }
+            }
+            if n <= 0.0 {
+                continue;
+            }
+            let mr = r_sum / n;
+            let mg = g_sum / n;
+            let mb = b_sum / n;
+            let msat = sat_sum / n;
+            let mlum = lum_sum / n;
+
+            let is_filled = msat >= 42.0 || mlum >= 135.0;
+            let is_empty = !is_filled
+                && (28.0..=66.0).contains(&mr)
+                && (28.0..=66.0).contains(&mg)
+                && (28.0..=66.0).contains(&mb)
+                && msat <= 14.0;
+            if is_filled {
+                used = used.saturating_add(1);
+            } else if is_empty {
+                empty = empty.saturating_add(1);
+            } else if stop_on_non_dot {
+                break;
+            }
+        }
+        entry.used_sockets = used;
+        entry.empty_sockets = empty;
+        if stop_on_non_dot {
+            entry.max_sockets = used.saturating_add(empty);
+        }
+    }
+
     out
 }
 

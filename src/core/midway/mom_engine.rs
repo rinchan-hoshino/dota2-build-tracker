@@ -16,8 +16,8 @@ use crate::core::midway::mom::{
     tongue::Tongue,
 };
 use crate::core::midway::mom_icons::{
-    read_souvenir_row, scan_craft_icons, scan_inventory, scan_lives, scan_mates, scan_shop_icons,
-    scan_shop_life_hearts, scan_shop_pins,
+    read_souvenir_row, scan_bar_inventory_and_sockets, scan_craft_icons, scan_inventory,
+    scan_lives, scan_mates, scan_shop_icons, scan_shop_life_hearts, scan_shop_pins,
 };
 use crate::core::midway::mom_place::{Part, PixelRect, Place, Shot};
 use crate::core::midway::ocr_nn::OcrReader;
@@ -94,7 +94,9 @@ pub enum RewardReasonTag {
     LowLivesCustodyRisk,
     RerollWeakAugments,
     ScrapNonCoreOnly,
+    ScrapTargetItem { item_id: String },
     GiveIdleItem,
+    GiveTargetItem { item_id: String },
     CollectCustodyItem,
     UpgradeAugmentRarity,
     CleanseCurse,
@@ -392,6 +394,10 @@ pub struct MomFrameAnalysis {
     pub mates: Vec<String>,
     pub lives: Option<i32>,
     pub teammate_inv: Vec<String>,
+    /// Visual bottom-HUD 6-slot inventory + real socket dot scan: `(item_id, used_sockets, empty_sockets)`.
+    pub bar_item_sockets: Vec<(String, u8, u8)>,
+    /// Raw per-slot `(used_sockets, empty_sockets)` for bottom-HUD main slots `0..6` (zipped with GSI `item_slots`).
+    pub bar_slot_dots: [(u8, u8); 6],
     pub round: Option<(i32, bool)>,
     pub in_combat: bool,
     pub combat_signal: CombatSignal,
@@ -437,7 +443,18 @@ pub fn classify_combat_signal(
     shop_open: bool,
     reward_present: bool,
 ) -> CombatSignal {
-    if shop_open || reward_present {
+    classify_combat_signal_with_modals(screen, round, shop_open, reward_present, false)
+}
+
+/// Full combat-signal classifier that also exempts the 3×3 augment socket-picker modal.
+pub fn classify_combat_signal_with_modals(
+    screen: &Screen,
+    round: Option<(i32, bool)>,
+    shop_open: bool,
+    reward_present: bool,
+    socket_picker_present: bool,
+) -> CombatSignal {
+    if shop_open || reward_present || socket_picker_present {
         return CombatSignal::ExplicitSafe;
     }
     if let Some((_, up_next)) = round {
@@ -582,7 +599,14 @@ fn finalize_reward_overlay(reward: &mut RewardOverlayState) {
         return;
     }
 
-    // Costly / optional visitor: NEVER highlight `leave`, `nothing_to_collect`, OR any hard-blocked card!
+    // Costly / optional visitor: pick best eligible functional card if positive;
+    // otherwise directly highlight the screen's `leave` / `nothing_to_collect` card (`skip = false, banner = None`),
+    // falling back to top skip banner ONLY when no `leave` card exists on screen.
+    let leave_idx = reward
+        .cards
+        .iter()
+        .position(|c| c.id == "leave" || c.id == "nothing_to_collect");
+
     let mut best_non_leave_idx = None;
     let mut best_non_leave_score = f32::NEG_INFINITY;
     let mut non_leave_cnt = 0usize;
@@ -608,16 +632,21 @@ fn finalize_reward_overlay(reward: &mut RewardOverlayState) {
         reward.skip = false;
         reward.pick_idx = best_non_leave_idx;
         reward.banner = None;
-    } else if best_non_leave_idx.is_none() && (any_hard_blocked || non_leave_cnt > 0) {
-        // Every real non-leave option is hard-blocked (e.g. InsufficientGold, LastLifeGuard, EmptyBag, AllCoreItems)
-        reward.skip = true;
-        reward.pick_idx = None;
-        reward.banner = Some(RewardBannerTag::Skip);
-    } else if has_leave && reward.npc_en == "Doozy" && non_leave_cnt < 2 {
+    } else if has_leave && reward.npc_en == "Doozy" && non_leave_cnt < 2 && !any_hard_blocked {
         // Unrecognized card guard: never blindly push Leave when a Doozy card failed OCR.
         reward.skip = false;
         reward.pick_idx = None;
         reward.banner = None;
+    } else if let Some(li) = leave_idx {
+        // Directly box the on-screen "Leave" / "Nothing to collect" card (no top skip banner).
+        reward.skip = false;
+        reward.pick_idx = Some(li);
+        reward.banner = None;
+    } else if best_non_leave_idx.is_none() && (any_hard_blocked || non_leave_cnt > 0) {
+        // No Leave card on screen and every option is hard-blocked -> fallback top skip banner.
+        reward.skip = true;
+        reward.pick_idx = None;
+        reward.banner = Some(RewardBannerTag::Skip);
     } else if best_non_leave_score < -0.15 {
         reward.skip = true;
         reward.pick_idx = None;
@@ -822,7 +851,13 @@ pub struct RewardDecisionCtx<'a> {
     pub has_perm_scepter: bool,
     pub owned_augs: &'a [OwnAug],
     pub used_sockets: &'a [(String, i32)],
+    /// Authoritative visual bottom-bar 6-slot socket scan: `(item_id, used_sockets, empty_sockets)`.
+    pub bar_item_sockets: &'a [(String, u8, u8)],
+    /// Owned souvenirs for dynamic `db.owned_souvenir_augment_ev` Crumpy evaluation.
+    pub souvenirs: &'a [String],
     pub owned_skill_stacks: &'a [(String, u32)],
+    /// User-pinned extra augments (`affix_id` / `short` / `"skill:<id>"`) for Ditto / AugmentTuner awareness.
+    pub starred_augments: &'a [String],
 }
 
 impl Default for RewardDecisionCtx<'_> {
@@ -839,7 +874,10 @@ impl Default for RewardDecisionCtx<'_> {
             has_perm_scepter: false,
             owned_augs: &[],
             used_sockets: &[],
+            bar_item_sockets: &[],
+            souvenirs: &[],
             owned_skill_stacks: &[],
+            starred_augments: &[],
         }
     }
 }
@@ -913,18 +951,103 @@ pub fn apply_archetype_reward_deltas_full(
     let dialog_npc = dialog_npc_key(&reward.npc_en);
     let arch_role = db.archetype_role(hero_npc, arch_id);
     let primary_attr = crate::core::midway::data::hero_primary_attr(hero_npc);
-    let has_curse = ctx.owned_augs.iter().any(|a| a.id.contains("eldritch"));
+    let has_curse = ctx
+        .owned_augs
+        .iter()
+        .any(|a| crate::core::midway::data::is_eldritch_curse_affix_id(&a.id));
+
+    // Visual bottom-bar scan supplements bag when GSI bag is empty (e.g. offline screenshot evaluation).
+    let eff_bag_known = ctx.bag_known || !ctx.bar_item_sockets.is_empty();
+    let visual_bag_ids: Vec<&str> = ctx
+        .bar_item_sockets
+        .iter()
+        .filter_map(|(id, _, _)| db.item(id).map(|it| it.id.as_str()))
+        .collect();
+    let raw_bag_ids: Vec<&str> = if !ctx.bag.is_empty() {
+        ctx.bag
+            .iter()
+            .filter_map(|id| db.item(id).map(|it| it.id.as_str()))
+            .collect()
+    } else {
+        visual_bag_ids
+    };
+
+    // Helper: authoritative used/empty sockets for `item_id` (prefers visual bottom-bar dot scan).
+    let real_item_used_sockets = |item_id: &str| -> Option<u8> {
+        let vis: Vec<u8> = ctx
+            .bar_item_sockets
+            .iter()
+            .filter(|(k, _, _)| db.item(k).map(|i| i.id.as_str()).unwrap_or(k.as_str()) == item_id)
+            .map(|(_, u, _)| *u)
+            .collect();
+        if !vis.is_empty() {
+            return Some(vis.into_iter().max().unwrap_or(0));
+        }
+        let est: i32 = ctx
+            .used_sockets
+            .iter()
+            .filter(|(k, _)| db.item(k).map(|i| i.id.as_str()).unwrap_or(k.as_str()) == item_id)
+            .map(|(_, c)| *c)
+            .sum();
+        if est > 0 {
+            return Some(est.clamp(0, 8) as u8);
+        }
+        let on_cnt = ctx
+            .owned_augs
+            .iter()
+            .filter(|a| {
+                a.on.as_deref()
+                    .and_then(|o| db.item(o).map(|i| i.id.as_str()).or(Some(o)))
+                    == Some(item_id)
+            })
+            .count();
+        if on_cnt > 0 {
+            Some(on_cnt.min(8) as u8)
+        } else {
+            None
+        }
+    };
+    let real_item_empty_sockets = |item_id: &str| -> Option<u8> {
+        let vis: Vec<u8> = ctx
+            .bar_item_sockets
+            .iter()
+            .filter(|(k, _, _)| db.item(k).map(|i| i.id.as_str()).unwrap_or(k.as_str()) == item_id)
+            .map(|(_, _, e)| *e)
+            .collect();
+        if !vis.is_empty() {
+            return Some(vis.into_iter().max().unwrap_or(0));
+        }
+        let it = db.item(item_id)?;
+        let used: i32 = ctx
+            .used_sockets
+            .iter()
+            .filter(|(k, _)| db.item(k).map(|i| i.id.as_str()).unwrap_or(k.as_str()) == item_id)
+            .map(|(_, c)| *c)
+            .sum();
+        Some((it.sockets - used).clamp(0, 8) as u8)
+    };
+
+    let total_visual_used_augs: usize = ctx
+        .bar_item_sockets
+        .iter()
+        .map(|(_, u, _)| *u as usize)
+        .sum();
+    let total_est_used_augs: usize = ctx
+        .used_sockets
+        .iter()
+        .map(|(_, u)| (*u).max(0) as usize)
+        .sum();
+    let total_known_augs: usize = total_visual_used_augs
+        .max(ctx.owned_augs.len())
+        .max(total_est_used_augs);
 
     // Precompute bag equipment breakdown once for service visitors
-    let equip_items: Vec<&str> = ctx
-        .bag
+    let equip_items: Vec<&str> = raw_bag_ids
         .iter()
-        .filter_map(|id| {
-            let it = db.item(id)?;
-            if it.category == crate::core::midway::data::ItemCategory::Special {
-                return None;
-            }
-            Some(it.id.as_str())
+        .copied()
+        .filter(|id| {
+            db.item(id)
+                .is_some_and(|it| it.category != crate::core::midway::data::ItemCategory::Special)
         })
         .collect();
     let socketed_items: Vec<&str> = equip_items
@@ -940,19 +1063,41 @@ pub fn apply_archetype_reward_deltas_full(
         let Some(it) = db.item(id) else {
             return false;
         };
-        let used: i32 = ctx
-            .used_sockets
-            .iter()
-            .filter(|(k, _)| k == id)
-            .map(|(_, c)| *c)
-            .sum();
-        it.sockets >= 2 && (it.sockets - used) > 0
+        it.sockets >= 2 && real_item_empty_sockets(id).unwrap_or(0) > 0
     });
-    let spare_non_core_items: Vec<&str> = equip_items
+    let has_any_socketed_aug = if !ctx.bar_item_sockets.is_empty() {
+        total_visual_used_augs > 0
+    } else if !ctx.owned_augs.is_empty() || !ctx.used_sockets.is_empty() {
+        total_known_augs > 0
+    } else {
+        !socketed_items.is_empty()
+    };
+
+    // Valid low-cost non-core, non-antique sacrificial transition items (`cost < 2600`):
+    // - Rubick `give_item`: cheapest valid non-core non-antique `cost < 2600` transition item.
+    // - Recycleseus `scrap`: additionally requires real `used_sockets > 0` (must actually hold augments to salvage!).
+    let mut give_candidates: Vec<(&str, i32)> = equip_items
         .iter()
         .copied()
-        .filter(|id| !is_core_or_component_item(db, hero_npc, arch_id, ctx.starred_items, id))
+        .filter_map(|id| {
+            let it = db.item(id)?;
+            if it.category == crate::core::midway::data::ItemCategory::Antique
+                || it.cost >= 2600
+                || is_core_or_component_item(db, hero_npc, arch_id, ctx.starred_items, id)
+            {
+                return None;
+            }
+            Some((id, it.cost))
+        })
         .collect();
+    give_candidates.sort_by_key(|&(_, cost)| cost);
+    let best_give_candidate: Option<&str> = give_candidates.first().map(|&(id, _)| id);
+
+    let best_scrap_candidate: Option<&str> = give_candidates
+        .iter()
+        .copied()
+        .find(|&(id, _)| real_item_used_sockets(id).unwrap_or(0) > 0)
+        .map(|(id, _)| id);
 
     for card in &mut reward.cards {
         // Always start from immutable raw baseline so repeated calls & archetype switches are 100% idempotent.
@@ -986,10 +1131,20 @@ pub fn apply_archetype_reward_deltas_full(
             card.win_delta = -8.0;
             continue;
         }
-        if base_missing_souvenir {
+        if base_missing_souvenir && !(card.id == "augment" || card.id == "souvenir_augment") {
             card.reason = RewardReasonTag::MissingSouvenir;
             card.win_delta = -8.0;
             continue;
+        }
+        // Crumpy / SouvenirDealer `Souvenir Augment` dynamic EV gate via `db.owned_souvenir_augment_ev`:
+        // Rejects empty souvenirs AND non-augmentable souvenirs (`monkeys_paw`, `riftshadow_crystal`).
+        if card.id == "augment" || card.id == "souvenir_augment" {
+            let souv_ev = db.owned_souvenir_augment_ev(hero_npc, arch_id, ctx.souvenirs);
+            if souv_ev.is_none() && (!ctx.souvenirs.is_empty() || base_missing_souvenir) {
+                card.reason = RewardReasonTag::MissingSouvenir;
+                card.win_delta = -8.0;
+                continue;
+            }
         }
         if dialog_npc == "LifeBroker" {
             if ctx.lives.is_some_and(|lv| lv <= 1) {
@@ -1027,10 +1182,17 @@ pub fn apply_archetype_reward_deltas_full(
                 card.win_delta = -8.0;
                 continue;
             }
-            if card.id == "give_item" && ctx.bag_known && equip_items.is_empty() {
-                card.reason = RewardReasonTag::EmptyBag;
-                card.win_delta = -8.0;
-                continue;
+            if card.id == "give_item" && eff_bag_known {
+                if equip_items.is_empty() {
+                    card.reason = RewardReasonTag::EmptyBag;
+                    card.win_delta = -8.0;
+                    continue;
+                }
+                if best_give_candidate.is_none() {
+                    card.reason = RewardReasonTag::AllCoreItems;
+                    card.win_delta = -8.0;
+                    continue;
+                }
             }
         }
         if (dialog_npc == "Ditto" && card.id == "duplicate")
@@ -1041,8 +1203,13 @@ pub fn apply_archetype_reward_deltas_full(
                 card.win_delta = -8.0;
                 continue;
             }
-            if ctx.bag_known {
+            if eff_bag_known {
                 if socketed_items.is_empty() {
+                    card.reason = RewardReasonTag::EmptyBag;
+                    card.win_delta = -8.0;
+                    continue;
+                }
+                if dialog_npc == "Ditto" && !has_any_socketed_aug {
                     card.reason = RewardReasonTag::EmptyBag;
                     card.win_delta = -8.0;
                     continue;
@@ -1054,18 +1221,22 @@ pub fn apply_archetype_reward_deltas_full(
                 }
             }
         }
-        if dialog_npc == "AugmentTuner" && card.id == "reroll" && ctx.bag_known && socketed_items.is_empty() {
+        if dialog_npc == "AugmentTuner"
+            && card.id == "reroll"
+            && eff_bag_known
+            && (socketed_items.is_empty() || !has_any_socketed_aug)
+        {
             card.reason = RewardReasonTag::EmptyBag;
             card.win_delta = -8.0;
             continue;
         }
-        if dialog_npc == "Scrappy" && card.id == "scrap" && ctx.bag_known {
+        if dialog_npc == "Scrappy" && card.id == "scrap" && eff_bag_known {
             if equip_items.is_empty() {
                 card.reason = RewardReasonTag::EmptyBag;
                 card.win_delta = -8.0;
                 continue;
             }
-            if spare_non_core_items.is_empty() {
+            if best_scrap_candidate.is_none() {
                 card.reason = RewardReasonTag::AllCoreItems;
                 card.win_delta = -8.0;
                 continue;
@@ -1163,32 +1334,47 @@ pub fn apply_archetype_reward_deltas_full(
                 });
         }
 
-        // Visitor-specific state-aware overrides & sanity checks
+        // Visitor-specific state-aware overrides & honest win-rate evaluation (ZERO artificial positive clamp floors!)
         match dialog_npc {
-            "Scrappy" if card.id == "scrap" => {
-                // Only reached when bag is unknown OR spare_non_core_items is non-empty!
-                if ctx.bag_known {
-                    let eb = delta.unwrap_or(0.8);
-                    card.win_delta = eb.clamp(1.0, 5.0);
+            "DoorPrize" | "SouvenirDealer"
+                if card.id == "augment" || card.id == "souvenir_augment" =>
+            {
+                if let Some((mean_ev, max_ev, _cnt)) =
+                    db.owned_souvenir_augment_ev(hero_npc, arch_id, ctx.souvenirs)
+                {
+                    let base = delta.unwrap_or(0.0);
+                    card.win_delta =
+                        (((mean_ev * 0.65 + max_ev * 0.35) + base * 0.35) * 10.0).round() / 10.0;
                 } else if let Some(d) = delta {
                     card.win_delta = d;
-                } else {
-                    card.win_delta = 0.5;
                 }
-                card.reason = RewardReasonTag::ScrapNonCoreOnly;
+            }
+            "Scrappy" if card.id == "scrap" => {
+                // Only reached when a real non-core, non-antique, cost < 2600 item with used_sockets > 0 exists
+                // (or bag is completely unknown). Zero forced `.clamp(1.0, 5.0)` floor!
+                if let Some(target_id) = best_scrap_candidate {
+                    let eb = delta.unwrap_or(0.0);
+                    card.win_delta = eb;
+                    card.reason = RewardReasonTag::ScrapTargetItem {
+                        item_id: target_id.to_string(),
+                    };
+                } else {
+                    card.win_delta = -1.0;
+                    card.reason = RewardReasonTag::AllCoreItems;
+                }
             }
             "Ditto" if card.id == "duplicate" => {
                 // Survival custody risk: last life with <= 1 finished socketed item to spare
-                if ctx.lives == Some(1) && ctx.bag_known && socketed_finished_cnt <= 1 {
+                if ctx.lives == Some(1) && eff_bag_known && socketed_finished_cnt <= 1 {
                     card.win_delta = -0.6;
                     card.reason = RewardReasonTag::LowLivesCustodyRisk;
-                } else if ctx.bag_known || !ctx.owned_augs.is_empty() {
-                    let base = delta.unwrap_or(1.5).clamp(0.6, 5.0);
+                } else if eff_bag_known || !ctx.owned_augs.is_empty() {
+                    let base = delta.unwrap_or(0.0);
                     let aug_adj = if !ctx.owned_augs.is_empty() {
                         let non_curse: Vec<&OwnAug> = ctx
                             .owned_augs
                             .iter()
-                            .filter(|a| !a.id.contains("eldritch"))
+                            .filter(|a| !crate::core::midway::data::is_eldritch_curse_affix_id(&a.id))
                             .collect();
                         if non_curse.is_empty() {
                             -2.5
@@ -1196,6 +1382,13 @@ pub fn apply_archetype_reward_deltas_full(
                             let best_val = non_curse
                                 .iter()
                                 .map(|a| {
+                                    if crate::core::midway::augment::is_augment_starred(
+                                        db,
+                                        &a.id,
+                                        ctx.starred_augments,
+                                    ) {
+                                        return 3.0;
+                                    }
                                     let u = db.arch_aug_utility(hero_npc, arch_id, &a.id);
                                     let decay = db.affix_stack_decay(&a.id);
                                     u * decay
@@ -1212,42 +1405,54 @@ pub fn apply_archetype_reward_deltas_full(
                     } else {
                         0.0
                     };
-                    card.win_delta = (base + aug_adj).clamp(-2.0, 6.0);
-                    card.reason = RewardReasonTag::CustodyGoodAugments;
-                } else if let Some(d) = delta {
-                    card.win_delta = d;
-                    card.reason = RewardReasonTag::CustodyGoodAugments;
+                    card.win_delta = (base + aug_adj).clamp(-5.0, 6.0);
+                    card.reason = RewardReasonTag::None;
+                } else {
+                    card.win_delta = delta.unwrap_or(0.0);
+                    card.reason = RewardReasonTag::None;
                 }
             }
             "AugmentSmith" if card.id == "fill" => {
-                if ctx.lives == Some(1) && ctx.bag_known && socketed_finished_cnt <= 1 {
+                if ctx.lives == Some(1) && eff_bag_known && socketed_finished_cnt <= 1 {
                     card.win_delta = -0.6;
                     card.reason = RewardReasonTag::LowLivesCustodyRisk;
-                } else if ctx.bag_known {
-                    card.win_delta = delta.unwrap_or(0.8).clamp(0.4, 4.0);
-                    card.reason = RewardReasonTag::CustodyEmptySockets;
-                } else if let Some(d) = delta {
-                    card.win_delta = d;
-                    card.reason = RewardReasonTag::CustodyEmptySockets;
+                } else {
+                    card.win_delta = delta.unwrap_or(0.0);
+                    card.reason = RewardReasonTag::None;
                 }
             }
             "AugmentTuner" if card.id == "reroll" => {
-                if ctx.bag_known || !ctx.owned_augs.is_empty() {
-                    let mut val = delta.unwrap_or(0.8).clamp(0.3, 3.5);
-                    if !ctx.owned_augs.is_empty() {
-                        let has_weak = ctx.owned_augs.iter().any(|a| {
-                            !a.id.contains("eldritch")
-                                && db.arch_aug_utility(hero_npc, arch_id, &a.id) < 0.0
+                let mut val = delta.unwrap_or(0.0);
+                if !ctx.owned_augs.is_empty() {
+                    let non_curse: Vec<&OwnAug> = ctx
+                        .owned_augs
+                        .iter()
+                        .filter(|a| !crate::core::midway::data::is_eldritch_curse_affix_id(&a.id))
+                        .collect();
+                    let has_weak = non_curse.iter().any(|a| {
+                        !crate::core::midway::augment::is_augment_starred(
+                            db,
+                            &a.id,
+                            ctx.starred_augments,
+                        ) && db.arch_aug_utility(hero_npc, arch_id, &a.id) < 0.0
+                    });
+                    let all_starred = !non_curse.is_empty()
+                        && !ctx.starred_augments.is_empty()
+                        && non_curse.iter().all(|a| {
+                            crate::core::midway::augment::is_augment_starred(
+                                db,
+                                &a.id,
+                                ctx.starred_augments,
+                            )
                         });
-                        if has_weak {
-                            val = val.max(1.5);
-                        }
+                    if all_starred {
+                        val = -1.5;
+                    } else if has_weak {
+                        val = val.max(1.0);
                     }
-                    card.win_delta = val;
-                } else if let Some(d) = delta {
-                    card.win_delta = d;
                 }
-                card.reason = RewardReasonTag::RerollWeakAugments;
+                card.win_delta = val;
+                card.reason = RewardReasonTag::None;
             }
             "ScrollDealer" => {
                 if let Some(d) = delta {
@@ -1292,13 +1497,15 @@ pub fn apply_archetype_reward_deltas_full(
             }
             "Rubick" => {
                 if card.id == "give_item" {
-                    let eb = delta.unwrap_or(0.8);
-                    card.win_delta = if ctx.bag_known && spare_non_core_items.is_empty() {
-                        -0.4
+                    if let Some(target_id) = best_give_candidate {
+                        card.win_delta = delta.unwrap_or(0.0);
+                        card.reason = RewardReasonTag::GiveTargetItem {
+                            item_id: target_id.to_string(),
+                        };
                     } else {
-                        eb.clamp(0.5, 4.0)
-                    };
-                    card.reason = RewardReasonTag::GiveIdleItem;
+                        card.win_delta = -1.0;
+                        card.reason = RewardReasonTag::AllCoreItems;
+                    }
                 } else if let Some(d) = delta {
                     card.win_delta = d;
                 }
@@ -1307,8 +1514,21 @@ pub fn apply_archetype_reward_deltas_full(
                 if let Some(d) = delta {
                     card.win_delta = d;
                 }
-                if card.id == "double_or_nothing" && ctx.lives == Some(1) {
-                    card.win_delta -= 2.5;
+                if card.id == "take_egg" {
+                    if ctx.lives == Some(1) {
+                        card.win_delta -= 2.5;
+                    }
+                    if ctx.round_known && ctx.round >= 13 {
+                        card.win_delta -= 4.0;
+                    }
+                }
+                if card.id == "double_or_nothing" {
+                    if ctx.lives == Some(1) {
+                        card.win_delta -= 2.5;
+                    }
+                    if ctx.round_known && ctx.round >= 13 {
+                        card.win_delta -= 3.5;
+                    }
                 }
             }
             "Splashy" => {
@@ -1331,14 +1551,14 @@ pub fn apply_archetype_reward_deltas_full(
                 }
             }
             "Doozy" => {
-                if let Some(d) = delta {
-                    if (card.id == "amplifier" || card.id == "universal_amplifier")
-                        && card.raw_win_delta > 0.0
-                    {
-                        card.win_delta = d.max(0.5);
-                    } else {
+                if card.id == "amplifier" || card.id == "universal_amplifier" {
+                    if total_known_augs < 3 {
+                        card.win_delta = -1.5;
+                    } else if let Some(d) = delta {
                         card.win_delta = d;
                     }
+                } else if let Some(d) = delta {
+                    card.win_delta = d;
                 }
             }
             _ => {
@@ -1490,11 +1710,9 @@ impl MomVisionEngine {
             }
         }
 
-        let raw_reward = if !shop.open {
-            advise::reward(self.data, &screen, &eff_ctx)
-        } else {
-            None
-        };
+        // Top-level modals (3×3 socket picker, visitor/chest reward) ALWAYS outrank underlying shop!
+        // `advise::reward` already self-guards against normal shop screens (`rerollshop`/`limitedtimeoffer`).
+        let raw_reward = advise::reward(self.data, &screen, &eff_ctx);
         let reward = raw_reward.as_ref().map(|r| reward_to_overlay(r, &place));
 
         let mates = scan_mates(&norm_shot);
@@ -1511,18 +1729,48 @@ impl MomVisionEngine {
         } else {
             vec![]
         };
+        let scanned_bar = scan_bar_inventory_and_sockets(full_shot, None);
+        let bar_slot_dots: [(u8, u8); 6] =
+            std::array::from_fn(|i| (scanned_bar[i].used_sockets, scanned_bar[i].empty_sockets));
+        let bar_item_sockets: Vec<(String, u8, u8)> = scanned_bar
+            .into_iter()
+            .filter_map(|s| s.item_id.map(|id| (id, s.used_sockets, s.empty_sockets)))
+            .collect();
 
-        let combat_signal = classify_combat_signal(&screen, round, shop.open, reward.is_some());
+        // 3×3 Augment Socket-Picker modal (`选择槽孔应用这个强化至`):
+        // Detect UNCONDITIONALLY regardless of `shop.open`, because clicking/buying an augment inside
+        // the shop opens the 3×3 modal over the bottom-right of the still-open shop!
+        // Title + preview-card double match is already high-specificity (no `has_detected_slot` false gate).
+        let mut socket_picker_scan = None;
+        if reward.is_none() && pregame::is_socket_picker_modal_by_lines(&lines) {
+            if let Some(aug) = read::read_socket_picker_augment(self.data, &screen, &ctx.hero) {
+                let slot_gears = pregame::scan_socket_picker_gears(full_shot, &place);
+                let affix_zh = self.data.name(&aug.id);
+                socket_picker_scan = Some(RawSocketPickerScan {
+                    affix_id: aug.id,
+                    affix_zh,
+                    tier: aug.tier as u8,
+                    frame_rect: PixelRect::new(0, 0, full_shot.w, full_shot.h),
+                    slot_gears: Some(slot_gears),
+                });
+            }
+        }
+
+        let combat_signal = classify_combat_signal_with_modals(
+            &screen,
+            round,
+            shop.open,
+            reward.is_some(),
+            socket_picker_scan.is_some(),
+        );
         let in_combat = matches!(combat_signal, CombatSignal::ActiveCombat);
 
-        // Pre-game & modal screens (only when shop & reward are closed):
+        // Pre-game & non-shop modals:
         // 1) 31-Hero Pick Grid (auto-skipping locked & picked slots)
         // 2) 8×8 Strange Exchange upgrade tree modal
-        // 3) 3×3 Augment Socket-Picker modal (`选择槽孔应用这个强化至`)
         let mut hero_pick_scan = None;
         let mut perk_modal_scan = None;
-        let mut socket_picker_scan = None;
-        if !shop.open && reward.is_none() {
+        if !shop.open && reward.is_none() && socket_picker_scan.is_none() {
             if pregame::is_hero_pick_screen_by_lines(&lines) {
                 let mut available_slots = Vec::new();
                 let mut locked_count = 0usize;
@@ -1561,24 +1809,6 @@ impl MomVisionEngine {
                     total_points,
                     frame_rect: PixelRect::new(0, 0, full_shot.w, full_shot.h),
                 });
-            } else if pregame::is_socket_picker_modal_by_lines(&lines) {
-                if let Some(aug) = read::read_socket_picker_augment(self.data, &screen, &ctx.hero) {
-                    let slot_gears = pregame::scan_socket_picker_gears(full_shot, &place);
-                    // Tightened 3x3 modal gate: require title match AND >= 1 detected item slot
-                    // (visual socket gears or live bag item) to prevent hover-tooltip false positives.
-                    let has_detected_slot =
-                        slot_gears.iter().any(|g| g.total() > 0) || !ctx.bag.is_empty();
-                    if has_detected_slot {
-                        let affix_zh = self.data.name(&aug.id);
-                        socket_picker_scan = Some(RawSocketPickerScan {
-                            affix_id: aug.id,
-                            affix_zh,
-                            tier: aug.tier as u8,
-                            frame_rect: PixelRect::new(0, 0, full_shot.w, full_shot.h),
-                            slot_gears: Some(slot_gears),
-                        });
-                    }
-                }
             }
         }
 
@@ -1604,6 +1834,8 @@ impl MomVisionEngine {
             mates,
             lives,
             teammate_inv,
+            bar_item_sockets,
+            bar_slot_dots,
             round,
             in_combat,
             combat_signal,
@@ -2503,36 +2735,65 @@ pub fn build_mom_overlay_scene_full_with_prefs_and_stacks(
             board.archetype,
         );
         let bucket_prefs = midway_prefs.and_then(|p| p.buckets.get(&bucket_key));
-        let starred_item_set: HashSet<String> = board
-            .kits
-            .iter()
-            .flat_map(|k| k.slots.iter())
-            .filter(|s| s.starred)
-            .map(|s| s.item_id.clone())
-            .chain(
-                board
-                    .core
-                    .iter()
-                    .chain(board.utility.iter())
-                    .chain(board.other.iter())
-                    .filter(|i| i.starred)
-                    .map(|i| i.item_id.clone()),
-            )
-            .collect();
+        let pinned_extra_items_vec: Vec<String> = match bucket_prefs {
+            Some(b) => b.pinned_extra_items.clone(),
+            None => Vec::new(),
+        };
         let effective_starred_augments_vec: Vec<String> = match bucket_prefs {
-            Some(b) if b.augments_customized => b.augments.clone(),
-            Some(b) if !b.augments.is_empty() => b.augments.clone(),
-            _ => crate::core::midway::compute_default_starred_augments(
-                db,
-                &board.hero_npc,
-                &board.archetype_id,
-                &starred_item_set,
-                &analysis.souvenirs,
-            ),
+            Some(b) => b.pinned_extra_augments.clone(),
+            None => Vec::new(),
         };
         let starred_augments: &[String] = effective_starred_augments_vec.as_slice();
 
         let shop = &analysis.shop;
+        // Top-level modals (`socket_picker`, `reward`) strictly preempt underlying shop even when `shop.open == true`!
+        let socket_picker = analysis.socket_picker_scan.as_ref().map(|scan| {
+            let place = Place::of(scan.frame_rect);
+            pregame::resolve_socket_picker_overlay_with_stacks(
+                &place,
+                db,
+                board,
+                &board.hero_npc,
+                analysis.round.map(|(r, _)| r).unwrap_or(session_round),
+                &analysis.item_slots,
+                bag,
+                analysis.has_shard,
+                analysis.has_scepter,
+                &analysis.souvenirs,
+                used_sockets,
+                scan.slot_gears.as_ref(),
+                &scan.affix_id,
+                &scan.affix_zh,
+                starred_augments,
+                owned_skill_stacks,
+            )
+        });
+        if socket_picker.is_some() || analysis.reward.is_some() {
+            return OverlayScene {
+                shop_open: false,
+                is_final_shop: false,
+                no_starred_targets: false,
+                stability: Some(StabilityState::Idle),
+                show_scanning_dot: false,
+                show_reroll_hint: false,
+                reroll_rect: None,
+                reroll_tag: RerollTag::None,
+                save_for_item_id: None,
+                held_visitor_item_id: None,
+                boxes: Vec::new(),
+                hero_pick_grid: None,
+                perk_tree: None,
+                reward: if socket_picker.is_some() {
+                    None
+                } else {
+                    analysis.reward.clone()
+                },
+                socket_picker,
+                skill_hint: None,
+                hud_plus_buttons: Vec::new(),
+            };
+        }
+
         if !shop.open {
             let hero_pick_grid = analysis.hero_pick_scan.as_ref().map(|scan| {
                 let mate_set: HashSet<&str> = analysis.mates.iter().map(|s| s.as_str()).collect();
@@ -2589,37 +2850,9 @@ pub fn build_mom_overlay_scene_full_with_prefs_and_stacks(
                 )
             });
 
-            let socket_picker = analysis.socket_picker_scan.as_ref().map(|scan| {
-                let place = Place::of(scan.frame_rect);
-                pregame::resolve_socket_picker_overlay_with_stacks(
-                    &place,
-                    db,
-                    board,
-                    &board.hero_npc,
-                    analysis.round.map(|(r, _)| r).unwrap_or(session_round),
-                    &analysis.item_slots,
-                    bag,
-                    analysis.has_shard,
-                    analysis.has_scepter,
-                    &analysis.souvenirs,
-                    used_sockets,
-                    scan.slot_gears.as_ref(),
-                    &scan.affix_id,
-                    &scan.affix_zh,
-                    starred_augments,
-                    owned_skill_stacks,
-                )
-            });
-
-            // First-principles presence gate:
-            // - Never show skill-up over reward / hero pick grid / 8×8 perk tree / 3×3 socket picker.
-            // - When driven by a real WGC screenshot (`has_live_frame == true`), ONLY show skill-up
-            //   when live bottom-HUD gold `+` buttons are visibly present (`!hud_plus_buttons.is_empty()`),
-            //   eliminating any ghost `↑ 加点` on lobby / loading / hero-pick / pre-pick screens!
             let show_skill = analysis.reward.is_none()
                 && hero_pick_grid.is_none()
                 && perk_tree.is_none()
-                && socket_picker.is_none()
                 && (!analysis.has_live_frame || !analysis.hud_plus_buttons.is_empty());
             return OverlayScene {
                 shop_open: false,
@@ -2631,11 +2864,12 @@ pub fn build_mom_overlay_scene_full_with_prefs_and_stacks(
                 reroll_rect: None,
                 reroll_tag: RerollTag::None,
                 save_for_item_id: None,
+                held_visitor_item_id: None,
                 boxes: Vec::new(),
                 hero_pick_grid,
                 perk_tree,
                 reward: analysis.reward.clone(),
-                socket_picker,
+                socket_picker: None,
                 skill_hint: if show_skill { skill_hint } else { None },
                 hud_plus_buttons: if show_skill {
                     analysis.hud_plus_buttons.clone()
@@ -2686,21 +2920,22 @@ pub fn build_mom_overlay_scene_full_with_prefs_and_stacks(
         let has_shard = analysis.has_shard || bag_set.contains("item_aghanims_shard");
         let has_scepter = analysis.has_scepter || bag_set.contains("item_ultimate_scepter");
         let mut starred_targets: Vec<String> = Vec::new();
-        for kit in &board.kits {
-            for sl in &kit.slots {
-                if sl.starred && !starred_targets.iter().any(|x| x == &sl.item_id) {
+        if let Some(active_kit) = board.active_kit() {
+            for sl in &active_kit.slots {
+                if !starred_targets.iter().any(|x| x == &sl.item_id) {
                     starred_targets.push(sl.item_id.clone());
                 }
             }
-        }
-        for it in board
-            .core
-            .iter()
-            .chain(board.utility.iter())
-            .chain(board.other.iter())
-        {
-            if it.starred && !starred_targets.iter().any(|x| x == &it.item_id) {
-                starred_targets.push(it.item_id.clone());
+        } else {
+            for it in board
+                .core
+                .iter()
+                .chain(board.utility.iter())
+                .chain(board.other.iter())
+            {
+                if it.starred && !starred_targets.iter().any(|x| x == &it.item_id) {
+                    starred_targets.push(it.item_id.clone());
+                }
             }
         }
 
@@ -2743,11 +2978,16 @@ pub fn build_mom_overlay_scene_full_with_prefs_and_stacks(
                         } else {
                             (None, None)
                         };
+                        let eldritch_text = part
+                            .eldritch
+                            .clone()
+                            .or_else(|| part.aug.as_ref().and_then(|a| a.pen.clone()));
                         ShopPlanPart {
                             item_id: part.id.clone(),
                             price: part.price,
                             owned: part.owned,
                             cursed: part.is_cursed(),
+                            eldritch_text,
                             rect: part_rect,
                             aug_rect,
                             aug,
@@ -2835,6 +3075,7 @@ pub fn build_mom_overlay_scene_full_with_prefs_and_stacks(
             targets: &targets,
             bag,
             starred_targets: &starred_targets,
+            pinned_extra_items: &pinned_extra_items_vec,
             starred_augments,
             gold: eff_gold,
             round: eff_round,
@@ -2987,7 +3228,7 @@ mod tests {
         let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
             .expect("embedded midway db");
         let stars: HashSet<String> = ["item_desolator".to_string()].into_iter().collect();
-        let board = build_recommendation_board(
+        let mut board = build_recommendation_board(
             &db,
             "npc_dota_hero_kunkka",
             Archetype::Physical,
@@ -2996,6 +3237,7 @@ mod tests {
             &HashSet::new(),
             &HashMap::new(),
         );
+        board.kits.clear();
 
         let analysis = MomFrameAnalysis {
             shop: ShopRead {
@@ -3048,6 +3290,8 @@ mod tests {
             mates: vec![],
             lives: None,
             teammate_inv: vec![],
+            bar_item_sockets: Vec::new(),
+            bar_slot_dots: [(0, 0); 6],
             round: Some((2, true)),
             in_combat: false,
             combat_signal: CombatSignal::ExplicitSafe,
@@ -3186,7 +3430,7 @@ mod tests {
         let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
             .expect("embedded midway db");
         let stars: HashSet<String> = ["item_echo_sabre".to_string()].into_iter().collect();
-        let board = build_recommendation_board(
+        let mut board = build_recommendation_board(
             &db,
             "npc_dota_hero_kunkka",
             Archetype::Physical,
@@ -3195,6 +3439,7 @@ mod tests {
             &HashSet::new(),
             &HashMap::new(),
         );
+        board.kits.clear();
         // Simulate OCR misreading 1,197 as 197 while GSI authoritatively reports 1197.
         let analysis = MomFrameAnalysis {
             shop: ShopRead {
@@ -3257,6 +3502,8 @@ mod tests {
             mates: vec![],
             lives: None,
             teammate_inv: vec![],
+            bar_item_sockets: Vec::new(),
+            bar_slot_dots: [(0, 0); 6],
             round: Some((1, true)),
             in_combat: false,
             combat_signal: CombatSignal::ExplicitSafe,
@@ -3569,6 +3816,8 @@ mod tests {
             mates: vec![],
             lives: Some(2),
             teammate_inv: vec![],
+            bar_item_sockets: Vec::new(),
+            bar_slot_dots: [(0, 0); 6],
             round: Some((5, true)),
             in_combat: false,
             combat_signal: CombatSignal::ExplicitSafe,
@@ -3642,7 +3891,7 @@ mod tests {
             .expect("embedded midway db");
         // Star Desolator (needs Mithril Hammer), NOT Vanguard!
         let stars: HashSet<String> = ["item_desolator".to_string()].into_iter().collect();
-        let board = build_recommendation_board(
+        let mut board = build_recommendation_board(
             &db,
             "npc_dota_hero_kunkka",
             Archetype::Physical,
@@ -3651,6 +3900,7 @@ mod tests {
             &HashSet::new(),
             &HashMap::new(),
         );
+        board.kits.clear();
 
         // Column header is NOT a starred target (item_black_king_bar), only carries an unaffordable
         // ordinary part (item_mithril_hammer 1600g while player has 500g) -> ZERO SuggestPin!
@@ -3691,6 +3941,8 @@ mod tests {
             mates: vec![],
             lives: Some(2),
             teammate_inv: vec![],
+            bar_item_sockets: Vec::new(),
+            bar_slot_dots: [(0, 0); 6],
             round: Some((3, true)),
             in_combat: false,
             combat_signal: CombatSignal::ExplicitSafe,
@@ -3916,6 +4168,8 @@ mod tests {
             mates: vec![],
             lives: Some(2),
             teammate_inv: vec![],
+            bar_item_sockets: Vec::new(),
+            bar_slot_dots: [(0, 0); 6],
             round: Some((6, true)),
             in_combat: false,
             combat_signal: CombatSignal::ExplicitSafe,
@@ -4017,6 +4271,8 @@ mod tests {
             mates: vec![],
             lives: Some(2),
             teammate_inv: vec![],
+            bar_item_sockets: Vec::new(),
+            bar_slot_dots: [(0, 0); 6],
             round: Some((6, true)),
             in_combat: false,
             combat_signal: CombatSignal::ExplicitSafe,
@@ -4069,7 +4325,7 @@ mod tests {
             .expect("embedded midway db");
         let bag = vec![];
         let stars: HashSet<String> = ["item_wind_waker".to_string()].into_iter().collect();
-        let board = build_recommendation_board(
+        let mut board = build_recommendation_board(
             &db,
             "npc_dota_hero_shredder",
             Archetype::Magic,
@@ -4078,6 +4334,7 @@ mod tests {
             &HashSet::new(),
             &HashMap::new(),
         );
+        board.kits.clear();
 
         let analysis = MomFrameAnalysis {
             shop: ShopRead {
@@ -4120,6 +4377,8 @@ mod tests {
             mates: vec![],
             lives: Some(2),
             teammate_inv: vec![],
+            bar_item_sockets: Vec::new(),
+            bar_slot_dots: [(0, 0); 6],
             round: Some((6, true)),
             in_combat: false,
             combat_signal: CombatSignal::ExplicitSafe,
@@ -4220,6 +4479,8 @@ mod tests {
             mates: vec![],
             lives: Some(2),
             teammate_inv: vec![],
+            bar_item_sockets: Vec::new(),
+            bar_slot_dots: [(0, 0); 6],
             round: Some((3, true)),
             in_combat: false,
             combat_signal: CombatSignal::ExplicitSafe,
@@ -4461,6 +4722,8 @@ mod tests {
             mates: vec![],
             lives: Some(3),
             teammate_inv: vec![],
+            bar_item_sockets: Vec::new(),
+            bar_slot_dots: [(0, 0); 6],
             round: Some((7, true)),
             in_combat: false,
             combat_signal: CombatSignal::ExplicitSafe,
@@ -4550,6 +4813,8 @@ mod tests {
             mates: vec![],
             lives: Some(3),
             teammate_inv: vec![],
+            bar_item_sockets: Vec::new(),
+            bar_slot_dots: [(0, 0); 6],
             round: Some((7, true)),
             in_combat: false,
             combat_signal: CombatSignal::ExplicitSafe,
@@ -4658,6 +4923,8 @@ mod tests {
             mates: vec![],
             lives: Some(3),
             teammate_inv: vec![],
+            bar_item_sockets: Vec::new(),
+            bar_slot_dots: [(0, 0); 6],
             round: Some((7, true)),
             in_combat: false,
             combat_signal: CombatSignal::ExplicitSafe,
@@ -4740,6 +5007,8 @@ mod tests {
                 mates: vec![],
                 lives: Some(3),
                 teammate_inv: vec![],
+                bar_item_sockets: Vec::new(),
+                bar_slot_dots: [(0, 0); 6],
                 round: Some((7, true)),
                 in_combat: false,
                 combat_signal: CombatSignal::ExplicitSafe,
@@ -4830,6 +5099,8 @@ mod tests {
             mates: vec![],
             lives: Some(3),
             teammate_inv: vec![],
+            bar_item_sockets: Vec::new(),
+            bar_slot_dots: [(0, 0); 6],
             round: Some((7, true)),
             in_combat: false,
             combat_signal: CombatSignal::ExplicitSafe,
@@ -5560,6 +5831,8 @@ mod tests {
             mates: vec![],
             lives: Some(3),
             teammate_inv: vec![],
+            bar_item_sockets: Vec::new(),
+            bar_slot_dots: [(0, 0); 6],
             round: Some((4, true)),
             in_combat: false,
             combat_signal: CombatSignal::ExplicitSafe,
@@ -5585,34 +5858,31 @@ mod tests {
             "column with unowned cursed part must still recommend normally; got: {:?}",
             scene_mixed.boxes
         );
-        assert!(
-            fin_boxes[0].cursed,
-            "whole-column buy containing unowned cursed part must set cursed == true"
-        );
 
         // 4) Unaffordable column (2000g < 2500g, enough for both 1000g parts serially):
-        //    cursed part gets `cursed: true`, clean part gets `cursed: false`.
+        //    ZERO red RiskAvoid warnings! Both needed parts are bought cleanly (clean broadsword first).
         let scene_parts = build_mom_overlay_scene_full(
             &mixed_col_analysis, &db, &board, &[], 2000, true, 0, None, 4, 6, &[], Some(3),
         );
-        let part_boxes: Vec<&OverlayBox> = scene_parts
+        let buy_parts: Vec<&OverlayBox> = scene_parts
             .boxes
             .iter()
             .filter(|b| b.kind == HighlightKind::PrimaryBuy)
             .collect();
         assert_eq!(
-            part_boxes.len(),
+            buy_parts.len(),
             2,
-            "both cursed and clean affordable parts should highlight when serial budget covers both; got: {:?}",
+            "both needed parts (including Eldritch-cursed ogre_axe) must be bought with zero red RiskAvoid; got: {:?}",
             scene_parts.boxes
         );
         assert!(
-            part_boxes.iter().any(|b| b.cursed && (b.rect.y - (0.28 + 0.014 - 0.028)).abs() < 0.02),
-            "cursed ogre_axe part must have cursed == true"
+            buy_parts.iter().any(|b| (b.rect.y - (0.44 + 0.014 - 0.028)).abs() < 0.02),
+            "clean broadsword part must be bought"
         );
         assert!(
-            part_boxes.iter().any(|b| !b.cursed && (b.rect.y - (0.44 + 0.014 - 0.028)).abs() < 0.02),
-            "clean broadsword part must have cursed == false"
+            buy_parts.iter().any(|b| (b.rect.y - (0.28 + 0.014 - 0.028)).abs() < 0.02),
+            "eldritch-cursed ogre_axe part must still be bought normally (zero RiskAvoid); got: {:?}",
+            scene_parts.boxes
         );
     }
 
@@ -5636,7 +5906,7 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let board = build_recommendation_board(
+        let mut board = build_recommendation_board(
             &db,
             "npc_dota_hero_kunkka",
             Archetype::Physical,
@@ -5645,6 +5915,7 @@ mod tests {
             &HashSet::new(),
             &HashMap::new(),
         );
+        board.kits.clear();
         let analysis = MomFrameAnalysis {
             shop: ShopRead {
                 open: true,
@@ -5716,6 +5987,8 @@ mod tests {
             mates: vec![],
             lives: Some(3),
             teammate_inv: vec![],
+            bar_item_sockets: Vec::new(),
+            bar_slot_dots: [(0, 0); 6],
             round: Some((3, true)),
             in_combat: false,
             combat_signal: CombatSignal::ExplicitSafe,
@@ -6070,8 +6343,12 @@ mod tests {
             &ctx_broke,
             &mut doozy,
         );
-        assert!(doozy.skip, "Broke Doozy must skip, never highlight 首选 · 缺钱!");
-        assert_eq!(doozy.pick_idx, None);
+        let leave_idx_doozy = doozy.cards.iter().position(|c| c.id == "leave").unwrap();
+        assert!(
+            !doozy.skip && doozy.banner.is_none() && doozy.pick_idx == Some(leave_idx_doozy),
+            "Broke Doozy must directly box on-screen Leave card, never highlight 首选 · 缺钱! got: {:?}",
+            doozy
+        );
         assert_eq!(doozy.cards[0].reason, RewardReasonTag::InsufficientGold);
         assert_eq!(doozy.cards[1].reason, RewardReasonTag::InsufficientGold);
 
@@ -6123,7 +6400,8 @@ mod tests {
             },
             &mut asmo_1life,
         );
-        assert!(asmo_1life.skip && asmo_1life.pick_idx.is_none());
+        let asmo_1life_leave = asmo_1life.cards.iter().position(|c| c.id == "leave").unwrap();
+        assert!(!asmo_1life.skip && asmo_1life.banner.is_none() && asmo_1life.pick_idx == Some(asmo_1life_leave));
         for c in asmo_1life.cards.iter().filter(|c| c.id != "leave") {
             assert_eq!(c.reason, RewardReasonTag::LastLifeGuard);
         }
@@ -6168,7 +6446,7 @@ mod tests {
             },
             &mut asmo_r13,
         );
-        assert!(asmo_r13.skip && asmo_r13.pick_idx.is_none());
+        assert!(!asmo_r13.skip && asmo_r13.banner.is_none() && asmo_r13.pick_idx == Some(1));
         assert_eq!(asmo_r13.cards[0].reason, RewardReasonTag::TooLateForDiscount);
 
         // 4. Hard Gate: Rubick permanent Shard/Scepter blocks Scroll/Tome + Stage 1 give_item recognized
@@ -6233,7 +6511,7 @@ mod tests {
             },
             &mut rubick_perm,
         );
-        assert!(rubick_perm.skip && rubick_perm.pick_idx.is_none());
+        assert!(!rubick_perm.skip && rubick_perm.banner.is_none() && rubick_perm.pick_idx == Some(2));
         assert_eq!(rubick_perm.cards[0].reason, RewardReasonTag::AlreadyOwnedPermanent);
         assert_eq!(rubick_perm.cards[1].reason, RewardReasonTag::AlreadyOwnedPermanent);
 
@@ -6281,10 +6559,10 @@ mod tests {
             },
             &mut ditto,
         );
-        assert!(ditto.skip && ditto.pick_idx.is_none());
+        assert!(!ditto.skip && ditto.banner.is_none() && ditto.pick_idx == Some(1));
         assert_eq!(ditto.cards[0].reason, RewardReasonTag::EmptyBag);
 
-        // Round 13 -> TooLateForCustody hard block
+        // Round 13 -> TooLateForCustody hard block -> boxes Leave directly
         let sniper_bag = vec!["item_greater_crit".to_string(), "item_dc_ballista".to_string()];
         apply_archetype_reward_deltas_full(
             &db,
@@ -6300,10 +6578,16 @@ mod tests {
             },
             &mut ditto,
         );
-        assert!(ditto.skip && ditto.pick_idx.is_none());
+        assert!(!ditto.skip && ditto.banner.is_none() && ditto.pick_idx == Some(1));
         assert_eq!(ditto.cards[0].reason, RewardReasonTag::TooLateForCustody);
 
-        // Sniper at R7 with socketed gear & 3 lives -> rational positive recommendation (no blind skip!)
+        // Sniper at R7 with socketed gear + starred augment & 3 lives -> rational positive recommendation
+        let starred_sniper_aug = vec!["sniper_headshot_damage".to_string()];
+        let owned_sniper_augs = vec![OwnAug {
+            id: "sniper_headshot_damage".to_string(),
+            tier: 3,
+            on: Some("item_greater_crit".to_string()),
+        }];
         apply_archetype_reward_deltas_full(
             &db,
             "npc_dota_hero_sniper",
@@ -6314,14 +6598,15 @@ mod tests {
                 round: 7,
                 round_known: true,
                 lives: Some(3),
+                owned_augs: &owned_sniper_augs,
+                starred_augments: &starred_sniper_aug,
                 ..RewardDecisionCtx::default()
             },
             &mut ditto,
         );
         assert!(!ditto.skip && ditto.pick_idx == Some(0));
-        assert_eq!(ditto.cards[0].reason, RewardReasonTag::CustodyGoodAugments);
 
-        // Recycleseus: all core -> AllCoreItems skip; idle non-core item -> ScrapNonCoreOnly pick!
+        // Recycleseus: all core -> boxes Leave directly; low-cost non-core with 0 sockets -> ALSO boxes Leave!
         let mut scrap = reward_to_overlay(
             &Reward {
                 npc: "Recycleseus".into(),
@@ -6365,24 +6650,54 @@ mod tests {
             },
             &mut scrap,
         );
-        assert!(scrap.skip && scrap.pick_idx.is_none());
+        assert!(!scrap.skip && scrap.banner.is_none() && scrap.pick_idx == Some(1));
         assert_eq!(scrap.cards[0].reason, RewardReasonTag::AllCoreItems);
 
-        let bag_with_junk = vec!["item_greater_crit".to_string(), "item_veil_of_discord".to_string()];
+        // Low-cost non-core item WITH 0 sockets -> still refuses scrap and boxes Leave!
+        let bag_with_empty_junk = vec!["item_greater_crit".to_string(), "item_veil_of_discord".to_string()];
+        let bar_empty_junk = vec![
+            ("item_greater_crit".to_string(), 2u8, 1u8),
+            ("item_veil_of_discord".to_string(), 0u8, 3u8),
+        ];
         apply_archetype_reward_deltas_full(
             &db,
             "npc_dota_hero_sniper",
             "sniper_sniper_headshot_damage",
             &RewardDecisionCtx {
-                bag: &bag_with_junk,
+                bag: &bag_with_empty_junk,
                 bag_known: true,
                 starred_items: &core_stars,
+                bar_item_sockets: &bar_empty_junk,
                 ..RewardDecisionCtx::default()
             },
             &mut scrap,
         );
-        assert!(!scrap.skip && scrap.pick_idx == Some(0));
-        assert_eq!(scrap.cards[0].reason, RewardReasonTag::ScrapNonCoreOnly);
+        assert!(!scrap.skip && scrap.banner.is_none() && scrap.pick_idx == Some(1));
+
+        // Low-cost non-core item WITH real used_sockets > 0 -> names the exact item in ScrapTargetItem!
+        let bar_socketed_junk = vec![
+            ("item_greater_crit".to_string(), 2u8, 1u8),
+            ("item_veil_of_discord".to_string(), 1u8, 2u8),
+        ];
+        apply_archetype_reward_deltas_full(
+            &db,
+            "npc_dota_hero_sniper",
+            "sniper_sniper_headshot_damage",
+            &RewardDecisionCtx {
+                bag: &bag_with_empty_junk,
+                bag_known: true,
+                starred_items: &core_stars,
+                bar_item_sockets: &bar_socketed_junk,
+                ..RewardDecisionCtx::default()
+            },
+            &mut scrap,
+        );
+        assert_eq!(
+            scrap.cards[0].reason,
+            RewardReasonTag::ScrapTargetItem {
+                item_id: "item_veil_of_discord".to_string()
+            }
+        );
 
         // 6. Pogo curse override beats visitor_stats
         let mut pogo = reward_to_overlay(

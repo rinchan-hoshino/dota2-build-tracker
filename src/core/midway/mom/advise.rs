@@ -201,7 +201,10 @@ pub fn reward(d: &Data, sc: &Screen, c: &Ctx) -> Option<Reward> {
         ("buy_cleanse_tool", "强化净化工具", tool("augmentcleanser")),
     ];
     if t.iter().filter(|x| x.2.is_some()).count() >= 2 {
-        let curse = c.augs.iter().any(|a| a.id.contains("eldritch"));
+        let curse = c
+            .augs
+            .iter()
+            .any(|a| crate::core::midway::data::is_eldritch_curse_affix_id(&a.id));
         let mut o = Vec::new();
         for (k, name, l) in t {
             let Some(l) = l else { continue };
@@ -262,26 +265,21 @@ pub fn reward(d: &Data, sc: &Screen, c: &Ctx) -> Option<Reward> {
             } else if n.contains("augmentamplifier") && title(&l.s) && !o.iter().any(|x| x.id == "amplifier") {
                 who = "Doozy";
                 let p = price(l);
-                let enough_augs = c.augs.is_empty() || c.augs.len() >= 3;
+                let enough_augs = c.augs.len() >= 3;
                 let ok = (p == 0 || p <= c.gold) && enough_augs;
                 let sc_val = if p > c.gold {
                     -5.0
                 } else if ok {
                     measured(d, "Doozy", "universal_amplifier", &c.hero)
                         .map(|m| m.0)
-                        .unwrap_or(0.5)
-                        .max(0.5)
+                        .unwrap_or(0.0)
                 } else {
                     -1.0
                 };
                 let why = if p > c.gold {
                     d.tr("you can't pay it")
                 } else if ok {
-                    if c.augs.is_empty() {
-                        d.tr("makes your augments stronger")
-                    } else {
-                        d.say("makes your {n} augments stronger", &[("n", &c.augs.len().to_string())])
-                    }
+                    d.say("makes your {n} augments stronger", &[("n", &c.augs.len().to_string())])
                 } else {
                     d.tr("you have few augments")
                 };

@@ -1,4 +1,4 @@
-use crate::core::midway::data::{ArchSkillProfile, MidwayDb, SkillAffinity};
+use crate::core::midway::data::{ArchSkillProfile, Archetype, MidwayDb, SkillAffinity};
 
 /// Valve `.vdata` (`dark_carnival_game_mode.vdata`) exact constants:
 /// Per-stack weight bonus for rolling future augments of the same skill (`+0.25` per stack).
@@ -49,7 +49,8 @@ pub fn effective_snowball_rounds(stacks: u32, round: i32) -> u32 {
 /// Extra win points by augment rarity tier against common.
 pub const TIER_POINTS: [f32; 5] = [0.0, 0.0, 0.9, 1.4, 1.8];
 pub const AUGMENT_BASE_POINTS: f32 = 1.3;
-pub const ELDRITCH_PENALTY_POINTS: f32 = -0.8;
+/// Mild 1-socket opportunity cost when an Eldritch curse occupies an extra socket slot.
+pub const ELDRITCH_SOCKET_OPPORTUNITY_PTS: f32 = -0.15;
 pub const GOLD_BAR_NORMAL: f32 = 1.7;
 pub const GOLD_BAR_LATE: f32 = 0.3;
 
@@ -83,7 +84,9 @@ pub fn evaluate_augment_gold_value(
     actual_premium: i32,
 ) -> AugmentGoldValue {
     let affix = db.affix(affix_id);
-    let short = affix.map(|a| a.short.as_str()).unwrap_or(affix_id);
+    let short = affix
+        .map(|a| a.short.as_str())
+        .unwrap_or_else(|| affix_id.trim_start_matches("item_dark_carnival_affix_"));
     let target_skill = affix.map(|a| a.target.as_str()).unwrap_or("");
     let (skill_affinity, core_rank_w) =
         db.classify_affix_affinity(ctx.hero_npc, ctx.archetype_id, profile, affix_id);
@@ -91,7 +94,8 @@ pub fn evaluate_augment_gold_value(
     let arch_delta = db.arch_aug_utility(ctx.hero_npc, ctx.archetype_id, short);
     let t_idx = (tier as usize).min(4);
     let tier_gold = TIER_POINTS[t_idx] * 180.0;
-    let penalty_gold = if has_penalty { -400.0 } else { 0.0 };
+    // Mild 1-socket opportunity cost when an Eldritch curse occupies an extra socket (never a blanket -400g kill).
+    let penalty_gold = if has_penalty { -75.0 } else { 0.0 };
 
     // Apply empirical multi-copy stacking decay when the player already owns >= 1 copy of this exact affix.
     let owned_exact_copies: u32 = ctx
@@ -128,20 +132,28 @@ pub fn evaluate_augment_gold_value(
     } else {
         match skill_affinity {
             SkillAffinity::CoreSkill => 45.0 * (effective_rounds as f32) * core_rank_w.max(0.5),
-            SkillAffinity::SupportSkill => 0.0,
+            SkillAffinity::SupportSkill => {
+                // Non-positive support skill affixes still pollute Valve's +0.25/affix ability roll pool
+                // (e.g. Kez's Raptor Dance AoE diluting Echo Slash / Shodo Sai rolls across R4..R13).
+                if arch_delta <= 0.0 {
+                    -22.0 * (effective_rounds as f32) - 80.0
+                } else {
+                    0.0
+                }
+            }
             SkillAffinity::OffBuildSkill => -35.0 * (effective_rounds as f32) - 150.0,
         }
     };
 
     let total_gold = direct_gold + snowball_gold;
     let net_loss_gold = (actual_premium.max(0) as f32) - total_gold;
-    let is_core_part_boost = !has_penalty
-        && skill_affinity == SkillAffinity::CoreSkill
+    let is_core_part_boost = skill_affinity == SkillAffinity::CoreSkill
         && arch_delta > 0.0
         && total_gold > (actual_premium.max(0) as f32);
     let is_overpriced_offbuild = ctx.round < 13
         && actual_premium > 0
-        && skill_affinity == SkillAffinity::OffBuildSkill
+        && (skill_affinity == SkillAffinity::OffBuildSkill
+            || (skill_affinity == SkillAffinity::SupportSkill && arch_delta <= 0.0))
         && net_loss_gold >= 500.0;
 
     AugmentGoldValue {
@@ -273,7 +285,9 @@ pub fn is_augment_starred(
         return false;
     }
     let affix = db.affix(affix_id);
-    let short = affix.map(|a| a.short.as_str()).unwrap_or(affix_id);
+    let short = affix
+        .map(|a| a.short.as_str())
+        .unwrap_or_else(|| affix_id.trim_start_matches("item_dark_carnival_affix_"));
     let target = affix.map(|a| a.target.trim()).unwrap_or("");
     starred_augments.iter().any(|s| {
         if let Some(sk) = s.strip_prefix("skill:") {
@@ -284,31 +298,6 @@ pub fn is_augment_starred(
                 || s.trim_start_matches("item_dark_carnival_affix_") == short
         }
     })
-}
-
-/// Promote `"skill:<id>"` entries from `starred_augments` into `CoreSkill` on a copy of
-/// `ArchSkillProfile` (strictly for UI/routing display; NEVER alters `AugmentGoldValue` truth).
-pub fn effective_skill_profile(
-    db: &MidwayDb,
-    hero_npc: &str,
-    arch_id: &str,
-    starred_augments: &[String],
-) -> ArchSkillProfile {
-    let mut profile = db.classify_arch_skills(hero_npc, arch_id);
-    for entry in starred_augments {
-        if let Some(sk) = entry.strip_prefix("skill:") {
-            let sk = sk.trim();
-            if sk.is_empty() {
-                continue;
-            }
-            profile.support_skills.retain(|x| x != sk);
-            profile.off_build_skills.retain(|x| x != sk);
-            if !profile.core_skills.iter().any(|(x, _)| x == sk) {
-                profile.core_skills.insert(0, (sk.to_string(), 1.0));
-            }
-        }
-    }
-    profile
 }
 
 /// Compare an offered augment against the user's starred augments by cleared-run share `S_aug`:
@@ -418,6 +407,34 @@ pub struct AugmentCtx<'a> {
     /// Owned augment stack counts per skill target ID `(skill_target, stack_count)`
     /// for Valve `m_flWeightBonusPerAffix` snowball modeling.
     pub owned_skill_stacks: &'a [(String, u32)],
+}
+
+/// Deterministic host stat/passive valuation for `item_stat_bonus` (`属性和被动加成 +50%`).
+/// Uses real baked official panel stats & passive values (`MidwayItem::stat_passive_gold_value_for_role`)
+/// from `mom_data/items.json` (stripping out non-scaling active premiums like Aghanim's Scepter upgrade,
+/// Refresher Orb reset, BKB Avatar, etc.) weighted by the hero archetype's role.
+fn stat_bonus_host_score(db: &MidwayDb, item_id: &str, role: Archetype) -> Option<f32> {
+    let it = db.item(item_id)?;
+    if it.sockets <= 0 || !it.is_legal_for_affix("item_stat_bonus") {
+        return None;
+    }
+    let real_stat_val = it.stat_passive_gold_value_for_role(role);
+    let base = if it.is_boots && it.cost < 2400 {
+        // Cheap transition boots (e.g. Power Treads 1400g) — lowest priority host
+        real_stat_val * 0.25
+    } else if !it.is_boots && it.cost < 2200 {
+        // In-progress components (Mithril Hammer 1600, Ogre Axe 1000, Blight Stone 300)
+        real_stat_val * 0.55
+    } else {
+        real_stat_val
+    };
+    let emp_mult = db
+        .augment_item_synergy("item_stat_bonus", item_id)
+        .filter(|syn| syn.sample_n >= 5)
+        .map(|syn| 1.0 + (syn.pick_pct.min(25.0) * 0.04))
+        .unwrap_or(1.0);
+    let score = (base * emp_mult).max(1.0);
+    Some(score)
 }
 
 /// Score whether `item_id` is a genuinely high-value synergy target for `affix_short`
@@ -849,7 +866,60 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
                 best_id_or_any(&starred_eligible, "item_active_bonus", PlacementReason::ActiveBonus)
             }
             "item_stat_bonus" => {
-                best_id_or_any(&starred_eligible, "item_stat_bonus", PlacementReason::StatBonus)
+                // Evaluate ALL eligible starred hosts + owned finished hosts by deterministic
+                // stat/passive budget so `物品基础属性 +50%` never falls back to `[×]` or cheap boots.
+                let mut pool: Vec<&str> = starred_eligible.clone();
+                for &owned_id in &socket_items {
+                    if !pool.contains(&owned_id) {
+                        if let Some(it) = db.item(owned_id) {
+                            if !it.is_boots && it.cost >= 2200 {
+                                pool.push(owned_id);
+                            }
+                        }
+                    }
+                }
+                let role = db.archetype_role(ctx.hero_npc, ctx.archetype_id);
+                let mut scored: Vec<(&str, f32, bool)> = pool
+                    .iter()
+                    .filter_map(|&id| {
+                        let s = stat_bonus_host_score(db, id, role)?;
+                        let is_owned = socket_items.contains(&id);
+                        Some((id, s, is_owned))
+                    })
+                    .collect();
+                if scored.is_empty() {
+                    // Fallback to best available open-socket item in bag
+                    let mut owned_scored: Vec<(&str, f32)> = socket_items
+                        .iter()
+                        .filter_map(|&id| Some((id, stat_bonus_host_score(db, id, role)?)))
+                        .collect();
+                    owned_scored.sort_by(|x, y| y.1.total_cmp(&x.1).then_with(|| x.0.cmp(y.0)));
+                    if let Some((best_id, _)) = owned_scored.first() {
+                        return AugmentPlacement::BestItem {
+                            item_id: (*best_id).to_string(),
+                            reason: PlacementReason::StatBonus,
+                        };
+                    }
+                    return AugmentPlacement::Unusable(UnusableReason::NoCompatibleTarget);
+                }
+                scored.sort_by(|x, y| y.1.total_cmp(&x.1).then_with(|| y.2.cmp(&x.2)).then_with(|| x.0.cmp(y.0)));
+                // If an owned finished host (e.g. Satanic already in bag) is within the top tier
+                // (>= 0.72× of top unowned candidate), socket it directly for immediate power!
+                let top_score = scored[0].1;
+                if let Some((owned_top, _, _)) = scored
+                    .iter()
+                    .find(|&&(id, s, is_owned)| {
+                        is_owned
+                            && s >= top_score * 0.72
+                            && db.item(id).is_some_and(|it| !it.is_boots && it.cost >= 2200)
+                    })
+                {
+                    return AugmentPlacement::BestItem {
+                        item_id: (*owned_top).to_string(),
+                        reason: PlacementReason::StatBonus,
+                    };
+                }
+                resolve_target_placement(db, &socket_items, scored[0].0, PlacementReason::StatBonus)
             }
             "support_adjacent" | "support_all" => {
                 if let Some(best_owned) = pick_best_support_owned(db, ctx) {
@@ -940,9 +1010,18 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
             }
         }
         "item_stat_bonus" => {
-            if let Some(best_id) = pick_best_id(&socket_items, "item_stat_bonus") {
+            // 0-star mode: deterministically rank ALL owned open-socket items by real panel stat/passive
+            // budget (e.g. Satanic >> Mithril Hammer > Ogre Axe > Power Treads > Blight Stone),
+            // never rejecting valid hosts via a rigid 1.25x tie-to-Unusable cliff.
+            let role = db.archetype_role(ctx.hero_npc, ctx.archetype_id);
+            let mut scored: Vec<(&str, f32)> = socket_items
+                .iter()
+                .filter_map(|&id| Some((id, stat_bonus_host_score(db, id, role)?)))
+                .collect();
+            scored.sort_by(|x, y| y.1.total_cmp(&x.1).then_with(|| x.0.cmp(y.0)));
+            if let Some((best_id, _)) = scored.first() {
                 AugmentPlacement::BestItem {
-                    item_id: best_id.to_string(),
+                    item_id: (*best_id).to_string(),
                     reason: PlacementReason::StatBonus,
                 }
             } else {
@@ -1011,7 +1090,9 @@ pub fn evaluate_augment(
     is_target_part: bool,
 ) -> AugmentEval {
     let affix = db.affix(affix_id);
-    let short = affix.map(|a| a.short.as_str()).unwrap_or(affix_id);
+    let short = affix
+        .map(|a| a.short.as_str())
+        .unwrap_or_else(|| affix_id.trim_start_matches("item_dark_carnival_affix_"));
     let t_idx = (tier as usize).min(4);
     let profile = db.classify_arch_skills(ctx.hero_npc, ctx.archetype_id);
     let actual_premium = if is_part_attachment {
@@ -1073,7 +1154,7 @@ pub fn evaluate_augment(
         + TIER_POINTS[t_idx]
         + item_synergy_bonus
         + snowball_pts
-        + if has_penalty { ELDRITCH_PENALTY_POINTS } else { 0.0 }
+        + if has_penalty { ELDRITCH_SOCKET_OPPORTUNITY_PTS } else { 0.0 }
         + if is_passive_charge_synergy { 4.5 } else { 0.0 };
 
     // For a target part you already want to buy, the marginal cost of the augment is only ITEM_AFFIX_GOLD_COST[tier]!
@@ -1092,7 +1173,7 @@ pub fn evaluate_augment(
     let is_high_value = if is_passive_charge_synergy {
         true
     } else if is_part_attachment {
-        if has_penalty || arch_aug_pts <= 0.0 {
+        if arch_aug_pts <= 0.0 {
             false
         } else if tier >= 3 {
             if is_target_part {
@@ -1262,9 +1343,15 @@ mod tests {
         );
         assert!(!low.is_high_value, "Low-value T1 timber_chain on non-target part must stay filtered: {low:?}");
 
-        // Eldritch penalty on T2 part attachment must still be blocked
+        // Eldritch penalty applies only mild 1-socket opportunity cost (no blanket block)
+        let clean = evaluate_augment(&db, &ctx, "shredder_chakram_damage", 2, false, 1500, true, true);
         let cursed = evaluate_augment(&db, &ctx, "shredder_chakram_damage", 2, true, 1500, true, true);
-        assert!(!cursed.is_high_value, "Penalized T2 part attachment must stay blocked");
+        assert!(
+            cursed.points < clean.points && (clean.points - cursed.points) <= 0.3,
+            "Eldritch curse must only apply mild socket opportunity cost: clean={} cursed={}",
+            clean.points,
+            cursed.points
+        );
     }
 
     #[test]
@@ -1445,14 +1532,15 @@ mod tests {
         );
         assert!(!ev_plain.is_starred && ev_starred.is_starred);
 
-        // 2. effective_skill_profile promotes `skill:<id>` into core_skills
-        let eff_prof = effective_skill_profile(&db, hero, arch, &starred_list);
+        // 2. Pinned extra augments NEVER mutate archetype core_skills (orthogonal dual-track)
+        let pure_prof = db.classify_arch_skills(hero, arch);
+        assert_eq!(
+            ev_plain.points, ev_starred.points,
+            "pinned extra augments must NEVER pollute augment evaluation points"
+        );
         assert!(
-            eff_prof
-                .core_skills
-                .iter()
-                .any(|(s, _)| s == "shredder_timber_chain"),
-            "starred skill:<id> must promote to core_skills"
+            !pure_prof.core_skills.is_empty(),
+            "archetype skill profile comes strictly from real data"
         );
 
         // 3. DualBadgeDataStronger abolished: unstarred stronger augment returns None

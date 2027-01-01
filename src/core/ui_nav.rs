@@ -75,7 +75,7 @@ pub fn ct_floating_rect_dip_for_molding(actual_client_w_dip: f32, collapsed: boo
 /// - 6-slot kit row: strictly `== 56.0 DIP` (`44×32 DIP` = `88×64 @2x` lossless `11:8` icon + `9.5 DIP` full name)
 pub const MIDWAY_ARCH_CAPSULE_H_DIP: f32 = 30.0;
 pub const MIDWAY_SECTION_BAR_H_DIP: f32 = 28.0;
-pub const MIDWAY_KIT_ROW_H_DIP: f32 = 56.0;
+pub const MIDWAY_KIT_ROW_H_DIP: f32 = 62.0;
 pub const MIDWAY_KIT_ICON_W_PX: f32 = 44.0;
 pub const MIDWAY_KIT_ICON_H_PX: f32 = 32.0;
 pub const MIDWAY_KIT_NAME_FONT_PX: f32 = 9.5;
@@ -2480,7 +2480,7 @@ mod tests {
     fn v06_panorama_architecture_and_hard_locks() {
         assert_eq!(MIDWAY_ARCH_CAPSULE_H_DIP, 30.0);
         assert_eq!(MIDWAY_SECTION_BAR_H_DIP, 28.0);
-        assert_eq!(MIDWAY_KIT_ROW_H_DIP, 56.0);
+        assert_eq!(MIDWAY_KIT_ROW_H_DIP, 62.0);
         assert_eq!(MIDWAY_KIT_ICON_W_PX, 44.0);
         assert_eq!(MIDWAY_KIT_ICON_H_PX, 32.0);
         assert_eq!(MIDWAY_KIT_NAME_FONT_PX, 9.5);
@@ -2598,7 +2598,6 @@ mod tests {
             "scene.save_gold_hint",
             "scene.is_final_shop",
             "scene.occluded_hint",
-            "scene.held_visitor_item_id",
         ] {
             assert!(
                 !overlay.contains(forbidden_overlay),

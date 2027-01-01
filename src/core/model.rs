@@ -641,39 +641,35 @@ fn default_true() -> bool {
     true
 }
 
-/// Resettable per-bucket preference dimensions for Mode 2 (Midway of Madness).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MidwayStarDim {
-    Items,
-    Augments,
-    SkillPrio,
-}
-
-/// Cross-match per-bucket (`"hero_npc|arch_id"`) favorites across dimensions ①..③
-/// (items, augments, skill priority). Legacy `souvenirs` fields in old `prefs.json`
-/// are silently ignored on read and pruned on save.
+/// Cross-match per-bucket (`"hero_npc|arch_id"`) preferences for Mode 2 (Midway of Madness):
+/// - `selected_kit_idx`: active 6-item kit driving 100% of smart shop recommendations (`None` => kit `#1` / `0`).
+/// - `pinned_extra_items` / `pinned_extra_augments`: pure mechanical `★自选` reminders outside the active kit
+///   (never hijack kit recommendations, `SharedBagLedger`, auto augment recommendations, or skill profiles).
+/// - `skill_prio`: optional custom Q/W/E/R skill-up priority order.
+///
+/// Legacy `"items"` and `"augments"` keys are transparently read via serde aliases; legacy `"souvenirs"` /
+/// `"augments_customized"` keys are silently ignored on read and pruned on save.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MidwayArchPrefs {
-    /// ① Finished equipment stars (migrated from legacy `midway_stars`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub items: Vec<String>,
-    /// ② Starred augment affix IDs or `"skill:<skill_target_id>"`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub augments: Vec<String>,
-    /// True once the user has explicitly customized augment stars for this `(hero|arch)` bucket.
-    /// When `false`, runtime auto-populates Top-K (cap 8) data-backed positive augments by default.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub augments_customized: bool,
-    /// ③ Custom skill-up priority order (e.g. `["R", "W", "Q", "E"]`).
+    /// Active 6-item kit index (`None` defaults to kit `#1`, index `0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_kit_idx: Option<usize>,
+    /// Extra user-pinned items outside the active kit (pure mechanical `★自选` reminder).
+    #[serde(default, alias = "items", skip_serializing_if = "Vec::is_empty")]
+    pub pinned_extra_items: Vec<String>,
+    /// Extra user-pinned augment affix IDs or `"skill:<skill_target_id>"` (pure mechanical `★自选` reminder).
+    #[serde(default, alias = "augments", skip_serializing_if = "Vec::is_empty")]
+    pub pinned_extra_augments: Vec<String>,
+    /// Custom skill-up priority order (e.g. `["R", "W", "Q", "E"]`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skill_prio: Vec<String>,
 }
 
 impl MidwayArchPrefs {
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
-            && self.augments.is_empty()
-            && !self.augments_customized
+        self.selected_kit_idx.is_none()
+            && self.pinned_extra_items.is_empty()
+            && self.pinned_extra_augments.is_empty()
             && self.skill_prio.is_empty()
     }
 }
@@ -746,8 +742,8 @@ impl UserPrefs {
             }
             let entry = self.midway_prefs.buckets.entry(bucket_key).or_default();
             for item_id in items {
-                if !entry.items.iter().any(|x| x == &item_id) {
-                    entry.items.push(item_id);
+                if !entry.pinned_extra_items.iter().any(|x| x == &item_id) {
+                    entry.pinned_extra_items.push(item_id);
                 }
             }
         }
@@ -1025,11 +1021,11 @@ mod tests {
             .expect("migrated bucket must exist");
         // Merged without duplicates or loss
         assert_eq!(
-            bucket.items,
+            bucket.pinned_extra_items,
             vec!["item_greater_crit", "item_satanic", "item_dc_ballista"]
         );
         assert_eq!(
-            bucket.augments,
+            bucket.pinned_extra_augments,
             vec!["skill:windrunner_focusfire", "item_extra_charge"]
         );
         assert_eq!(bucket.skill_prio, vec!["R", "W", "Q", "E"]);
@@ -1055,12 +1051,18 @@ mod tests {
         legacy_prefs.midway_prefs.buckets.insert(
             "npc_dota_hero_mirana|mirana_phys_leap".to_string(),
             MidwayArchPrefs {
-                items: vec!["item_dc_ballista".to_string()],
-                augments: vec!["skill:mirana_leap".to_string()],
-                augments_customized: true,
+                selected_kit_idx: Some(1),
+                pinned_extra_items: vec!["item_dc_ballista".to_string()],
+                pinned_extra_augments: vec!["skill:mirana_leap".to_string()],
                 skill_prio: vec!["R".into(), "Q".into(), "E".into(), "W".into()],
             },
         );
+        // Verify legacy JSON schema with `"items"`, `"augments"`, `"augments_customized"` deserializes cleanly
+        let old_json = r#"{"items":["item_dc_ballista"],"augments":["skill:mirana_leap"],"augments_customized":true,"skill_prio":["R","Q","E","W"]}"#;
+        let parsed_old: MidwayArchPrefs = serde_json::from_str(old_json).unwrap();
+        assert_eq!(parsed_old.selected_kit_idx, None);
+        assert_eq!(parsed_old.pinned_extra_items, vec!["item_dc_ballista"]);
+        assert_eq!(parsed_old.pinned_extra_augments, vec!["skill:mirana_leap"]);
         std::fs::write(
             legacy_fulcrum.join("prefs.json"),
             serde_json::to_vec_pretty(&legacy_prefs).unwrap(),

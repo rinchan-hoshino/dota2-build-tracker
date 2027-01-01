@@ -128,13 +128,18 @@ fn augment(d: &Data, hero: &str, ls: &[L], l: &L) -> Option<(Aug, f64)> {
 
 /// Read the augment preview card displayed above Dota 2's 3×3 socket-picker modal
 /// (`选择槽孔应用这个强化至` / `SELECT A SOCKET TO APPLY THIS AUGMENT TO`).
-/// Reuses the exact `lines(sc)` + `augment(d, hero, ...)` parser from shop reading.
+/// Anchors the preview card ROI relative to the detected modal title line when present
+/// (so shop-overlaid or aspect-shifted modals never fall outside a fixed Y band).
 pub fn read_socket_picker_augment(d: &Data, sc: &Screen, hero: &str) -> Option<Aug> {
     let ls = lines(sc);
-    // Preview card sits strictly above the 3×3 modal title bar (`x in 0.56..=0.86, y in 0.50..=0.65` in 16:9 norm).
+    let title_y = crate::core::midway::pregame::find_socket_picker_title_y(&sc.lines);
+    let (y_min, y_max) = match title_y {
+        Some(ty) => ((ty - 0.17).clamp(0.20, 0.55), (ty + 0.03).clamp(0.50, 0.78)),
+        None => (0.49, 0.65),
+    };
     let card_ls: Vec<L<'_>> = ls
         .into_iter()
-        .filter(|l| l.x >= 0.55 && l.x <= 0.88 && l.y >= 0.49 && l.y <= 0.65)
+        .filter(|l| l.x >= 0.45 && l.x <= 0.92 && l.y >= y_min && l.y <= y_max)
         .collect();
     if card_ls.is_empty() {
         return None;
