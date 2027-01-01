@@ -2,6 +2,12 @@
 
 All notable changes to Dota 2 Build Tracker (DBT) are documented in this file.
 
+## [0.6.4] - 2027-01-01
+
+### Changed
+- **Ability Icons & Official Names Everywhere (Zero Skill Hotkey Labels)**: Removed all user-facing `Q/W/E/R` hotkey letters and keycaps across the Midway `Ability Build` header, Levels 1-3 opening strip, ability priority rows, and in-game level-up HUD pills across all 10 locales, displaying circular official ability icons and localized Valve ability names directly; updated the English section title to `Ability Build`.
+- **Clean Souvenirs List (Smart Shop Highlighting Preserved)**: Removed `Upgrade` / `Base Only` micro-badges and per-row inline augment drawers from the `Souvenirs` panel section while preserving automatic kit-driven smart shop and visitor highlighting for worthwhile held-souvenir augments.
+
 ## [0.6.3] - 2027-01-01
 
 ### Changed
