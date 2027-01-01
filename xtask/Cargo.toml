@@ -1,8 +1,12 @@
 [package]
 name = "xtask"
-version = "0.6.4"
+version = "0.6.5"
 edition = "2021"
 publish = false
+
+[features]
+default = []
+custom-update-channel = ["dbt/custom-update-channel"]
 
 [dependencies]
 ed25519-dalek = { version = "2", default-features = false, features = ["fast"] }

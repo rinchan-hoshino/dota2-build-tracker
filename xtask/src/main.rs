@@ -15,6 +15,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dbt::core::atlas::{encode_atlas, PortraitAtlas};
 use dbt::core::model::{HeroData, MetaMatrix};
+use dbt::core::pe_dxbc::{
+    contains_bytes, contains_missing_shader_sentinel, extract_latest_json_urls,
+    extract_valid_dxbc_blobs, validate_pe64_header, DxbcShaderStage, MIN_EMBEDDED_DXBC_SHADERS,
+};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
@@ -33,7 +37,8 @@ fn usage() {
          \x20 cargo run -p xtask -- build-icon [--input <1024px.png>]\n\
          \x20 cargo run -p xtask -- build-portraits [--quality <70..100>]\n\
          \x20 cargo run -p xtask -- fetch-meta\n\
-         \x20 cargo run -p xtask -- package [--exe <path/to/dbt.exe>] [--out <dir>]\n\
+         \x20 cargo run -p xtask -- verify-pe --exe <path/to/dbt.exe> --channel <github|cos> [--expected-manifest-url <url>] [--expected-base-url <url>]\n\
+         \x20 cargo run -p xtask -- package [--exe <path/to/dbt.exe>] [--out <dir>] [--channel <github|cos>]\n\
          \x20 cargo run -p xtask -- init-signing-key\n\
          \x20 cargo run -p xtask -- sign-github-manifest --notes \"<release notes>\" [--exe <path>] [--out <dir>] [--new-url-only]\n\
          \x20 cargo run -p xtask -- publish-cos --notes \"<release notes>\" [--exe <path>] [--out <dir>]\n\
@@ -57,6 +62,7 @@ fn main() {
         "build-icon" => cmd_build_icon(&args[1..]),
         "build-portraits" => cmd_build_portraits(&args[1..]),
         "fetch-meta" => cmd_fetch_meta(),
+        "verify-pe" => cmd_verify_pe(&args[1..]),
         "package" => cmd_package(&args[1..]),
         "init-signing-key" => cos_publish::cmd_init_signing_key(),
         "sign-github-manifest" => {
@@ -905,6 +911,260 @@ fn high_mmr_winrate(stat: &Value) -> (f32, u32) {
     (wr as f32, picks as u32)
 }
 
+const GITHUB_OPEN_SOURCE_MANIFEST_URL: &str =
+    "https://github.com/rinchan-hoshino/dota2-build-tracker/releases/latest/download/latest.json";
+const GITHUB_OPEN_SOURCE_UPDATE_BASE_URL: &str =
+    "https://github.com/rinchan-hoshino/dota2-build-tracker/releases/download/";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseChannel {
+    GitHub,
+    Cos,
+}
+
+impl ReleaseChannel {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "github" | "gh" | "oss" => Ok(Self::GitHub),
+            "cos" | "custom" => Ok(Self::Cos),
+            other => Err(format!(
+                "Invalid release channel `{other}` (expected `github` or `cos`)"
+            )),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::GitHub => "GitHub",
+            Self::Cos => "Cos",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeVerifyReport {
+    pub channel: ReleaseChannel,
+    pub exe_size: usize,
+    pub dxbc_total: usize,
+    pub dxbc_vertex: usize,
+    pub dxbc_pixel: usize,
+    pub latest_json_urls: Vec<String>,
+}
+
+/// Hard release gate for Windows `dbt.exe` binaries (PE64 + DXBC shaders + channel isolation).
+pub fn verify_windows_release_pe(
+    exe_path: &Path,
+    channel: ReleaseChannel,
+) -> Result<PeVerifyReport, String> {
+    verify_windows_release_pe_with_expected(exe_path, channel, None, None)
+}
+
+/// Hard release gate with optional exact expected COS manifest/base/models URLs.
+pub fn verify_windows_release_pe_with_expected(
+    exe_path: &Path,
+    channel: ReleaseChannel,
+    expected_manifest_url: Option<&str>,
+    expected_base_url: Option<&str>,
+) -> Result<PeVerifyReport, String> {
+    if !exe_path.is_file() {
+        return Err(format!(
+            "PE verification failed: executable not found at {}",
+            exe_path.display()
+        ));
+    }
+    let bytes = fs::read(exe_path)
+        .map_err(|e| format!("PE verification failed: read {}: {e}", exe_path.display()))?;
+    verify_windows_release_pe_bytes(
+        &bytes,
+        channel,
+        expected_manifest_url,
+        expected_base_url,
+        None,
+    )
+    .map_err(|e| format!("PE verification failed for {}: {e}", exe_path.display()))
+}
+
+pub fn verify_windows_release_pe_bytes(
+    bytes: &[u8],
+    channel: ReleaseChannel,
+    expected_manifest_url: Option<&str>,
+    expected_base_url: Option<&str>,
+    expected_models_url: Option<&str>,
+) -> Result<PeVerifyReport, String> {
+    // 1. Validate MZ + PE64 (AMD64, PE32+) header
+    validate_pe64_header(bytes)?;
+
+    // 2. Reject binaries compiled with 0-byte placeholder shaders
+    if contains_missing_shader_sentinel(bytes) {
+        return Err(
+            "binary contains `gpui_renderer_d3d11` empty-shader runtime error sentinel (rebuild with valid GPUI_SHADERS_DIR)".into(),
+        );
+    }
+
+    // 3. Parse and count structurally valid embedded DXBC shader containers
+    let blobs = extract_valid_dxbc_blobs(bytes);
+    let dxbc_vertex = blobs
+        .iter()
+        .filter(|b| b.stage == DxbcShaderStage::Vertex)
+        .count();
+    let dxbc_pixel = blobs
+        .iter()
+        .filter(|b| b.stage == DxbcShaderStage::Pixel)
+        .count();
+    if blobs.len() < MIN_EMBEDDED_DXBC_SHADERS || dxbc_vertex < 7 || dxbc_pixel < 7 {
+        return Err(format!(
+            "insufficient valid embedded DXBC shaders: total={} (vs={}, ps={}), require total>={}, vs>=7, ps>=7",
+            blobs.len(),
+            dxbc_vertex,
+            dxbc_pixel,
+            MIN_EMBEDDED_DXBC_SHADERS
+        ));
+    }
+
+    // 4. Strict dual-channel isolation (prevent GitHub <-> COS binary cross-contamination)
+    let latest_json_urls = extract_latest_json_urls(bytes);
+    match channel {
+        ReleaseChannel::GitHub => {
+            if contains_bytes(bytes, b".myqcloud.com") {
+                return Err(
+                    "GitHub release binary contains forbidden private COS mirror domain (.myqcloud.com)".into(),
+                );
+            }
+            if !contains_bytes(bytes, GITHUB_OPEN_SOURCE_MANIFEST_URL.as_bytes())
+                || !contains_bytes(bytes, GITHUB_OPEN_SOURCE_UPDATE_BASE_URL.as_bytes())
+            {
+                return Err(format!(
+                    "GitHub release binary missing expected GitHub updater URL ({GITHUB_OPEN_SOURCE_MANIFEST_URL})"
+                ));
+            }
+            let non_github_manifests: Vec<&String> = latest_json_urls
+                .iter()
+                .filter(|u| u.as_str() != GITHUB_OPEN_SOURCE_MANIFEST_URL)
+                .collect();
+            if !non_github_manifests.is_empty() {
+                return Err(format!(
+                    "GitHub release binary contains non-GitHub manifest URLs: {non_github_manifests:?}"
+                ));
+            }
+        }
+        ReleaseChannel::Cos => {
+            if contains_bytes(bytes, GITHUB_OPEN_SOURCE_MANIFEST_URL.as_bytes())
+                || contains_bytes(bytes, GITHUB_OPEN_SOURCE_UPDATE_BASE_URL.as_bytes())
+            {
+                return Err(
+                    "COS channel gate rejected an open-source GitHub binary! Rebuild with `--features custom-update-channel` and COS env vars".into(),
+                );
+            }
+            let non_github_manifests: Vec<&String> = latest_json_urls
+                .iter()
+                .filter(|u| u.as_str() != GITHUB_OPEN_SOURCE_MANIFEST_URL)
+                .collect();
+            if non_github_manifests.is_empty() {
+                return Err(
+                    "COS release binary does not embed any custom `https://.../latest.json` manifest URL".into(),
+                );
+            }
+            if let Some(exp_manifest) = expected_manifest_url {
+                if !contains_bytes(bytes, exp_manifest.as_bytes()) {
+                    return Err(format!(
+                        "COS release binary missing expected manifest URL `{exp_manifest}` (found: {latest_json_urls:?})"
+                    ));
+                }
+            }
+            if let Some(exp_base) = expected_base_url {
+                if !contains_bytes(bytes, exp_base.as_bytes()) {
+                    return Err(format!(
+                        "COS release binary missing expected update base URL `{exp_base}`"
+                    ));
+                }
+            }
+            if let Some(exp_models) = expected_models_url {
+                if !contains_bytes(bytes, exp_models.as_bytes()) {
+                    return Err(format!(
+                        "COS release binary missing expected models pack URL `{exp_models}`"
+                    ));
+                }
+            }
+        }
+    }
+
+    Ok(PeVerifyReport {
+        channel,
+        exe_size: bytes.len(),
+        dxbc_total: blobs.len(),
+        dxbc_vertex,
+        dxbc_pixel,
+        latest_json_urls,
+    })
+}
+
+fn cmd_verify_pe(args: &[String]) -> Result<(), String> {
+    let root = repo_root();
+    let mut exe_path = root
+        .join("target")
+        .join("x86_64-pc-windows-msvc")
+        .join("release")
+        .join("dbt.exe");
+    let mut channel: Option<ReleaseChannel> = None;
+    let mut expected_manifest_url: Option<String> = None;
+    let mut expected_base_url: Option<String> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--exe" => {
+                if let Some(p) = args.get(i + 1) {
+                    exe_path = PathBuf::from(p);
+                    i += 2;
+                    continue;
+                }
+            }
+            "--channel" => {
+                if let Some(c) = args.get(i + 1) {
+                    channel = Some(ReleaseChannel::parse(c)?);
+                    i += 2;
+                    continue;
+                }
+            }
+            "--expected-manifest-url" => {
+                if let Some(u) = args.get(i + 1) {
+                    expected_manifest_url = Some(u.clone());
+                    i += 2;
+                    continue;
+                }
+            }
+            "--expected-base-url" => {
+                if let Some(u) = args.get(i + 1) {
+                    expected_base_url = Some(u.clone());
+                    i += 2;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let channel = channel.ok_or("Missing required `--channel <github|cos>` for verify-pe")?;
+    let report = verify_windows_release_pe_with_expected(
+        &exe_path,
+        channel,
+        expected_manifest_url.as_deref(),
+        expected_base_url.as_deref(),
+    )?;
+    println!(
+        "PE_VERIFY_OK channel={} exe={} size={} dxbc={} (vs={}, ps={}) manifests={:?}",
+        report.channel.label(),
+        exe_path.display(),
+        report.exe_size,
+        report.dxbc_total,
+        report.dxbc_vertex,
+        report.dxbc_pixel,
+        report.latest_json_urls
+    );
+    Ok(())
+}
+
 /// Package a clean single-folder portable Windows ZIP for release distribution.
 fn cmd_package(args: &[String]) -> Result<(), String> {
     let root = repo_root();
@@ -914,6 +1174,9 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         .join("release")
         .join("dbt.exe");
     let mut out_dir = root.join("dist");
+    let mut channel = ReleaseChannel::GitHub;
+    let mut expected_manifest_url: Option<String> = None;
+    let mut expected_base_url: Option<String> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -932,6 +1195,27 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
                     continue;
                 }
             }
+            "--channel" => {
+                if let Some(c) = args.get(i + 1) {
+                    channel = ReleaseChannel::parse(c)?;
+                    i += 2;
+                    continue;
+                }
+            }
+            "--expected-manifest-url" => {
+                if let Some(u) = args.get(i + 1) {
+                    expected_manifest_url = Some(u.clone());
+                    i += 2;
+                    continue;
+                }
+            }
+            "--expected-base-url" => {
+                if let Some(u) = args.get(i + 1) {
+                    expected_base_url = Some(u.clone());
+                    i += 2;
+                    continue;
+                }
+            }
             _ => {}
         }
         i += 1;
@@ -943,6 +1227,22 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
             exe_path.display()
         ));
     }
+
+    // Mandatory pre-packaging hard gate: verify PE64, DXBC shaders >= 14, and channel isolation
+    let pe_report = verify_windows_release_pe_with_expected(
+        &exe_path,
+        channel,
+        expected_manifest_url.as_deref(),
+        expected_base_url.as_deref(),
+    )?;
+    println!(
+        "PE gate passed [{}]: dxbc={} (vs={}, ps={}), manifests={:?}",
+        pe_report.channel.label(),
+        pe_report.dxbc_total,
+        pe_report.dxbc_vertex,
+        pe_report.dxbc_pixel,
+        pe_report.latest_json_urls
+    );
 
     fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
     let version = dbt::core::updater::CURRENT_VERSION;
@@ -1063,4 +1363,148 @@ fn cmd_stitch_verify(args: &[String]) -> Result<(), String> {
         final_img.height()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod pe_gate_tests {
+    use super::*;
+
+    fn synthetic_dxbc(stage: DxbcShaderStage) -> Vec<u8> {
+        let prog_type: u32 = match stage {
+            DxbcShaderStage::Pixel => 0,
+            DxbcShaderStage::Vertex => 1,
+            DxbcShaderStage::Other(v) => v as u32,
+        };
+        let chunk_off: u32 = 36;
+        let payload = [((prog_type << 16) | 0x0041).to_le_bytes(), [0u8; 4]].concat();
+        let total_size: u32 = chunk_off + 8 + payload.len() as u32 + 24;
+        let mut out = vec![0u8; total_size as usize];
+        out[0..4].copy_from_slice(b"DXBC");
+        out[20..24].copy_from_slice(&1u32.to_le_bytes());
+        out[24..28].copy_from_slice(&total_size.to_le_bytes());
+        out[28..32].copy_from_slice(&1u32.to_le_bytes());
+        out[32..36].copy_from_slice(&chunk_off.to_le_bytes());
+        out[36..40].copy_from_slice(b"SHEX");
+        out[40..44].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        out[44..44 + payload.len()].copy_from_slice(&payload);
+        out
+    }
+
+    fn synthetic_pe64(dxbc_pairs: usize, extra_strings: &[&str]) -> Vec<u8> {
+        let mut body = Vec::new();
+        for _ in 0..dxbc_pairs {
+            body.extend_from_slice(&synthetic_dxbc(DxbcShaderStage::Vertex));
+            body.extend_from_slice(&synthetic_dxbc(DxbcShaderStage::Pixel));
+        }
+        for s in extra_strings {
+            body.extend_from_slice(s.as_bytes());
+            body.push(0);
+        }
+        let mut pe = vec![0u8; 0x100 + body.len()];
+        pe[0] = b'M';
+        pe[1] = b'Z';
+        pe[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+        pe[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes());
+        pe[0x80 + 24..0x80 + 26].copy_from_slice(&0x020Bu16.to_le_bytes());
+        pe[0x100..].copy_from_slice(&body);
+        pe
+    }
+
+    #[test]
+    fn pe_gate_accepts_healthy_github_and_cos_builds_and_blocks_cross_channel_contamination() {
+        let gh_pe = synthetic_pe64(
+            8,
+            &[
+                GITHUB_OPEN_SOURCE_MANIFEST_URL,
+                GITHUB_OPEN_SOURCE_UPDATE_BASE_URL,
+            ],
+        );
+        let cos_manifest = "https://cdn.example.invalid/dbt/latest.json";
+        let cos_base = "https://cdn.example.invalid/dbt/";
+        let cos_models = "https://cdn.example.invalid/dbt/midway-models-v1.zip";
+        let cos_pe = synthetic_pe64(8, &[cos_manifest, cos_base, cos_models]);
+
+        // Healthy channel matches pass
+        let gh_rep = verify_windows_release_pe_bytes(&gh_pe, ReleaseChannel::GitHub, None, None, None)
+            .expect("healthy GitHub PE must pass");
+        assert_eq!(gh_rep.dxbc_total, 16);
+
+        let cos_rep = verify_windows_release_pe_bytes(
+            &cos_pe,
+            ReleaseChannel::Cos,
+            Some(cos_manifest),
+            Some(cos_base),
+            Some(cos_models),
+        )
+        .expect("healthy COS PE must pass");
+        assert_eq!(cos_rep.dxbc_total, 16);
+
+        // Cross-channel swaps MUST fail hard
+        assert!(
+            verify_windows_release_pe_bytes(&gh_pe, ReleaseChannel::Cos, Some(cos_manifest), Some(cos_base), None)
+                .is_err(),
+            "GitHub binary must NEVER pass COS gate"
+        );
+        assert!(
+            verify_windows_release_pe_bytes(&cos_pe, ReleaseChannel::GitHub, None, None, None)
+                .is_err(),
+            "COS binary must NEVER pass GitHub gate"
+        );
+
+        // Private myqcloud leak inside GitHub binary MUST fail
+        let leaked_gh = synthetic_pe64(
+            8,
+            &[
+                GITHUB_OPEN_SOURCE_MANIFEST_URL,
+                GITHUB_OPEN_SOURCE_UPDATE_BASE_URL,
+                "https://bucket.cos.ap-guangzhou.myqcloud.com/dbt/",
+            ],
+        );
+        assert!(
+            verify_windows_release_pe_bytes(&leaked_gh, ReleaseChannel::GitHub, None, None, None)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn pe_gate_rejects_zero_shader_sentinel_and_insufficient_dxbc() {
+        let zero_shader_pe = synthetic_pe64(
+            8,
+            &[
+                GITHUB_OPEN_SOURCE_MANIFEST_URL,
+                GITHUB_OPEN_SOURCE_UPDATE_BASE_URL,
+                "gpui_renderer_d3d11 was built without compiled shaders; see build.rs",
+            ],
+        );
+        let err = verify_windows_release_pe_bytes(
+            &zero_shader_pe,
+            ReleaseChannel::GitHub,
+            None,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(err.contains("empty-shader"), "unexpected error: {err}");
+
+        let too_few_dxbc = synthetic_pe64(
+            6,
+            &[
+                GITHUB_OPEN_SOURCE_MANIFEST_URL,
+                GITHUB_OPEN_SOURCE_UPDATE_BASE_URL,
+            ],
+        );
+        assert!(
+            verify_windows_release_pe_bytes(&too_few_dxbc, ReleaseChannel::GitHub, None, None, None)
+                .is_err()
+        );
+
+        // Non-PE header rejected
+        let mut not_pe = vec![0x90u8; 256];
+        not_pe[0..2].copy_from_slice(b"PK");
+        assert!(
+            verify_windows_release_pe_bytes(&not_pe, ReleaseChannel::GitHub, None, None, None)
+                .is_err()
+        );
+    }
 }

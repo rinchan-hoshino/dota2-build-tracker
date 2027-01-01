@@ -47,12 +47,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, IsWindow, LoadCursorW,
-    PostMessageW, RegisterClassW, SetCursor, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
-    CS_HREDRAW, CS_VREDRAW, HTCLIENT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_HAND, LWA_ALPHA,
-    MA_NOACTIVATE, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_CANCELMODE,
-    WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT,
-    WM_SETCURSOR, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    MessageBoxW, PostMessageW, RegisterClassW, SetCursor, SetLayeredWindowAttributes, SetWindowPos,
+    ShowWindow, CS_HREDRAW, CS_VREDRAW, HTCLIENT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
+    IDC_HAND, LWA_ALPHA, MA_NOACTIVATE, MB_ICONERROR, MB_OK, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SW_HIDE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -2448,11 +2448,44 @@ fn install_crash_panic_hook() {
     });
 }
 
+fn is_headless_cli_mode() -> bool {
+    std::env::args().any(|a| a == "--self-test" || a == "--demo-capture")
+}
+
+/// Present a native Win32 error dialog on fatal desktop startup failures so users never face
+/// a silent double-click exit. Strictly suppressed in `--self-test` / `--demo-capture` modes.
+fn show_startup_failure_dialog(detail: &str) {
+    if is_headless_cli_mode() {
+        return;
+    }
+    let log_path = data_dir().join("startup.log");
+    let title = to_wide_null("Dota 2 Build Tracker (DBT) - Startup Failed");
+    let body = to_wide_null(&format!(
+        "Dota 2 Build Tracker (DBT v{}) failed to open its window and cannot start.\n\n\
+         Reason:\n{}\n\n\
+         Startup log:\n{}\n\n\
+         Please download the latest release manually from:\n{}/releases",
+        env!("CARGO_PKG_VERSION"),
+        detail,
+        log_path.display(),
+        REPO_URL
+    ));
+    unsafe {
+        let _ = MessageBoxW(
+            HWND::default(),
+            PCWSTR(body.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_ICONERROR | MB_OK,
+        );
+    }
+}
+
 pub fn run_app() -> Result<(), String> {
     install_crash_panic_hook();
     let res = run_app_inner();
     if let Err(ref e) = res {
         log_startup_error(e);
+        show_startup_failure_dialog(e);
     }
     res
 }
@@ -2614,7 +2647,9 @@ fn run_app_inner() -> Result<(), String> {
         });
         cx.spawn(async move |cx: &mut gpui::AsyncApp| {
             if let Err(err) = open_task.await {
-                log_startup_error(&format!("cx.open_window failed: {err:#}"));
+                let detail = format!("cx.open_window failed: {err:#}");
+                log_startup_error(&detail);
+                show_startup_failure_dialog(&detail);
                 cx.update(|cx| cx.quit());
             }
         })

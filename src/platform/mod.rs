@@ -17,6 +17,8 @@ pub mod gsi_server;
 #[cfg(windows)]
 pub mod midway_overlay;
 #[cfg(windows)]
+pub mod self_test;
+#[cfg(windows)]
 pub mod single_instance;
 #[cfg(windows)]
 pub mod steam;

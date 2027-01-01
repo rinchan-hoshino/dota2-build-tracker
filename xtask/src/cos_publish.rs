@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ed25519_dalek::{Signer, SigningKey};
+use crate::{verify_windows_release_pe, verify_windows_release_pe_bytes, ReleaseChannel};
 use dbt::core::updater::{
     canonical_signing_payload, hex_decode, hex_encode, sha256_hex, validate_release_notes,
     verify_manifest, verify_manifest_with_allowed_prefixes, ManifestCheckOutcome, ReleaseManifest,
-    CURRENT_VERSION, RELEASE_PUBKEY, UPDATE_BASE_URL,
+    CURRENT_VERSION, LATEST_MANIFEST_URL, RELEASE_PUBKEY, UPDATE_BASE_URL,
 };
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
@@ -346,17 +347,77 @@ pub fn cmd_publish_cos(
 
     if !exe_path.is_file() {
         return Err(format!(
-            "Release binary not found at {} (run `cargo xwin build --release --target x86_64-pc-windows-msvc` first)",
+            "Release binary not found at {} (run `cargo xwin build --release --target x86_64-pc-windows-msvc --features custom-update-channel` first)",
             exe_path.display()
         ));
     }
 
-    // Step 1: Ensure portable ZIP is freshly packaged
+    // Step 0: Load COS credentials & enforce COS channel compile-time config + hard PE gate FIRST
+    let cos_env = cos_env_path();
+    let cos_cfg = CosConfig::load(&cos_env).map_err(|e| {
+        format!(
+            "{e} (ensure xtask is built with `--features custom-update-channel` and DBT_UPDATE_BASE_URL / DBT_LATEST_MANIFEST_URL / DBT_MODELS_URL)"
+        )
+    })?;
+    let cos_host_prefix = format!("https://{}/", cos_cfg.host());
+    let cos_prefix = UPDATE_BASE_URL
+        .strip_prefix(&cos_host_prefix)
+        .ok_or_else(|| {
+            format!(
+                "UPDATE_BASE_URL ({UPDATE_BASE_URL}) does not match COS host prefix ({cos_host_prefix})"
+            )
+        })?
+        .trim_end_matches('/');
+    if cos_prefix != "dbt" {
+        return Err(format!(
+            "Refusing to publish COS primary release under prefix `{cos_prefix}` (expected `dbt` so both `dbt/latest.json` and legacy `fulcrum/latest.json` bridge stay in lockstep)"
+        ));
+    }
+    let expected_manifest_url = format!("{UPDATE_BASE_URL}latest.json");
+    if LATEST_MANIFEST_URL != expected_manifest_url {
+        return Err(format!(
+            "LATEST_MANIFEST_URL mismatch: compiled `{LATEST_MANIFEST_URL}` != expected `{expected_manifest_url}`"
+        ));
+    }
+    let models_url = dbt::core::midway::models_sync::MIDWAY_MODELS_URL;
+    let expected_models_url = format!("{UPDATE_BASE_URL}midway-models-v1.zip");
+    if models_url != expected_models_url {
+        return Err(format!(
+            "MIDWAY_MODELS_URL mismatch (would cause COS 403): compiled `{models_url}` != expected `{expected_models_url}`"
+        ));
+    }
+
+    // Mandatory pre-publish COS PE hard gate (PE64 + DXBC >= 14 + strict COS channel isolation)
+    let raw_exe_preview = fs::read(&exe_path).map_err(|e| e.to_string())?;
+    let pe_report = verify_windows_release_pe_bytes(
+        &raw_exe_preview,
+        ReleaseChannel::Cos,
+        Some(LATEST_MANIFEST_URL),
+        Some(UPDATE_BASE_URL),
+        Some(models_url),
+    )
+    .map_err(|e| format!("COS pre-publish PE gate failed for {}: {e}", exe_path.display()))?;
+    println!(
+        "COS PE gate passed: exe={}, dxbc={} (vs={}, ps={}), manifests={:?}",
+        exe_path.display(),
+        pe_report.dxbc_total,
+        pe_report.dxbc_vertex,
+        pe_report.dxbc_pixel,
+        pe_report.latest_json_urls
+    );
+
+    // Step 1: Ensure portable ZIP is freshly packaged under COS channel
     let pkg_args = vec![
         "--exe".to_string(),
         exe_path.to_string_lossy().to_string(),
         "--out".to_string(),
         out_dir.to_string_lossy().to_string(),
+        "--channel".to_string(),
+        "cos".to_string(),
+        "--expected-manifest-url".to_string(),
+        LATEST_MANIFEST_URL.to_string(),
+        "--expected-base-url".to_string(),
+        UPDATE_BASE_URL.to_string(),
     ];
     package_fn(&pkg_args)?;
 
@@ -367,10 +428,8 @@ pub fn cmd_publish_cos(
         return Err(format!("Expected portable ZIP missing at {}", zip_path.display()));
     }
 
-    // Step 2: Load COS config and Ed25519 signing key
-    let cos_env = cos_env_path();
+    // Step 2: Load Ed25519 signing key
     let key_path = ed25519_key_path();
-    let cos_cfg = CosConfig::load(&cos_env)?;
     let key_file = ensure_ed25519_keypair(&key_path)?;
     let seed_vec = hex_decode(&key_file.seed_hex)?;
     let seed_arr: [u8; 32] = seed_vec
@@ -388,27 +447,22 @@ pub fn cmd_publish_cos(
     }
 
     // Step 3: Read artifacts & compute SHA-256
-    let exe_bytes = fs::read(&exe_path).map_err(|e| e.to_string())?;
+    let exe_bytes = raw_exe_preview;
     let zip_bytes = fs::read(&zip_path).map_err(|e| e.to_string())?;
-    if exe_bytes.len() < 2 || &exe_bytes[..2] != b"MZ" {
-        return Err("Refusing to publish non-PE dbt.exe (missing MZ header)".into());
-    }
     let exe_sha256 = sha256_hex(&exe_bytes);
     let zip_sha256 = sha256_hex(&zip_bytes);
     let exe_size = exe_bytes.len() as u64;
 
-    let cos_prefix = UPDATE_BASE_URL
-        .strip_prefix(&format!("https://{}/", cos_cfg.host()))
-        .unwrap_or("dbt/")
-        .trim_end_matches('/');
     let exe_key = format!("{cos_prefix}/releases/v{version}/dbt.exe");
     let zip_key = format!("{cos_prefix}/releases/v{version}/{zip_name}");
-    let models_key = format!("{cos_prefix}/midway-models-v1.zip");
+    let models_key = models_url
+        .strip_prefix(&cos_host_prefix)
+        .ok_or_else(|| format!("models_url `{models_url}` outside COS host prefix"))?
+        .to_string();
     let manifest_key = format!("{cos_prefix}/latest.json");
 
     let exe_url = format!("{UPDATE_BASE_URL}releases/v{version}/dbt.exe");
     let zip_url = format!("{UPDATE_BASE_URL}releases/v{version}/{zip_name}");
-    let models_url = dbt::core::midway::models_sync::MIDWAY_MODELS_URL;
     let manifest_url = format!("{UPDATE_BASE_URL}latest.json");
 
     // Verify deterministic `dist/midway-models-v1.zip` exists and matches baked SHA-256
@@ -597,7 +651,15 @@ pub fn cmd_publish_cos(
             exe_sha256
         ));
     }
-    println!("  [OK] {exe_url} (HTTP 200, {exe_size} bytes, SHA-256 verified)");
+    verify_windows_release_pe_bytes(
+        &remote_exe,
+        ReleaseChannel::Cos,
+        Some(LATEST_MANIFEST_URL),
+        Some(UPDATE_BASE_URL),
+        Some(models_url),
+    )
+    .map_err(|e| format!("Remote COS exe failed PE hard gate: {e}"))?;
+    println!("  [OK] {exe_url} (HTTP 200, {exe_size} bytes, SHA-256 + DXBC + COS channel verified)");
 
     let remote_zip = verify_public_get(&agent, &zip_url)?;
     let remote_zip_sha = sha256_hex(&remote_zip);
@@ -804,11 +866,24 @@ pub fn cmd_sign_github_manifest(
         ));
     }
 
+    // Mandatory pre-signing GitHub PE hard gate (PE64 + DXBC >= 14 + zero COS leak)
+    let pe_report = verify_windows_release_pe(&exe_path, ReleaseChannel::GitHub)?;
+    println!(
+        "GitHub PE gate passed: exe={}, dxbc={} (vs={}, ps={}), manifests={:?}",
+        exe_path.display(),
+        pe_report.dxbc_total,
+        pe_report.dxbc_vertex,
+        pe_report.dxbc_pixel,
+        pe_report.latest_json_urls
+    );
+
     let pkg_args = vec![
         "--exe".to_string(),
         exe_path.to_string_lossy().to_string(),
         "--out".to_string(),
         out_dir.to_string_lossy().to_string(),
+        "--channel".to_string(),
+        "github".to_string(),
     ];
     package_fn(&pkg_args)?;
 

@@ -5,6 +5,7 @@ pub mod hotkey;
 pub mod i18n;
 pub mod midway;
 pub mod model;
+pub mod pe_dxbc;
 pub mod search;
 pub mod ui_nav;
 pub mod updater;

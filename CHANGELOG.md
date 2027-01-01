@@ -2,6 +2,13 @@
 
 All notable changes to Dota 2 Build Tracker (DBT) are documented in this file.
 
+## [0.6.5] - 2027-01-01
+
+### Fixed
+- **D3D11 Compiled Shaders & Startup Reliability**: Fixed the `v0.6.4` regression where `gpui_renderer_d3d11` embedded empty 0-byte shader placeholders, causing window creation to fail silently on launch. Added a native Win32 `MessageBoxW` error dialog with log location and GitHub Releases recovery guidance whenever desktop window initialization fails.
+- **Windowless `--self-test` D3D11 Pipeline Verification**: Added a headless `--self-test` CLI flag that verifies embedded static databases, icon atlases, PE64 integrity, absence of the empty-shader sentinel, and real DirectX 11 (`ID3D11Device` Hardware with WARP fallback) `CreateVertexShader` / `CreatePixelShader` loading for every embedded DXBC shader blob without creating any desktop window.
+- **Hardened Release PE Gate & Dual-Channel Isolation (`xtask`)**: Added pure-Rust `verify_windows_release_pe` (`cargo xtask verify-pe`) enforced before `package`, `sign-github-manifest`, and `publish-cos` to validate PE64 headers, `>= 14` valid DXBC shaders, zero empty-shader sentinel strings, strict GitHub vs custom-channel isolation, and consistent primary + legacy mirror URL alignment.
+
 ## [0.6.4] - 2027-01-01
 
 ### Changed
