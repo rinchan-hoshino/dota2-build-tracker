@@ -2259,44 +2259,36 @@ pub fn compute_item_causal_score(
     }
 }
 
-/// Archetype-conditioned Empirical-Bayes shrunk equal-wealth causal win lift for an augment.
-/// Returns `(eb_lift_pp, aug_score)` where `aug_score` weights `eb_lift_pp` by `ArchFit(A, a)`.
+/// Archetype-conditioned Hierarchical Empirical-Bayes equal-wealth (`diff x net_worth`)
+/// causal win-rate lift for an augment (in percentage points).
+///
+/// Directly reads the real per-archetype Mantel-Haenszel + Hierarchical EB posterior
+/// `eb_lift_arch` baked into `assets/midway_data.json` (with hero-level `win_model.json`
+/// `eb_lift_hero` as natural `k = 25.0` prior — zero arbitrary `arch_fit` clamp patches!).
+/// Falls back to `eb_lift_hero` only when an archetype has zero observed strata for this affix.
 pub fn compute_augment_causal_score(
     db: &MidwayDb,
     hero_npc: &str,
     arch_id: &str,
     af: &MidwayAffix,
-    arch_share: f32,
+    _arch_share: f32,
 ) -> (f32, f32) {
+    if let Some(eb_arch) = db.arch_aug_win_delta(hero_npc, arch_id, &af.short) {
+        return (eb_arch, eb_arch);
+    }
     let mom = embedded_mom_data_zh();
     let m = &mom.model;
     let g_opt = m["g"]["aug"][&af.short][0].as_f64();
     let g = g_opt.unwrap_or(af.global_delta as f64);
     let h_val = m["h"][hero_npc]["aug"][&af.short][0].as_f64().unwrap_or(0.0);
     let h_n = m["h"][hero_npc]["aug"][&af.short][1].as_f64().unwrap_or(0.0);
-    let eb_lift = g + (h_n / (h_n + 25.0)) * h_val;
-
-    let p_arch = if arch_share.is_finite() {
-        arch_share.max(0.0) as f64
+    let eb_lift_hero = g + (h_n / (h_n + 25.0)) * h_val;
+    let lift_f32 = if eb_lift_hero.is_finite() {
+        eb_lift_hero as f32
     } else {
         0.0
     };
-    let p_hero = if arch_id.starts_with("neutral:") {
-        p_arch
-    } else {
-        db.hero(hero_npc)
-            .and_then(|h| h.aug_stats.get(&af.short).map(|&(s, _)| s.max(0.0) as f64))
-            .unwrap_or(p_arch)
-    };
-    let arch_fit = ((p_arch + 1.0) / (p_hero + 1.0)).clamp(0.35, 1.15);
-    let score = if eb_lift > 0.0 {
-        eb_lift * arch_fit
-    } else {
-        eb_lift / arch_fit
-    };
-    let lift_f32 = if eb_lift.is_finite() { eb_lift as f32 } else { 0.0 };
-    let score_f32 = if score.is_finite() { score as f32 } else { 0.0 };
-    (lift_f32, score_f32)
+    (lift_f32, lift_f32)
 }
 
 /// Fused causal souvenir win lift (percentage points):
@@ -5099,6 +5091,9 @@ mod tests {
         // with Arcane Boots in bag -> emits SuggestPin targeting starred item, NEVER Arcane Boots!
         let mut vsess = MidwaySession::new(&db, BTreeMap::new(), false);
         vsess.select_hero(&db, "npc_dota_hero_venomancer");
+        // Use an active-item Venomancer archetype (`venomancer_venomous_gale`) where `item_active_bonus`
+        // has genuine positive equal-wealth causal lift (+5.14pp) in Diff-5 data.
+        vsess.select_archetype_id(&db, "venomancer_venomous_gale");
         if !vsess.board.kits.is_empty() {
             vsess.select_kit(&db, 0);
         }
@@ -5700,5 +5695,114 @@ mod tests {
         assert_eq!(sess.effective_skill_prio(&db), vec!["R", "E", "W", "Q"]);
         sess.promote_skill_prio(&db, "W");
         assert_eq!(sess.current_skill_prio(), &["R", "W", "E", "Q"]);
+    }
+
+    #[test]
+    fn v070_per_archetype_hierarchical_eb_aug_deltas_invoker_and_dual_role_heroes() {
+        use crate::core::i18n::Language;
+        use crate::core::midway::recommend::build_midway_section_vms;
+
+        const DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
+        let db = MidwayDb::from_json(DATA_BYTES).expect("baked midway_data.json must parse");
+
+        // 1. Invoker: Alacrity / Meteor / EMP MUST have distinct per-archetype win_lift_pp & rankings,
+        //    and `invoker_exort_level` MUST NOT be #1 or positive in Meteor build!
+        let mut inv_sess = MidwaySession::new_with_prefs(&db, MidwayPrefs::default(), false);
+        inv_sess.select_hero(&db, "npc_dota_hero_invoker");
+
+        let mut inv_top1: Vec<String> = Vec::new();
+        let mut exort_lifts: Vec<(&str, f32, bool, usize)> = Vec::new();
+        for arch_id in [
+            "invoker_magic_alacrity",
+            "invoker_magic_meteor",
+            "invoker_magic_emp",
+        ] {
+            inv_sess.select_archetype_id(&db, arch_id);
+            let vms = build_midway_section_vms(&db, &inv_sess, &inv_sess.board, Language::ZhCn);
+            assert!(!vms.augments.is_empty(), "{arch_id} must produce augment rows");
+            let top1 = vms.augments[0].affix_id.clone();
+            inv_top1.push(top1);
+            let exort_pos = vms
+                .augments
+                .iter()
+                .position(|r| r.affix_id == "invoker_exort_level")
+                .expect("invoker_exort_level must be present in Invoker augment list");
+            let exort_row = &vms.augments[exort_pos];
+            exort_lifts.push((
+                arch_id,
+                exort_row.win_lift_pp.expect("exort must have win_lift_pp"),
+                exort_row.is_recommended,
+                exort_pos,
+            ));
+        }
+
+        // Alacrity: Exort is genuinely strong (+5pp+ and recommended)
+        assert!(
+            exort_lifts[0].1 > 5.0 && exort_lifts[0].2,
+            "Alacrity exort must stay strong & recommended: {:?}",
+            exort_lifts[0]
+        );
+        // Meteor: Exort is a negative-WR trap -> strictly negative, NOT #1, NOT recommended!
+        assert!(
+            exort_lifts[1].1 < 0.0 && exort_lifts[1].3 > 0 && !exort_lifts[1].2,
+            "Meteor exort must be negative, sunk below #1, and NOT recommended: {:?}",
+            exort_lifts[1]
+        );
+        // All 3 archetypes have genuinely distinct `invoker_exort_level` win_lift_pp (zero frozen hero-level pool!)
+        assert!(
+            (exort_lifts[0].1 - exort_lifts[1].1).abs() > 5.0
+                && (exort_lifts[1].1 - exort_lifts[2].1).abs() > 5.0
+                && (exort_lifts[0].1 - exort_lifts[2].1).abs() > 1.0,
+            "Invoker 3 archetypes must have distinct real exort lifts: {:?}",
+            exort_lifts
+        );
+        // Top-1 recommended augment differs across archetypes (never all locked to Exort!)
+        assert_ne!(inv_top1[0], inv_top1[1], "Alacrity & Meteor #1 must differ: {:?}", inv_top1);
+        assert_ne!(inv_top1[1], inv_top1[2], "Meteor & EMP #1 must differ: {:?}", inv_top1);
+
+        // 2. Dual-role heroes (Snapfire physical vs magic, Lina physical vs magic, Axe Helix vs Hunger)
+        //    must have distinct per-archetype win_lift_pp and distinct #1 recommended augments.
+        for (hero, a1, a2) in [
+            (
+                "npc_dota_hero_snapfire",
+                "snapfire_phys_shredder",
+                "snapfire_mortimer_kisses",
+            ),
+            ("npc_dota_hero_lina", "lina_phys_fiery", "lina_magic_fiery"),
+            (
+                "npc_dota_hero_axe",
+                "axe_axe_counter_helix",
+                "axe_battle_hunger",
+            ),
+        ] {
+            let mut s = MidwaySession::new_with_prefs(&db, MidwayPrefs::default(), false);
+            s.select_hero(&db, hero);
+            s.select_archetype_id(&db, a1);
+            let vm1 = build_midway_section_vms(&db, &s, &s.board, Language::ZhCn);
+            s.select_archetype_id(&db, a2);
+            let vm2 = build_midway_section_vms(&db, &s, &s.board, Language::ZhCn);
+
+            assert_ne!(
+                vm1.augments[0].affix_id, vm2.augments[0].affix_id,
+                "{hero}: {a1} and {a2} must have distinct #1 augments ({} vs {})",
+                vm1.augments[0].affix_id, vm2.augments[0].affix_id
+            );
+            let stat1 = vm1
+                .augments
+                .iter()
+                .find(|r| r.affix_id == "item_stat_bonus")
+                .and_then(|r| r.win_lift_pp)
+                .unwrap();
+            let stat2 = vm2
+                .augments
+                .iter()
+                .find(|r| r.affix_id == "item_stat_bonus")
+                .and_then(|r| r.win_lift_pp)
+                .unwrap();
+            assert!(
+                (stat1 - stat2).abs() > 0.5,
+                "{hero}: item_stat_bonus win_lift_pp must differ across {a1} ({stat1}) vs {a2} ({stat2})"
+            );
+        }
     }
 }

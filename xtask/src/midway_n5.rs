@@ -682,6 +682,7 @@ fn push_seed_archetype(
         opening_souvenir_n: BTreeMap::new(),
         item_stats: BTreeMap::new(),
         aug_stats: BTreeMap::new(),
+        aug_win_deltas: BTreeMap::new(),
         souv_stats: BTreeMap::new(),
         visitor_stats: BTreeMap::new(),
         lto_stats: BTreeMap::new(),
@@ -2973,6 +2974,7 @@ fn apply_eco_pipeline_3step(
                     opening_souvenir_n: BTreeMap::new(),
                     item_stats,
                     aug_stats,
+                    aug_win_deltas: BTreeMap::new(),
                     souv_stats,
                     visitor_stats,
                     lto_stats,
@@ -3408,6 +3410,7 @@ fn apply_eco_pipeline_3step(
                     kits,
                     item_stats,
                     aug_stats,
+                    aug_win_deltas: BTreeMap::new(),
                     souv_stats,
                     item_timings,
                     skill_order,
@@ -3961,6 +3964,7 @@ fn apply_neutral_by_hero_only_pipeline(
                     kits,
                     item_stats,
                     aug_stats,
+                    aug_win_deltas: BTreeMap::new(),
                     souv_stats,
                     item_timings,
                     skill_order,
@@ -5481,6 +5485,239 @@ pub fn cmd_bake_subitem_timings(repo_root: &Path, args: &[String]) -> Result<(),
     Ok(())
 }
 
+/// Pure-data per-archetype equal-wealth (`diff x net_worth`) Mantel-Haenszel + Hierarchical EB
+/// augment causal win-rate lift baker (`k = 25.0`, prior = hero-level `win_model.json` `eb_lift_hero`,
+/// ZERO arbitrary clamp patches). Populates `aug_win_deltas` on every hero archetype, Aghanim archetype,
+/// neutral archetype, and hero-neutral override while preserving 100% of existing `midway_data.json` fields.
+pub fn cmd_bake_arch_aug_deltas(repo_root: &Path, args: &[String]) -> Result<(), String> {
+    let explicit = args.first().map(PathBuf::from);
+    let lean_path = resolve_local_lean_path(repo_root, explicit.as_deref())?;
+    let data_path = repo_root.join("assets").join("midway_data.json");
+    let raw = std::fs::read(&data_path)
+        .map_err(|e| format!("read {}: {e}", data_path.display()))?;
+    let mut md: MidwayData = serde_json::from_slice(&raw)
+        .map_err(|e| format!("parse {}: {e}", data_path.display()))?;
+
+    let wm_path = repo_root.join("src/core/midway/mom_data/win_model.json");
+    let wm_raw = std::fs::read_to_string(&wm_path)
+        .map_err(|e| format!("read {}: {e}", wm_path.display()))?;
+    let wm: serde_json::Value = serde_json::from_str(&wm_raw)
+        .map_err(|e| format!("parse {}: {e}", wm_path.display()))?;
+
+    let valid_affixes: HashSet<String> = md
+        .affixes
+        .iter()
+        .filter(|a| !matches!(a.pool.as_str(), "Eldritch" | "EventNPC"))
+        .map(|a| a.short.clone())
+        .collect();
+    let global_delta_map: HashMap<String, f64> = md
+        .affixes
+        .iter()
+        .map(|a| (a.short.clone(), a.global_delta as f64))
+        .collect();
+    let classifier = HeroArchClassifier::from_midway_data(&md);
+    let agha_ids: HashMap<String, String> = md
+        .heroes
+        .iter()
+        .filter_map(|h| h.aghanim_archetype.as_ref().map(|a| (h.npc.clone(), a.id.clone())))
+        .collect();
+
+    // Per-archetype equal-wealth strata accumulators:
+    // strata_total[arch_key][(diff_bin, nw_bin)] = (wins, total)
+    // aug_strata[arch_key][aug_short][(diff_bin, nw_bin)] = (wins_1, total_1)
+    type StratumKey = (u8, u8);
+    let mut strata_total: HashMap<String, HashMap<StratumKey, (u32, u32)>> = HashMap::new();
+    let mut aug_strata: HashMap<String, HashMap<String, HashMap<StratumKey, (u32, u32)>>> =
+        HashMap::new();
+
+    let file = File::open(&lean_path)
+        .map_err(|e| format!("open {}: {e}", lean_path.display()))?;
+    let reader = BufReader::new(GzDecoder::new(file));
+    let mut matches_read = 0usize;
+    let mut players_read = 0usize;
+
+    for line_res in reader.lines() {
+        let line = line_res.map_err(|e| format!("read line: {e}"))?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let m: LeanMatchRow = serde_json::from_str(trimmed)
+            .map_err(|e| format!("parse lean row: {e}"))?;
+        // Match `win_model.json` definition ("beat the final boss, at equal wealth"):
+        // only final-boss runs (`mr >= 15`) have non-zero win variance (`mr <= 14` is 0.0% WR),
+        // eliminating survivorship confounding where longer-lived runs hold more augments.
+        if m.d < 5 || m.mr < 15 {
+            continue;
+        }
+        matches_read += 1;
+        let win_u: u32 = if m.w == 1 { 1 } else { 0 };
+        let diff_bin: u8 = match m.d {
+            5 => 0,
+            6 => 1,
+            7..=8 => 2,
+            9..=11 => 3,
+            _ => 4,
+        };
+
+        for p in m.p {
+            players_read += 1;
+            let nw_bin: u8 = (p.nw.max(0) / 3000).min(15) as u8;
+            let stratum: StratumKey = (diff_bin, nw_bin);
+
+            let fi_dedup: Vec<String> = p
+                .fi
+                .iter()
+                .map(|raw_it| canonical_item_id(raw_it).to_string())
+                .filter(|c| !c.is_empty())
+                .collect();
+            let augs_dedup: Vec<String> = p
+                .a
+                .keys()
+                .map(|raw_aug| raw_aug.trim_start_matches(AUG_PREFIX).to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let fi_refs: Vec<&str> = fi_dedup.iter().map(|s| s.as_str()).collect();
+            let aug_refs: Vec<&str> = augs_dedup.iter().map(|s| s.as_str()).collect();
+
+            let mut target_archs: Vec<String> = Vec::new();
+            if let Some(aid) = classifier.classify(&p.h, &fi_refs, &aug_refs) {
+                target_archs.push(aid);
+            }
+            for raw_s in &p.s {
+                let short = raw_s.trim_start_matches(REL_PREFIX);
+                if short == "tome_of_aghanim" {
+                    if let Some(ag_id) = agha_ids.get(&p.h) {
+                        target_archs.push(ag_id.clone());
+                    }
+                }
+                if NEUTRAL_ARCHS.iter().any(|(ns, _)| *ns == short) {
+                    target_archs.push(format!("neutral:{short}"));
+                    target_archs.push(format!("neutral:{short}@{}", p.h));
+                }
+            }
+            if target_archs.is_empty() {
+                continue;
+            }
+
+            let held_augs: Vec<&str> = augs_dedup
+                .iter()
+                .map(|s| s.as_str())
+                .filter(|s| valid_affixes.contains(*s))
+                .collect();
+
+            for aid in &target_archs {
+                let tot = strata_total
+                    .entry(aid.clone())
+                    .or_default()
+                    .entry(stratum)
+                    .or_insert((0, 0));
+                tot.0 += win_u;
+                tot.1 += 1;
+
+                let amap = aug_strata.entry(aid.clone()).or_default();
+                for &aug in &held_augs {
+                    let e = amap
+                        .entry(aug.to_string())
+                        .or_default()
+                        .entry(stratum)
+                        .or_insert((0, 0));
+                    e.0 += win_u;
+                    e.1 += 1;
+                }
+            }
+        }
+    }
+
+    let hero_prior_eb = |hero_npc: Option<&str>, aug: &str| -> f64 {
+        let g = wm["g"]["aug"][aug][0]
+            .as_f64()
+            .unwrap_or_else(|| global_delta_map.get(aug).copied().unwrap_or(0.0));
+        if let Some(hnpc) = hero_npc {
+            let h_val = wm["h"][hnpc]["aug"][aug][0].as_f64().unwrap_or(0.0);
+            let h_n = wm["h"][hnpc]["aug"][aug][1].as_f64().unwrap_or(0.0);
+            g + (h_n / (h_n + 25.0)) * h_val
+        } else {
+            g
+        }
+    };
+
+    const EB_K: f64 = 25.0;
+    let compute_domain = |arch_key: &str, hero_npc: Option<&str>| -> BTreeMap<String, f32> {
+        let mut out = BTreeMap::new();
+        let Some(tot_map) = strata_total.get(arch_key) else {
+            return out;
+        };
+        let Some(amap) = aug_strata.get(arch_key) else {
+            return out;
+        };
+        for (aug, smap) in amap {
+            let mut num = 0.0f64;
+            let mut den = 0.0f64;
+            for (&stratum, &(w1, n1)) in smap {
+                let Some(&(wt, nt)) = tot_map.get(&stratum) else {
+                    continue;
+                };
+                let n0 = nt.saturating_sub(n1);
+                let w0 = wt.saturating_sub(w1);
+                if n1 > 0 && n0 > 0 {
+                    let n1f = n1 as f64;
+                    let n0f = n0 as f64;
+                    let u = (n1f * n0f) / (n1f + n0f);
+                    let delta_s = (w1 as f64 / n1f) - (w0 as f64 / n0f);
+                    num += u * delta_s;
+                    den += u;
+                }
+            }
+            if den >= 1.0 {
+                let delta_arch = 100.0 * (num / den);
+                let prior = hero_prior_eb(hero_npc, aug);
+                let eb_arch = (den * delta_arch + EB_K * prior) / (den + EB_K);
+                if eb_arch.is_finite() {
+                    out.insert(aug.clone(), ((eb_arch * 100.0).round() / 100.0) as f32);
+                }
+            }
+        }
+        out
+    };
+
+    let mut total_entries = 0usize;
+    let mut arch_count = 0usize;
+    for hero in &mut md.heroes {
+        let hnpc = hero.npc.clone();
+        for arch in &mut hero.build_archetypes {
+            arch.aug_win_deltas = compute_domain(&arch.id, Some(&hnpc));
+            total_entries += arch.aug_win_deltas.len();
+            arch_count += 1;
+        }
+        if let Some(ref mut ag) = hero.aghanim_archetype {
+            ag.aug_win_deltas = compute_domain(&ag.id, Some(&hnpc));
+            total_entries += ag.aug_win_deltas.len();
+            arch_count += 1;
+        }
+    }
+    for narch in &mut md.neutral_archetypes {
+        narch.aug_win_deltas = compute_domain(&narch.id, None);
+        total_entries += narch.aug_win_deltas.len();
+        arch_count += 1;
+        let nid = narch.id.clone();
+        for (hnpc, ov) in &mut narch.by_hero {
+            let key = format!("{nid}@{hnpc}");
+            ov.aug_win_deltas = compute_domain(&key, Some(hnpc));
+            total_entries += ov.aug_win_deltas.len();
+            arch_count += 1;
+        }
+    }
+
+    let out_bytes = serde_json::to_vec(&md).map_err(|e| format!("serialize midway_data: {e}"))?;
+    std::fs::write(&data_path, out_bytes)
+        .map_err(|e| format!("write {}: {e}", data_path.display()))?;
+    println!(
+        "BAKE_ARCH_AUG_DELTAS_OK matches={matches_read} players={players_read} domains={arch_count} entries={total_entries}"
+    );
+    Ok(())
+}
+
 fn resolve_local_lean_path(repo_root: &Path, explicit: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(p) = explicit {
         if p.exists() {
@@ -6855,6 +7092,7 @@ mod tests {
                     opening_souvenir_n: BTreeMap::new(),
                     item_stats,
                     aug_stats: BTreeMap::new(),
+                    aug_win_deltas: BTreeMap::new(),
                     souv_stats: BTreeMap::new(),
                     visitor_stats: BTreeMap::new(),
                     lto_stats: BTreeMap::new(),
@@ -7312,6 +7550,7 @@ mod tests {
             hero_clear_counts: BTreeMap::new(),
             item_stats: n_stats,
             aug_stats: BTreeMap::new(),
+            aug_win_deltas: BTreeMap::new(),
             souv_stats: BTreeMap::new(),
             visitor_stats: BTreeMap::new(),
             lto_stats: BTreeMap::new(),

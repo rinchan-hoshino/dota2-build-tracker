@@ -384,6 +384,10 @@ pub struct HeroBuildArchetype {
     /// Archetype-conditioned augment cleared-run share (`aug_short -> S_aug in 0..=100`).
     #[serde(default)]
     pub aug_stats: BTreeMap<String, f32>,
+    /// Archetype-conditioned equal-wealth (`diff x net_worth`) Mantel-Haenszel + Hierarchical EB
+    /// causal win-rate lift in percentage points (`aug_short -> eb_lift_arch`, prior `k = 25.0`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub aug_win_deltas: BTreeMap<String, f32>,
     /// Archetype-conditioned souvenir cleared-run share (`souv_short -> S_souv in 0..=100`).
     #[serde(default)]
     pub souv_stats: BTreeMap<String, f32>,
@@ -420,6 +424,9 @@ pub struct HeroNeutralOverride {
     /// Hero-specific augment cleared-run share (`aug_short -> S_aug in 0..=100`).
     #[serde(default)]
     pub aug_stats: BTreeMap<String, f32>,
+    /// Hero-specific equal-wealth Mantel-Haenszel + Hierarchical EB causal win-rate lift (pp).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub aug_win_deltas: BTreeMap<String, f32>,
     /// Hero-specific souvenir cleared-run share (`souv_short -> S_souv in 0..=100`).
     #[serde(default)]
     pub souv_stats: BTreeMap<String, f32>,
@@ -470,6 +477,9 @@ pub struct NeutralBuildArchetype {
     /// Conditioned augment cleared-run share (`aug_short -> S_aug in 0..=100`).
     #[serde(default)]
     pub aug_stats: BTreeMap<String, f32>,
+    /// Conditioned equal-wealth Mantel-Haenszel + Hierarchical EB causal win-rate lift (pp).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub aug_win_deltas: BTreeMap<String, f32>,
     /// Conditioned souvenir cleared-run share (`souv_short -> S_souv in 0..=100`).
     #[serde(default)]
     pub souv_stats: BTreeMap<String, f32>,
@@ -1416,9 +1426,52 @@ impl MidwayDb {
             .map(|(s, _)| s.clamp(0.0, 100.0))
     }
 
-    /// Archetype-conditioned bounded augment utility `U_aug = ((S_aug - 15.0) * 0.14).clamp(-3.0, 7.0)`
-    /// (`0.0` when absent from table).
+    /// Archetype-conditioned equal-wealth (`diff x net_worth`) Mantel-Haenszel + Hierarchical EB
+    /// causal augment win-rate lift in percentage points (`eb_lift_arch`, prior `eb_lift_hero`, `k = 25.0`).
+    pub fn arch_aug_win_delta(
+        &self,
+        hero_npc: &str,
+        arch_id: &str,
+        affix_short: &str,
+    ) -> Option<f32> {
+        let short = affix_short
+            .trim()
+            .trim_start_matches("item_dark_carnival_affix_");
+        if arch_id.starts_with("neutral:") {
+            if let Some(ov) = self.neutral_hero_override(arch_id, hero_npc) {
+                if let Some(&v) = ov.aug_win_deltas.get(short) {
+                    if v.is_finite() {
+                        return Some(v);
+                    }
+                }
+            }
+            if let Some(n) = self.neutral_archetype(arch_id) {
+                if let Some(&v) = n.aug_win_deltas.get(short) {
+                    if v.is_finite() {
+                        return Some(v);
+                    }
+                }
+            }
+            return None;
+        }
+        if let Some(arch) = self.build_archetype(hero_npc, arch_id) {
+            if let Some(&v) = arch.aug_win_deltas.get(short) {
+                if v.is_finite() {
+                    return Some(v);
+                }
+            }
+        }
+        None
+    }
+
+    /// Archetype-conditioned augment win-point utility (percentage points of equal-wealth WR lift).
+    /// Prefers real baked Hierarchical-EB `arch_aug_win_delta` when available; falls back to
+    /// cleared-run share projection `U_aug = ((S_aug - 15.0) * 0.14).clamp(-3.0, 7.0)` for synthetic
+    /// test fixtures or unobserved affixes.
     pub fn arch_aug_utility(&self, hero_npc: &str, arch_id: &str, affix_short: &str) -> f32 {
+        if let Some(delta_pp) = self.arch_aug_win_delta(hero_npc, arch_id, affix_short) {
+            return delta_pp;
+        }
         Self::project_aug_utility(self.arch_aug_clear_share(hero_npc, arch_id, affix_short))
     }
 

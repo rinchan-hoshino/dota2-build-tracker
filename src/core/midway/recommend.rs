@@ -1079,8 +1079,9 @@ pub struct RecommendedAugmentRow {
     pub clear_share_pct: Option<f32>,
     pub clear_count: Option<u32>,
     /// Archetype-conditioned EB equal-wealth causal win lift (percentage points).
+    /// Equal-wealth Hierarchical-EB causal win-rate lift in percentage points for this archetype.
     pub win_lift_pp: Option<f32>,
-    /// Ranking score `win_lift_pp * ArchFit(A, a)` (strictly descending in UI).
+    /// Ranking score equal to `win_lift_pp` (`eb_lift_arch`, strictly descending in UI).
     pub aug_score: f32,
     /// True when backed by positive build-compatible causal win lift; false for negative / off-build /
     /// zero-carrier optional pool entries appended below so the UI can let players star ANY legal augment.
