@@ -77,7 +77,7 @@ use crate::core::ui_nav::{
     ClickThroughPressMachine, CombatCollapseController, CtFloatingButton, CtPlacementKey,
     CtWindowSyncTracker, NavRect, WindowShellState, GSI_LAUNCH_OPTION,
 };
-use crate::core::updater::{UpdateState, REPO_URL};
+use crate::core::updater::{UpdateState, REPO_URL, UPDATE_POLL_INTERVAL_SECS};
 use crate::core::vision::build_hero_templates_from_atlas;
 use crate::platform::capture::{
     spawn_midway_vision_scanner, spawn_vision_scanner, MidwayVisionUpdate, VisionUpdate,
@@ -98,8 +98,8 @@ use crate::platform::midway_overlay::MidwayOverlayWindow;
 use crate::platform::single_instance::{wait_for_old_process_if_requested, SingleInstanceGuard};
 use crate::platform::steam::{discover_and_setup_steam, SteamDiscovery};
 use crate::platform::updater::{
-    apply_staged_update_and_relaunch, cleanup_update_artifacts, spawn_update_check,
-    spawn_update_download, UpdateEvent,
+    apply_staged_update_and_relaunch, cleanup_update_artifacts, spawn_periodic_update_checker,
+    spawn_update_check, spawn_update_download, UpdateEvent,
 };
 use crate::platform::win32_hwnd_glue::{
     clear_move_event_queued, extract_hwnd_raw, install_event_sender, notify_floating_ct_clicked,
@@ -1982,34 +1982,19 @@ impl DbtView {
         while let Ok(ev) = self.update_rx.try_recv() {
             dirty = true;
             match ev {
-                UpdateEvent::CheckFinished { silent, outcome } => match outcome {
-                    Ok(Some(manifest)) => {
-                        // Strict user-consent invariant: NEVER auto-download updates in background.
-                        // Always surface `Available(manifest)` and wait for explicit user click.
+                UpdateEvent::CheckFinished { silent, outcome } => {
+                    // Strict user-consent invariant: NEVER auto-download updates in background.
+                    // Always surface `Available(manifest)` in-place in the footer version slot.
+                    let (next_state, toast) =
+                        self.update_state.apply_check_outcome(lang, silent, outcome);
+                    if matches!(next_state, UpdateState::Available(_)) {
                         self.auto_restart_after_download = false;
-                        self.update_state = UpdateState::Available(manifest);
-                        if !silent {
-                            self.status_toast = Some(tr(lang, UiKey::StatusUpdateFound).to_string());
-                        }
                     }
-                    Ok(None) => {
-                        if silent {
-                            self.update_state = UpdateState::Idle;
-                        } else {
-                            self.update_state = UpdateState::UpToDate;
-                            self.status_toast = Some(tr(lang, UiKey::AboutUpToDate).to_string());
-                        }
+                    self.update_state = next_state;
+                    if let Some(t) = toast {
+                        self.status_toast = Some(t);
                     }
-                    Err(err_key) => {
-                        if silent {
-                            self.update_state = UpdateState::Idle;
-                        } else {
-                            let msg = tr(lang, err_key).to_string();
-                            self.status_toast = Some(msg.clone());
-                            self.update_state = UpdateState::Failed(msg);
-                        }
-                    }
-                },
+                }
                 UpdateEvent::DownloadProgress { received, total } => {
                     self.update_state = UpdateState::Downloading { received, total };
                 }
@@ -2337,10 +2322,13 @@ impl Render for DbtView {
             self.gsi_connected || self.draft.sync_source != SyncSource::Waiting
         };
         let footer = render_footer_status(
+            lang,
             footer_connected,
             &status_left,
             self.status_toast.as_deref(),
+            &self.update_state,
             &theme,
+            dispatch_chrome.clone(),
         );
 
         let inner = div()
@@ -2582,7 +2570,12 @@ fn run_app_inner() -> Result<(), String> {
 
     let (meta_tx, meta_rx) = mpsc::channel();
     let (update_tx, update_rx) = mpsc::channel();
-    spawn_update_check(bridge_hwnd_raw, update_tx.clone(), 1_500, true);
+    spawn_periodic_update_checker(
+        bridge_hwnd_raw,
+        update_tx.clone(),
+        1_500,
+        Duration::from_secs(UPDATE_POLL_INTERVAL_SECS),
+    );
 
     let initial_model_status = if resolve_models_dir().is_some() {
         ModelSyncStatus::Ready

@@ -83,7 +83,7 @@ fn notify_ui(hwnd_raw: isize) {
     }
 }
 
-/// Spawn a background thread to check `latest.json` (with cache-busting query & no-cache headers).
+/// Spawn a background thread to check `latest.json` once (with cache-busting query & no-cache headers).
 pub fn spawn_update_check(
     hwnd_raw: isize,
     tx: Sender<UpdateEvent>,
@@ -97,6 +97,36 @@ pub fn spawn_update_check(
         let outcome = check_for_update_now();
         let _ = tx.send(UpdateEvent::CheckFinished { silent, outcome });
         notify_ui(hwnd_raw);
+    });
+}
+
+/// Spawn a non-blocking periodic background update checker: checks immediately after `initial_delay_ms`,
+/// then re-checks `latest.json` every `interval` while the panel runs. Strictly check-only: never downloads
+/// or restarts without explicit user click.
+pub fn spawn_periodic_update_checker(
+    hwnd_raw: isize,
+    tx: Sender<UpdateEvent>,
+    initial_delay_ms: u64,
+    interval: Duration,
+) {
+    std::thread::spawn(move || {
+        if initial_delay_ms > 0 {
+            std::thread::sleep(Duration::from_millis(initial_delay_ms));
+        }
+        loop {
+            let outcome = check_for_update_now();
+            if tx
+                .send(UpdateEvent::CheckFinished {
+                    silent: true,
+                    outcome,
+                })
+                .is_err()
+            {
+                break;
+            }
+            notify_ui(hwnd_raw);
+            std::thread::sleep(interval);
+        }
     });
 }
 

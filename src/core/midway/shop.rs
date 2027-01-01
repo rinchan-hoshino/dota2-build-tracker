@@ -16,7 +16,7 @@ use crate::core::midway::augment::{
     evaluate_augment, evaluate_augment_gold_value, is_augment_starred, shop_max_item_cost,
     AugmentCtx, AugmentPlacement, ITEM_AFFIX_GOLD_COST,
 };
-use crate::core::midway::data::{ItemCategory, KitTier, MidwayDb, SkillAffinity};
+use crate::core::midway::data::{ItemCategory, KitTier, MidwayDb};
 use crate::core::midway::mom::tune;
 use crate::core::midway::mom_engine::{
     embedded_mom_data_zh, RewardOverlayState, SkillUpHint,
@@ -1331,26 +1331,15 @@ pub fn plan_shop_overlay_with_modes(
                     if !is_usable {
                         continue;
                     }
-                    let is_item_pool = db
-                        .affix(&offer.item_id)
-                        .is_some_and(|af| af.pool == "Item");
-                    let item_pool_high_ev = is_item_pool
-                        && offer.tier >= 2
-                        && eval.points >= 2.2
-                        && eval.gold_value.total_gold >= (offer.price.max(250) as f32);
+                    let price_f = offer.price.max(250) as f32;
+                    let net_ev_gold = eval.gold_value.total_gold - price_f;
                     let souv_high_ev = is_souv_af
                         && owned_souv_aug_ev.is_some_and(|(mean_ev, max_ev, _)| {
                             eval.points >= 1.5 && (mean_ev >= 0.4 || max_ev >= 1.2)
                         });
                     let auto_high = eval.placement.is_passive_charge()
                         || souv_high_ev
-                        || item_pool_high_ev
-                        || (eval.gold_value.skill_affinity == SkillAffinity::CoreSkill
-                            && eval.points >= 1.7
-                            && eval.gold_value.total_gold >= (offer.price.max(250) as f32) * 0.95)
-                        || (offer.tier >= 3
-                            && eval.points >= 2.2
-                            && eval.gold_value.total_gold >= (offer.price.max(250) as f32));
+                        || (net_ev_gold > 0.0 && eval.gold_value.direct_gold > 0.0);
                     if auto_high && (offer.price <= 0 || sim_gold >= offer.price) {
                         sim_gold = (sim_gold - offer.price.max(0)).max(0);
                         step_seq = step_seq.saturating_add(1);
@@ -1642,6 +1631,49 @@ pub fn plan_shop_overlay_with_modes(
         }
     };
 
+    // Continuous empirical sub-item/intermediate timing priority (zero hardcoded item names,
+    // zero arbitrary step thresholds): when a sub-item `S` inside an unfinished kit item's craft
+    // tree has its own baked Diff-5 `item_timings` (`p50_round`), compute `S`'s own continuous
+    // timing urgency at `eff_round` so early-maturing sub-items (e.g. Treads, MoM, Crystalys,
+    // Dragon Lance) naturally rise into priority on their real observed acquisition curve!
+    let min_target_p50: i32 = targets
+        .item_p50_round
+        .values()
+        .copied()
+        .min()
+        .unwrap_or(eff_round);
+    let subitem_continuous_prio = |sub_id: &str, parent_id: &str, parent_prio: f32| -> f32 {
+        let Some(sub_t) = db.arch_item_timing(&board.hero_npc, &board.archetype_id, sub_id) else {
+            return parent_prio;
+        };
+        let sub_p50 = (sub_t.p50_round as i32).clamp(1, 14);
+        let parent_p50 = targets
+            .item_p50_round
+            .get(parent_id)
+            .copied()
+            .unwrap_or(10);
+        if sub_p50 >= parent_p50 {
+            return parent_prio;
+        }
+        let tier = targets
+            .item_tiers
+            .get(parent_id)
+            .copied()
+            .unwrap_or(KitTier::T2);
+        let base = match tier {
+            KitTier::T0 => if eff_round <= 3 { 4000.0 } else { 2500.0 },
+            KitTier::T1 => 3000.0,
+            KitTier::T2 => 2000.0,
+            KitTier::T3 => 1000.0,
+        };
+        let d = db
+            .item_miss_drop(&board.hero_npc, &board.archetype_id, starred_targets, parent_id)
+            .clamp(-0.05, 0.35);
+        let phi_sub = early_maturity_discount(sub_p50, eff_round, min_target_p50.min(sub_p50));
+        let u_sub = (base + 2400.0 * d) * phi_sub.clamp(0.25, 1.0);
+        parent_prio.max(u_sub)
+    };
+
     let mut step1_cands: Vec<Step1Cand> = Vec::new();
     for (ci, col) in columns.iter().enumerate() {
         match match_shop_item_target(targets, db, &col.item_id, &bag_set, &[], false) {
@@ -1658,11 +1690,12 @@ pub fn plan_shop_overlay_with_modes(
                 });
             }
             Some(ShopTargetMatch::Intermediate { item_id, parent_id }) => {
-                let prio = targets
+                let parent_prio = targets
                     .goal_priority
                     .get(&parent_id)
                     .copied()
                     .unwrap_or(1000.0);
+                let prio = subitem_continuous_prio(&item_id, &parent_id, parent_prio);
                 step1_cands.push(Step1Cand {
                     source: Step1Source::Column(ci),
                     item_id,
@@ -1903,11 +1936,12 @@ pub fn plan_shop_overlay_with_modes(
                     continue;
                 }
                 let (tie_pts, is_overpriced_offbuild) = eval_part_affix_tie_and_warn(part);
-                let parent_prio = targets
+                let raw_parent_prio = targets
                     .goal_priority
                     .get(&parent_id)
                     .copied()
                     .unwrap_or(1000.0);
+                let parent_prio = subitem_continuous_prio(&part.item_id, &parent_id, raw_parent_prio);
                 part_cands.push(PartCand {
                     item_id: part.item_id.clone(),
                     parent_id,
@@ -2195,32 +2229,21 @@ pub fn plan_shop_overlay_with_modes(
             continue;
         }
 
-        // Smart automatic recommendation runs unconditionally (never shut off by extra pinned augments!).
-        // Garbage/negative-utility affixes are filtered out cleanly; Eldritch curse is NOT blanket-banned.
-        // High-EV `Item`-pool affixes (e.g. Uncommon `tier == 2` `item_stat_bonus`) are NEVER blocked by
-        // `CoreSkill` or `tier >= 3` gates.
-        let is_item_pool = db
-            .affix(&offer.item_id)
-            .is_some_and(|af| af.pool == "Item");
-        let item_pool_high_ev = is_item_pool
-            && offer.tier >= 2
-            && eval.points >= 2.2
-            && eval.gold_value.total_gold >= (offer.price.max(250) as f32);
+        // Pure data-driven economic EV (zero arbitrary tier>=3 or CoreSkill-only walls!):
+        // `total_gold = direct_gold (arch_aug_utility + tier + stack_decay) + snowball_gold (Valve +0.25 weight curve)`.
+        // Buy whenever real data expected value strictly exceeds gold price (`net_ev_gold > 0`);
+        // Pin when unaffordable and expected value clears 1.5× price (covering 1-round right-slot pin cost).
+        let price_f = offer.price.max(250) as f32;
+        let net_ev_gold = eval.gold_value.total_gold - price_f;
         let souvenir_high_ev = is_souvenir_affix
             && owned_souv_aug_ev.is_some_and(|(mean_ev, max_ev, _)| {
                 eval.points >= 1.5 && (mean_ev >= 0.4 || max_ev >= 1.2)
             });
         let auto_high_value = eval.placement.is_passive_charge()
             || souvenir_high_ev
-            || item_pool_high_ev
-            || (eval.gold_value.skill_affinity == SkillAffinity::CoreSkill
-                && eval.points >= 1.7
-                && eval.gold_value.total_gold >= (offer.price.max(250) as f32) * 0.95)
-            || (offer.tier >= 3
-                && eval.points >= 2.2
-                && eval.gold_value.total_gold >= (offer.price.max(250) as f32));
+            || (net_ev_gold > 0.0 && eval.gold_value.direct_gold > 0.0);
         let endgame_surplus_fallback = eff_round >= 13
-            && eval.points >= 2.0
+            && eval.gold_value.direct_gold > 0.0
             && offer.price > 0
             && spendable_extra >= offer.price + 800;
 
@@ -2245,7 +2268,7 @@ pub fn plan_shop_overlay_with_modes(
             });
         } else if !is_final_shop
             && offer.price > sim_gold
-            && (eval.placement.is_passive_charge() || offer.tier >= 3 || item_pool_high_ev)
+            && (eval.placement.is_passive_charge() || net_ev_gold >= price_f * 0.5)
             && aug_pinned != Some(true)
         {
             boxes.push(OverlayBox {
@@ -3700,7 +3723,18 @@ mod tests {
         assert!(sess.board.kits[0].selected);
 
         let extra_item = "item_blink".to_string();
-        let extra_aug = "sniper_shrapnel_damage".to_string();
+        // Pick a genuine non-positive utility Sniper affix so smart data-EV skips it while Step 5 emits mechanical ExtraPin.
+        let extra_aug = db
+            .raw
+            .affixes
+            .iter()
+            .find(|a| {
+                a.hero == "npc_dota_hero_sniper"
+                    && a.pool == "Ability"
+                    && db.arch_aug_utility("npc_dota_hero_sniper", &sess.selected_archetype_id, &a.short) <= 0.0
+            })
+            .map(|a| a.short.clone())
+            .unwrap_or_else(|| "sniper_assassinate_damage".to_string());
         sess.toggle_star(&db, &extra_item);
         sess.toggle_augment_star(&db, &extra_aug);
         assert!(sess.current_stars().contains(&extra_item));
@@ -4282,6 +4316,7 @@ mod tests {
     #[test]
     fn v070_dual_mode_isolation_and_overpriced_offbuild_part_warning() {
         use crate::core::i18n::{format_overlay_tag, Language};
+        use crate::core::midway::data::SkillAffinity;
         use crate::core::midway::mom_engine::{
             apply_archetype_reward_deltas_full, RewardCardOverlay, RewardDecisionCtx,
             RewardOverlayState, RewardReasonTag,
@@ -4938,5 +4973,21 @@ mod tests {
             buy_boxes
         );
         assert!((buy_boxes[0].rect.x - rect_p1.x).abs() < 1e-4);
+
+        // 4) Real baked sub-item / intermediate timings (zero hardcoded item names):
+        //    Verify real observed sub-item timings exist in `midway_data.json` with earlier p50 than
+        //    their late finished parent (e.g. Crystalys < Daedalus, Power Treads < Treads of Ermacor).
+        let lesser_t = db
+            .arch_item_timing(hero, &arch, "item_lesser_crit")
+            .expect("gyro physical arch must have real baked item_lesser_crit timing");
+        let greater_t = db
+            .arch_item_timing(hero, &arch, "item_greater_crit")
+            .expect("gyro physical arch must have real baked item_greater_crit timing");
+        assert!(
+            lesser_t.p50_round < greater_t.p50_round,
+            "real data must show Crystalys p50 ({}) < Daedalus p50 ({})",
+            lesser_t.p50_round,
+            greater_t.p50_round
+        );
     }
 }

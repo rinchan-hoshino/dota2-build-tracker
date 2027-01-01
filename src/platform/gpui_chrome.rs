@@ -17,7 +17,8 @@ use std::time::Duration;
 use gpui::{
     canvas, div, ease_out_quint, img, linear_color_stop, linear_gradient, prelude::FluentBuilder,
     px, rgba, Animation, AnimationExt, AnyElement, App, Div, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ObjectFit, ParentElement, SharedString, Styled, StyledImage, Window,
+    IntoElement, MouseButton, ObjectFit, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, StyledImage, Window,
 };
 
 use crate::core::i18n::{tr, Language, LanguagePref, UiKey};
@@ -132,17 +133,6 @@ where
         props.update_state,
         UpdateState::ReadyToRestart { .. } | UpdateState::Available(_)
     );
-    let update_pill_text: Option<String> = match props.update_state {
-        UpdateState::ReadyToRestart { manifest, .. } => {
-            Some(format!("{} v{}", tr(lang, UiKey::UpdateNow), manifest.version))
-        }
-        UpdateState::Available(_) => Some(tr(lang, UiKey::UpdateNow).to_string()),
-        UpdateState::Downloading { .. } => {
-            Some(format!("{}%", props.update_state.progress_percent().unwrap_or(0)))
-        }
-        UpdateState::Installing => Some(tr(lang, UiKey::InstallingUpdate).to_string()),
-        _ => None,
-    };
     let syncing_models = matches!(props.model_sync_status, ModelSyncStatus::Syncing);
     let models_need_consent = is_mw
         && matches!(
@@ -153,7 +143,6 @@ where
     let d_drag = dispatch.clone();
     let d_bp = dispatch.clone();
     let d_mw = dispatch.clone();
-    let d_upd = dispatch.clone();
     let d_mdl = dispatch.clone();
     let d_ct = dispatch.clone();
     let d_pin = dispatch.clone();
@@ -511,44 +500,6 @@ where
                                         ),
                                     )),
                             )
-                        })
-                        .when(!syncing_models && !models_need_consent, |el| {
-                            el.when_some(update_pill_text, |el, pill_label| {
-                                let d_upd = d_upd.clone();
-                                let is_installing =
-                                    matches!(props.update_state, UpdateState::Installing);
-                                el.child(
-                                    div()
-                                        .max_w(px(142.0))
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation();
-                                        })
-                                        .child(panorama_bevel_control(
-                                            "top-update-pill",
-                                            BevelSpec::new(px(22.0), BevelTone::BuyableGold)
-                                                .disabled(is_installing),
-                                            theme,
-                                            div()
-                                                .px(px(6.0))
-                                                .font_family(FONT_UI)
-                                                .text_size(px(10.5))
-                                                .line_height(px(14.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(theme.accent_gold_coin)
-                                                .truncate()
-                                                .child(SharedString::from(pill_label))
-                                                .into_any_element(),
-                                            None,
-                                            Some(
-                                                move |_: &gpui::ClickEvent,
-                                                      w: &mut Window,
-                                                      cx: &mut App| {
-                                                    d_upd(ChromeAction::TriggerUpdate, w, cx);
-                                                },
-                                            ),
-                                        )),
-                                )
-                            })
                         }),
                 )
                 .child(right_tools),
@@ -1978,18 +1929,22 @@ where
 }
 
 /// Shared 22 DIP sunken dark-iron status footer strip (`DIVERGE_DESIGN.md` §2.1).
-pub fn render_footer_status(
+/// Hosts the live connection indicator on the left and the version slot on the right;
+/// when a newer release is discovered (`UpdateState::Available` / `ReadyToRestart`),
+/// lights up a clickable in-place update prompt directly in the version slot (zero popup,
+/// zero silent auto-download).
+pub fn render_footer_status<F>(
+    lang: Language,
     live_connected: bool,
     status_left: &str,
     toast: Option<&str>,
+    update_state: &UpdateState,
     theme: &PanoramaTheme,
-) -> Div {
-    let right_text = if let Some(t) = toast {
-        t.to_string()
-    } else {
-        format!("v{}", env!("CARGO_PKG_VERSION"))
-    };
-
+    dispatch: F,
+) -> Div
+where
+    F: Fn(ChromeAction, &mut Window, &mut App) + Clone + 'static,
+{
     let pulse_dot = div()
         .w(px(6.0))
         .h(px(6.0))
@@ -2005,6 +1960,120 @@ pub fn render_footer_status(
     } else {
         hex_alpha(0x2D2234, theme.alphas.border_alpha)
     };
+
+    let right_slot: AnyElement = match update_state {
+        UpdateState::Available(manifest) | UpdateState::ReadyToRestart { manifest, .. } => {
+            let action_txt = if matches!(update_state, UpdateState::ReadyToRestart { .. }) {
+                tr(lang, UiKey::UpdateNow)
+            } else {
+                tr(lang, UiKey::UpdateAvailableAction)
+            };
+            let label = format!("↑ v{} · {}", manifest.version, action_txt);
+            let ca = theme.alphas.card_alpha;
+            let ba = theme.alphas.border_alpha;
+            let rest_bg = linear_gradient(
+                180.0,
+                linear_color_stop(rgba_scaled(0x52391CE8, ca), 0.0),
+                linear_color_stop(rgba_scaled(0x312011EE, ca), 1.0),
+            );
+            let hover_bg = linear_gradient(
+                180.0,
+                linear_color_stop(rgba_scaled(0x6B4B24F4, ca), 0.0),
+                linear_color_stop(rgba_scaled(0x422B16F6, ca), 1.0),
+            );
+            let press_bg = rgba_scaled(0x23160CF4, ca);
+            let hover_border = rgba_scaled(0xF5CE74D8, ba);
+            let d_upd = dispatch;
+            let mut btn = div()
+                .id("footer-version-update-btn")
+                .h(px(17.0))
+                .px(px(6.5))
+                .rounded(px(2.0))
+                .bg(rest_bg)
+                .border_1()
+                .border_color(rgba_scaled(0xD8AA56A8, ba))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(3.5))
+                .child(
+                    div()
+                        .w(px(5.0))
+                        .h(px(5.0))
+                        .rounded(px(2.5))
+                        .bg(theme.accent_gold_coin)
+                        .flex_shrink_0(),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_UI)
+                        .font_features(tnum_features())
+                        .text_size(px(10.0))
+                        .line_height(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.accent_gold_coin)
+                        .whitespace_nowrap()
+                        .child(SharedString::from(label)),
+                );
+            if !theme.click_through {
+                btn = btn
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+                    .active(move |s| s.bg(press_bg).pt(px(0.5)))
+                    .on_click(move |_, w, cx| {
+                        d_upd(ChromeAction::TriggerUpdate, w, cx);
+                    });
+            }
+            btn.into_any_element()
+        }
+        UpdateState::Downloading { .. } => {
+            let pct = update_state.progress_percent().unwrap_or(0);
+            div()
+                .font_family(FONT_NUM)
+                .font_features(tnum_features())
+                .text_size(px(10.5))
+                .line_height(px(14.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.accent_gold_coin)
+                .whitespace_nowrap()
+                .child(SharedString::from(format!(
+                    "{} {pct}%",
+                    tr(lang, UiKey::DownloadingUpdate)
+                )))
+                .into_any_element()
+        }
+        UpdateState::Installing => div()
+            .font_family(FONT_UI)
+            .text_size(px(10.5))
+            .line_height(px(14.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.accent_gold_coin)
+            .whitespace_nowrap()
+            .child(SharedString::from(tr(lang, UiKey::InstallingUpdate)))
+            .into_any_element(),
+        _ => {
+            let right_text = if let Some(t) = toast {
+                t.to_string()
+            } else {
+                format!("v{}", env!("CARGO_PKG_VERSION"))
+            };
+            div()
+                .font_family(FONT_NUM)
+                .font_features(tnum_features())
+                .text_size(px(10.5))
+                .line_height(px(14.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if toast.is_some() {
+                    theme.text_sand
+                } else {
+                    theme.text_ash
+                })
+                .truncate()
+                .child(SharedString::from(right_text))
+                .into_any_element()
+        }
+    };
+
     div()
         .w_full()
         .h(px(STATUS_BAR_H_DIP))
@@ -2036,21 +2105,7 @@ pub fn render_footer_status(
                         .child(SharedString::from(status_left.to_string())),
                 ),
         )
-        .child(
-            div()
-                .font_family(FONT_NUM)
-                .font_features(tnum_features())
-                .text_size(px(10.5))
-                .line_height(px(14.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if toast.is_some() {
-                    theme.text_sand
-                } else {
-                    theme.text_ash
-                })
-                .truncate()
-                .child(SharedString::from(right_text)),
-        )
+        .child(right_slot)
 }
 
 #[cfg(test)]

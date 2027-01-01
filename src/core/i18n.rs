@@ -378,6 +378,7 @@ pub enum UiKey {
     CheckingUpdates,
     DownloadingUpdate,
     InstallingUpdate,
+    UpdateAvailableAction,
     UpdateNow,
     AboutApp,
     // About modal
@@ -533,6 +534,7 @@ pub enum UiKey {
     AboutNoNotes,
     DraftClearPicks,
     MidwayMoreBuilds,
+    MidwayExpandMoreRecAugments,
     MidwayExpandAllAugments,
     MidwayCollapseList,
     MidwayExpandAllSouvenirs,
@@ -566,6 +568,7 @@ impl UiKey {
         UiKey::CheckingUpdates,
         UiKey::DownloadingUpdate,
         UiKey::InstallingUpdate,
+        UiKey::UpdateAvailableAction,
         UiKey::UpdateNow,
         UiKey::AboutApp,
         UiKey::AboutSubtitle,
@@ -712,6 +715,7 @@ impl UiKey {
         UiKey::AboutNoNotes,
         UiKey::DraftClearPicks,
         UiKey::MidwayMoreBuilds,
+        UiKey::MidwayExpandMoreRecAugments,
         UiKey::MidwayExpandAllAugments,
         UiKey::MidwayCollapseList,
         UiKey::MidwayExpandAllSouvenirs,
@@ -799,6 +803,10 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
         UiKey::InstallingUpdate => [
             "正在更新", "正在更新", "Installing", "Установка", "更新中",
             "설치 중", "Installiere", "Installation", "Instalando", "Instalando",
+        ],
+        UiKey::UpdateAvailableAction => [
+            "立即更新", "立即更新", "Update Now", "Обновить", "今すぐ更新",
+            "지금 업데이트", "Jetzt updaten", "Mettre à jour", "Actualizar", "Atualizar",
         ],
         UiKey::UpdateNow => [
             "重启更新", "重啟更新", "Restart to Update", "Перезапустить", "再起動して更新",
@@ -1384,6 +1392,10 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "更多出装方案", "更多出裝方案", "More Builds", "Другие сборки", "他のビルド",
             "다른 빌드", "Weitere Builds", "Autres builds", "Más builds", "Mais builds",
         ],
+        UiKey::MidwayExpandMoreRecAugments => [
+            "展开更多推荐强化", "展開更多推薦強化", "More Recommended Augments", "Ещё рекомендуемые усиления", "おすすめ強化をさらに表示",
+            "추천 강화 더 보기", "Weitere empfohlene Augments", "Plus d'améliorations recommandées", "Más mejoras recomendadas", "Mais aprimoramentos recomendados",
+        ],
         UiKey::MidwayExpandAllAugments => [
             "展开全部可选强化", "展開全部可選強化", "Show All Augments", "Показать все усиления", "すべての強化を表示",
             "전체 강화 펼치기", "Alle Augments anzeigen", "Afficher toutes les améliorations", "Mostrar todas las mejoras", "Mostrar todos os aprimoramentos",
@@ -1417,8 +1429,8 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "아래 강화를 클릭해 선택", "Augments unten zum Verfolgen wählen", "Cliquez sur les améliorations ci-dessous", "Haz clic en mejoras abajo", "Clique nos aprimoramentos abaixo",
         ],
         UiKey::MidwaySkillBaked10Prefix => [
-            "1–10 级路线：", "1–10 級路線：", "Lv 1–10: ", "Ур. 1–10: ", "Lv1–10：",
-            "1–10레벨: ", "St. 1–10: ", "Niv. 1–10 : ", "Nv. 1–10: ", "Nv. 1–10: ",
+            "前 10 级加点：", "前 10 級加點：", "Levels 1–10: ", "Уровни 1–10: ", "Lv1–10：",
+            "1–10레벨: ", "Stufe 1–10: ", "Niveaux 1–10 : ", "Niveles 1–10: ", "Níveis 1–10: ",
         ],
         UiKey::AboutAcknowledgmentsTitle => [
             "致谢与数据来源", "致謝與資料來源", "Acknowledgments & Data", "Благодарности и данные", "謝辞・データ提供",

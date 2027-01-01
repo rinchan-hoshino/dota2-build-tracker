@@ -28,7 +28,7 @@ use dbt::core::model::{
     AppMode, DraftAction, DraftMode, DraftState, HeroDb, MidwaySectionMode, OpacityPreset,
     SyncSource,
 };
-use dbt::core::updater::UpdateState;
+use dbt::core::updater::{ReleaseManifest, UpdateState, UPDATE_BASE_URL};
 use dbt::platform::gpui_assets::GpuiAssetCache;
 use dbt::platform::gpui_bevel::panorama_armor_shell;
 use dbt::platform::gpui_chrome::{render_footer_status, render_top_bar, TopBarProps};
@@ -40,10 +40,15 @@ use dbt::platform::{load_hero_db, load_midway_db};
 #[derive(Clone, Copy, Debug)]
 enum PreviewScenario {
     V070AllKitDefault,
+    V070KitsAndAugsExpanded,
     V070CustomModeActive,
-    V070AugSkillCustom,
-    V070SkillAndKitExpanded,
+    V070CustomAugsExpanded,
+    V070CustomSkillFull,
+    V070SkillKit1To10,
+    V070KitAugsExpanded,
     V070EnCustomLocale,
+    V070UpdateAvailableZh,
+    V070UpdateAvailableEn,
     RankedBpParity,
 }
 
@@ -51,10 +56,15 @@ impl PreviewScenario {
     fn from_arg(s: &str) -> Self {
         match s {
             "v070-all-kit" | "midway-main" => Self::V070AllKitDefault,
+            "v070-kits-augs-expanded" => Self::V070KitsAndAugsExpanded,
             "v070-custom-mode" | "midway-other-pool" => Self::V070CustomModeActive,
-            "v070-aug-skill-custom" => Self::V070AugSkillCustom,
-            "v070-skill-kit" | "midway-skill-souvenirs" => Self::V070SkillAndKitExpanded,
+            "v070-custom-augs" => Self::V070CustomAugsExpanded,
+            "v070-custom-skill-full" | "v070-aug-skill-custom" => Self::V070CustomSkillFull,
+            "v070-skill-kit" | "midway-skill-souvenirs" => Self::V070SkillKit1To10,
+            "v070-kit-augs-expanded" => Self::V070KitAugsExpanded,
             "v070-en" | "midway-en" => Self::V070EnCustomLocale,
+            "v070-update-zh" => Self::V070UpdateAvailableZh,
+            "v070-update-en" => Self::V070UpdateAvailableEn,
             "ranked-bp" => Self::RankedBpParity,
             other => {
                 eprintln!("Unknown scenario: {other}");
@@ -67,6 +77,7 @@ impl PreviewScenario {
 struct PreviewView {
     lang: Language,
     mode: AppMode,
+    update_state: UpdateState,
     hero_db: Arc<HeroDb>,
     midway_db: Arc<MidwayDb>,
     session: MidwaySession,
@@ -87,9 +98,27 @@ impl PreviewView {
         let assets = Arc::new(GpuiAssetCache::load_embedded());
 
         let (lang, mode) = match scenario {
-            PreviewScenario::V070EnCustomLocale => (Language::EnUs, AppMode::Midway),
+            PreviewScenario::V070EnCustomLocale | PreviewScenario::V070UpdateAvailableEn => {
+                (Language::EnUs, AppMode::Midway)
+            }
             PreviewScenario::RankedBpParity => (Language::ZhCn, AppMode::DraftBp),
             _ => (Language::ZhCn, AppMode::Midway),
+        };
+        let update_state = match scenario {
+            PreviewScenario::V070UpdateAvailableZh | PreviewScenario::V070UpdateAvailableEn => {
+                UpdateState::Available(ReleaseManifest {
+                    version: "0.7.1".into(),
+                    published_at: "2027-01-01T15:00:00Z".into(),
+                    exe_url: format!("{UPDATE_BASE_URL}v0.7.1/dbt.exe"),
+                    exe_sha256: "a".repeat(64),
+                    exe_size: 37_200_000,
+                    zip_url: format!("{UPDATE_BASE_URL}v0.7.1/dbt-v0.7.1-win64.zip"),
+                    zip_sha256: "b".repeat(64),
+                    notes: "v0.7.1 preview".into(),
+                    signature: "c".repeat(128),
+                })
+            }
+            _ => UpdateState::Idle,
         };
 
         let mut session = MidwaySession::new(&midway_db, BTreeMap::new(), false);
@@ -103,34 +132,51 @@ impl PreviewView {
                 transient.augments_open = true;
                 transient.skill_route_open = false;
             }
+            PreviewScenario::V070KitsAndAugsExpanded => {
+                // Expanded Kit mode: switch active kit to #2, expand more builds + expand all recommended augments!
+                session.select_kit(&midway_db, 1);
+                transient.kits_open = true;
+                transient.show_all_kits = true;
+                transient.augments_open = true;
+                transient.show_all_augments = true;
+                transient.skill_route_open = false;
+            }
             PreviewScenario::V070CustomModeActive => {
-                // Custom mode showcase: Equipment Custom (2 pinned items) + Augments Custom (2 pinned augs)
-                // + Skill Route Custom (reordered Q/W/E/R).
+                // Custom Equipment showcase: 2 pinned items (`代达罗斯之殇`, `撒旦之邪力`) + 5-category pool.
                 session.set_items_mode(&midway_db, MidwaySectionMode::Custom);
                 session.toggle_star(&midway_db, "item_greater_crit");
                 session.toggle_star(&midway_db, "item_satanic");
-                session.set_augments_mode(&midway_db, MidwaySectionMode::Custom);
-                let sample_augs: Vec<String> = midway_db
-                    .raw
-                    .affixes
-                    .iter()
-                    .filter(|a| a.hero == "npc_dota_hero_snapfire" && a.pool == "Ability")
-                    .take(2)
-                    .map(|a| a.short.clone())
-                    .collect();
-                for a in sample_augs {
-                    session.toggle_augment_star(&midway_db, &a);
-                }
-                session.set_skill_mode(&midway_db, MidwaySectionMode::Custom);
-                session.move_skill_prio(&midway_db, "E", -1);
                 session.other_category = OtherCategory::Physical;
                 transient.kits_open = true;
-                transient.augments_open = true;
-                transient.skill_route_open = true;
+                transient.augments_open = false;
+                transient.skill_route_open = false;
             }
-            PreviewScenario::V070AugSkillCustom => {
-                // Custom mode showcase (lower sections visible): Equipment collapsed with ★ 2,
-                // Augments Custom expanded (2 starred augments) + Skill Route Custom expanded with ▲/▼ & ↺.
+            PreviewScenario::V070CustomAugsExpanded => {
+                // Custom Augments showcase: Equipment collapsed (`★ 2`), Augments in Custom mode
+                // expanded showing 2 starred gold rows + full optional pool (`展开全部可选强化 (+18)`).
+                session.set_items_mode(&midway_db, MidwaySectionMode::Custom);
+                session.toggle_star(&midway_db, "item_greater_crit");
+                session.toggle_star(&midway_db, "item_satanic");
+                session.set_augments_mode(&midway_db, MidwaySectionMode::Custom);
+                let sample_augs: Vec<String> = midway_db
+                    .raw
+                    .affixes
+                    .iter()
+                    .filter(|a| a.hero == "npc_dota_hero_snapfire" && a.pool == "Ability")
+                    .take(2)
+                    .map(|a| a.short.clone())
+                    .collect();
+                for a in sample_augs {
+                    session.toggle_augment_star(&midway_db, &a);
+                }
+                transient.kits_open = false;
+                transient.augments_open = true;
+                transient.skill_route_open = false;
+            }
+            PreviewScenario::V070CustomSkillFull => {
+                // Full unclipped Custom Augments + Custom Skill Route showcase:
+                // Equipment collapsed (`代达罗斯之殇 · 撒旦之邪力 ★ 2`), Augments Custom expanded (3 rows + expand),
+                // and Skill Route Custom showing ALL 4 skill rows (1st..4th) completely inside the viewport!
                 session.set_items_mode(&midway_db, MidwaySectionMode::Custom);
                 session.toggle_star(&midway_db, "item_greater_crit");
                 session.toggle_star(&midway_db, "item_satanic");
@@ -149,20 +195,32 @@ impl PreviewView {
                 session.set_skill_mode(&midway_db, MidwaySectionMode::Custom);
                 session.move_skill_prio(&midway_db, "E", -1);
                 transient.kits_open = false;
-                transient.augments_open = true;
+                transient.augments_open = false;
                 transient.skill_route_open = true;
             }
-            PreviewScenario::V070SkillAndKitExpanded => {
-                // Kit mode with Skill Route expanded (showing baked 1-10 icon sequence) + expanded kit #1
+            PreviewScenario::V070SkillKit1To10 => {
+                // Kit mode Skill Route (Levels 1-10) completely unclipped in viewport!
+                transient.kits_open = false;
+                transient.augments_open = false;
+                transient.skill_route_open = true;
+            }
+            PreviewScenario::V070KitAugsExpanded => {
+                // Kit mode Augments expanded (all 7 recommended rows + Collapse) completely unclipped!
                 transient.kits_open = false;
                 transient.augments_open = true;
-                transient.skill_route_open = true;
+                transient.show_all_augments = true;
+                transient.skill_route_open = false;
             }
-            PreviewScenario::V070EnCustomLocale => {
+            PreviewScenario::V070EnCustomLocale | PreviewScenario::V070UpdateAvailableEn => {
                 session.set_skill_mode(&midway_db, MidwaySectionMode::Custom);
                 transient.kits_open = true;
                 transient.augments_open = false;
                 transient.skill_route_open = true;
+            }
+            PreviewScenario::V070UpdateAvailableZh => {
+                transient.kits_open = true;
+                transient.augments_open = true;
+                transient.skill_route_open = false;
             }
             PreviewScenario::RankedBpParity => {}
         }
@@ -189,6 +247,7 @@ impl PreviewView {
         Self {
             lang,
             mode,
+            update_state,
             hero_db,
             midway_db,
             session,
@@ -211,7 +270,7 @@ impl Render for PreviewView {
             AppMode::DraftBp => PanoramaSkin::DraftSlate,
         };
         let theme = PanoramaTheme::resolve_skin(skin, OpacityPreset::Standard, false);
-        let update_state = UpdateState::Idle;
+        let update_state = &self.update_state;
 
         let top_bar = render_top_bar(
             &TopBarProps {
@@ -225,7 +284,7 @@ impl Render for PreviewView {
                 pinned_topmost: true,
                 settings_open: false,
                 model_sync_status: ModelSyncStatus::Ready,
-                update_state: &update_state,
+                update_state,
                 assets: &self.assets,
             },
             &theme,
@@ -272,7 +331,15 @@ impl Render for PreviewView {
         };
 
         let status_left = tr(self.lang, UiKey::StatusGsiLive).to_string();
-        let footer = render_footer_status(true, &status_left, None, &theme);
+        let footer = render_footer_status(
+            self.lang,
+            true,
+            &status_left,
+            None,
+            update_state,
+            &theme,
+            |_, _, _| {},
+        );
 
         let inner = div()
             .relative()

@@ -4809,24 +4809,25 @@ fn process_raw_match_line(
                         }
                     }
                 }
-                if lk.kit_finished_set.contains(it) {
-                    let e = agg.item_timings.entry(it.clone()).or_insert_with(|| {
-                        (
-                            [0; 16],
-                            WinStat::default(),
-                            WinStat::default(),
-                            WinStat::default(),
-                        )
-                    });
-                    e.0[fr as usize] += weight;
-                    if m.max_round >= 11 {
-                        if fr <= 7 {
-                            e.1.add_w(win, weight);
-                        } else if fr <= 10 {
-                            e.2.add_w(win, weight);
-                        } else {
-                            e.3.add_w(win, weight);
-                        }
+                // Record empirical first-held timing distribution for ALL observed items (both finished
+                // kit items AND sub-items / intermediates / boots) so continuous timing curves never
+                // drop early-maturing sub-items like Treads, MoM, Crystalys, or Dragon Lance!
+                let e = agg.item_timings.entry(it.clone()).or_insert_with(|| {
+                    (
+                        [0; 16],
+                        WinStat::default(),
+                        WinStat::default(),
+                        WinStat::default(),
+                    )
+                });
+                e.0[fr as usize] += weight;
+                if m.max_round >= 11 {
+                    if fr <= 7 {
+                        e.1.add_w(win, weight);
+                    } else if fr <= 10 {
+                        e.2.add_w(win, weight);
+                    } else {
+                        e.3.add_w(win, weight);
                     }
                 }
             }
@@ -5286,6 +5287,8 @@ struct LeanMatchRow {
     d: i32,
     w: u8,
     #[serde(default)]
+    mr: i32,
+    #[serde(default)]
     agha: bool,
     p: Vec<LeanPlayerRow>,
 }
@@ -5296,6 +5299,8 @@ struct LeanPlayerRow {
     #[serde(default)]
     fi: Vec<String>,
     #[serde(default)]
+    fr: HashMap<String, i32>,
+    #[serde(default)]
     a: HashMap<String, u32>,
     #[serde(default)]
     s: Vec<String>,
@@ -5305,6 +5310,175 @@ struct LeanPlayerRow {
     so: Vec<String>,
     #[serde(default)]
     nw: i32,
+}
+
+/// Pure-data sub-item/intermediate timing backfiller: streams real per-player `fr` (first-held round)
+/// from `high_diff_lean.jsonl.gz` (56,592 players) and populates missing sub-item `item_timings`
+/// across all hero & neutral archetypes in `assets/midway_data.json` while preserving 100% of
+/// full `dc-brain-rows` fields (`kits`, `visitor_stats`, `lto_stats`, `aug_stats`, `souv_stats`, `skill_order`).
+pub fn cmd_bake_subitem_timings(repo_root: &Path, args: &[String]) -> Result<(), String> {
+    let explicit = args.first().map(PathBuf::from);
+    let lean_path = resolve_local_lean_path(repo_root, explicit.as_deref())?;
+    let data_path = repo_root.join("assets").join("midway_data.json");
+    let raw = std::fs::read(&data_path)
+        .map_err(|e| format!("read {}: {e}", data_path.display()))?;
+    let mut md: MidwayData = serde_json::from_slice(&raw)
+        .map_err(|e| format!("parse {}: {e}", data_path.display()))?;
+
+    let item_ids: HashSet<String> = md.items.iter().map(|i| i.id.clone()).collect();
+    let classifier = HeroArchClassifier::from_midway_data(&md);
+    let file = File::open(&lean_path)
+        .map_err(|e| format!("open {}: {e}", lean_path.display()))?;
+    let reader = BufReader::new(GzDecoder::new(file));
+
+    let mut arch_timings: HashMap<String, HashMap<String, ([u64; 16], WinStat, WinStat, WinStat)>> =
+        HashMap::new();
+    let mut matches_read = 0usize;
+
+    for line_res in reader.lines() {
+        let line = line_res.map_err(|e| format!("read line: {e}"))?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let m: LeanMatchRow = serde_json::from_str(trimmed)
+            .map_err(|e| format!("parse lean row: {e}"))?;
+        let Some(weight) = eco_weight_x100(m.d) else {
+            continue;
+        };
+        matches_read += 1;
+        let win = m.w == 1;
+        let max_r = if m.mr > 0 { m.mr } else if win { 14 } else { 10 };
+
+        for p in m.p {
+            if p.fr.is_empty() {
+                continue;
+            }
+            let fi_dedup: Vec<String> = p
+                .fi
+                .iter()
+                .map(|raw_it| canonical_item_id(raw_it).to_string())
+                .filter(|c| !c.is_empty())
+                .collect();
+            let augs_dedup: Vec<String> = p
+                .a
+                .keys()
+                .map(|raw_aug| raw_aug.trim_start_matches(AUG_PREFIX).to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let fi_refs: Vec<&str> = fi_dedup.iter().map(|s| s.as_str()).collect();
+            let aug_refs: Vec<&str> = augs_dedup.iter().map(|s| s.as_str()).collect();
+
+            let mut target_archs: Vec<String> = Vec::new();
+            if let Some(aid) = classifier.classify(&p.h, &fi_refs, &aug_refs) {
+                target_archs.push(aid);
+            }
+            for raw_s in &p.s {
+                let short = raw_s.trim_start_matches(REL_PREFIX);
+                if NEUTRAL_ARCHS.iter().any(|(ns, _)| *ns == short) {
+                    target_archs.push(format!("neutral:{short}"));
+                    target_archs.push(format!("neutral:{short}@{}", p.h));
+                }
+            }
+
+            for (raw_it, &round_i) in &p.fr {
+                let cid = canonical_item_id(raw_it);
+                if !item_ids.contains(cid) {
+                    continue;
+                }
+                let r = round_i.clamp(0, 15) as usize;
+                for aid in &target_archs {
+                    let e = arch_timings
+                        .entry(aid.clone())
+                        .or_default()
+                        .entry(cid.to_string())
+                        .or_insert_with(|| {
+                            (
+                                [0; 16],
+                                WinStat::default(),
+                                WinStat::default(),
+                                WinStat::default(),
+                            )
+                        });
+                    e.0[r] += weight;
+                    if max_r >= 11 {
+                        if r <= 7 {
+                            e.1.add_w(win, weight);
+                        } else if r <= 10 {
+                            e.2.add_w(win, weight);
+                        } else {
+                            e.3.add_w(win, weight);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let merge_into = |dst: &mut BTreeMap<String, ArchItemTiming>,
+                      src: Option<&HashMap<String, ([u64; 16], WinStat, WinStat, WinStat)>>|
+     -> usize {
+        let Some(src_map) = src else {
+            return 0;
+        };
+        let mut added = 0usize;
+        for (cid, (fh, er, md_s, lt)) in src_map {
+            if dst.contains_key(cid) {
+                continue;
+            }
+            let total_late_raw = er.raw_total + md_s.raw_total + lt.raw_total;
+            let total_hist_w: u64 = fh.iter().sum();
+            if total_hist_w < 1000 || total_late_raw < 10 {
+                continue;
+            }
+            let mid_wr = round1_f32(md_s.wr());
+            let early_wr = if er.raw_total >= 5 {
+                round1_f32(er.wr())
+            } else {
+                mid_wr
+            };
+            let late_wr = if lt.raw_total >= 5 {
+                round1_f32(lt.wr())
+            } else {
+                mid_wr
+            };
+            dst.insert(
+                cid.clone(),
+                ArchItemTiming {
+                    p25_round: hist_percentile(fh, 0.25),
+                    p50_round: hist_percentile(fh, 0.50),
+                    p75_round: hist_percentile(fh, 0.75),
+                    early_wr,
+                    mid_wr,
+                    late_wr,
+                },
+            );
+            added += 1;
+        }
+        added
+    };
+
+    let mut total_added = 0usize;
+    for hero in &mut md.heroes {
+        for arch in &mut hero.build_archetypes {
+            total_added += merge_into(&mut arch.item_timings, arch_timings.get(&arch.id));
+        }
+    }
+    for narch in &mut md.neutral_archetypes {
+        total_added += merge_into(&mut narch.item_timings, arch_timings.get(&narch.id));
+        for (hnpc, ov) in &mut narch.by_hero {
+            let key = format!("{}@{hnpc}", narch.id);
+            total_added += merge_into(&mut ov.item_timings, arch_timings.get(&key));
+        }
+    }
+
+    let out_bytes = serde_json::to_vec(&md).map_err(|e| format!("serialize midway_data: {e}"))?;
+    std::fs::write(&data_path, out_bytes)
+        .map_err(|e| format!("write {}: {e}", data_path.display()))?;
+    println!(
+        "BAKE_SUBITEM_TIMINGS_OK matches={matches_read} subitem_timings_added={total_added}"
+    );
+    Ok(())
 }
 
 fn resolve_local_lean_path(repo_root: &Path, explicit: Option<&Path>) -> Result<PathBuf, String> {

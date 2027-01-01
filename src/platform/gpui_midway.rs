@@ -161,12 +161,12 @@ fn rarity_meta(rarity: AugmentRarityTier, lang: Language, t: &PanoramaTheme) -> 
     }
 }
 
-/// Rounded subtle antique-bronze star pill (`★ N`) for right-aligned starred counts (zero 90° hard boxes).
+/// Low-radius antique-bronze star count badge (`★ N`, 2px radius matching Panorama segmented toggle).
 fn rounded_star_pill(count: usize, t: &PanoramaTheme) -> AnyElement {
     div()
-        .h(px(16.0))
-        .px(px(6.5))
-        .rounded_full()
+        .h(px(17.0))
+        .px(px(5.5))
+        .rounded(px(2.0))
         .bg(rgba_scaled(0x2B1F14D8, t.alphas.card_alpha))
         .border_1()
         .border_color(rgba_scaled(0xC8A05B88, t.alphas.border_alpha))
@@ -1292,13 +1292,14 @@ where
         .group(slot_group)
         .flex_1()
         .min_w(px(0.0))
-        .h(px(60.0))
+        .min_h(px(60.0))
+        .py(px(2.0))
         .rounded(px(2.0))
         .flex()
         .flex_col()
         .items_center()
-        .justify_center()
-        .gap(px(1.5))
+        .justify_start()
+        .gap(px(2.0))
         .child(socket);
     if t.click_through {
         slot_el = slot_el.cursor(CursorStyle::Arrow);
@@ -1320,27 +1321,23 @@ where
             });
     }
     slot_el
-        // Exact 9.5 DIP crisp localized item name — clamped to 2 clean lines with ellipsis (never clips half-lines)
+        // Exact 9.5 DIP crisp localized item name — full multi-line wrap with zero ellipsis truncation
         .child(
             div()
                 .w_full()
-                .h(px(23.0))
+                .min_h(px(23.0))
                 .pt(px(0.5))
                 .px(px(1.0))
                 .flex()
                 .items_start()
                 .justify_center()
-                .overflow_hidden()
                 .child(
                     div()
                         .w_full()
                         .text_center()
                         .font_family(FONT_UI)
                         .text_size(px(MIDWAY_KIT_NAME_FONT_PX))
-                        .line_height(px(11.0))
-                        .line_clamp(2)
-                        .text_ellipsis()
-                        .overflow_hidden()
+                        .line_height(px(10.5))
                         .font_weight(if is_focused || is_primary_gold {
                             FontWeight::SEMIBOLD
                         } else {
@@ -1376,9 +1373,8 @@ where
     let mut slots_row = div()
         .flex_1()
         .min_w(px(0.0))
-        .h_full()
         .flex()
-        .items_center()
+        .items_start()
         .gap(px(KIT_SLOT_GAP_DIP));
 
     for (s_idx, slot) in kit.slots.iter().enumerate() {
@@ -1437,7 +1433,8 @@ where
 
     div()
         .w_full()
-        .h(px(MIDWAY_KIT_ROW_H_DIP - 2.0))
+        .min_h(px(MIDWAY_KIT_ROW_H_DIP - 2.0))
+        .py(px(2.5))
         .px(px(1.0))
         .flex()
         .items_center()
@@ -1485,7 +1482,7 @@ where
         };
         return div()
             .w_full()
-            .h(px(MIDWAY_KIT_ROW_H_DIP))
+            .min_h(px(MIDWAY_KIT_ROW_H_DIP))
             .flex()
             .items_center()
             .when_some(row_wash, |el, bg| el.bg(bg))
@@ -1774,7 +1771,7 @@ where
         .child(
             div()
                 .w_full()
-                .h(px(bay_h - 3.0))
+                .min_h(px(bay_h - 3.0))
                 .bg(t.kit_expanded_bay())
                 .border_l_1()
                 .border_r_1()
@@ -1784,7 +1781,7 @@ where
                 .child(
                     div()
                         .w_full()
-                        .h(px(MIDWAY_KIT_ROW_H_DIP))
+                        .min_h(px(MIDWAY_KIT_ROW_H_DIP))
                         .flex()
                         .items_center()
                         .child(render_kit_main_strip(
@@ -2486,10 +2483,19 @@ where
 
     if total_cnt > default_limit || show_all {
         let d_all = dispatch;
+        let hidden_cnt = total_cnt.saturating_sub(aug_limit);
         let expand_label = if show_all {
             tr(lang, UiKey::MidwayCollapseList).to_string()
+        } else if custom_mode {
+            format!(
+                "{} (+{hidden_cnt})",
+                tr(lang, UiKey::MidwayExpandAllAugments)
+            )
         } else {
-            format!("{} ({total_cnt})", tr(lang, UiKey::MidwayExpandAllAugments))
+            format!(
+                "{} (+{hidden_cnt})",
+                tr(lang, UiKey::MidwayExpandMoreRecAugments)
+            )
         };
         well = well
             .child(fading_hairline_divider(*t))

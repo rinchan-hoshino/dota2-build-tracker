@@ -48,6 +48,9 @@ pub const LATEST_MANIFEST_URL: &str = env!("DBT_LATEST_MANIFEST_URL");
 /// Compile-time package version from `Cargo.toml`.
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Background update check polling interval (10 minutes, check-only, never auto-downloads).
+pub const UPDATE_POLL_INTERVAL_SECS: u64 = 600;
+
 /// Sanity bounds for `dbt.exe` binary size (100 KB ..= 64 MB).
 pub const MIN_EXE_SIZE: u64 = 100 * 1024;
 pub const MAX_EXE_SIZE: u64 = 64 * 1024 * 1024;
@@ -261,9 +264,8 @@ impl UpdateState {
 
     pub fn drawer_button_label_i18n(&self, lang: Language) -> &'static str {
         match self {
-            UpdateState::ReadyToRestart { .. } | UpdateState::Available(_) => {
-                tr(lang, UiKey::UpdateNow)
-            }
+            UpdateState::ReadyToRestart { .. } => tr(lang, UiKey::UpdateNow),
+            UpdateState::Available(_) => tr(lang, UiKey::UpdateAvailableAction),
             UpdateState::Checking => tr(lang, UiKey::CheckingUpdates),
             UpdateState::Downloading { .. } => tr(lang, UiKey::DownloadingUpdate),
             UpdateState::Installing => tr(lang, UiKey::InstallingUpdate),
@@ -276,6 +278,48 @@ impl UpdateState {
             self,
             UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Installing
         )
+    }
+
+    /// Pure state transition for a completed update check (startup, periodic 10-min poll, or manual).
+    /// Strict user-consent invariant: ALWAYS transitions to `Available(manifest)` without starting
+    /// any silent download or restart, and preserves active download/install/ready states.
+    pub fn apply_check_outcome(
+        &self,
+        lang: Language,
+        silent: bool,
+        outcome: Result<Option<ReleaseManifest>, UiKey>,
+    ) -> (UpdateState, Option<String>) {
+        if matches!(
+            self,
+            UpdateState::Downloading { .. }
+                | UpdateState::Installing
+                | UpdateState::ReadyToRestart { .. }
+        ) {
+            return (self.clone(), None);
+        }
+        match outcome {
+            Ok(Some(manifest)) => (UpdateState::Available(manifest), None),
+            Ok(None) => {
+                let toast = if silent {
+                    None
+                } else {
+                    Some(tr(lang, UiKey::AboutUpToDate).to_string())
+                };
+                (UpdateState::UpToDate, toast)
+            }
+            Err(err_key) => {
+                if silent {
+                    let keep = match self {
+                        UpdateState::Available(m) => UpdateState::Available(m.clone()),
+                        _ => UpdateState::Idle,
+                    };
+                    (keep, None)
+                } else {
+                    let msg = tr(lang, err_key).to_string();
+                    (UpdateState::Failed(msg.clone()), Some(msg))
+                }
+            }
+        }
     }
 }
 
@@ -780,5 +824,54 @@ mod tests {
         assert_eq!(st.short_badge_label_i18n(Language::ZhCn).as_deref(), Some("重启更新"));
         assert_eq!(st.drawer_button_label_i18n(Language::ZhCn), "重启更新");
         assert!(st.drawer_status_text_i18n(Language::ZhCn).contains("v0.6.1"));
+    }
+
+    #[test]
+    fn v070_periodic_update_check_surfaces_in_place_prompt_without_auto_download() {
+        assert_eq!(UPDATE_POLL_INTERVAL_SECS, 600);
+        let sk = SigningKey::from_bytes(&[0x66u8; 32]);
+        let exe = dummy_pe_bytes(128 * 1024);
+        let m = make_signed_manifest(&sk, "0.7.1", &exe);
+
+        // 1. Silent background poll discovers new version -> Available (NEVER Downloading/ReadyToRestart)
+        let (st, toast) = UpdateState::Idle.apply_check_outcome(
+            Language::ZhCn,
+            true,
+            Ok(Some(m.clone())),
+        );
+        assert_eq!(st, UpdateState::Available(m.clone()));
+        assert!(toast.is_none());
+        assert!(!st.is_busy());
+        assert!(!st.is_ready_to_restart());
+        assert_eq!(st.short_badge_label_i18n(Language::ZhCn).as_deref(), Some("↑ v0.7.1"));
+
+        // 2. Subsequent silent network error preserves Available state without noisy error toast
+        let (st2, toast2) = st.apply_check_outcome(
+            Language::ZhCn,
+            true,
+            Err(UiKey::UpdateErrNetworkTimeout),
+        );
+        assert_eq!(st2, UpdateState::Available(m.clone()));
+        assert!(toast2.is_none());
+
+        // 3. Active download is never overwritten by a periodic check tick
+        let dl = UpdateState::Downloading {
+            received: 40,
+            total: 100,
+        };
+        let (st3, _) = dl.apply_check_outcome(Language::EnUs, true, Ok(Some(m.clone())));
+        assert_eq!(st3, dl);
+
+        // 4. Manual check up-to-date produces a toast, silent check does not
+        let (st4, toast4) =
+            UpdateState::Checking.apply_check_outcome(Language::EnUs, true, Ok(None));
+        assert_eq!(st4, UpdateState::UpToDate);
+        assert!(toast4.is_none());
+        let (st5, toast5) =
+            UpdateState::Checking.apply_check_outcome(Language::EnUs, false, Ok(None));
+        assert_eq!(st5, UpdateState::UpToDate);
+        assert!(toast5.is_some());
+        assert_eq!(st.drawer_button_label_i18n(Language::ZhCn), "立即更新");
+        assert_eq!(st.drawer_button_label_i18n(Language::EnUs), "Update Now");
     }
 }

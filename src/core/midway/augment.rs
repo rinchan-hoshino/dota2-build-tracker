@@ -879,7 +879,7 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
     // 2. Map `T*` to current bag: Tier 1 (`T*` in bag) -> Tier 2 (`T*` component in bag) -> Tier 3 (`ReserveForStarred`).
     // Never fall back to a suboptimal/transition bag item when `starred_targets` is non-empty.
     if !ctx.starred_targets.is_empty() {
-        let best_id_or_any = |pool: &[&str], short: &str, reason: PlacementReason| -> AugmentPlacement {
+        let best_legal_target = |pool: &[&str], short: &str, reason: PlacementReason| -> AugmentPlacement {
             let mut v: Vec<(&str, f32)> = pool
                 .iter()
                 .filter_map(|&id| {
@@ -891,8 +891,16 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
                 return AugmentPlacement::Unusable(UnusableReason::NoCompatibleTarget);
             }
             v.sort_by(|x, y| y.1.total_cmp(&x.1).then_with(|| x.0.cmp(y.0)));
-            if v.len() >= 2 && v[0].1 < v[1].1 * 1.25 {
-                return AugmentPlacement::AnySocket;
+            // Prefer the highest-synergy legal candidate that already has an in-bag Tier-1 (owned)
+            // or Tier-2 (open-socket recipe component) carrier; only reserve when none is in bag yet.
+            for &(cand_id, _) in &v {
+                let p = resolve_target_placement(db, &socket_items, cand_id, reason);
+                if matches!(
+                    p,
+                    AugmentPlacement::BestItem { .. } | AugmentPlacement::BestComponent { .. }
+                ) {
+                    return p;
+                }
             }
             resolve_target_placement(db, &socket_items, v[0].0, reason)
         };
@@ -918,10 +926,18 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
                         PlacementReason::PassiveCharge,
                     );
                 }
-                best_id_or_any(&starred_eligible, "item_extra_charge", PlacementReason::ExtraCharge)
+                best_legal_target(
+                    &starred_eligible,
+                    "item_extra_charge",
+                    PlacementReason::ExtraCharge,
+                )
             }
             "item_active_bonus" => {
-                best_id_or_any(&starred_eligible, "item_active_bonus", PlacementReason::ActiveBonus)
+                best_legal_target(
+                    &starred_eligible,
+                    "item_active_bonus",
+                    PlacementReason::ActiveBonus,
+                )
             }
             "item_stat_bonus" => {
                 // Evaluate ALL eligible starred hosts + owned finished hosts by deterministic
@@ -961,15 +977,12 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
                     return AugmentPlacement::Unusable(UnusableReason::NoCompatibleTarget);
                 }
                 scored.sort_by(|x, y| y.1.total_cmp(&x.1).then_with(|| y.2.cmp(&x.2)).then_with(|| x.0.cmp(y.0)));
-                // If an owned finished host (e.g. Satanic already in bag) is within the top tier
-                // (>= 0.72× of top unowned candidate), socket it directly for immediate power!
-                let top_score = scored[0].1;
+                // If an owned finished host (e.g. Satanic or Ballista already in bag) has an open socket,
+                // socket the highest-scoring owned finished host directly for immediate combat stats!
                 if let Some((owned_top, _, _)) = scored
                     .iter()
-                    .find(|&&(id, s, is_owned)| {
-                        is_owned
-                            && s >= top_score * 0.72
-                            && db.item(id).is_some_and(|it| !it.is_boots && it.cost >= 2200)
+                    .find(|&&(id, _, is_owned)| {
+                        is_owned && db.item(id).is_some_and(|it| !it.is_boots && it.cost >= 2200)
                     })
                 {
                     return AugmentPlacement::BestItem {

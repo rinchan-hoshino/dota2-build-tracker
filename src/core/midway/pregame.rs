@@ -1466,9 +1466,9 @@ pub fn socket_picker_cell_rect(place: &Place, slot_index: usize) -> NormRect {
 }
 
 /// Exact screen-normalized bounding box of the 3×3 augment socket-picker modal `[×]` close button.
-/// Calibrated on 16:9 layout (`DIVERGE_DESIGN.md` §4.5: `x: 0.922, y: 0.616, w: 0.022, h: 0.036`).
+/// Calibrated directly on 4K (`3840×2160`) real capture (`cx=0.9529, cy=0.6075, r=43.5px`).
 pub fn socket_picker_close_btn_rect(place: &Place) -> NormRect {
-    mid_norm_rect(place, 0.922, 0.616, 0.022, 0.036)
+    mid_norm_rect(place, 0.9414, 0.5872, 0.0229, 0.0407)
 }
 
 /// Cross-platform DIP rectangle for Window 1 badge anchoring & geometric regression tests.
@@ -1712,22 +1712,14 @@ pub fn resolve_socket_picker_overlay_with_stacks(
             .collect()
     });
 
-    // Collect starred target set:
-    // - For non-Item affixes (Ability/Shard/Scepter/Souvenir), include the active selected kit slots FIRST
-    //   so weight-aware placement protects all 6 active kit items & their recipe components against pollution.
-    // - For Item-pool affixes, preserve explicit star-only global override so unstarred bags match best owned item.
-    let is_non_item_affix = db.affix(affix_id).is_some_and(|a| a.pool != "Item");
+    // Collect target pool for 3×3 socket placement:
+    // - Always include any explicitly starred items first.
+    // - Whenever explicit stars are empty OR contain no legal host for this affix (e.g. `item_extra_charge`
+    //   when the user is running in Kit mode without manual per-item stars), include `board.active_kit().slots`
+    //   so ALL pools (both `Item` pool via `augment_item_synergy` + recipe tree AND Ability/Souvenir pool via
+    //   weight-aware placement) see the active 6-item build!
     let mut starred_targets: Vec<String> = Vec::new();
     let mut seen_star: HashSet<String> = HashSet::new();
-    if is_non_item_affix {
-        if let Some(active_kit) = board.active_kit() {
-            for s in &active_kit.slots {
-                if seen_star.insert(s.item_id.clone()) {
-                    starred_targets.push(s.item_id.clone());
-                }
-            }
-        }
-    }
     for k in &board.kits {
         for s in &k.slots {
             if s.starred && seen_star.insert(s.item_id.clone()) {
@@ -1743,6 +1735,23 @@ pub fn resolve_socket_picker_overlay_with_stacks(
     {
         if r.starred && seen_star.insert(r.item_id.clone()) {
             starred_targets.push(r.item_id.clone());
+        }
+    }
+    let aff_short = db
+        .affix(affix_id)
+        .map(|a| a.short.as_str())
+        .unwrap_or_else(|| affix_id.trim_start_matches("item_dark_carnival_affix_"));
+    let explicit_has_legal_host = starred_targets
+        .iter()
+        .filter_map(|id| db.item(id))
+        .any(|it| it.sockets > 0 && it.is_legal_for_affix(aff_short));
+    if starred_targets.is_empty() || !explicit_has_legal_host {
+        if let Some(active_kit) = board.active_kit() {
+            for s in &active_kit.slots {
+                if seen_star.insert(s.item_id.clone()) {
+                    starred_targets.push(s.item_id.clone());
+                }
+            }
         }
     }
 
@@ -3062,5 +3071,87 @@ mod tests {
             vec!["W", "Q", "E", "R"],
             "Switching back to Custom restores saved skill_prio draft losslessly"
         );
+
+        // 7. Real Gyrocopter capture regression (#591):
+        //    Bag holds `[treads_of_ermacor, talisman_of_evasion, monsters_claw(full), eagle(full),
+        //    ultimate_scepter, lifesteal(1 open), blades_of_attack(full), ultimate_orb, quarterstaff(full)]`,
+        //    active physical kit contains `item_satanic`, offered `item_extra_charge` ->
+        //    MUST target Slot 5 `item_lifesteal` (`继承→撒旦之邪力`), NEVER `Unusable(NoCompatibleTarget)`!
+        let gyro = "npc_dota_hero_gyrocopter";
+        let gyro_arch = db
+            .default_build_archetype(gyro)
+            .expect("gyro default arch")
+            .id
+            .clone();
+        let gyro_kit_idx = db
+            .arch_kits(gyro, &gyro_arch)
+            .iter()
+            .position(|k| k.items.iter().any(|id| id == "item_satanic"))
+            .unwrap_or(0);
+        let gyro_board = build_recommendation_board_for_archetype_with_kit(
+            &db,
+            gyro,
+            crate::core::midway::data::Archetype::Physical,
+            &gyro_arch,
+            &[],
+            &std::collections::HashSet::new(),
+            &std::collections::HashSet::new(),
+            &std::collections::HashMap::new(),
+            gyro_kit_idx,
+        );
+        let gyro_slots: [Option<String>; 9] = [
+            Some("item_treads_of_ermacor".into()),
+            Some("item_talisman_of_evasion".into()),
+            Some("item_monsters_claw".into()),
+            Some("item_eagle".into()),
+            Some("item_ultimate_scepter".into()),
+            Some("item_lifesteal".into()),
+            Some("item_blades_of_attack".into()),
+            Some("item_ultimate_orb".into()),
+            Some("item_quarterstaff".into()),
+        ];
+        let gyro_gears: [SocketSlotVisual; 9] = [
+            SocketSlotVisual { filled: 0, empty: 1 }, // Slot 0: Treads of Ermacor (0s CD)
+            SocketSlotVisual { filled: 0, empty: 1 }, // Slot 1: Talisman of Evasion
+            SocketSlotVisual { filled: 2, empty: 0 }, // Slot 2: Monster's Claw (full)
+            SocketSlotVisual { filled: 1, empty: 0 }, // Slot 3: Eaglesong (full)
+            SocketSlotVisual { filled: 0, empty: 2 }, // Slot 4: Aghanim's Scepter
+            SocketSlotVisual { filled: 0, empty: 1 }, // Slot 5: Morbid Mask (1 open -> Satanic!)
+            SocketSlotVisual { filled: 1, empty: 0 }, // Slot 6: Blades of Attack (full)
+            SocketSlotVisual { filled: 0, empty: 1 }, // Slot 7: Ultimate Orb
+            SocketSlotVisual { filled: 1, empty: 0 }, // Slot 8: Quarterstaff (full)
+        ];
+        let ov_gyro = resolve_socket_picker_overlay_with_stacks(
+            &place,
+            &db,
+            &gyro_board,
+            gyro,
+            10,
+            &gyro_slots,
+            &[],
+            false,
+            true,
+            &[],
+            &[],
+            Some(&gyro_gears),
+            "item_extra_charge",
+            "额外充能次数",
+            &[],
+            &[],
+        );
+        assert_eq!(ov_gyro.kind, SocketPickerKind::BestItem);
+        assert_eq!(ov_gyro.target_slot, Some(5));
+        assert_eq!(ov_gyro.target_item_id.as_deref(), Some("item_lifesteal"));
+        assert_eq!(
+            ov_gyro.tag,
+            SocketHintTag::InheritTo {
+                final_item_id: "item_satanic".into()
+            }
+        );
+
+        // 8. 4K calibrated close button rect coordinates (#591)
+        let close_r = socket_picker_close_btn_rect(&place);
+        assert!((close_r.x - 0.9414).abs() < 0.002, "close_r.x={}", close_r.x);
+        assert!((close_r.y - 0.5872).abs() < 0.002, "close_r.y={}", close_r.y);
     }
 }
