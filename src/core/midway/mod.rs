@@ -460,6 +460,37 @@ impl MidwaySession {
         self.recompute(db, 0);
     }
 
+    /// Copy the active preset kit's 6 items into `pinned_extra_items` and switch to Custom items mode
+    /// so players can tweak a preset (e.g. swap 1–2 items) without rebuilding from scratch.
+    pub fn import_active_kit_to_custom(&mut self, db: &MidwayDb) {
+        let kit_items: Vec<String> = self
+            .board
+            .active_kit()
+            .or_else(|| self.board.kits.first())
+            .map(|k| k.slots.iter().map(|s| s.item_id.clone()).collect())
+            .unwrap_or_default();
+        let key = self.current_star_bucket_key();
+        let bucket = self.midway_prefs.buckets.entry(key).or_default();
+        bucket.pinned_extra_items.clear();
+        for id in kit_items {
+            if !bucket.pinned_extra_items.iter().any(|x| x == &id) {
+                bucket.pinned_extra_items.push(id);
+            }
+        }
+        bucket.items_mode = crate::core::model::MidwaySectionMode::Custom;
+        self.midway_prefs.prune_empty_buckets();
+        self.recompute(db, 0);
+    }
+
+    /// Clear all custom starred target items in the current bucket.
+    pub fn clear_custom_items(&mut self, db: &MidwayDb) {
+        let key = self.current_star_bucket_key();
+        let bucket = self.midway_prefs.buckets.entry(key).or_default();
+        bucket.pinned_extra_items.clear();
+        self.midway_prefs.prune_empty_buckets();
+        self.recompute(db, 0);
+    }
+
     /// Active Augments section mode (`Kit` = smart part-avoidance + souvenir augs + socket hints, `Custom` = pure pins).
     pub fn augments_mode(&self) -> crate::core::model::MidwaySectionMode {
         let key = self.current_star_bucket_key();
@@ -2203,11 +2234,14 @@ impl MidwaySession {
             ))
             .map(|b| b.pinned_extra_augments.clone())
             .unwrap_or_default();
-        let active_kit_items: HashSet<String> = self
-            .board
-            .active_kit()
-            .map(|k| k.slots.iter().map(|s| s.item_id.clone()).collect())
-            .unwrap_or_default();
+        let active_kit_items: HashSet<String> = if self.items_mode().is_custom() {
+            self.current_stars().iter().cloned().collect()
+        } else {
+            self.board
+                .active_kit()
+                .map(|k| k.slots.iter().map(|s| s.item_id.clone()).collect())
+                .unwrap_or_default()
+        };
         let rew_ctx = RewardDecisionCtx {
             bag: &self.bag,
             bag_known: self.live_match_active || !self.bag.is_empty() || !self.bar_item_sockets.is_empty(),

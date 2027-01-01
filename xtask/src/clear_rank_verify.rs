@@ -897,6 +897,7 @@ pub fn cmd_verify_clear_rank(repo_root: &Path, args: &[String]) -> Result<(), St
         souvenirs: &[],
         used_sockets: &[],
         owned_skill_stacks: &[],
+        owned_augs: &[],
         columns: vec![ShopPlanColumn {
             item_id: "item_dragon_lance".to_string(),
             total_price: 1900,

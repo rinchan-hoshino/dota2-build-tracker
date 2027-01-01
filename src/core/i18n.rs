@@ -543,6 +543,8 @@ pub enum UiKey {
     MidwayCustomSelectedCount,
     MidwayCustomItemsEmptyHint,
     MidwayCustomAugsEmptyHint,
+    MidwayImportKit,
+    MidwayClearCustom,
     MidwaySkillBaked10Prefix,
     AboutAcknowledgmentsTitle,
     AboutFeedbackLabel,
@@ -724,6 +726,8 @@ impl UiKey {
         UiKey::MidwayCustomSelectedCount,
         UiKey::MidwayCustomItemsEmptyHint,
         UiKey::MidwayCustomAugsEmptyHint,
+        UiKey::MidwayImportKit,
+        UiKey::MidwayClearCustom,
         UiKey::MidwaySkillBaked10Prefix,
         UiKey::AboutAcknowledgmentsTitle,
         UiKey::AboutFeedbackLabel,
@@ -1427,6 +1431,14 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
         UiKey::MidwayCustomAugsEmptyHint => [
             "点击下方强化勾选自选词条", "點擊下方強化勾選自選詞條", "Click augments below to track", "Выберите усиления ниже", "下の強化をクリックして選択",
             "아래 강화를 클릭해 선택", "Augments unten zum Verfolgen wählen", "Cliquez sur les améliorations ci-dessous", "Haz clic en mejoras abajo", "Clique nos aprimoramentos abaixo",
+        ],
+        UiKey::MidwayImportKit => [
+            "导入套装", "匯入套裝", "Import Kit", "Импорт набора", "セット取込",
+            "세트 불러오기", "Set laden", "Importer kit", "Importar kit", "Importar kit",
+        ],
+        UiKey::MidwayClearCustom => [
+            "清空", "清空", "Clear", "Очистить", "クリア",
+            "초기화", "Leeren", "Effacer", "Limpiar", "Limpar",
         ],
         UiKey::MidwaySkillBaked10Prefix => [
             "前 10 级加点：", "前 10 級加點：", "Levels 1–10: ", "Уровни 1–10: ", "Lv1–10：",

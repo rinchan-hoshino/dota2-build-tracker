@@ -78,6 +78,8 @@ pub enum MidwayAction {
     ToggleShowAllKits,
     ToggleShowAllAugments,
     SetItemsMode(MidwaySectionMode),
+    ImportActiveKitToCustom,
+    ClearCustomItems,
     SetAugmentsMode(MidwaySectionMode),
     SetSkillMode(MidwaySectionMode),
     ToggleAugmentStar(String),
@@ -537,8 +539,8 @@ where
         ));
     }
 
-    // Single-item star micro-control for one-handed fine tuning
-    if !drilled_from_parent {
+    // Single-item star micro-control ONLY in Custom items mode (never in Kit mode, avoiding kit/custom confusion)
+    if !drilled_from_parent && session.items_mode().is_custom() {
         let iid_star = item_id.to_string();
         let d_star = dispatch.clone();
         let star_lbl = if item_starred {
@@ -1277,9 +1279,7 @@ where
         );
     }
 
-    let d_left = dispatch.clone();
-    let d_right = dispatch;
-    let iid_right = slot.item_id.clone();
+    let d_left = dispatch;
     let hover_bg = linear_gradient(
         180.0,
         linear_color_stop(rgba_scaled(0x46342C72, t.alphas.card_alpha), 0.0),
@@ -1314,10 +1314,6 @@ where
                     w,
                     cx,
                 );
-            })
-            .on_mouse_down(MouseButton::Right, move |_, w, cx| {
-                cx.stop_propagation();
-                d_right(MidwayAction::ToggleItemStar(iid_right.clone()), w, cx);
             });
     }
     slot_el
@@ -1655,28 +1651,22 @@ where
 
     for (f_idx, fl) in kit.flex_items.iter().take(4).enumerate() {
         let fid_l = fl.item_id.clone();
-        let fid_r = fl.item_id.clone();
         let d_l = dispatch.clone();
-        let d_r = dispatch.clone();
         let fname = item_name(lang, &fl.item_id, &fl.zh, &fl.en);
         let is_preview = props.transient.preview_flex_item_id.as_deref() == Some(fl.item_id.as_str());
 
         let cap = div()
-            .on_mouse_down(MouseButton::Right, move |_, w, cx| {
-                cx.stop_propagation();
-                d_r(MidwayAction::ToggleItemStar(fid_r.clone()), w, cx);
-            })
             .child(panorama_bevel_control(
                 SharedString::from(format!("mw-k{kit_idx}-fl-{f_idx}")),
                 BevelSpec::new(
                     px(24.0),
-                    if is_preview || fl.starred {
+                    if is_preview {
                         BevelTone::RivetedBronzeActive
                     } else {
                         BevelTone::DarkIron
                     },
                 )
-                .active(is_preview || fl.starred),
+                .active(is_preview),
                 t,
                 div()
                     .pl(px(3.0))
@@ -1916,31 +1906,107 @@ where
         .flex_col();
 
     if items_mode.is_custom() {
-        // Custom Equipment Mode: selected targets strip + full 5-category hero item pool
+        // Custom Equipment Mode: compact toolbar (`Import Kit` / `Clear`) + selected target strip
+        // with green owned-checkmarks + full 5-category hero item pool.
         let all_items = session.board.all_optional_items();
         let selected_items: Vec<&RecommendedItem> =
             all_items.iter().copied().filter(|it| it.starred).collect();
 
-        if selected_items.is_empty() {
-            shelf_well = shelf_well.child(
-                div()
-                    .w_full()
-                    .px(px(10.0))
-                    .py(px(7.0))
-                    .font_family(FONT_UI)
-                    .text_size(px(11.0))
-                    .line_height(px(15.0))
-                    .text_color(t.text_ash)
-                    .child(SharedString::from(tr(
-                        lang,
-                        UiKey::MidwayCustomItemsEmptyHint,
-                    ))),
-            );
+        let mut custom_hdr = div()
+            .w_full()
+            .px(px(8.0))
+            .pt(px(6.0))
+            .pb(px(4.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.0));
+
+        let left_status = if selected_items.is_empty() {
+            div()
+                .min_w(px(0.0))
+                .flex_1()
+                .font_family(FONT_UI)
+                .text_size(px(10.5))
+                .line_height(px(14.0))
+                .text_color(t.text_ash)
+                .truncate()
+                .child(SharedString::from(tr(
+                    lang,
+                    UiKey::MidwayCustomItemsEmptyHint,
+                )))
         } else {
+            div()
+                .min_w(px(0.0))
+                .flex_1()
+                .font_family(FONT_UI)
+                .font_features(tnum_features())
+                .text_size(px(10.5))
+                .line_height(px(14.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.accent_gold_coin)
+                .truncate()
+                .child(SharedString::from(format!(
+                    "{} {}",
+                    tr(lang, UiKey::MidwayCustomSelectedCount),
+                    selected_items.len()
+                )))
+        };
+        custom_hdr = custom_hdr.child(left_status);
+
+        let mut actions_row = div().flex().items_center().gap(px(5.0)).flex_shrink_0();
+        if !session.board.kits.is_empty() {
+            let d_import = dispatch.clone();
+            actions_row = actions_row.child(panorama_bevel_control(
+                SharedString::from("mw-custom-import-kit"),
+                BevelSpec::new(px(20.0), BevelTone::DarkIron).disabled(t.click_through),
+                t,
+                div()
+                    .px(px(6.5))
+                    .font_family(FONT_UI)
+                    .text_size(px(10.0))
+                    .line_height(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.text_sand)
+                    .whitespace_nowrap()
+                    .child(SharedString::from(tr(lang, UiKey::MidwayImportKit)))
+                    .into_any_element(),
+                None,
+                Some(move |_: &gpui::ClickEvent, w: &mut Window, cx: &mut App| {
+                    d_import(MidwayAction::ImportActiveKitToCustom, w, cx);
+                }),
+            ));
+        }
+        if !selected_items.is_empty() {
+            let d_clear = dispatch.clone();
+            actions_row = actions_row.child(panorama_bevel_control(
+                SharedString::from("mw-custom-clear-items"),
+                BevelSpec::new(px(20.0), BevelTone::DarkIron).disabled(t.click_through),
+                t,
+                div()
+                    .px(px(6.5))
+                    .font_family(FONT_UI)
+                    .text_size(px(10.0))
+                    .line_height(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.text_ash)
+                    .whitespace_nowrap()
+                    .child(SharedString::from(tr(lang, UiKey::MidwayClearCustom)))
+                    .into_any_element(),
+                None,
+                Some(move |_: &gpui::ClickEvent, w: &mut Window, cx: &mut App| {
+                    d_clear(MidwayAction::ClearCustomItems, w, cx);
+                }),
+            ));
+        }
+        custom_hdr = custom_hdr.child(actions_row);
+        shelf_well = shelf_well.child(custom_hdr);
+
+        if !selected_items.is_empty() {
             let mut chips = div()
                 .w_full()
                 .px(px(8.0))
-                .py(px(6.0))
+                .pb(px(6.0))
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -1948,6 +2014,7 @@ where
             for (ci, it) in selected_items.iter().enumerate() {
                 let iid = it.item_id.clone();
                 let d_unpin = dispatch.clone();
+                let owned = it.craft.completed || it.craft.root.owned;
                 let mut chip = div()
                     .id(ElementId::Name(SharedString::from(format!(
                         "mw-custom-item-chip-{ci}"
@@ -1955,9 +2022,17 @@ where
                     .h(px(24.0))
                     .px(px(5.0))
                     .rounded(px(2.0))
-                    .bg(rgba_scaled(0x2B1F14D8, t.alphas.card_alpha))
+                    .bg(if owned {
+                        rgba_scaled(0x162920D8, t.alphas.card_alpha)
+                    } else {
+                        rgba_scaled(0x2B1F14D8, t.alphas.card_alpha)
+                    })
                     .border_1()
-                    .border_color(rgba_scaled(0xC8A05B98, t.alphas.border_alpha))
+                    .border_color(if owned {
+                        rgba_scaled(0x3DB67A98, t.alphas.border_alpha)
+                    } else {
+                        rgba_scaled(0xC8A05B98, t.alphas.border_alpha)
+                    })
                     .flex()
                     .items_center()
                     .gap(px(4.0))
@@ -1975,7 +2050,11 @@ where
                             .text_size(px(10.5))
                             .line_height(px(13.0))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.text_ivory)
+                            .text_color(if owned {
+                                t.text_emerald_bright
+                            } else {
+                                t.text_ivory
+                            })
                             .whitespace_nowrap()
                             .child(SharedString::from(item_name(
                                 lang,
@@ -1987,7 +2066,10 @@ where
                                     .map(|d| d.en.as_str())
                                     .unwrap_or(&it.item_id),
                             ))),
-                    );
+                    )
+                    .when(owned, |el| {
+                        el.child(checkmark_icon(9.5, t.text_emerald_bright))
+                    });
                 if !t.click_through {
                     let hbg = rgba_scaled(0x4A2622D8, t.alphas.card_alpha);
                     chip = chip

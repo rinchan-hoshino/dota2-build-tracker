@@ -1598,6 +1598,22 @@ impl DbtView {
                 self.sync_midway_overlay();
                 cx.notify();
             }
+            MidwayAction::ImportActiveKitToCustom => {
+                self.midway_session
+                    .import_active_kit_to_custom(&self.midway_db);
+                self.midway_transient.kits_open = true;
+                self.sync_prefs_from_shell();
+                save_prefs(&self.prefs);
+                self.sync_midway_overlay();
+                cx.notify();
+            }
+            MidwayAction::ClearCustomItems => {
+                self.midway_session.clear_custom_items(&self.midway_db);
+                self.sync_prefs_from_shell();
+                save_prefs(&self.prefs);
+                self.sync_midway_overlay();
+                cx.notify();
+            }
             MidwayAction::SetAugmentsMode(mode) => {
                 self.midway_session.set_augments_mode(&self.midway_db, mode);
                 self.midway_transient.augments_open = true;

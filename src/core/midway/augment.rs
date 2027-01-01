@@ -448,14 +448,14 @@ fn stat_bonus_host_score(db: &MidwayDb, item_id: &str, role: Archetype) -> Optio
     Some(score)
 }
 
-/// Score whether `item_id` is a genuinely high-value synergy target for `affix_short`
-/// based on the empirical weighted Diff 5..=8 `(augment x item)` table (`db.augment_item_synergy`).
-/// Rejects cheap transition boots (e.g. Arcane Boots) and low-synergy / negative-EV pairings.
+/// Rank legal carrier items for an already-owned `affix_short` using empirical cleared-run
+/// placement frequency `P(item | aug)` strictly as a socket tie-breaker (NEVER as a win-rate bonus).
+/// Rejects cheap transition boots (e.g. Arcane Boots) and illegal carriers.
 fn empirical_item_synergy_score(
     db: &MidwayDb,
     affix_short: &str,
     item_id: &str,
-) -> Option<(f32, f32)> {
+) -> Option<f32> {
     let it = db.item(item_id)?;
     // Hard legality predicate FIRST: never recommend `item_active_bonus` on pure passive/toggle items
     // (e.g. Ballista, Armlet, Radiance, Power Treads) regardless of noisy public socket stats.
@@ -477,13 +477,8 @@ fn empirical_item_synergy_score(
         if syn.sample_n < 5 {
             return None;
         }
-        let bonus = if syn.pick_pct >= 5.0 {
-            (syn.pick_pct * 0.08).clamp(0.0, 2.0)
-        } else {
-            0.0
-        };
         let score = (syn.pick_pct.max(0.1) * 2.0 + (syn.sample_n as f32).ln_1p()).max(1.0);
-        return Some((score, bonus));
+        return Some(score);
     }
 
     // Fallback ONLY when running against a synthetic/minimal test DB without baked synergy table:
@@ -496,14 +491,14 @@ fn empirical_item_synergy_score(
     }
     match affix_short {
         "item_active_bonus" => (it.active && it.cooldown > 0.0 && !it.is_toggle)
-            .then_some((it.cost as f32, 0.0)),
-        "item_stat_bonus" => Some((it.cost as f32 * if it.active { 0.7 } else { 1.0 }, 0.0)),
+            .then_some(it.cost as f32),
+        "item_stat_bonus" => Some(it.cost as f32 * if it.active { 0.7 } else { 1.0 }),
         "item_extra_charge" => {
             if is_passive_charge_synergy_item(&it.id) {
-                Some((100_000.0 + it.cost as f32, 0.0))
+                Some(100_000.0 + it.cost as f32)
             } else {
                 (it.active && it.cooldown > 0.0 && !it.is_toggle)
-                    .then_some((it.cost as f32 * it.cooldown.min(60.0) / 30.0, 0.0))
+                    .then_some(it.cost as f32 * it.cooldown.min(60.0) / 30.0)
             }
         }
         _ => None,
@@ -858,7 +853,7 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
         let mut v: Vec<(&str, f32)> = candidates
             .iter()
             .filter_map(|&id| {
-                let (score, _) = empirical_item_synergy_score(db, affix_short, id)?;
+                let score = empirical_item_synergy_score(db, affix_short, id)?;
                 Some((id, score))
             })
             .collect();
@@ -883,7 +878,7 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
             let mut v: Vec<(&str, f32)> = pool
                 .iter()
                 .filter_map(|&id| {
-                    let (score, _) = empirical_item_synergy_score(db, short, id)?;
+                    let score = empirical_item_synergy_score(db, short, id)?;
                     Some((id, score))
                 })
                 .collect();
@@ -906,7 +901,7 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
         };
         return match a.short.as_str() {
             "item_extra_charge" => {
-                // 1) Passive-CD charge synergy items in starred_eligible -> highest priority
+                // 1) Passive-CD charge synergy items in starred_eligible -> highest priority (`PassiveCharge`)
                 let mut passive: Vec<(&str, f32)> = starred_eligible
                     .iter()
                     .filter_map(|&id| {
@@ -925,6 +920,50 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
                         passive[0].0,
                         PlacementReason::PassiveCharge,
                     );
+                }
+                // 2) Passive-CD charge synergy item already owned in bag with an open socket
+                let mut passive_owned: Vec<(&str, f32)> = socket_items
+                    .iter()
+                    .filter_map(|&id| {
+                        if !is_passive_charge_synergy_item(id) {
+                            return None;
+                        }
+                        let it = db.item(id)?;
+                        Some((id, 100_000.0 + it.cost as f32))
+                    })
+                    .collect();
+                if !passive_owned.is_empty() {
+                    passive_owned.sort_by(|x, y| y.1.total_cmp(&x.1).then_with(|| x.0.cmp(y.0)));
+                    return AugmentPlacement::BestItem {
+                        item_id: passive_owned[0].0.to_string(),
+                        reason: PlacementReason::PassiveCharge,
+                    };
+                }
+                // 3) No passive-CD carrier: if an already-obtained free `item_extra_charge` must be
+                //    socketed and the bag holds a disposable non-core active transition item, route it
+                //    there first so it never consumes a scarce permanent core socket (e.g. Wind Waker)
+                //    reserved for +5%..+9% core augments.
+                let starred_ids: std::collections::HashSet<&str> =
+                    ctx.starred_targets.iter().map(|s| s.as_str()).collect();
+                let mut starred_comp_ids: std::collections::HashSet<String> =
+                    std::collections::HashSet::new();
+                for tid in ctx.starred_targets {
+                    collect_recipe_components(db, tid, &mut starred_comp_ids);
+                }
+                if let Some((disp_id, _)) = socket_items
+                    .iter()
+                    .filter(|&&id| !starred_ids.contains(id) && !starred_comp_ids.contains(id))
+                    .filter_map(|&id| {
+                        let it = db.item(id)?;
+                        it.is_legal_for_affix("item_extra_charge")
+                            .then_some((id, it.cost))
+                    })
+                    .min_by(|x, y| x.1.cmp(&y.1).then_with(|| x.0.cmp(y.0)))
+                {
+                    return AugmentPlacement::BestItem {
+                        item_id: disp_id.to_string(),
+                        reason: PlacementReason::ExtraCharge,
+                    };
                 }
                 best_legal_target(
                     &starred_eligible,
@@ -1204,14 +1243,9 @@ pub fn evaluate_augment(
             .target_item_id()
             .is_some_and(is_passive_charge_synergy_item);
 
-    // Bonus from verified empirical (augment x item) cleared-run socket synergy (`sample_n>=5 && pick_pct>=5%`).
-    let item_synergy_bonus = placement
-        .target_item_id()
-        .and_then(|item_id| db.augment_item_synergy(short, item_id))
-        .filter(|syn| syn.sample_n >= 5 && syn.pick_pct >= 5.0)
-        .map(|syn| (syn.pick_pct * 0.08).clamp(0.0, 2.0))
-        .unwrap_or(0.0);
-
+    // Note: `augment_item_synergy` (`P(item | aug)` placement share) is strictly a socket
+    // tie-breaker among legal carriers for an already-held augment — NEVER a win-rate bonus
+    // (`item_synergy_bonus` abolished so conditional placement frequency cannot inflate EV).
     let arch_aug_pts = db.arch_aug_utility(ctx.hero_npc, ctx.archetype_id, short);
     let effective_arch_pts = if is_passive_charge_synergy {
         arch_aug_pts.max(0.0)
@@ -1223,7 +1257,6 @@ pub fn evaluate_augment(
     let points = AUGMENT_BASE_POINTS
         + effective_arch_pts
         + TIER_POINTS[t_idx]
-        + item_synergy_bonus
         + snowball_pts
         + if has_penalty { ELDRITCH_SOCKET_OPPORTUNITY_PTS } else { 0.0 }
         + if is_passive_charge_synergy { 4.5 } else { 0.0 };
@@ -1243,6 +1276,10 @@ pub fn evaluate_augment(
 
     let is_high_value = if is_passive_charge_synergy {
         true
+    } else if short == "item_extra_charge" {
+        // Without a passive-CD charge synergy carrier (only ordinary active items such as Wind Waker /
+        // Cyclone / Phase Boots / Pipe), strictly gate on pure `arch_aug_win_deltas` economic EV.
+        gold_value.direct_gold > 0.0 && gold_value.total_gold > eff_price as f32
     } else if is_part_attachment {
         if arch_aug_pts <= 0.0 {
             false

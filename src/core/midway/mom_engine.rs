@@ -24,7 +24,7 @@ use crate::core::midway::pregame::{
 };
 use crate::core::midway::recommend::RecommendationBoard;
 use crate::core::midway::shop::{
-    derive_active_targets_for_shop, NormRect, OverlayScene,
+    derive_active_targets_for_shop, derive_custom_targets_for_shop, NormRect, OverlayScene,
     RerollTag, ShopPlanAug, ShopPlanColumn, ShopPlanCraft, ShopPlanInput, ShopPlanOffer,
     ShopPlanPart, StabilityState,
 };
@@ -2865,7 +2865,18 @@ pub fn build_mom_overlay_scene_full_with_augs(
         for cid in shop.craft_ids.iter().flatten() {
             shop_available.insert(cid.clone());
         }
-        let targets = derive_active_targets_for_shop(board, db, bag, &shop_available, eff_round);
+        let targets = if items_mode.is_custom() {
+            derive_custom_targets_for_shop(
+                board,
+                db,
+                &pinned_extra_items_vec,
+                bag,
+                &shop_available,
+                eff_round,
+            )
+        } else {
+            derive_active_targets_for_shop(board, db, bag, &shop_available, eff_round)
+        };
         let bag_set: HashSet<&str> = bag.iter().map(|s| s.as_str()).collect();
         // Authoritative Valve GSI gold ALWAYS takes precedence over OCR gold when in a live match.
         let eff_gold = if gsi_gold_authoritative {
@@ -2876,7 +2887,13 @@ pub fn build_mom_overlay_scene_full_with_augs(
         let has_shard = analysis.has_shard || bag_set.contains("item_aghanims_shard");
         let has_scepter = analysis.has_scepter || bag_set.contains("item_ultimate_scepter");
         let mut starred_targets: Vec<String> = Vec::new();
-        if let Some(active_kit) = board.active_kit() {
+        if items_mode.is_custom() {
+            for id in &pinned_extra_items_vec {
+                if !starred_targets.iter().any(|x| x == id) {
+                    starred_targets.push(id.clone());
+                }
+            }
+        } else if let Some(active_kit) = board.active_kit() {
             for sl in &active_kit.slots {
                 if !starred_targets.iter().any(|x| x == &sl.item_id) {
                     starred_targets.push(sl.item_id.clone());
@@ -3044,6 +3061,7 @@ pub fn build_mom_overlay_scene_full_with_augs(
                 souvenirs: &analysis.souvenirs,
                 used_sockets,
                 owned_skill_stacks,
+                owned_augs,
                 columns,
                 crafts,
                 offers,

@@ -2327,7 +2327,7 @@ pub fn resolve_socket_picker_overlay_with_stacks(
 /// Real relative marginal stat gain `(v_{t+1} - v_t) / v_t` of upgrading `affix_id` from
 /// `from_tier` (`1..=3`) to `from_tier + 1`, read directly from `mom_data/affixes.json`.
 /// Returns `0.0` if the affix does not exist at `from_tier` or does not improve at `from_tier + 1`.
-fn affix_marginal_tier_gain(
+pub(crate) fn affix_marginal_tier_gain(
     mom: &crate::core::midway::mom::data::Data,
     affix_id: &str,
     from_tier: u8,
@@ -2363,7 +2363,7 @@ fn affix_marginal_tier_gain(
 /// - Non-kit transition item: empirical end-of-run cleared share `clear_share / 100.0` (`0.0` for
 ///   purely disposable stepping stones like `item_boots_of_elves` that are sold before endgame;
 ///   at R13+ final rounds, bounded below by remaining-round retention since items are no longer replaced).
-fn host_remaining_survival_weight(
+pub(crate) fn host_remaining_survival_weight(
     db: &MidwayDb,
     hero_npc: &str,
     arch_id: &str,

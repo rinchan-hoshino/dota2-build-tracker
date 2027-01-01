@@ -1140,7 +1140,32 @@ fn active_aug_stats_map<'a>(
     }
 }
 
-fn infer_item_socket_badge(db: &MidwayDb, affix_short: &str, lang: Language) -> String {
+fn infer_item_socket_badge(
+    db: &MidwayDb,
+    affix_short: &str,
+    active_kit_ids: &[&str],
+    bag: &[String],
+    lang: Language,
+) -> String {
+    if affix_short == "item_extra_charge" {
+        // Strictly distinguish the 4 passive-CD charge synergy carriers from ordinary active items:
+        // NEVER display `最佳: 风之杖 / 吹风` on the right panel!
+        if let Some(passive_id) = active_kit_ids
+            .iter()
+            .copied()
+            .chain(bag.iter().map(|s| s.as_str()))
+            .find(|id| crate::core::midway::augment::is_passive_charge_synergy_item(id))
+        {
+            if let Some(it) = db.item(passive_id) {
+                return format!(
+                    "{} {}",
+                    tr(lang, UiKey::MidwayAugBestPrefix),
+                    item_name(lang, &it.id, &it.zh, &it.en)
+                );
+            }
+        }
+        return tr(lang, UiKey::MidwayAugActiveSlot).to_string();
+    }
     if let Some(syns) = db.raw.augment_item_synergy.get(affix_short) {
         if let Some(top) = syns.first() {
             if top.pick_pct >= 35.0 {
@@ -1247,10 +1272,18 @@ pub fn build_midway_section_vms(
     // caste suppression!), PLUS full legal optional pool (all hero skill affixes + all legal generic Item affixes +
     // bound neutral/held souvenir affixes) so the player can scroll/expand and star ANY legal augment freely.
     let hero_rec = db.hero(&session.hero_npc);
-    let active_kit_ids: Vec<&str> = board
-        .active_kit()
-        .map(|k| k.slots.iter().map(|s| s.item_id.as_str()).collect())
-        .unwrap_or_default();
+    let custom_stars_owned = session.current_stars();
+    let active_kit_ids: Vec<&str> = if session.items_mode().is_custom() {
+        custom_stars_owned
+            .iter()
+            .map(|s| s.as_str())
+            .collect()
+    } else {
+        board
+            .active_kit()
+            .map(|k| k.slots.iter().map(|s| s.item_id.as_str()).collect())
+            .unwrap_or_default()
+    };
     let bound_neutral_relic = session
         .selected_archetype_id
         .strip_prefix("neutral:")
@@ -1267,6 +1300,16 @@ pub fn build_midway_section_vms(
         })
         .collect();
     let kit_has_legal_carrier = |short: &str| -> bool {
+        if short == "item_extra_charge" {
+            // Only recommend `item_extra_charge` in the right panel when the active kit or bag
+            // actually holds one of the 4 passive-CD charge synergy items (never ordinary active items
+            // like Wind Waker / Cyclone / Phase Boots / Pipe).
+            return active_kit_ids
+                .iter()
+                .copied()
+                .chain(session.bag.iter().map(|s| s.as_str()))
+                .any(crate::core::midway::augment::is_passive_charge_synergy_item);
+        }
         if active_kit_ids.is_empty() {
             return true;
         }
@@ -1324,7 +1367,7 @@ pub fn build_midway_section_vms(
             .or_else(|| db.aug_icon_id(&af.short, ""));
 
         let carrier_badge = if af.pool == "Item" {
-            infer_item_socket_badge(db, &af.short, lang)
+            infer_item_socket_badge(db, &af.short, &active_kit_ids, &session.bag, lang)
         } else if af.pool == "Souvenir" {
             if let Some(sv) = db.souvenir(&af.target) {
                 souvenir_name(lang, &sv.short, &sv.zh, &sv.en)
@@ -2940,6 +2983,7 @@ mod tests {
             souvenirs: &non_aug_souvs,
             used_sockets: &[],
             owned_skill_stacks: &[],
+            owned_augs: &[],
             columns: vec![],
             crafts: vec![],
             offers: vec![ShopPlanOffer {
@@ -2996,6 +3040,7 @@ mod tests {
             souvenirs: &high_ev_owned,
             used_sockets: &[],
             owned_skill_stacks: &[],
+            owned_augs: &[],
             columns: vec![],
             crafts: vec![],
             offers: vec![ShopPlanOffer {
