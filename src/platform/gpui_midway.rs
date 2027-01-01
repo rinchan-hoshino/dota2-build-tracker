@@ -3396,7 +3396,7 @@ where
             .iter()
             .filter(|it| {
                 db.item(&it.item_id)
-                    .is_some_and(|raw| item_matches_other_category(db, raw, cat))
+                    .is_some_and(|raw| item_matches_other_category(raw, cat))
             })
             .count();
         let d_cat = dispatch.clone();
@@ -3439,7 +3439,7 @@ where
         .into_iter()
         .filter(|it| {
             db.item(&it.item_id)
-                .is_some_and(|raw| item_matches_other_category(db, raw, session.other_category))
+                .is_some_and(|raw| item_matches_other_category(raw, session.other_category))
         })
         .collect();
 

@@ -31,7 +31,9 @@ use dbt::core::model::{
 use dbt::core::updater::{ReleaseManifest, UpdateState, UPDATE_BASE_URL};
 use dbt::platform::gpui_assets::GpuiAssetCache;
 use dbt::platform::gpui_bevel::panorama_armor_shell;
-use dbt::platform::gpui_chrome::{render_footer_status, render_top_bar, TopBarProps};
+use dbt::platform::gpui_chrome::{
+    render_about_modal, render_footer_status, render_top_bar, TopBarProps,
+};
 use dbt::platform::gpui_draft::{render_draft_body, DraftViewProps};
 use dbt::platform::gpui_midway::{render_midway_body, MidwayViewProps};
 use dbt::platform::gpui_theme::{PanoramaSkin, PanoramaTheme, WINDOW_H_DIP, WINDOW_W_DIP};
@@ -49,6 +51,13 @@ enum PreviewScenario {
     V070EnCustomLocale,
     V070UpdateAvailableZh,
     V070UpdateAvailableEn,
+    V071AboutUpdateZh,
+    V071AboutUpdateEn,
+    V071LegionAugments,
+    V071HoodwinkCustomUtility,
+    V071HoodwinkCustomPhysical,
+    V071HoodwinkCustomMagic,
+    V071HoodwinkCustomFrontline,
     RankedBpParity,
 }
 
@@ -65,6 +74,13 @@ impl PreviewScenario {
             "v070-en" | "midway-en" => Self::V070EnCustomLocale,
             "v070-update-zh" => Self::V070UpdateAvailableZh,
             "v070-update-en" => Self::V070UpdateAvailableEn,
+            "v071-about-update-zh" => Self::V071AboutUpdateZh,
+            "v071-about-update-en" => Self::V071AboutUpdateEn,
+            "v071-legion-augments" => Self::V071LegionAugments,
+            "v071-hoodwink-custom-utility" => Self::V071HoodwinkCustomUtility,
+            "v071-hoodwink-custom-physical" => Self::V071HoodwinkCustomPhysical,
+            "v071-hoodwink-custom-magic" => Self::V071HoodwinkCustomMagic,
+            "v071-hoodwink-custom-frontline" => Self::V071HoodwinkCustomFrontline,
             "ranked-bp" => Self::RankedBpParity,
             other => {
                 eprintln!("Unknown scenario: {other}");
@@ -78,6 +94,7 @@ struct PreviewView {
     lang: Language,
     mode: AppMode,
     update_state: UpdateState,
+    show_about_modal: bool,
     hero_db: Arc<HeroDb>,
     midway_db: Arc<MidwayDb>,
     session: MidwaySession,
@@ -98,26 +115,31 @@ impl PreviewView {
         let assets = Arc::new(GpuiAssetCache::load_embedded());
 
         let (lang, mode) = match scenario {
-            PreviewScenario::V070EnCustomLocale | PreviewScenario::V070UpdateAvailableEn => {
-                (Language::EnUs, AppMode::Midway)
-            }
+            PreviewScenario::V070EnCustomLocale
+            | PreviewScenario::V070UpdateAvailableEn
+            | PreviewScenario::V071AboutUpdateEn => (Language::EnUs, AppMode::Midway),
             PreviewScenario::RankedBpParity => (Language::ZhCn, AppMode::DraftBp),
             _ => (Language::ZhCn, AppMode::Midway),
         };
+        let show_about_modal = matches!(
+            scenario,
+            PreviewScenario::V071AboutUpdateZh | PreviewScenario::V071AboutUpdateEn
+        );
         let update_state = match scenario {
-            PreviewScenario::V070UpdateAvailableZh | PreviewScenario::V070UpdateAvailableEn => {
-                UpdateState::Available(ReleaseManifest {
-                    version: "0.7.1".into(),
-                    published_at: "2027-01-01T15:00:00Z".into(),
-                    exe_url: format!("{UPDATE_BASE_URL}v0.7.1/dbt.exe"),
-                    exe_sha256: "a".repeat(64),
-                    exe_size: 37_200_000,
-                    zip_url: format!("{UPDATE_BASE_URL}v0.7.1/dbt-v0.7.1-win64.zip"),
-                    zip_sha256: "b".repeat(64),
-                    notes: "v0.7.1 preview".into(),
-                    signature: "c".repeat(128),
-                })
-            }
+            PreviewScenario::V070UpdateAvailableZh
+            | PreviewScenario::V070UpdateAvailableEn
+            | PreviewScenario::V071AboutUpdateZh
+            | PreviewScenario::V071AboutUpdateEn => UpdateState::Available(ReleaseManifest {
+                version: "0.7.2".into(),
+                published_at: "2027-01-02T01:00:00Z".into(),
+                exe_url: format!("{UPDATE_BASE_URL}v0.7.2/dbt.exe"),
+                exe_sha256: "a".repeat(64),
+                exe_size: 37_200_000,
+                zip_url: format!("{UPDATE_BASE_URL}v0.7.2/dbt-v0.7.2-win64.zip"),
+                zip_sha256: "b".repeat(64),
+                notes: "v0.7.2 preview release notes".into(),
+                signature: "c".repeat(128),
+            }),
             _ => UpdateState::Idle,
         };
 
@@ -220,9 +242,36 @@ impl PreviewView {
                 transient.augments_open = false;
                 transient.skill_route_open = true;
             }
-            PreviewScenario::V070UpdateAvailableZh => {
+            PreviewScenario::V070UpdateAvailableZh
+            | PreviewScenario::V071AboutUpdateZh
+            | PreviewScenario::V071AboutUpdateEn => {
                 transient.kits_open = true;
                 transient.augments_open = true;
+                transient.skill_route_open = false;
+            }
+            PreviewScenario::V071LegionAugments => {
+                session.select_hero(&midway_db, "npc_dota_hero_legion_commander");
+                session.select_archetype_id(&midway_db, "legion_commander_legion_commander_moment");
+                transient.kits_open = false;
+                transient.augments_open = true;
+                transient.show_all_augments = true;
+                transient.skill_route_open = false;
+            }
+            PreviewScenario::V071HoodwinkCustomUtility
+            | PreviewScenario::V071HoodwinkCustomPhysical
+            | PreviewScenario::V071HoodwinkCustomMagic
+            | PreviewScenario::V071HoodwinkCustomFrontline => {
+                session.select_hero(&midway_db, "npc_dota_hero_hoodwink");
+                session.select_archetype_id(&midway_db, "hoodwink_phys_acorn");
+                session.set_items_mode(&midway_db, MidwaySectionMode::Custom);
+                session.other_category = match scenario {
+                    PreviewScenario::V071HoodwinkCustomUtility => OtherCategory::Utility,
+                    PreviewScenario::V071HoodwinkCustomPhysical => OtherCategory::Physical,
+                    PreviewScenario::V071HoodwinkCustomMagic => OtherCategory::Magic,
+                    _ => OtherCategory::Frontline,
+                };
+                transient.kits_open = true;
+                transient.augments_open = false;
                 transient.skill_route_open = false;
             }
             PreviewScenario::RankedBpParity => {}
@@ -251,6 +300,7 @@ impl PreviewView {
             lang,
             mode,
             update_state,
+            show_about_modal,
             hero_db,
             midway_db,
             session,
@@ -344,7 +394,7 @@ impl Render for PreviewView {
             |_, _, _| {},
         );
 
-        let inner = div()
+        let mut inner = div()
             .relative()
             .size_full()
             .flex()
@@ -352,6 +402,16 @@ impl Render for PreviewView {
             .child(top_bar)
             .child(body)
             .child(footer);
+
+        if self.show_about_modal {
+            inner = inner.child(render_about_modal(
+                self.lang,
+                update_state,
+                &self.assets,
+                &theme,
+                |_, _, _| {},
+            ));
+        }
 
         panorama_armor_shell(&theme, inner.into_any_element())
     }

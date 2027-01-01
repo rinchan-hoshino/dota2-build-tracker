@@ -1296,7 +1296,7 @@ fn evaluate_lto_socket_tool_ev_gold(
                     .affix(&aug.id)
                     .map(|a| a.short.as_str())
                     .unwrap_or_else(|| aug.id.trim_start_matches("item_dark_carnival_affix_"));
-                let eb_lift = db.arch_aug_utility(&board.hero_npc, &board.archetype_id, short);
+                let eb_lift = db.arch_aug_excess_utility(&board.hero_npc, &board.archetype_id, short);
                 if eb_lift <= 0.0 {
                     continue;
                 }
@@ -1411,7 +1411,7 @@ fn evaluate_lto_socket_tool_ev_gold(
                     .affix(&aug.id)
                     .map(|a| a.short.as_str())
                     .unwrap_or_else(|| aug.id.trim_start_matches("item_dark_carnival_affix_"));
-                let arch_delta = db.arch_aug_utility(&board.hero_npc, &board.archetype_id, short);
+                let arch_delta = db.arch_aug_excess_utility(&board.hero_npc, &board.archetype_id, short);
                 if arch_delta <= 0.0 {
                     continue;
                 }
@@ -1460,7 +1460,7 @@ fn evaluate_lto_socket_tool_ev_gold(
                 if owned_copies >= max_stacks {
                     continue;
                 }
-                let arch_delta = db.arch_aug_utility(&board.hero_npc, &board.archetype_id, short);
+                let arch_delta = db.arch_aug_excess_utility(&board.hero_npc, &board.archetype_id, short);
                 if arch_delta <= 0.0 {
                     continue;
                 }

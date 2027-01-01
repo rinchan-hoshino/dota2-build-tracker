@@ -515,7 +515,6 @@ pub struct DbtView {
     vision_active: bool,
     model_sync_status: ModelSyncStatus,
     update_state: UpdateState,
-    auto_restart_after_download: bool,
     status_toast: Option<String>,
     last_saved_pos: Option<(i32, i32)>,
     win32_sync_pending: bool,
@@ -707,7 +706,6 @@ impl DbtView {
             vision_active: false,
             model_sync_status: rt.initial_model_status,
             update_state: UpdateState::Idle,
-            auto_restart_after_download: false,
             status_toast: None,
             last_saved_pos: saved_pos,
             win32_sync_pending: false,
@@ -1323,17 +1321,11 @@ impl DbtView {
         let bridge_raw = self.bridge_hwnd_raw;
         let tx = self.update_tx.clone();
         match self.update_state.clone() {
-            UpdateState::ReadyToRestart { staged_path, .. } => {
-                self.apply_ready_update_now(&staged_path, cx);
-            }
             UpdateState::Downloading { .. } => {
-                // Already pre-downloading in background: arm immediate restart once verified.
-                self.auto_restart_after_download = true;
                 self.status_toast = Some(tr(lang, UiKey::DownloadingUpdate).to_string());
                 cx.notify();
             }
             UpdateState::Available(manifest) => {
-                self.auto_restart_after_download = true;
                 self.update_state = UpdateState::Downloading {
                     received: 0,
                     total: manifest.exe_size,
@@ -1344,7 +1336,6 @@ impl DbtView {
             }
             UpdateState::Checking | UpdateState::Installing => {}
             UpdateState::Idle | UpdateState::UpToDate | UpdateState::Failed(_) => {
-                self.auto_restart_after_download = false;
                 self.update_state = UpdateState::Checking;
                 self.status_toast = Some(tr(lang, UiKey::CheckingUpdates).to_string());
                 cx.notify();
@@ -2003,9 +1994,6 @@ impl DbtView {
                     // Always surface `Available(manifest)` in-place in the footer version slot.
                     let (next_state, toast) =
                         self.update_state.apply_check_outcome(lang, silent, outcome);
-                    if matches!(next_state, UpdateState::Available(_)) {
-                        self.auto_restart_after_download = false;
-                    }
                     self.update_state = next_state;
                     if let Some(t) = toast {
                         self.status_toast = Some(t);
@@ -2014,28 +2002,17 @@ impl DbtView {
                 UpdateEvent::DownloadProgress { received, total } => {
                     self.update_state = UpdateState::Downloading { received, total };
                 }
-                UpdateEvent::ReadyToInstall {
-                    manifest,
-                    staged_path,
-                } => {
-                    if self.auto_restart_after_download {
-                        self.auto_restart_after_download = false;
-                        self.apply_ready_update_now(&staged_path, cx);
-                        return;
-                    }
-                    self.update_state = UpdateState::ReadyToRestart {
-                        manifest,
-                        staged_path,
-                    };
+                UpdateEvent::ReadyToInstall { staged_path, .. } => {
+                    // Downloads are strictly user-initiated; immediately apply and restart once verified.
+                    self.apply_ready_update_now(&staged_path, cx);
+                    return;
                 }
                 UpdateEvent::DownloadFailed {
                     silent,
                     manifest,
                     err: err_key,
                 } => {
-                    self.auto_restart_after_download = false;
                     if silent {
-                        // Silent background pre-download failed: keep Available(manifest) so user can retry on click.
                         self.update_state = UpdateState::Available(manifest);
                     } else {
                         let msg = tr(lang, err_key).to_string();

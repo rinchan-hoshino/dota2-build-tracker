@@ -5,13 +5,13 @@
 use std::fmt;
 use std::fs::File;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::core::i18n::{tr, Language, UiKey};
+use crate::core::i18n::{format_update_to_version, tr, Language, UiKey};
 
 /// Official open-source repository URL.
 pub const REPO_URL: &str = "https://github.com/rinchan-hoshino/dota2-build-tracker";
@@ -174,12 +174,6 @@ pub enum UpdateState {
         received: u64,
         total: u64,
     },
-    /// Silent background download & Ed25519 + PE `MZ` + SHA-256 verification finished.
-    /// Ready for zero-wait atomic swap + restart on single click.
-    ReadyToRestart {
-        manifest: ReleaseManifest,
-        staged_path: PathBuf,
-    },
     Installing,
     Failed(String),
 }
@@ -199,26 +193,23 @@ impl UpdateState {
         }
     }
 
-    pub fn is_ready_to_restart(&self) -> bool {
-        matches!(self, UpdateState::ReadyToRestart { .. })
-    }
-
     pub fn manifest(&self) -> Option<&ReleaseManifest> {
         match self {
-            UpdateState::Available(m) | UpdateState::ReadyToRestart { manifest: m, .. } => Some(m),
+            UpdateState::Available(m) => Some(m),
             _ => None,
         }
     }
 
-    /// Compact top-bar micro-badge text. Returns `None` when idle/up-to-date so top bar stays clean.
+    /// Compact footer/top-bar micro-badge text. Returns `None` when idle/up-to-date so chrome stays clean.
     pub fn short_badge_label(&self) -> Option<String> {
         self.short_badge_label_i18n(Language::ZhCn)
     }
 
     pub fn short_badge_label_i18n(&self, lang: Language) -> Option<String> {
         match self {
-            UpdateState::ReadyToRestart { .. } => Some(tr(lang, UiKey::UpdateNow).to_string()),
-            UpdateState::Available(m) => Some(format!("↑ v{}", m.version)),
+            UpdateState::Available(m) => {
+                Some(format!("↑ {}", format_update_to_version(lang, &m.version)))
+            }
             UpdateState::Downloading { .. } => {
                 Some(format!("{}%", self.progress_percent().unwrap_or(0)))
             }
@@ -249,27 +240,23 @@ impl UpdateState {
                     self.progress_percent().unwrap_or(0)
                 )
             }
-            UpdateState::ReadyToRestart { manifest, .. } => {
-                format!("v{} · {}", manifest.version, tr(lang, UiKey::UpdateNow))
-            }
             UpdateState::Installing => tr(lang, UiKey::UpdateInstallingRestart).to_string(),
             UpdateState::Failed(msg) => msg.clone(),
         }
     }
 
     /// Action button text inside About / Update panel.
-    pub fn drawer_button_label(&self) -> &'static str {
+    pub fn drawer_button_label(&self) -> String {
         self.drawer_button_label_i18n(Language::ZhCn)
     }
 
-    pub fn drawer_button_label_i18n(&self, lang: Language) -> &'static str {
+    pub fn drawer_button_label_i18n(&self, lang: Language) -> String {
         match self {
-            UpdateState::ReadyToRestart { .. } => tr(lang, UiKey::UpdateNow),
-            UpdateState::Available(_) => tr(lang, UiKey::UpdateAvailableAction),
-            UpdateState::Checking => tr(lang, UiKey::CheckingUpdates),
-            UpdateState::Downloading { .. } => tr(lang, UiKey::DownloadingUpdate),
-            UpdateState::Installing => tr(lang, UiKey::InstallingUpdate),
-            _ => tr(lang, UiKey::CheckUpdates),
+            UpdateState::Available(m) => format_update_to_version(lang, &m.version),
+            UpdateState::Checking => tr(lang, UiKey::CheckingUpdates).to_string(),
+            UpdateState::Downloading { .. } => tr(lang, UiKey::DownloadingUpdate).to_string(),
+            UpdateState::Installing => tr(lang, UiKey::InstallingUpdate).to_string(),
+            _ => tr(lang, UiKey::CheckUpdates).to_string(),
         }
     }
 
@@ -282,7 +269,7 @@ impl UpdateState {
 
     /// Pure state transition for a completed update check (startup, periodic 10-min poll, or manual).
     /// Strict user-consent invariant: ALWAYS transitions to `Available(manifest)` without starting
-    /// any silent download or restart, and preserves active download/install/ready states.
+    /// any silent download or restart, and preserves active download/install states.
     pub fn apply_check_outcome(
         &self,
         lang: Language,
@@ -291,9 +278,7 @@ impl UpdateState {
     ) -> (UpdateState, Option<String>) {
         if matches!(
             self,
-            UpdateState::Downloading { .. }
-                | UpdateState::Installing
-                | UpdateState::ReadyToRestart { .. }
+            UpdateState::Downloading { .. } | UpdateState::Installing
         ) {
             return (self.clone(), None);
         }
@@ -810,20 +795,48 @@ mod tests {
     }
 
     #[test]
-    fn ready_to_restart_state_exposes_one_click_restart_badge_and_manifest() {
+    fn v071_update_labels_unified_across_all_10_languages_without_restart_copy() {
         let sk = SigningKey::from_bytes(&[0x55u8; 32]);
         let exe = dummy_pe_bytes(128 * 1024);
-        let m = make_signed_manifest(&sk, "0.6.1", &exe);
-        let st = UpdateState::ReadyToRestart {
-            manifest: m.clone(),
-            staged_path: PathBuf::from("dbt.exe.new"),
-        };
-        assert!(st.is_ready_to_restart());
+        let m = make_signed_manifest(&sk, "0.7.2", &exe);
+        let st = UpdateState::Available(m.clone());
+
         assert!(!st.is_busy());
         assert_eq!(st.manifest(), Some(&m));
-        assert_eq!(st.short_badge_label_i18n(Language::ZhCn).as_deref(), Some("重启更新"));
-        assert_eq!(st.drawer_button_label_i18n(Language::ZhCn), "重启更新");
-        assert!(st.drawer_status_text_i18n(Language::ZhCn).contains("v0.6.1"));
+
+        // 1. No UiKey in any of the 10 languages may mention legacy "重启更新" / "Restart to Update"
+        for lang in Language::ALL {
+            for &key in UiKey::ALL {
+                let text = tr(lang, key);
+                assert!(
+                    !text.contains("重启更新")
+                        && !text.contains("重啟更新")
+                        && !text.contains("Restart to Update"),
+                    "legacy restart copy leaked in {lang:?} / {key:?}: {text:?}"
+                );
+            }
+            let btn = st.drawer_button_label_i18n(lang);
+            let badge = st.short_badge_label_i18n(lang).expect("Available badge");
+            assert!(btn.contains("v0.7.2"), "{lang:?} drawer button missing version: {btn:?}");
+            assert!(badge.contains("v0.7.2"), "{lang:?} badge missing version: {badge:?}");
+            for forbidden in ["重启更新", "重啟更新", "Restart to Update", "立即更新", "Update Now"] {
+                assert!(!btn.contains(forbidden), "{lang:?} drawer button has forbidden {forbidden:?}: {btn:?}");
+                assert!(!badge.contains(forbidden), "{lang:?} badge has forbidden {forbidden:?}: {badge:?}");
+            }
+        }
+
+        // 2. Exact match assertions for zh-CN, zh-TW, and en-US
+        assert_eq!(st.drawer_button_label_i18n(Language::ZhCn), "更新到 v0.7.2");
+        assert_eq!(st.drawer_button_label_i18n(Language::ZhTw), "更新至 v0.7.2");
+        assert_eq!(st.drawer_button_label_i18n(Language::EnUs), "Update to v0.7.2");
+        assert_eq!(
+            st.short_badge_label_i18n(Language::ZhCn).as_deref(),
+            Some("↑ 更新到 v0.7.2")
+        );
+        assert_eq!(
+            st.short_badge_label_i18n(Language::EnUs).as_deref(),
+            Some("↑ Update to v0.7.2")
+        );
     }
 
     #[test]
@@ -831,9 +844,9 @@ mod tests {
         assert_eq!(UPDATE_POLL_INTERVAL_SECS, 600);
         let sk = SigningKey::from_bytes(&[0x66u8; 32]);
         let exe = dummy_pe_bytes(128 * 1024);
-        let m = make_signed_manifest(&sk, "0.7.1", &exe);
+        let m = make_signed_manifest(&sk, "0.7.2", &exe);
 
-        // 1. Silent background poll discovers new version -> Available (NEVER Downloading/ReadyToRestart)
+        // 1. Silent background poll discovers new version -> Available (NEVER Downloading)
         let (st, toast) = UpdateState::Idle.apply_check_outcome(
             Language::ZhCn,
             true,
@@ -842,8 +855,10 @@ mod tests {
         assert_eq!(st, UpdateState::Available(m.clone()));
         assert!(toast.is_none());
         assert!(!st.is_busy());
-        assert!(!st.is_ready_to_restart());
-        assert_eq!(st.short_badge_label_i18n(Language::ZhCn).as_deref(), Some("↑ v0.7.1"));
+        assert_eq!(
+            st.short_badge_label_i18n(Language::ZhCn).as_deref(),
+            Some("↑ 更新到 v0.7.2")
+        );
 
         // 2. Subsequent silent network error preserves Available state without noisy error toast
         let (st2, toast2) = st.apply_check_outcome(
@@ -871,7 +886,7 @@ mod tests {
             UpdateState::Checking.apply_check_outcome(Language::EnUs, false, Ok(None));
         assert_eq!(st5, UpdateState::UpToDate);
         assert!(toast5.is_some());
-        assert_eq!(st.drawer_button_label_i18n(Language::ZhCn), "立即更新");
-        assert_eq!(st.drawer_button_label_i18n(Language::EnUs), "Update Now");
+        assert_eq!(st.drawer_button_label_i18n(Language::ZhCn), "更新到 v0.7.2");
+        assert_eq!(st.drawer_button_label_i18n(Language::EnUs), "Update to v0.7.2");
     }
 }

@@ -378,8 +378,6 @@ pub enum UiKey {
     CheckingUpdates,
     DownloadingUpdate,
     InstallingUpdate,
-    UpdateAvailableAction,
-    UpdateNow,
     AboutApp,
     // About modal
     AboutSubtitle,
@@ -570,8 +568,6 @@ impl UiKey {
         UiKey::CheckingUpdates,
         UiKey::DownloadingUpdate,
         UiKey::InstallingUpdate,
-        UiKey::UpdateAvailableAction,
-        UiKey::UpdateNow,
         UiKey::AboutApp,
         UiKey::AboutSubtitle,
         UiKey::AboutVersion,
@@ -734,6 +730,24 @@ impl UiKey {
     ];
 }
 
+/// Format the version-explicit update button label across all 10 languages
+/// (e.g. `更新到 v0.7.2` / `Update to v0.7.2`). Never uses legacy "重启更新" / "Restart to Update"
+/// or ambiguous "立即更新" / "Update Now" phrasing.
+pub fn format_update_to_version(lang: Language, version: &str) -> String {
+    match lang {
+        Language::ZhCn => format!("更新到 v{version}"),
+        Language::ZhTw => format!("更新至 v{version}"),
+        Language::EnUs => format!("Update to v{version}"),
+        Language::RuRu => format!("Обновить до v{version}"),
+        Language::JaJp => format!("v{version} に更新"),
+        Language::KoKr => format!("v{version} 업데이트"),
+        Language::DeDe => format!("Auf v{version} updaten"),
+        Language::FrFr => format!("Passer à v{version}"),
+        Language::EsEs => format!("Actualizar a v{version}"),
+        Language::PtBr => format!("Atualizar para v{version}"),
+    }
+}
+
 pub fn tr(lang: Language, key: UiKey) -> &'static str {
     let row: [&'static str; 10] = match key {
         UiKey::ModeBp => [
@@ -807,14 +821,6 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
         UiKey::InstallingUpdate => [
             "正在更新", "正在更新", "Installing", "Установка", "更新中",
             "설치 중", "Installiere", "Installation", "Instalando", "Instalando",
-        ],
-        UiKey::UpdateAvailableAction => [
-            "立即更新", "立即更新", "Update Now", "Обновить", "今すぐ更新",
-            "지금 업데이트", "Jetzt updaten", "Mettre à jour", "Actualizar", "Atualizar",
-        ],
-        UiKey::UpdateNow => [
-            "重启更新", "重啟更新", "Restart to Update", "Перезапустить", "再起動して更新",
-            "재시작 후 업데이트", "Neu starten", "Redémarrer", "Reiniciar", "Reiniciar",
         ],
         UiKey::AboutApp => [
             "关于 DBT", "關於 DBT", "About DBT", "О DBT", "DBT について",

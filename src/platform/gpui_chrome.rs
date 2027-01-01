@@ -129,10 +129,7 @@ where
     let lang = props.lang;
     let is_bp = props.mode == AppMode::DraftBp;
     let is_mw = props.mode == AppMode::Midway;
-    let has_update_ready = matches!(
-        props.update_state,
-        UpdateState::ReadyToRestart { .. } | UpdateState::Available(_)
-    );
+    let has_update_ready = matches!(props.update_state, UpdateState::Available(_));
     let syncing_models = matches!(props.model_sync_status, ModelSyncStatus::Syncing);
     let models_need_consent = is_mw
         && matches!(
@@ -1281,29 +1278,20 @@ where
     let d_upd = dispatch.clone();
 
     let version_str = format!("v{}", env!("CARGO_PKG_VERSION"));
-    let has_upd = matches!(
-        update_state,
-        UpdateState::ReadyToRestart { .. } | UpdateState::Available(_)
-    );
+    let has_upd = matches!(update_state, UpdateState::Available(_));
     let is_busy = update_state.is_busy();
 
     let upd_btn_text: String = match update_state {
-        UpdateState::ReadyToRestart { manifest, .. } => {
-            format!("{} v{}", tr(lang, UiKey::UpdateNow), manifest.version)
-        }
-        UpdateState::Available(m) => format!("{} v{}", tr(lang, UiKey::UpdateNow), m.version),
-        UpdateState::Checking => tr(lang, UiKey::CheckingUpdates).to_string(),
         UpdateState::Downloading { .. } => format!(
             "{} {}%",
             tr(lang, UiKey::DownloadingUpdate),
             update_state.progress_percent().unwrap_or(0)
         ),
-        UpdateState::Installing => tr(lang, UiKey::InstallingUpdate).to_string(),
-        _ => tr(lang, UiKey::CheckUpdates).to_string(),
+        _ => update_state.drawer_button_label_i18n(lang),
     };
 
     let notes_body: AnyElement = match update_state {
-        UpdateState::ReadyToRestart { manifest: m, .. } | UpdateState::Available(m) => {
+        UpdateState::Available(m) => {
             let text = if m.notes.trim().is_empty() {
                 tr(lang, UiKey::AboutNoNotes).to_string()
             } else {
@@ -1648,9 +1636,6 @@ where
     };
 
     let q1_status_text = match update_state {
-        UpdateState::ReadyToRestart { manifest, .. } => {
-            format!("{} v{}", tr(lang, UiKey::StatusUpdateFound), manifest.version)
-        }
         UpdateState::Available(m) => {
             format!("{} v{}", tr(lang, UiKey::StatusUpdateFound), m.version)
         }
@@ -1930,7 +1915,7 @@ where
 
 /// Shared 22 DIP sunken dark-iron status footer strip (`DIVERGE_DESIGN.md` §2.1).
 /// Hosts the live connection indicator on the left and the version slot on the right;
-/// when a newer release is discovered (`UpdateState::Available` / `ReadyToRestart`),
+/// when a newer release is discovered (`UpdateState::Available`),
 /// lights up a clickable in-place update prompt directly in the version slot (zero popup,
 /// zero silent auto-download).
 pub fn render_footer_status<F>(
@@ -1962,13 +1947,15 @@ where
     };
 
     let right_slot: AnyElement = match update_state {
-        UpdateState::Available(manifest) | UpdateState::ReadyToRestart { manifest, .. } => {
-            let action_txt = if matches!(update_state, UpdateState::ReadyToRestart { .. }) {
-                tr(lang, UiKey::UpdateNow)
-            } else {
-                tr(lang, UiKey::UpdateAvailableAction)
-            };
-            let label = format!("↑ v{} · {}", manifest.version, action_txt);
+        UpdateState::Available(manifest) => {
+            let label = update_state
+                .short_badge_label_i18n(lang)
+                .unwrap_or_else(|| {
+                    format!(
+                        "↑ {}",
+                        crate::core::i18n::format_update_to_version(lang, &manifest.version)
+                    )
+                });
             let ca = theme.alphas.card_alpha;
             let ba = theme.alphas.border_alpha;
             let rest_bg = linear_gradient(

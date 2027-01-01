@@ -9,8 +9,8 @@ use crate::core::midway::data::{
 use crate::core::midway::mom_engine::embedded_mom_data_zh;
 use crate::core::midway::recipe::{has_any_owned_component, resolve_craft_tree, CraftTree};
 use crate::core::midway::{
-    compute_augment_causal_score, compute_item_causal_score,
-    has_early_ult_souvenir, hero_qwer_slots, MidwaySession,
+    compute_augment_causal_score, compute_item_causal_score, has_early_ult_souvenir,
+    hero_qwer_slots, win_model_aug_eb, win_model_socket_occ_pp, MidwaySession,
 };
 use std::collections::{BTreeMap, HashSet};
 
@@ -119,101 +119,179 @@ impl OtherCategory {
     }
 }
 
-/// Exclusive `1-of-5` category assignment for the bottom collapsible Other Items pool.
+/// Exhaustive, zero-fallback multi-label category assignment for the `出装方案 -> 自选` pool.
 ///
-/// Explicitly assigns the 61 multi-archetype / utility-tagged items by normalized item ID
-/// (stripping any leading `item_` prefix), falls back to the item's single `core_archetypes[0]`
-/// for the remaining single-archetype items, and defaults unknown pure-utility items to
-/// [`OtherCategory::Utility`].
-pub fn other_category_of_item(db: &MidwayDb, raw_item_id: &str) -> OtherCategory {
+/// Every recommendable item in `MidwayDb` is explicitly mapped by normalized item ID
+/// (stripping any leading `item_` prefix) to one or more [`OtherCategory`] tabs:
+/// - All-stat / three-way combat items (`dc_apex`, `dc_trident`, `treads_of_ermacor`,
+///   `dc_vambrace`, `skadi`, `ultimate_orb`) appear in `[Physical, Magic, Frontline]`
+///   and NEVER in `Utility`.
+/// - Dual-role hybrid items appear in both matching combat/support tabs.
+/// - `OtherCategory::Utility` strictly holds genuine active utility / mobility / Aghanim items
+///   (zero stat sticks, zero pure DPS items).
+/// - Unknown IDs return `&[]` (NO silent `_ => Utility` fallback) so unit tests immediately
+///   catch any unmapped item added to `midway_data.json`.
+pub fn other_categories_of_item(raw_item_id: &str) -> &'static [OtherCategory] {
+    use OtherCategory::*;
     let stripped = raw_item_id.strip_prefix("item_").unwrap_or(raw_item_id);
     match stripped {
-        // Physical (7)
-        "desolator"
-        | "manta"
-        | "satanic"
-        | "mage_slayer"
+        // All-stat / three-way combat stat items -> simultaneously Physical + Magic + Frontline (NEVER Utility)
+        "dc_apex"
+        | "dc_trident"
+        | "treads_of_ermacor"
+        | "dc_vambrace"
+        | "skadi"
+        | "ultimate_orb" => &[Physical, Magic, Frontline],
+
+        // Pure Physical
+        "bfury"
+        | "butterfly"
+        | "dc_ballista"
+        | "dc_elven_tunic"
+        | "dc_enchanted_quiver"
+        | "dc_penta_edged_sword"
         | "dc_princes_knife"
+        | "dc_vindicators_axe"
+        | "desolator"
+        | "dragon_lance"
+        | "echo_sabre"
+        | "falcon_blade"
+        | "greater_crit"
+        | "harpoon"
+        | "hurricane_pike"
+        | "hydras_breath"
+        | "lesser_crit"
+        | "maelstrom"
+        | "manta"
+        | "mask_of_madness"
+        | "mjollnir"
+        | "monkey_king_bar"
+        | "moon_shard"
+        | "phase_boots"
+        | "power_treads"
+        | "slippers_of_the_abyss"
+        | "specialists_array"
+        | "swift_blink"
         | "wraith_band"
-        | "broom_handle" => OtherCategory::Physical,
-        // Magic (14)
-        "orchid"
+        | "yasha" => &[Physical],
+
+        // Physical + Magic hybrids
+        "bloodthorn"
+        | "dc_khanda"
+        | "devastator"
         | "gungir"
         | "oblivion_staff"
-        | "null_talisman"
+        | "orchid"
+        | "vampire_fangs"
+        | "witch_blade"
+        | "yasha_and_kaya" => &[Physical, Magic],
+
+        // Physical + Frontline bruiser / lifesteal / armor-aura items
+        "armlet"
+        | "assault"
+        | "berserkers_sabatons"
+        | "broom_handle"
+        | "dc_paladin_sword"
+        | "mage_slayer"
+        | "sange_and_yasha"
+        | "satanic"
+        | "watchers_gaze" => &[Physical, Frontline],
+
+        // Pure Magic
+        "aether_lens"
+        | "arcane_blink"
+        | "bloodstone"
+        | "dagon"
+        | "dagon_2"
+        | "dagon_3"
+        | "dagon_4"
+        | "dagon_5"
+        | "dc_devils_will"
         | "dc_fairy_trinket"
-        | "soul_ring"
+        | "dc_keen_optic"
+        | "dc_quickening_charm"
+        | "dc_spell_prism"
+        | "dc_timeless_relic"
+        | "ethereal_blade"
+        | "kaya"
+        | "meteor_hammer"
+        | "null_talisman"
+        | "octarine_core"
+        | "phylactery"
+        | "rod_of_atos"
+        | "starforge"
+        | "veil_of_discord" => &[Magic],
+
+        // Magic + Frontline
+        "dc_vermillion_robe"
+        | "kaya_and_sange"
         | "pers"
+        | "shivas_guard"
         | "soul_booster"
+        | "soul_ring" => &[Magic, Frontline],
+
+        // Magic + Support
+        "arcane_boots"
+        | "caduceus"
+        | "crellas_crozier"
+        | "dc_telescope"
         | "necronomicon"
         | "necronomicon_2"
         | "necronomicon_3"
         | "necronomicon_4"
-        | "crellas_crozier"
-        | "caduceus" => OtherCategory::Magic,
-        // Frontline (6)
-        "bracer"
+        | "wand_of_the_brine" => &[Magic, Support],
+
+        // Pure Frontline
+        "black_king_bar"
+        | "bracer"
+        | "consecrated_wraps"
+        | "dc_giants_ring"
+        | "dc_havoc_hammer"
+        | "dc_minotaur_horn"
+        | "overwhelming_blink"
+        | "pelt_of_the_old_wolf"
+        | "radiance"
+        | "sange"
+        | "vanguard" => &[Frontline],
+
+        // Frontline + Support aura / team defense items
+        "ancient_janggo"
         | "crimson_guard"
         | "dc_arcanists_armor"
-        | "dc_trickster_cloak"
-        | "dc_minotaur_horn"
-        | "watchers_gaze" => OtherCategory::Frontline,
-        // Support (14)
-        "arcane_boots"
-        | "dc_tranquil_boots"
-        | "guardian_greaves"
         | "dc_boots_of_bearing"
-        | "ancient_janggo"
+        | "dc_trickster_cloak"
+        | "guardian_greaves"
         | "mekansm"
-        | "pipe"
         | "pavise"
-        | "solar_crest"
-        | "vladmir"
+        | "pipe"
         | "ristuls_devotion"
-        | "glimmer_cape"
-        | "wand_of_the_brine"
-        | "dc_telescope" => OtherCategory::Support,
-        // Utility (20)
-        "ultimate_scepter"
-        | "aghanims_shard"
-        | "refresher"
-        | "dc_trident"
-        | "treads_of_ermacor"
-        | "dc_apex"
-        | "dc_vambrace"
-        | "black_king_bar"
+        | "solar_crest"
+        | "vladmir" => &[Frontline, Support],
+
+        // Pure Support
+        "dc_tranquil_boots" | "glimmer_cape" => &[Support],
+
+        // Support + Utility
+        "force_staff" => &[Support, Utility],
+
+        // Pure Utility (strictly active utility / mobility / Aghanim transformative items)
+        "aghanims_shard"
         | "blink"
-        | "swift_blink"
-        | "arcane_blink"
-        | "overwhelming_blink"
-        | "wind_waker"
         | "cyclone"
         | "dc_force_boots"
-        | "force_staff"
-        | "hurricane_pike"
         | "ghost"
-        | "rod_of_atos"
-        | "vampire_fangs" => OtherCategory::Utility,
-        _ => {
-            let item = db.item(raw_item_id).or_else(|| {
-                if raw_item_id.starts_with("item_") {
-                    None
-                } else {
-                    db.item(&format!("item_{stripped}"))
-                }
-            });
-            match item.and_then(|it| it.core_archetypes.first().copied()) {
-                Some(arch) => OtherCategory::from_archetype(arch),
-                None => OtherCategory::Utility,
-            }
-        }
+        | "refresher"
+        | "ultimate_scepter"
+        | "wind_waker" => &[Utility],
+
+        // Zero silent fallback: unmapped items return empty slice to fail exhaustive unit tests.
+        _ => &[],
     }
 }
 
-/// Strict `1-of-5` membership predicate for the 5 Other Items category tabs.
-/// Guarantees every recommendable item belongs to exactly one tab (zero duplicates, zero orphans).
-pub fn item_matches_other_category(db: &MidwayDb, item: &MidwayItem, cat: OtherCategory) -> bool {
-    other_category_of_item(db, &item.id) == cat
+/// Multi-label membership predicate for the 5 `出装方案 -> 自选` category tabs.
+pub fn item_matches_other_category(item: &MidwayItem, cat: OtherCategory) -> bool {
+    other_categories_of_item(&item.id).contains(&cat)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1428,7 +1506,28 @@ pub fn build_midway_section_vms(
         });
     };
 
-    // Pass A: Archetype-backed affixes scored by archetype-conditioned EB causal win lift
+    // Empirical slot + scroll opportunity cost (pp) from Diff-5 `win_model.json` gold slope
+    let socket_occ_pp = win_model_socket_occ_pp();
+    let eval_is_recommended = |af: &MidwayAffix,
+                               eb_lift: f32,
+                               aug_score: f32,
+                               item_legal: bool,
+                               ability_ok: bool,
+                               is_bound_souv: bool|
+     -> bool {
+        let wm_eb = win_model_aug_eb(&session.hero_npc, &af.short);
+        if is_bound_souv {
+            return eb_lift > 0.0 && wm_eb.is_none_or(|v| v >= 0.0);
+        }
+        let wm_non_dilutive = wm_eb.is_none_or(|v| v > 0.0);
+        item_legal
+            && ability_ok
+            && eb_lift > socket_occ_pp
+            && aug_score > socket_occ_pp
+            && wm_non_dilutive
+    };
+
+    // Pass A: Archetype-backed affixes scored by debiased archetype-conditioned EB causal win lift
     let active_aug_map = active_aug_stats_map(db, session);
     if let Some(aug_map) = active_aug_map {
         for (aug_id, &share) in aug_map {
@@ -1464,7 +1563,8 @@ pub fn build_midway_section_vms(
                 af.pool != "Ability" || (affinity != SkillAffinity::OffBuildSkill && share >= 1.5);
             let is_bound_souv =
                 af.pool == "Souvenir" && bound_neutral_relic.as_deref() == Some(af.target.trim());
-            let is_rec = is_bound_souv || (eb_lift > 0.0 && aug_score > 0.0 && item_legal && ability_ok);
+            let is_rec =
+                eval_is_recommended(af, eb_lift, aug_score, item_legal, ability_ok, is_bound_souv);
             push_affix_row(
                 &mut augments,
                 &mut seen_affix_shorts,
@@ -1515,7 +1615,8 @@ pub fn build_midway_section_vms(
         let item_legal = af.pool != "Item" || kit_has_legal_carrier(&af.short);
         let ability_ok =
             af.pool != "Ability" || (affinity != SkillAffinity::OffBuildSkill && share_val >= 1.5);
-        let is_rec = is_bound_souv || (eb_lift > 0.0 && aug_score > 0.0 && item_legal && ability_ok);
+        let is_rec =
+            eval_is_recommended(af, eb_lift, aug_score, item_legal, ability_ok, is_bound_souv);
         push_affix_row(&mut augments, &mut seen_affix_shorts, af, share_opt, is_rec);
     }
 
@@ -1819,13 +1920,9 @@ mod tests {
                 for rec in &board.other {
                     let it = db.item(&rec.item_id).expect("item exists");
                     assert!(it.is_recommendable());
-                    assert_eq!(
-                        OtherCategory::ALL
-                            .iter()
-                            .filter(|&&cat| item_matches_other_category(&db, it, cat))
-                            .count(),
-                        1,
-                        "item {} must belong to exactly one OtherCategory tab",
+                    assert!(
+                        !other_categories_of_item(&it.id).is_empty(),
+                        "item {} must be explicitly mapped to at least one OtherCategory tab",
                         it.id
                     );
                 }
@@ -2001,7 +2098,7 @@ mod tests {
                 .iter()
                 .filter(|r| {
                     db.item(&r.item_id)
-                        .is_some_and(|it| item_matches_other_category(&db, it, cat))
+                        .is_some_and(|it| item_matches_other_category(it, cat))
                 })
                 .collect();
             assert!(!filtered.is_empty(), "OtherCategory::{cat:?} must be non-empty");
@@ -2014,41 +2111,53 @@ mod tests {
             }
         }
 
-        // Strict 1-of-5 partition across all 125 recommendable items and zero utility leakage into Physical
+        // Exhaustive zero-fallback multi-label coverage across all 125 recommendable items
         let all_pool = board.all_optional_items();
         assert_eq!(all_pool.len(), 125, "expected full 125-item recommendable pool");
-        let mut tab_total = 0usize;
-        for cat in OtherCategory::ALL {
-            let cnt = all_pool
-                .iter()
-                .filter(|r| {
-                    db.item(&r.item_id)
-                        .is_some_and(|it| item_matches_other_category(&db, it, cat))
-                })
-                .count();
-            tab_total += cnt;
-        }
-        assert_eq!(tab_total, all_pool.len(), "sum of 5 OtherCategory tabs must equal total pool");
-
-        for utility_id in [
-            "wind_waker",
-            "ultimate_scepter",
-            "dc_force_boots",
-            "dc_trident",
-            "treads_of_ermacor",
-        ] {
-            let full_id = format!("item_{utility_id}");
-            assert_ne!(
-                other_category_of_item(&db, utility_id),
-                OtherCategory::Physical,
-                "{utility_id} must not be classified as Physical"
+        for r in &all_pool {
+            let cats = other_categories_of_item(&r.item_id);
+            assert!(
+                !cats.is_empty(),
+                "recommendable item {} missing from exhaustive other_categories_of_item table",
+                r.item_id
             );
+        }
+
+        // Pure utility items stay out of Physical; all-stat items simultaneously appear in Physical/Magic/Frontline and NOT Utility
+        for utility_id in ["wind_waker", "ultimate_scepter", "dc_force_boots"] {
+            let full_id = format!("item_{utility_id}");
             let it = db.item(&full_id).expect("item exists");
             assert!(
-                !item_matches_other_category(&db, it, OtherCategory::Physical),
+                !item_matches_other_category(it, OtherCategory::Physical),
                 "{full_id} must not appear in OtherCategory::Physical"
             );
+            assert!(
+                item_matches_other_category(it, OtherCategory::Utility),
+                "{full_id} must appear in OtherCategory::Utility"
+            );
         }
+        for all_stat_id in ["dc_apex", "dc_trident", "treads_of_ermacor", "dc_vambrace", "skadi"] {
+            let cats = other_categories_of_item(all_stat_id);
+            assert!(cats.contains(&OtherCategory::Physical), "{all_stat_id} must match Physical");
+            assert!(cats.contains(&OtherCategory::Magic), "{all_stat_id} must match Magic");
+            assert!(cats.contains(&OtherCategory::Frontline), "{all_stat_id} must match Frontline");
+            assert!(!cats.contains(&OtherCategory::Utility), "{all_stat_id} must NOT match Utility");
+        }
+        for moved_out_of_utility in [
+            ("swift_blink", OtherCategory::Physical),
+            ("hurricane_pike", OtherCategory::Physical),
+            ("overwhelming_blink", OtherCategory::Frontline),
+            ("black_king_bar", OtherCategory::Frontline),
+            ("arcane_blink", OtherCategory::Magic),
+            ("rod_of_atos", OtherCategory::Magic),
+        ] {
+            let (id, expected) = moved_out_of_utility;
+            let cats = other_categories_of_item(id);
+            assert!(cats.contains(&expected), "{id} must match {expected:?}");
+            assert!(!cats.contains(&OtherCategory::Utility), "{id} must NOT match Utility");
+        }
+        // Unknown ID must return empty slice (zero silent fallback)
+        assert!(other_categories_of_item("item_totally_unknown_placeholder").is_empty());
     }
 
     #[test]
@@ -3067,6 +3176,119 @@ mod tests {
             "high-EV owned souvenir {} must still highlight souvenir_augment in shop: {:?}",
             high_ev_souv.short,
             scene_buy.boxes
+        );
+    }
+
+    #[test]
+    fn v071_all_74_archetypes_augments_debiased_and_non_dilutive() {
+        let db = real_db();
+        let socket_occ_pp = win_model_socket_occ_pp();
+        assert!(
+            socket_occ_pp > 0.3 && socket_occ_pp < 1.0,
+            "win_model socket_occ_pp must be dynamically derived from win_model.json gold slope (~0.507), got {socket_occ_pp}"
+        );
+
+        let mut total_archs = 0usize;
+        let mut counts: Vec<(usize, String)> = Vec::new();
+        for hero in &db.raw.heroes {
+            for arch in &hero.build_archetypes {
+                total_archs += 1;
+                let mut sess = MidwaySession::new(&db, std::collections::BTreeMap::new(), false);
+                sess.select_hero(&db, &hero.npc);
+                sess.select_archetype_id(&db, &arch.id);
+                let vms = build_midway_section_vms(&db, &sess, &sess.board, Language::ZhCn);
+                let rec_augs: Vec<&RecommendedAugmentRow> =
+                    vms.augments.iter().filter(|a| a.is_recommended).collect();
+
+                for aug in &rec_augs {
+                    let lift = aug.win_lift_pp.unwrap_or(0.0);
+                    assert!(
+                        lift > socket_occ_pp,
+                        "archetype {} recommended augment {} has debiased lift {lift:.2} <= socket_occ_pp {socket_occ_pp:.3}",
+                        arch.id,
+                        aug.affix_id
+                    );
+                    if let Some(wm) = win_model_aug_eb(&hero.npc, &aug.affix_id) {
+                        assert!(
+                            wm > 0.0,
+                            "archetype {} recommended augment {} has dilutive win_model EB {wm:.2} <= 0",
+                            arch.id,
+                            aug.affix_id
+                        );
+                    }
+                }
+                counts.push((rec_augs.len(), arch.id.clone()));
+
+                if arch.id == "legion_commander_legion_commander_moment" {
+                    let ids: Vec<&str> = rec_augs.iter().map(|a| a.affix_id.as_str()).collect();
+                    assert!(
+                        (6..=9).contains(&rec_augs.len()),
+                        "Legion Moment recommended augments must converge to 6..=9, got {}: {:?}",
+                        rec_augs.len(),
+                        ids
+                    );
+                    for banned in [
+                        "legion_commander_moment_of_courage_secondary_attack_damage",
+                        "legion_commander_press_the_attack_hp_regen",
+                        "item_active_bonus",
+                        "legion_commander_gladiators_unite_AbilityCooldown_AbilityManaCost",
+                        "legion_commander_gladiators_unite_radius_duration",
+                    ] {
+                        assert!(
+                            !ids.contains(&banned),
+                            "Legion Moment must exclude dilutive augment {banned}, got {:?}",
+                            ids
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(total_archs, 74, "expected all 74 hero build archetypes");
+        counts.sort();
+        let min_cnt = counts.first().map(|c| c.0).unwrap_or(0);
+        let max_cnt = counts.last().map(|c| c.0).unwrap_or(0);
+        assert!(
+            min_cnt >= 2 && max_cnt <= 11,
+            "unexpected augment set size range across 74 archetypes: min={:?}, max={:?}",
+            counts.first(),
+            counts.last()
+        );
+    }
+
+    #[test]
+    fn v071_utility_tab_strictly_pure_utility_and_zero_fallback() {
+        let db = real_db();
+        let mut utility_ids: Vec<&str> = Vec::new();
+        for it in &db.raw.items {
+            if !it.is_recommendable() {
+                continue;
+            }
+            let cats = other_categories_of_item(&it.id);
+            assert!(
+                !cats.is_empty(),
+                "recommendable item {} ({}) is missing from other_categories_of_item",
+                it.id,
+                it.zh
+            );
+            if cats.contains(&OtherCategory::Utility) {
+                utility_ids.push(it.id.strip_prefix("item_").unwrap_or(&it.id));
+            }
+        }
+        utility_ids.sort();
+        assert_eq!(
+            utility_ids,
+            vec![
+                "aghanims_shard",
+                "blink",
+                "cyclone",
+                "dc_force_boots",
+                "force_staff",
+                "ghost",
+                "refresher",
+                "ultimate_scepter",
+                "wind_waker",
+            ],
+            "Utility tab must contain strictly genuine active utility / mobility / Aghanim items"
         );
     }
 }

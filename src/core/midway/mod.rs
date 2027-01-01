@@ -2402,13 +2402,47 @@ pub fn compute_item_causal_score(
     }
 }
 
-/// Archetype-conditioned Hierarchical Empirical-Bayes equal-wealth (`diff x net_worth`)
+/// Empirical gold-to-winrate opportunity cost (percentage points) for occupying one permanent
+/// augment socket + buying one augment scroll (`1000g` total: `500g` scroll + `500g` permanent
+/// socket opportunity cost, matching `shop.rs`), derived dynamically from `win_model.json`'s
+/// Diff-5 `gold` slope (`pp / 1000g`, ~`0.507 pp`). Zero hand-tuned magic constants.
+pub fn win_model_socket_occ_pp() -> f32 {
+    let mom = embedded_mom_data_zh();
+    let slope = mom.model["gold"].as_f64().unwrap_or(0.0);
+    if slope.is_finite() && slope > 0.0 {
+        slope as f32
+    } else {
+        0.0
+    }
+}
+
+/// Total-augment-count-controlled (`count.a0..a8` + gold) Empirical-Bayes marginal win-rate
+/// contribution (percentage points) for `(hero_npc, affix_short)` from `win_model.json`:
+/// `g_beta + (h_n / (h_n + 25.0)) * h_res`. Returns `None` if neither global nor hero entry exists.
+pub fn win_model_aug_eb(hero_npc: &str, affix_short: &str) -> Option<f32> {
+    let short = affix_short
+        .trim()
+        .trim_start_matches("item_dark_carnival_affix_");
+    let mom = embedded_mom_data_zh();
+    let m = &mom.model;
+    let g_opt = m["g"]["aug"][short][0].as_f64();
+    let h_opt = m["h"][hero_npc]["aug"][short][0].as_f64();
+    if g_opt.is_none() && h_opt.is_none() {
+        return None;
+    }
+    let g = g_opt.unwrap_or(0.0);
+    let h_res = h_opt.unwrap_or(0.0);
+    let h_n = m["h"][hero_npc]["aug"][short][1].as_f64().unwrap_or(0.0);
+    let eb = g + (h_n / (h_n + 25.0)) * h_res;
+    eb.is_finite().then_some(eb as f32)
+}
+
+/// Archetype-conditioned baseline-centered excess equal-wealth (`diff x net_worth`)
 /// causal win-rate lift for an augment (in percentage points).
 ///
-/// Directly reads the real per-archetype Mantel-Haenszel + Hierarchical EB posterior
-/// `eb_lift_arch` baked into `assets/midway_data.json` (with hero-level `win_model.json`
-/// `eb_lift_hero` as natural `k = 25.0` prior — zero arbitrary `arch_fit` clamp patches!).
-/// Falls back to `eb_lift_hero` only when an archetype has zero observed strata for this affix.
+/// Uses `db.arch_aug_excess_utility` (`raw_delta - arch_aug_baseline`) so survivorship drift
+/// from holding more augments in cleared runs is subtracted out. Falls back to hero-level
+/// `win_model.json` `eb_lift_hero` only when an archetype has zero observed strata for this affix.
 pub fn compute_augment_causal_score(
     db: &MidwayDb,
     hero_npc: &str,
@@ -2416,21 +2450,12 @@ pub fn compute_augment_causal_score(
     af: &MidwayAffix,
     _arch_share: f32,
 ) -> (f32, f32) {
-    if let Some(eb_arch) = db.arch_aug_win_delta(hero_npc, arch_id, &af.short) {
-        return (eb_arch, eb_arch);
+    if db.arch_aug_win_delta(hero_npc, arch_id, &af.short).is_some() {
+        let excess = db.arch_aug_excess_utility(hero_npc, arch_id, &af.short);
+        return (excess, excess);
     }
-    let mom = embedded_mom_data_zh();
-    let m = &mom.model;
-    let g_opt = m["g"]["aug"][&af.short][0].as_f64();
-    let g = g_opt.unwrap_or(af.global_delta as f64);
-    let h_val = m["h"][hero_npc]["aug"][&af.short][0].as_f64().unwrap_or(0.0);
-    let h_n = m["h"][hero_npc]["aug"][&af.short][1].as_f64().unwrap_or(0.0);
-    let eb_lift_hero = g + (h_n / (h_n + 25.0)) * h_val;
-    let lift_f32 = if eb_lift_hero.is_finite() {
-        eb_lift_hero as f32
-    } else {
-        0.0
-    };
+    let lift_f32 = win_model_aug_eb(hero_npc, &af.short)
+        .unwrap_or(if af.global_delta.is_finite() { af.global_delta } else { 0.0 });
     (lift_f32, lift_f32)
 }
 
