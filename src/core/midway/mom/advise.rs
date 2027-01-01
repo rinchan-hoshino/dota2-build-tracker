@@ -201,18 +201,13 @@ pub fn reward(d: &Data, sc: &Screen, c: &Ctx) -> Option<Reward> {
         ("buy_cleanse_tool", "强化净化工具", tool("augmentcleanser")),
     ];
     if t.iter().filter(|x| x.2.is_some()).count() >= 2 {
-        let curse = c
-            .augs
-            .iter()
-            .any(|a| crate::core::midway::data::is_eldritch_curse_affix_id(&a.id));
         let mut o = Vec::new();
         for (k, name, l) in t {
             let Some(l) = l else { continue };
-            let mut v = measured(d, "ScrollDealer", k, &c.hero).map(|m| m.0).unwrap_or(0.0);
+            let v = measured(d, "ScrollDealer", k, &c.hero).map(|m| m.0).unwrap_or(0.0);
             let why = if k == "buy" {
                 "raises an augment by one rarity"
             } else if k == "buy_cleanse_tool" {
-                if curse { v += 6.0; }
                 "removes a weakness you carry"
             } else if c.augs.is_empty() {
                 "a first augment"
@@ -265,23 +260,18 @@ pub fn reward(d: &Data, sc: &Screen, c: &Ctx) -> Option<Reward> {
             } else if n.contains("augmentamplifier") && title(&l.s) && !o.iter().any(|x| x.id == "amplifier") {
                 who = "Doozy";
                 let p = price(l);
-                let enough_augs = c.augs.len() >= 3;
-                let ok = (p == 0 || p <= c.gold) && enough_augs;
-                let sc_val = if p > c.gold {
+                let ok = p == 0 || p <= c.gold;
+                let sc_val = if !ok {
                     -5.0
-                } else if ok {
+                } else {
                     measured(d, "Doozy", "universal_amplifier", &c.hero)
                         .map(|m| m.0)
                         .unwrap_or(0.0)
-                } else {
-                    -1.0
                 };
-                let why = if p > c.gold {
+                let why = if !ok {
                     d.tr("you can't pay it")
-                } else if ok {
-                    d.say("makes your {n} augments stronger", &[("n", &c.augs.len().to_string())])
                 } else {
-                    d.tr("you have few augments")
+                    d.say("makes your {n} augments stronger", &[("n", &c.augs.len().to_string())])
                 };
                 o.push(mk("amplifier", "强化增幅".into(), sc_val, why, l));
             } else if is_asmodeal_ctx && (l.y - leave.1.y).abs() < 0.025 {
@@ -321,7 +311,7 @@ pub fn reward(d: &Data, sc: &Screen, c: &Ctx) -> Option<Reward> {
             if o.iter().any(|x| x.id == k.3) || (!who.is_empty() && who != k.1) { continue; }
             who = k.1;
             let mut v = if k.3 == "collect" {
-                10.0
+                measured(d, k.2, k.3, &c.hero).map(|m| m.0).unwrap_or(1.0)
             } else if k.3 == "nothing_to_collect" {
                 0.0
             } else {

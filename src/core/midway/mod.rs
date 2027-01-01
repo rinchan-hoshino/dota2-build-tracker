@@ -20,7 +20,7 @@ use crate::core::midway::data::{Archetype, MidwayAffix, MidwayDb, MidwayHero};
 use crate::core::midway::mom::build::OwnAug;
 use crate::core::midway::mom::game::Game as MomGame;
 use crate::core::midway::mom_engine::{
-    apply_archetype_reward_deltas_full, build_mom_overlay_scene_full_with_prefs_and_stacks,
+    apply_archetype_reward_deltas_full, build_mom_overlay_scene_full_with_augs,
     compute_skill_gift, embedded_mom_data_zh,
     recommend_skill_up_gsi_for_arch_with_live_plus_and_prio, CombatDebounce, MidwayCaptureCtx,
     MomFrameAnalysis, RewardDecisionCtx, RewardOverlayState, SkillUpHint,
@@ -1228,47 +1228,81 @@ impl MidwaySession {
                 .is_some_and(|a| a.shop.open);
 
             // Track attached augments & Eldritch curses when a newly bought shop part enters GSI bag.
+            // Match strictly by exact gold delta (`prev_gold - self.gold`) so a clean part bought from
+            // one column NEVER gets misattributed an Eldritch curse from a same-named part in another column!
             if shop_open && self.gold < prev_gold {
                 if let Some(ref analysis) = self.last_mom_analysis {
+                    let gold_spent = prev_gold.saturating_sub(self.gold);
                     let newly_added: Vec<&String> = self
                         .bag
                         .iter()
                         .filter(|cur| !prev_bag.iter().any(|old| old == *cur))
                         .collect();
                     for added_id in newly_added {
-                        for col in &analysis.shop.cols {
-                            if let Some(part) = col.parts.iter().find(|p| p.id == *added_id && !p.owned) {
-                                if let Some(ref a) = part.aug {
+                        let candidates: Vec<&crate::core::midway::mom::read::Part> = analysis
+                            .shop
+                            .cols
+                            .iter()
+                            .flat_map(|col| col.parts.iter())
+                            .filter(|p| p.id == *added_id && !p.owned)
+                            .collect();
+                        if candidates.is_empty() {
+                            continue;
+                        }
+                        // Narrow to exact price-matching candidates (within ±20g) when gold delta is known.
+                        let price_matched: Vec<&crate::core::midway::mom::read::Part> =
+                            if gold_spent > 0 {
+                                let exact: Vec<_> = candidates
+                                    .iter()
+                                    .copied()
+                                    .filter(|p| p.price > 0 && (p.price - gold_spent).abs() <= 20)
+                                    .collect();
+                                if !exact.is_empty() {
+                                    exact
+                                } else {
+                                    candidates
+                                }
+                            } else {
+                                candidates
+                            };
+                        // If multiple columns still tie on the same item+price, only record curse/augment
+                        // when every tied candidate agrees (zero cross-column false curse attribution!).
+                        let part = price_matched[0];
+                        let all_agree_aug = price_matched.iter().all(|p| p.aug == part.aug);
+                        let all_agree_eldritch = price_matched
+                            .iter()
+                            .all(|p| p.eldritch.is_some() == part.eldritch.is_some());
+                        if all_agree_aug {
+                            if let Some(ref a) = part.aug {
+                                self.tracked_augs.push(OwnAug {
+                                    id: a.id.clone(),
+                                    tier: a.tier,
+                                    on: Some(added_id.clone()),
+                                });
+                                if a.pen.is_some() {
                                     self.tracked_augs.push(OwnAug {
-                                        id: a.id.clone(),
-                                        tier: a.tier,
-                                        on: Some(added_id.clone()),
-                                    });
-                                    if a.pen.is_some() {
-                                        self.tracked_augs.push(OwnAug {
-                                            id: "item_dark_carnival_affix_eldritch_attached".into(),
-                                            tier: 1,
-                                            on: Some(added_id.clone()),
-                                        });
-                                    }
-                                    if let Some(entry) = self
-                                        .estimated_used_sockets
-                                        .iter_mut()
-                                        .find(|(k, _)| k == added_id)
-                                    {
-                                        entry.1 = entry.1.saturating_add(1);
-                                    } else {
-                                        self.estimated_used_sockets.push((added_id.clone(), 1));
-                                    }
-                                } else if part.eldritch.is_some() {
-                                    self.tracked_augs.push(OwnAug {
-                                        id: "item_dark_carnival_affix_eldritch_curse".into(),
+                                        id: "item_dark_carnival_affix_eldritch_attached".into(),
                                         tier: 1,
                                         on: Some(added_id.clone()),
                                     });
                                 }
-                                break;
+                                if let Some(entry) = self
+                                    .estimated_used_sockets
+                                    .iter_mut()
+                                    .find(|(k, _)| k == added_id)
+                                {
+                                    entry.1 = entry.1.saturating_add(1);
+                                } else {
+                                    self.estimated_used_sockets.push((added_id.clone(), 1));
+                                }
                             }
+                        }
+                        if part.aug.is_none() && all_agree_eldritch && part.eldritch.is_some() {
+                            self.tracked_augs.push(OwnAug {
+                                id: "item_dark_carnival_affix_eldritch_curse".into(),
+                                tier: 1,
+                                on: Some(added_id.clone()),
+                            });
                         }
                     }
                 }
@@ -1627,95 +1661,169 @@ impl MidwaySession {
         }
         if !resolved_bar_sockets.is_empty() {
             self.bar_item_sockets = resolved_bar_sockets;
+            let mut bar_used_totals: HashMap<String, u8> = HashMap::new();
             for (iid, used, _empty) in &self.bar_item_sockets {
+                let entry = bar_used_totals.entry(iid.clone()).or_insert(0);
+                *entry = entry.saturating_add(*used);
                 if let Some(e) = self.estimated_used_sockets.iter_mut().find(|(k, _)| k == iid) {
                     e.1 = *used as i32;
                 } else if *used > 0 {
                     self.estimated_used_sockets.push((iid.clone(), *used as i32));
                 }
             }
+            // Ground-truth visual calibration: any main-bar item with 0 filled sockets (and not also
+            // held in backpack slots 6..9) CANNOT carry any socketed augments or Eldritch curses!
+            let backpack_items: HashSet<&str> = slots_ref[6..9]
+                .iter()
+                .filter_map(|s| s.as_deref())
+                .collect();
+            for (iid, &total_used) in &bar_used_totals {
+                if total_used == 0 && !backpack_items.contains(iid.as_str()) {
+                    self.tracked_augs
+                        .retain(|a| a.on.as_deref() != Some(iid.as_str()));
+                }
+            }
+            let total_bar_used: u32 = bar_used_totals.values().map(|&u| u as u32).sum();
+            if total_bar_used == 0 && backpack_items.is_empty() {
+                // Entire live inventory has 0 filled sockets -> zero augments & zero curses!
+                self.tracked_augs.clear();
+            }
         }
-        // Sync real visual filled socket counts & track socketed augments from 3×3 socket picker
+        // Sync real visual filled socket counts, calibrate curses/tiers, & track socketed augments from 3×3 modal
         if let Some(ref sp) = analysis.socket_picker_scan {
-            let is_new_picker = self
-                .pending_socket_picker_aug
-                .as_ref()
-                .is_none_or(|(prev_id, _)| prev_id != &sp.affix_id);
-            if let Some(ref gears) = sp.slot_gears {
-                let mut counts_by_item: HashMap<String, u8> = HashMap::new();
-                let slots_ref = if self.item_slots.iter().any(|s| s.is_some()) {
-                    &self.item_slots
-                } else {
-                    &analysis.item_slots
-                };
+            let slots_ref = if self.item_slots.iter().any(|s| s.is_some()) {
+                &self.item_slots
+            } else {
+                &analysis.item_slots
+            };
+            // Calibrate `tracked_augs` curses directly against real 3×3 visual socket scan
+            // (eliminates stale/cleansed Eldritch curses immediately on live visual proof).
+            if let Some(ref detailed) = sp.detailed_gears {
+                let mut visual_cursed_by_item: HashMap<String, usize> = HashMap::new();
+                let mut visual_filled_by_item: HashMap<String, usize> = HashMap::new();
                 for (i, slot) in slots_ref.iter().enumerate() {
                     if let Some(ref iid) = slot {
-                        let entry = counts_by_item.entry(iid.clone()).or_insert(0);
-                        *entry = entry.saturating_add(gears[i].filled);
+                        let filled_n = detailed[i].len();
+                        let cursed_n = detailed[i].iter().filter(|g| g.is_cursed).count();
+                        *visual_filled_by_item.entry(iid.clone()).or_insert(0) += filled_n;
+                        *visual_cursed_by_item.entry(iid.clone()).or_insert(0) += cursed_n;
                     }
                 }
-                if is_new_picker {
-                    self.pending_socket_picker_baseline = counts_by_item.clone();
+                for (iid, &filled_n) in &visual_filled_by_item {
+                    if filled_n == 0 {
+                        self.tracked_augs
+                            .retain(|a| a.on.as_deref() != Some(iid.as_str()));
+                    } else if visual_cursed_by_item.get(iid).copied().unwrap_or(0) == 0 {
+                        self.tracked_augs.retain(|a| {
+                            !(a.on.as_deref() == Some(iid.as_str())
+                                && crate::core::midway::data::is_eldritch_curse_affix_id(&a.id))
+                        });
+                    }
+                }
+                let total_visual_cursed: usize = visual_cursed_by_item.values().sum();
+                if total_visual_cursed == 0 && !visual_filled_by_item.is_empty() {
+                    self.tracked_augs
+                        .retain(|a| !crate::core::midway::data::is_eldritch_curse_affix_id(&a.id));
+                }
+            }
+            if sp.mode == crate::core::midway::pregame::SocketPickerMode::Apply
+                && !sp.affix_id.is_empty()
+            {
+                let is_new_picker = self
+                    .pending_socket_picker_aug
+                    .as_ref()
+                    .is_none_or(|(prev_id, _)| prev_id != &sp.affix_id);
+                if let Some(ref gears) = sp.slot_gears {
+                    let mut counts_by_item: HashMap<String, u8> = HashMap::new();
+                    for (i, slot) in slots_ref.iter().enumerate() {
+                        if let Some(ref iid) = slot {
+                            let entry = counts_by_item.entry(iid.clone()).or_insert(0);
+                            *entry = entry.saturating_add(gears[i].filled);
+                        }
+                    }
+                    if is_new_picker {
+                        self.pending_socket_picker_baseline = counts_by_item.clone();
+                        self.pending_socket_picker_host = None;
+                    } else {
+                        for (iid, &filled) in &counts_by_item {
+                            let base = self
+                                .pending_socket_picker_baseline
+                                .get(iid)
+                                .copied()
+                                .unwrap_or(0);
+                            if filled > base {
+                                self.pending_socket_picker_host = Some(iid.clone());
+                                break;
+                            }
+                        }
+                    }
+                    for (iid, filled) in counts_by_item {
+                        if filled > 0 {
+                            let f_i32 = filled as i32;
+                            if let Some(e) = self
+                                .estimated_used_sockets
+                                .iter_mut()
+                                .find(|(k, _)| k == &iid)
+                            {
+                                e.1 = e.1.max(f_i32);
+                            } else {
+                                self.estimated_used_sockets.push((iid, f_i32));
+                            }
+                        }
+                    }
+                } else if is_new_picker {
+                    self.pending_socket_picker_baseline.clear();
                     self.pending_socket_picker_host = None;
-                } else {
-                    for (iid, &filled) in &counts_by_item {
+                }
+                self.pending_socket_picker_aug = Some((sp.affix_id.clone(), sp.tier as usize));
+            } else if sp.mode == crate::core::midway::pregame::SocketPickerMode::Cleanse {
+                // Record active Cleanse modal so closing it clears one Eldritch curse if used.
+                self.pending_socket_picker_aug = Some(("__cleanse_tool__".to_string(), 0));
+                self.pending_socket_picker_baseline.clear();
+                self.pending_socket_picker_host = None;
+            }
+        } else if let Some((affix_id, tier)) = self.pending_socket_picker_aug.take() {
+            if affix_id == "__cleanse_tool__" {
+                // Cleanse modal closed: remove one tracked Eldritch curse entry (further calibrated on next scan).
+                if let Some(pos) = self
+                    .tracked_augs
+                    .iter()
+                    .position(|a| crate::core::midway::data::is_eldritch_curse_affix_id(&a.id))
+                {
+                    self.tracked_augs.remove(pos);
+                }
+                self.pending_socket_picker_baseline.clear();
+                self.pending_socket_picker_host = None;
+            } else {
+                // Modal just closed: bind `OwnAug.on` to the real host item whose filled socket count
+                // increased (comparing post-close `bar_item_sockets` or in-modal `slot_gears` delta
+                // against `pending_socket_picker_baseline`) so selling a transition item clears `owned_skill_stacks`!
+                let mut detected_host = self.pending_socket_picker_host.take();
+                if detected_host.is_none() && !self.bar_item_sockets.is_empty() {
+                    let mut bar_counts: HashMap<&str, u8> = HashMap::new();
+                    for (iid, used, _empty) in &self.bar_item_sockets {
+                        let entry = bar_counts.entry(iid.as_str()).or_insert(0);
+                        *entry = entry.saturating_add(*used);
+                    }
+                    for (iid, used) in bar_counts {
                         let base = self
                             .pending_socket_picker_baseline
                             .get(iid)
                             .copied()
                             .unwrap_or(0);
-                        if filled > base {
-                            self.pending_socket_picker_host = Some(iid.clone());
+                        if used > base {
+                            detected_host = Some(iid.to_string());
                             break;
                         }
                     }
                 }
-                for (iid, filled) in counts_by_item {
-                    if filled > 0 {
-                        let f_i32 = filled as i32;
-                        if let Some(e) =
-                            self.estimated_used_sockets.iter_mut().find(|(k, _)| k == &iid)
-                        {
-                            e.1 = e.1.max(f_i32);
-                        } else {
-                            self.estimated_used_sockets.push((iid, f_i32));
-                        }
-                    }
-                }
-            } else if is_new_picker {
                 self.pending_socket_picker_baseline.clear();
-                self.pending_socket_picker_host = None;
+                self.tracked_augs.push(OwnAug {
+                    id: affix_id,
+                    tier,
+                    on: detected_host,
+                });
             }
-            self.pending_socket_picker_aug = Some((sp.affix_id.clone(), sp.tier as usize));
-        } else if let Some((affix_id, tier)) = self.pending_socket_picker_aug.take() {
-            // Modal just closed: bind `OwnAug.on` to the real host item whose filled socket count
-            // increased (comparing post-close `bar_item_sockets` or in-modal `slot_gears` delta
-            // against `pending_socket_picker_baseline`) so selling a transition item clears `owned_skill_stacks`!
-            let mut detected_host = self.pending_socket_picker_host.take();
-            if detected_host.is_none() && !self.bar_item_sockets.is_empty() {
-                let mut bar_counts: HashMap<&str, u8> = HashMap::new();
-                for (iid, used, _empty) in &self.bar_item_sockets {
-                    let entry = bar_counts.entry(iid.as_str()).or_insert(0);
-                    *entry = entry.saturating_add(*used);
-                }
-                for (iid, used) in bar_counts {
-                    let base = self
-                        .pending_socket_picker_baseline
-                        .get(iid)
-                        .copied()
-                        .unwrap_or(0);
-                    if used > base {
-                        detected_host = Some(iid.to_string());
-                        break;
-                    }
-                }
-            }
-            self.pending_socket_picker_baseline.clear();
-            self.tracked_augs.push(OwnAug {
-                id: affix_id,
-                tier,
-                on: detected_host,
-            });
         }
 
         // Detect 2-round item-custody visitors (Ditto & Shifty) & Rubick dialog sightings
@@ -2157,7 +2265,7 @@ impl MidwaySession {
                 .unread_since_ms
                 .map(|t0| now_ms.saturating_sub(t0))
                 .unwrap_or(0);
-            self.overlay = build_mom_overlay_scene_full_with_prefs_and_stacks(
+            self.overlay = build_mom_overlay_scene_full_with_augs(
                 analysis,
                 db,
                 &self.board,
@@ -2172,6 +2280,7 @@ impl MidwaySession {
                 self.lives,
                 Some(&self.midway_prefs),
                 &owned_stacks,
+                &self.tracked_augs,
             );
             if self.overlay.shop_open {
                 self.overlay.held_visitor_item_id = held_item_id;
@@ -4828,7 +4937,7 @@ mod tests {
         apply_archetype_reward_deltas(&db, "npc_dota_hero_lina", "lina_phys_fiery", &mut ov);
         assert_eq!(ov.cards.len(), 2);
 
-        // 2. Doozy Augment Amplifier with empty GSI `c.augs` must NOT be penalized to -1.0 ("few augments")
+        // 2. Doozy Augment Amplifier uses real rewards.json stats (no hand-coded -1.0 "few augments" penalty)
         let sc_doozy = Screen {
             ar: 16.0 / 9.0,
             lines: vec![
@@ -4843,8 +4952,8 @@ mod tests {
             .expect("Doozy 2-card amplifier must be detected");
         let amp = r_doozy.opts.iter().find(|o| o.id == "amplifier").expect("amplifier option");
         assert!(
-            amp.score <= 0.0,
-            "Doozy Amplifier with 0 known augments must NOT receive a fake positive floor: {:?}",
+            amp.score > -1.0,
+            "Doozy Amplifier must reflect measured rewards.json score without hand-coded -1.0 penalty: {:?}",
             amp
         );
 

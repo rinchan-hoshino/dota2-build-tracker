@@ -172,10 +172,162 @@ const GY: usize = 4;
 type ItemFp = [f32; GX * GY * 3];
 
 static ITEM_ATLAS_BYTES: &[u8] = include_bytes!("../../../assets/midway_items.bin");
+static AUG_ICON_ATLAS_BYTES: &[u8] = include_bytes!("../../../assets/midway_aug_icons.bin");
 static MIDWAY_DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
 static ITEM_FPS: OnceLock<Vec<(String, ItemFp)>> = OnceLock::new();
 static BAR_ITEM_ZFPS: OnceLock<Vec<(String, ItemFp)>> = OnceLock::new();
+static AUG_ICON_RGB16: OnceLock<std::collections::HashMap<u16, [f32; 16 * 16 * 3]>> =
+    OnceLock::new();
 static EMBEDDED_MIDWAY_DB: OnceLock<Option<MidwayDb>> = OnceLock::new();
+
+fn aug_icon_rgb16() -> &'static std::collections::HashMap<u16, [f32; 16 * 16 * 3]> {
+    AUG_ICON_RGB16.get_or_init(|| {
+        let Ok(atlas) = PortraitAtlas::parse(AUG_ICON_ATLAS_BYTES) else {
+            return std::collections::HashMap::new();
+        };
+        let mut out = std::collections::HashMap::with_capacity(atlas.len());
+        for (icon_id, jpg) in atlas.entries() {
+            let Some((w, h, rgb)) = decode_jpeg_rgb(jpg) else {
+                continue;
+            };
+            if w == 0 || h == 0 || rgb.len() < w * h * 3 {
+                continue;
+            }
+            let mut grid = [0f32; 16 * 16 * 3];
+            for gy in 0..16 {
+                for gx in 0..16 {
+                    let u = (gx as f64 + 0.5) / 16.0;
+                    let v = (gy as f64 + 0.5) / 16.0;
+                    let ix = ((u * w as f64) as usize).min(w - 1);
+                    let iy = ((v * h as f64) as usize).min(h - 1);
+                    let o = (iy * w + ix) * 3;
+                    let dst = (gy * 16 + gx) * 3;
+                    grid[dst] = rgb[o] as f32;
+                    grid[dst + 1] = rgb[o + 1] as f32;
+                    grid[dst + 2] = rgb[o + 2] as f32;
+                }
+            }
+            out.insert(icon_id, grid);
+        }
+        out
+    })
+}
+
+/// Match a single circular augment socket icon inside the 3×3 picker modal against embedded
+/// `assets/midway_aug_icons.bin` (`candidate_icon_ids` restricts to legal hero/Item/owned-souvenir icons).
+///
+/// When `is_cursed` is true, masks out the top-left quadrant (`u < 0.08 && v < 0.08`) where Dota 2
+/// draws the small red Eldritch eye badge over cursed positive augments.
+pub fn match_socket_aug_icon(
+    shot: &Shot,
+    cx: f64,
+    cy: f64,
+    rad_px: f64,
+    is_cursed: bool,
+    candidate_icon_ids: &[u16],
+) -> Option<u16> {
+    if shot.w <= 0 || shot.h <= 0 || rad_px < 4.0 || candidate_icon_ids.is_empty() {
+        return None;
+    }
+    let atlas = aug_icon_rgb16();
+    if atlas.is_empty() {
+        return None;
+    }
+
+    // Build active mask indices inside 16x16 circular disc.
+    let mut mask_idx: Vec<usize> = Vec::with_capacity(200);
+    for gy in 0..16 {
+        let v = (gy as f64 + 0.5) / 16.0 - 0.5;
+        for gx in 0..16 {
+            let u = (gx as f64 + 0.5) / 16.0 - 0.5;
+            if u * u + v * v > 0.42 * 0.42 {
+                continue;
+            }
+            if is_cursed && u < 0.08 && v < 0.08 {
+                continue;
+            }
+            mask_idx.push((gy * 16 + gx) * 3);
+        }
+    }
+    if mask_idx.is_empty() {
+        return None;
+    }
+    let n_vals = (mask_idx.len() * 3) as f32;
+
+    // Precompute z-scored candidate vectors on this mask.
+    let mut cand_vecs: Vec<(u16, Vec<f32>)> = Vec::with_capacity(candidate_icon_ids.len());
+    for &iid in candidate_icon_ids {
+        let Some(grid) = atlas.get(&iid) else {
+            continue;
+        };
+        let mut vals = Vec::with_capacity(mask_idx.len() * 3);
+        for &o in &mask_idx {
+            vals.push(grid[o]);
+            vals.push(grid[o + 1]);
+            vals.push(grid[o + 2]);
+        }
+        let mean = vals.iter().sum::<f32>() / n_vals;
+        let sd = (vals.iter().map(|x| (x - mean) * (x - mean)).sum::<f32>() / n_vals)
+            .sqrt()
+            .max(1.0);
+        for x in &mut vals {
+            *x = (*x - mean) / sd;
+        }
+        cand_vecs.push((iid, vals));
+    }
+    if cand_vecs.is_empty() {
+        return None;
+    }
+
+    let step = (shot.h as f64 / 2160.0) * 2.5;
+    let mut best_id = 0u16;
+    let mut best_dist = f32::MAX;
+    let mut patch_vals = Vec::with_capacity(mask_idx.len() * 3);
+
+    for dy in [-step, 0.0, step] {
+        for dx in [-step, 0.0, step] {
+            let x0 = cx + dx - rad_px;
+            let y0 = cy + dy - rad_px;
+            let span = 2.0 * rad_px;
+            patch_vals.clear();
+            for &o in &mask_idx {
+                let cell = o / 3;
+                let gx = cell % 16;
+                let gy = cell / 16;
+                let u = (gx as f64 + 0.5) / 16.0;
+                let v = (gy as f64 + 0.5) / 16.0;
+                let px_x = (x0 + u * span).round().clamp(0.0, (shot.w - 1) as f64) as i32;
+                let px_y = (y0 + v * span).round().clamp(0.0, (shot.h - 1) as f64) as i32;
+                let (r, g, b) = shot.px(px_x, px_y);
+                patch_vals.push(r);
+                patch_vals.push(g);
+                patch_vals.push(b);
+            }
+            let mean = patch_vals.iter().sum::<f32>() / n_vals;
+            let sd = (patch_vals.iter().map(|x| (x - mean) * (x - mean)).sum::<f32>() / n_vals)
+                .sqrt();
+            if sd < 4.0 {
+                continue;
+            }
+            for x in &mut patch_vals {
+                *x = (*x - mean) / sd;
+            }
+            for (iid, cvec) in &cand_vecs {
+                let d = l1_dist(&patch_vals, cvec);
+                if d < best_dist {
+                    best_dist = d;
+                    best_id = *iid;
+                }
+            }
+        }
+    }
+
+    if best_dist < 0.85 {
+        Some(best_id)
+    } else {
+        None
+    }
+}
 
 fn embedded_midway_db() -> Option<&'static MidwayDb> {
     EMBEDDED_MIDWAY_DB

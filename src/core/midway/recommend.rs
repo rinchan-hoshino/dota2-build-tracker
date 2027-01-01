@@ -1336,7 +1336,15 @@ pub fn build_midway_section_vms(
         };
 
         let raw_name = affix_name_by_id(lang, &af.id);
-        let display_name = if !carrier_badge.is_empty() {
+        let display_name = if af.pool == "Souvenir" && !carrier_badge.is_empty() {
+            // Preserve souvenir carrier name (e.g. `巫毒法杖 · 每次攻击伤害`) so souvenir-specific
+            // augments are never mistaken for generic attack/hero affixes in the right panel.
+            if raw_name.starts_with(&carrier_badge) {
+                raw_name
+            } else {
+                format!("{carrier_badge}·{raw_name}")
+            }
+        } else if !carrier_badge.is_empty() {
             strip_redundant_carrier_prefix(&raw_name, &carrier_badge)
         } else {
             raw_name

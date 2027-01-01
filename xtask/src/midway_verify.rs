@@ -1611,6 +1611,19 @@ fn render_midway_overlay_exact(
                     c.stroke_rect(pl, pt, pill_w, pill_h, 1, amber_frame);
                     c.draw_text_centered(&picker_lbl, pl, pt, pill_w, pill_h, 10.2, amber_frame);
                 }
+                SocketPickerKind::UpgradeSocket | SocketPickerKind::CleanseSocket => {
+                    let frame = if picker.kind == SocketPickerKind::UpgradeSocket {
+                        bright_gold
+                    } else {
+                        teal_frame
+                    };
+                    c.stroke_rect(rl, rt, rw, rh, 2, frame);
+                    let pl = (rl + (rw - pill_w) / 2).clamp(4, (w_dip as i32 - pill_w - 4).max(4));
+                    let pt = (rt - pill_h - 3).max(4);
+                    c.fill_rect(pl, pt, pill_w, pill_h, reward_card_bg);
+                    c.stroke_rect(pl, pt, pill_w, pill_h, 1, frame);
+                    c.draw_text_centered(&picker_lbl, pl, pt, pill_w, pill_h, 10.2, frame);
+                }
                 SocketPickerKind::Unusable => {
                     let pl = rl.clamp(4, (w_dip as i32 - pill_w - 4).max(4));
                     let pt = (rt + (rh - pill_h) / 2).clamp(4, (h_dip as i32 - pill_h - 4).max(4));
@@ -7553,6 +7566,367 @@ mod tests {
             rew.cards[pick_idx].id, "leave",
             "R12 Kez Recycleseus with 0-socket Magic Wand must directly box right-side Leave card; got {:?}",
             rew
+        );
+    }
+
+    #[test]
+    fn v070_real4k_r3_mars_pogo_picks_augment_upgrader() {
+        let pogo_path = std::path::Path::new(
+            "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1588575550216081458/input/0-image.png",
+        );
+        if !pogo_path.is_file() {
+            return;
+        }
+        let rgba = image::open(pogo_path)
+            .expect("open R3 Mars Pogo 4K screenshot")
+            .to_rgba8();
+        let shot = dbt::core::midway::mom_place::Shot::from_rgba_scaled(
+            rgba.width(),
+            rgba.height(),
+            rgba.as_raw(),
+            0,
+        );
+        let gsi_slots: [Option<String>; 9] = [
+            Some("item_boots".into()),
+            Some("item_boots_of_elves".into()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ];
+        let bar_slots =
+            dbt::core::midway::mom_icons::scan_bar_inventory_and_sockets(&shot, Some(&gsi_slots));
+        assert_eq!(bar_slots[0].used_sockets, 0, "R3 Mars Boots has 0 used sockets");
+        assert_eq!(
+            bar_slots[1].used_sockets, 1,
+            "R3 Mars Band of Elvenskin carries 1 filled green socket dot on the real 4K screenshot"
+        );
+
+        let db = dbt::core::midway::data::MidwayDb::from_json(include_bytes!(
+            "../../assets/midway_data.json"
+        ))
+        .expect("embedded midway_data.json");
+        let bag: Vec<String> = gsi_slots.iter().flatten().cloned().collect();
+        let place = dbt::core::midway::mom_place::Place::of(
+            dbt::core::midway::mom_place::PixelRect::new(0, 0, shot.w, shot.h),
+        );
+
+        let mut sess =
+            dbt::core::midway::MidwaySession::new_with_prefs(&db, Default::default(), false);
+        sess.select_hero(&db, "npc_dota_hero_mars");
+        sess.round = 3;
+        sess.round_confirmed = true;
+        sess.item_slots = gsi_slots.clone();
+        sess.bag = bag.clone();
+        // Seed a stale false-positive Eldritch curse on 0-socket Boots to verify bar calibration purges it!
+        sess.record_owned_aug(
+            &db,
+            dbt::core::midway::mom::build::OwnAug {
+                id: "item_dark_carnival_affix_eldritch_attached".into(),
+                tier: 1,
+                on: Some("item_boots".into()),
+            },
+        );
+
+        let models_dir = super::default_models_dir();
+        if dbt::core::midway::ocr_nn::has_all_models(&models_dir) {
+            let engine = dbt::core::midway::mom_engine::MomVisionEngine::load_from_dir(&models_dir)
+                .expect("load local OCR models");
+            let mut ctx = dbt::core::midway::mom::build::Ctx::default();
+            ctx.hero = "npc_dota_hero_mars".into();
+            ctx.round = 3;
+            ctx.bag = bag.clone();
+            let analysis = engine
+                .analyze_shot(&shot, &ctx, 1.0)
+                .expect("analyze R3 Mars Pogo 4K frame");
+            assert!(
+                analysis.reward.is_some(),
+                "R3 Mars Pogo 3-pick dialog must be recognized on real 4K screenshot"
+            );
+            sess.apply_mom_analysis(&db, analysis, 1000);
+        } else {
+            let mom = dbt::core::midway::mom_engine::embedded_mom_data_zh();
+            let sc = dbt::core::midway::mom::read::Screen {
+                ar: 16.0 / 9.0,
+                lines: vec![
+                    dbt::core::midway::mom::read::Line {
+                        s: "RANDOM AUGMENT".into(),
+                        raw: "随机强化".into(),
+                        x: 0.41,
+                        y: 0.42,
+                        w: 0.08,
+                        h: 0.025,
+                    },
+                    dbt::core::midway::mom::read::Line {
+                        s: "AUGMENT UPGRADER".into(),
+                        raw: "强化升级工具".into(),
+                        x: 0.54,
+                        y: 0.42,
+                        w: 0.08,
+                        h: 0.025,
+                    },
+                    dbt::core::midway::mom::read::Line {
+                        s: "AUGMENT CLEANSER".into(),
+                        raw: "2个强化净化工具".into(),
+                        x: 0.68,
+                        y: 0.42,
+                        w: 0.08,
+                        h: 0.025,
+                    },
+                ],
+                icons: vec![],
+                pins: vec![],
+            };
+            let mut ctx = dbt::core::midway::mom::build::Ctx::default();
+            ctx.hero = "npc_dota_hero_mars".into();
+            ctx.round = 3;
+            ctx.bag = bag.clone();
+            let raw_rew = dbt::core::midway::mom::advise::reward(mom, &sc, &ctx)
+                .expect("Pogo 3-card dialog must parse");
+            let rew_ov = dbt::core::midway::mom_engine::reward_to_overlay(&raw_rew, &place);
+            sess.bar_item_sockets = bar_slots
+                .iter()
+                .filter_map(|s| s.item_id.clone().map(|id| (id, s.used_sockets, s.empty_sockets)))
+                .collect();
+            sess.tracked_augs.clear();
+            sess.reward = Some(rew_ov);
+            sess.recompute(&db, 1000);
+        }
+
+        assert!(
+            sess.tracked_augs.is_empty(),
+            "0-socket bottom-bar visual scan must purge false Eldritch curse from tracked_augs: {:?}",
+            sess.tracked_augs
+        );
+        let rew = sess
+            .overlay
+            .reward
+            .as_ref()
+            .expect("R3 Mars Pogo reward overlay must be active");
+        assert_eq!(rew.npc_en, "Pogo");
+        let pick_idx = rew.pick_idx.expect("Pogo must select a winning card");
+        assert_eq!(
+            rew.cards[pick_idx].id, "buy",
+            "R3 Mars Pogo MUST recommend middle card 强化升级工具 (`buy`), NOT Cleanse! got: {:?}",
+            rew
+        );
+        assert!(
+            rew.cards[pick_idx].win_delta > 0.0,
+            "Pogo buy win_delta must come from real visitor_stats (> 0): {:?}",
+            rew.cards[pick_idx]
+        );
+    }
+
+    #[test]
+    fn v070_real4k_r4_mars_upgrade_modal_picks_phase_boots_socket() {
+        let upg_path = std::path::Path::new(
+            "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1588576316607832284/input/0-image.png",
+        );
+        if !upg_path.is_file() {
+            return;
+        }
+        let rgba = image::open(upg_path)
+            .expect("open R4 Mars AugmentUpgrade 4K screenshot")
+            .to_rgba8();
+        let shot = dbt::core::midway::mom_place::Shot::from_rgba_scaled(
+            rgba.width(),
+            rgba.height(),
+            rgba.as_raw(),
+            0,
+        );
+        let place = dbt::core::midway::mom_place::Place::of(
+            dbt::core::midway::mom_place::PixelRect::new(0, 0, shot.w, shot.h),
+        );
+        let db = dbt::core::midway::data::MidwayDb::from_json(include_bytes!(
+            "../../assets/midway_data.json"
+        ))
+        .expect("embedded midway_data.json");
+
+        let gsi_slots: [Option<String>; 9] = [
+            Some("item_phase_boots".into()),
+            Some("item_boots_of_elves".into()),
+            Some("item_lifesteal".into()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ];
+        let bag: Vec<String> = gsi_slots.iter().flatten().cloned().collect();
+
+        // 1. Verify detailed per-socket visual scanner on real 4K pixels:
+        //    - Slot 0 (Phase Boots): k=0 pure Eldritch curse (tier=0), k=1 T2 green Arena of Blood (cursed)
+        //    - Slot 1 (Band of Elvenskin): k=0 T2 green God's Rebuke (cursed)
+        //    - Slot 2 (Morbid Mask): 0 filled, 4 empty
+        let (summary, detailed) = dbt::core::midway::pregame::scan_socket_picker_detailed(
+            &shot,
+            &place,
+            &db,
+            "npc_dota_hero_mars",
+            &[],
+        );
+        assert_eq!(summary[0].filled, 2, "Phase Boots must scan 2 filled sockets: {:?}", summary[0]);
+        assert_eq!(summary[1].filled, 1, "Band of Elvenskin must scan 1 filled socket: {:?}", summary[1]);
+        assert_eq!(summary[2].filled, 0, "Morbid Mask must scan 0 filled sockets: {:?}", summary[2]);
+        assert_eq!(summary[2].empty, 4, "Morbid Mask must scan 4 empty sockets: {:?}", summary[2]);
+
+        assert!(
+            detailed[0][0].is_pure_eldritch && detailed[0][0].is_cursed && detailed[0][0].tier == 0,
+            "Slot 0 k=0 must be classified as standalone pure Eldritch curse: {:?}",
+            detailed[0][0]
+        );
+        assert!(
+            !detailed[0][1].is_pure_eldritch && detailed[0][1].tier == 2 && detailed[0][1].is_cursed,
+            "Slot 0 k=1 must be classified as T2 cursed positive augment: {:?}",
+            detailed[0][1]
+        );
+        assert!(
+            detailed[0][1].matched_icon_id.is_some(),
+            "Slot 0 k=1 must match official icon in midway_aug_icons.bin: {:?}",
+            detailed[0][1]
+        );
+        assert!(
+            !detailed[1][0].is_pure_eldritch && detailed[1][0].tier == 2 && detailed[1][0].is_cursed,
+            "Slot 1 k=0 must be classified as T2 cursed positive augment: {:?}",
+            detailed[1][0]
+        );
+
+        // 2. Full end-to-end pipeline (OCR + modal detection + session overlay):
+        let mut sess =
+            dbt::core::midway::MidwaySession::new_with_prefs(&db, Default::default(), false);
+        sess.select_hero(&db, "npc_dota_hero_mars");
+        sess.round = 4;
+        sess.round_confirmed = true;
+        sess.item_slots = gsi_slots.clone();
+        sess.bag = bag.clone();
+
+        let models_dir = super::default_models_dir();
+        let analysis = if dbt::core::midway::ocr_nn::has_all_models(&models_dir) {
+            let engine = dbt::core::midway::mom_engine::MomVisionEngine::load_from_dir(&models_dir)
+                .expect("load local OCR models");
+            let mut ctx = dbt::core::midway::mom::build::Ctx::default();
+            ctx.hero = "npc_dota_hero_mars".into();
+            ctx.round = 4;
+            ctx.bag = bag.clone();
+            let a = engine
+                .analyze_shot(&shot, &ctx, 1.0)
+                .expect("analyze R4 Mars AugmentUpgrade 4K frame");
+            let sp = a
+                .socket_picker_scan
+                .as_ref()
+                .expect("Real 4K OCR must detect `选择强化来升级` modal without preview card!");
+            assert_eq!(
+                sp.mode,
+                dbt::core::midway::pregame::SocketPickerMode::Upgrade,
+                "Modal mode must be SocketPickerMode::Upgrade"
+            );
+            a
+        } else {
+            dbt::core::midway::mom_engine::MomFrameAnalysis {
+                shop: Default::default(),
+                raw_reward: None,
+                reward: None,
+                hero_pick_scan: None,
+                perk_modal_scan: None,
+                socket_picker_scan: Some(dbt::core::midway::mom_engine::RawSocketPickerScan {
+                    mode: dbt::core::midway::pregame::SocketPickerMode::Upgrade,
+                    affix_id: String::new(),
+                    affix_zh: String::new(),
+                    tier: 0,
+                    frame_rect: dbt::core::midway::mom_place::PixelRect::new(0, 0, shot.w, shot.h),
+                    slot_gears: Some(summary),
+                    detailed_gears: Some(detailed.clone()),
+                }),
+                item_slots: gsi_slots.clone(),
+                has_shard: false,
+                has_scepter: false,
+                has_live_frame: true,
+                souvenirs: Vec::new(),
+                mates: Vec::new(),
+                lives: Some(3),
+                teammate_inv: Vec::new(),
+                bar_item_sockets: Vec::new(),
+                bar_slot_dots: [(0, 0); 6],
+                round: Some((4, true)),
+                in_combat: false,
+                combat_signal: dbt::core::midway::mom_engine::CombatSignal::ExplicitSafe,
+                hero_from_screen: None,
+                screen_lines: Vec::new(),
+                hud_plus_buttons: Vec::new(),
+            }
+        };
+
+        sess.apply_mom_analysis(&db, analysis.clone(), 1000);
+        let sp_ov = sess
+            .overlay
+            .socket_picker
+            .as_ref()
+            .expect("AugmentUpgrade overlay must be emitted in Kit mode");
+        assert_eq!(
+            sp_ov.kind,
+            dbt::core::midway::pregame::SocketPickerKind::UpgradeSocket
+        );
+        assert_eq!(
+            sp_ov.target_slot,
+            Some(0),
+            "Must highlight Phase Boots (slot 0, permanent kit item), NOT disposable Band of Elvenskin (slot 1): {:?}",
+            sp_ov
+        );
+        assert_eq!(
+            sp_ov.target_socket_k,
+            Some(1),
+            "Must highlight Phase Boots socket k=1 (T2 upgradeable gear), NOT k=0 pure Eldritch curse: {:?}",
+            sp_ov
+        );
+        assert_eq!(sp_ov.target_item_id.as_deref(), Some("item_phase_boots"));
+        let exp_rect = dbt::core::midway::pregame::socket_picker_gear_rect(&place, 0, 1);
+        assert!(
+            (sp_ov.rect.x - exp_rect.x).abs() < 1e-4
+                && (sp_ov.rect.y - exp_rect.y).abs() < 1e-4
+                && (sp_ov.rect.w - exp_rect.w).abs() < 1e-4
+                && (sp_ov.rect.h - exp_rect.h).abs() < 1e-4,
+            "Highlight box must match exact 4K single-socket rect {:?}, got {:?}",
+            exp_rect,
+            sp_ov.rect
+        );
+
+        // 3. AugmentCleanse mode on the same scanned board prefers cursed socket on permanent Phase Boots (slot 0)
+        let cleanse_ov = dbt::core::midway::pregame::resolve_socket_picker_tool_overlay(
+            &place,
+            &db,
+            &sess.board,
+            dbt::core::midway::pregame::SocketPickerMode::Cleanse,
+            "npc_dota_hero_mars",
+            4,
+            &gsi_slots,
+            &bag,
+            false,
+            false,
+            &[],
+            &detailed,
+            &[],
+            &[],
+        );
+        assert_eq!(
+            cleanse_ov.kind,
+            dbt::core::midway::pregame::SocketPickerKind::CleanseSocket
+        );
+        assert_eq!(
+            cleanse_ov.target_slot,
+            Some(0),
+            "Cleanse must prioritize permanent Phase Boots (slot 0) over disposable Band of Elvenskin: {:?}",
+            cleanse_ov
+        );
+
+        // 4. Switching Augments panel to Custom mode disables automatic 3×3 tool overlay
+        sess.set_augments_mode(&db, dbt::core::model::MidwaySectionMode::Custom);
+        assert!(
+            sess.overlay.socket_picker.is_none(),
+            "Augments Custom mode must suppress AugmentUpgrade 3×3 overlay"
         );
     }
 }

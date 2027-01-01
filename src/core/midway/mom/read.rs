@@ -87,14 +87,65 @@ fn price(ls: &[L], x: f64, y0: f64, y1: f64, w: f64) -> Option<(i32, i32)> {
 
 /// every number of a line: "+1.5" -> 1.5
 fn numbers_in(s: &str) -> Vec<f64> { s.split(|c: char| !c.is_ascii_digit() && c != '.').filter_map(|x| x.trim_matches('.').parse().ok()).collect() }
+/// True only when an OCR line below an augment's rarity banner represents a genuine Eldritch
+/// weakness/curse line (either negative stat `-8`/`−6`, or positive-signed cost/cooldown/mana/
+/// damage-taken penalty such as `商店物品价格: +2%`), and NEVER a regular positive `+` stat line.
+fn is_eldritch_penalty_line(s: &L, a: &Affix) -> bool {
+    let sep = if s.s.contains(':') {
+        ':'
+    } else if s.s.contains('：') {
+        '：'
+    } else {
+        return false;
+    };
+    let mut parts = s.s.splitn(2, sep);
+    let label_raw = parts.next().unwrap_or("");
+    let rhs = parts.next().unwrap_or("");
+    let label_norm = norm(label_raw);
+    if label_norm.len() >= 3
+        && a.stats
+            .iter()
+            .any(|x| label_norm == x.label || close(&label_norm, &x.label).is_some())
+    {
+        return false;
+    }
+    if rhs.contains(['-', '\u{2212}']) {
+        return true;
+    }
+    if rhs.contains('+') {
+        let low_en = label_raw.to_ascii_lowercase();
+        let raw_zh = s.raw;
+        let is_cost_penalty = [
+            "cost",
+            "price",
+            "cooldown",
+            "mana",
+            "damage taken",
+            "taken",
+            "delay",
+            "penalty",
+        ]
+        .iter()
+        .any(|kw| low_en.contains(kw))
+            || ["价格", "花费", "冷却", "魔法消耗", "受到伤害", "承受", "延迟", "惩罚"]
+                .iter()
+                .any(|kw| raw_zh.contains(kw) || label_raw.contains(kw));
+        return is_cost_penalty;
+    }
+    false
+}
+
 /// an augment title at line `l` with its stat lines and rarity under it
 fn augment(d: &Data, hero: &str, ls: &[L], l: &L) -> Option<(Aug, f64)> {
     if l.n.len() < 3 { return None; }
     let below: Vec<&L> = ls.iter().filter(|s| s.y > l.y + 0.008 && s.y < l.y + 0.105 && s.x > l.x - 0.012 && s.x < l.x + 0.09).collect();
     // Windows does not find the short rarity words in Chinese; the numbers of the augment tell the rarity then
-    let tl = match below.iter().filter(|s| tier(&s.n) > 0 || s.n == "eldritch").min_by(|a, b| a.y.total_cmp(&b.y)) { Some(l) => (l.y, tier(&l.n).max(1)), None if d.game == "zh" => (l.y + 0.06, 0), None => return None };
-    let t = tl.1;
-    let st: Vec<(String, &str)> = below.iter().filter(|s| s.y < tl.0 && (s.s.contains(':') || s.s.contains('+') || s.s.contains('-'))).map(|s| (norm(s.s.split([':', '+', '-', '\u{2212}']).next().unwrap_or("")).trim_end_matches(|c: char| c.is_ascii_digit()).to_string(), s.s)).collect();
+    let (tl_y, t, tl_seen) = match below.iter().filter(|s| tier(&s.n) > 0 || s.n == "eldritch").min_by(|a, b| a.y.total_cmp(&b.y)) {
+        Some(line) => (line.y, tier(&line.n).max(1), true),
+        None if d.game == "zh" => (l.y + 0.06, 0, false),
+        None => return None,
+    };
+    let st: Vec<(String, &str)> = below.iter().filter(|s| s.y < tl_y && (s.s.contains(':') || s.s.contains('+') || s.s.contains('-'))).map(|s| (norm(s.s.split([':', '+', '-', '\u{2212}']).next().unwrap_or("")).trim_end_matches(|c: char| c.is_ascii_digit()).to_string(), s.s)).collect();
     let mut best: Option<(f64, &Affix, usize)> = None;
     for a in d.affixes.iter().filter(|a| a.pool != "EventNPC" && (a.hero.is_empty() || a.hero == hero)) {
         let Some(e) = close(&l.n, &a.key) else { continue };
@@ -121,9 +172,21 @@ fn augment(d: &Data, hero: &str, ls: &[L], l: &L) -> Option<(Aug, f64)> {
         if best.as_ref().is_none_or(|b| sc > b.0) { best = Some((sc, a, t)); }
     }
     let (_, a, t) = best?;
-    // an Eldritch weakness is written under the rarity (negative stats `-8`/`-6` or positive cost penalty `+2%`)
-    let pen = ls.iter().find(|s| s.y > tl.0 + 0.012 && s.y < tl.0 + 0.036 && s.x > l.x - 0.012 && s.x < l.x + 0.03 && s.s.contains(':') && s.s.contains(['-', '\u{2212}', '+'])).map(|s| s.s.split_whitespace().collect::<Vec<_>>().join(" "));
-    Some((Aug { id: a.id.clone(), tier: t, pen }, tl.0))
+    // an Eldritch weakness is written strictly under a detected rarity banner (never a positive `+` stat line)
+    let pen = if tl_seen {
+        ls.iter()
+            .find(|s| {
+                s.y > tl_y + 0.012
+                    && s.y < tl_y + 0.036
+                    && s.x > l.x - 0.012
+                    && s.x < l.x + 0.03
+                    && is_eldritch_penalty_line(s, a)
+            })
+            .map(|s| s.s.split_whitespace().collect::<Vec<_>>().join(" "))
+    } else {
+        None
+    };
+    Some((Aug { id: a.id.clone(), tier: t, pen }, tl_y))
 }
 
 /// Read the augment preview card displayed above Dota 2's 3×3 socket-picker modal

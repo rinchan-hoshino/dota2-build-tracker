@@ -613,6 +613,45 @@ fn render_socket_picker_overlay(
             stroke_round_rect(dc, pill, 4.0, DARK_INK, 1.2);
             draw_text_simple(dc, gfx, &disp_picker_label, f_sub, pill, DARK_INK);
         }
+        SocketPickerKind::UpgradeSocket | SocketPickerKind::CleanseSocket => {
+            let is_upgrade = picker.kind == SocketPickerKind::UpgradeSocket;
+            let frame_col = if is_upgrade {
+                PRIMARY_GOLD_FRAME
+            } else {
+                BUY_GREEN_FRAME
+            };
+            let pill_bg = if is_upgrade {
+                PRIMARY_GOLD_FRAME
+            } else {
+                BUY_GREEN_PILL_BG
+            };
+            draw_outer_glow(
+                dc,
+                r,
+                if is_upgrade { 244 } else { 78 },
+                if is_upgrade { 196 } else { 222 },
+                if is_upgrade { 72 } else { 142 },
+                0.34,
+                5.0,
+            );
+            stroke_round_rect(dc, r, 6.0, DARK_HALO, 4.0);
+            stroke_round_rect(dc, r, 6.0, frame_col, 2.4);
+            let desired_w =
+                (estimate_label_width(&disp_picker_label, 10.0) + 14.0).clamp(52.0, 160.0);
+            let pill_h = 18.0_f32;
+            let cx = (r.left + r.right) * 0.5;
+            let left = (cx - desired_w * 0.5).clamp(4.0, (w_dip - desired_w - 4.0).max(4.0));
+            let top = (r.top - pill_h - 4.0).max(4.0);
+            let pill = D2D_RECT_F {
+                left,
+                top,
+                right: left + desired_w,
+                bottom: top + pill_h,
+            };
+            fill_round_rect(dc, pill, 4.0, pill_bg);
+            stroke_round_rect(dc, pill, 4.0, DARK_INK, 1.2);
+            draw_text_simple(dc, gfx, &disp_picker_label, f_sub, pill, DARK_INK);
+        }
         SocketPickerKind::Unusable => {
             let is_pollution_hold = matches!(picker.tag, SocketHintTag::HoldAvoidPollution);
             if matches!(

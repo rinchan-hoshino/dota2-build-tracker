@@ -1219,6 +1219,18 @@ pub fn resolve_hud_skill_rects(
 // 4. In-Game 3×3 Augment Socket-Picker Modal (`选择槽孔应用这个强化至`)
 // ============================================================================
 
+/// Active 3×3 modal family detected from the modal title bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SocketPickerMode {
+    /// `选择槽孔应用这个强化至` / `SELECT A SOCKET TO APPLY THIS AUGMENT TO` (has preview card above).
+    #[default]
+    Apply,
+    /// `选择强化来升级` / `SELECT AN AUGMENT TO UPGRADE` (no preview card; pick one `<T4` filled socket).
+    Upgrade,
+    /// `选择强化来净化` / `SELECT AN AUGMENT TO CLEANSE` (no preview card; pick one cursed filled socket).
+    Cleanse,
+}
+
 /// Visual highlight style for the 3×3 socket-picker modal overlay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SocketPickerKind {
@@ -1228,6 +1240,10 @@ pub enum SocketPickerKind {
     AnySocket,
     /// Amber/neutral frame on a disposable non-core transition item (sellable to clear weight pollution).
     TransitionCarrier,
+    /// Tight gold frame on a single `<T4` filled socket gear inside `选择强化来升级`.
+    UpgradeSocket,
+    /// Tight highlight frame on a single cursed socket gear inside `选择强化来净化`.
+    CleanseSocket,
     /// Close `[×]` guide frame; soft muted or amber pill left of `[×]`.
     Unusable,
 }
@@ -1251,6 +1267,16 @@ pub enum SocketHintTag {
     HoldAvoidPollution,
     InheritAny,
     SocketAny,
+    /// Single-socket upgrade recommendation (`升阶 T{from_tier}→T{from_tier+1}`).
+    UpgradeSocket {
+        from_tier: u8,
+    },
+    /// Single-socket Eldritch curse cleanse recommendation.
+    CleanseSocket,
+    /// No positive `<T4` upgrade target worth spending the Upgrader on right now (`点×留工具`).
+    NoUpgradeTarget,
+    /// No cursed socket worth spending the Cleanser on right now (`点×留工具`).
+    NoCleanseTarget,
     HoldFor {
         item_id: String,
     },
@@ -1265,14 +1291,31 @@ pub struct SocketPickerOverlay {
     pub kind: SocketPickerKind,
     /// Highlighted `0..9` inventory/backpack slot index (`None` when `kind == Unusable`).
     pub target_slot: Option<u8>,
+    /// Highlighted `0..4` socket gear index within `target_slot` for `UpgradeSocket` / `CleanseSocket`.
+    pub target_socket_k: Option<u8>,
     /// Target item ID when `target_slot` is `Some`.
     pub target_item_id: Option<String>,
-    /// Screen-normalized `[0, 1]` rect of the highlighted 3×3 cell (or title-bar right anchor for `Unusable`).
+    /// Screen-normalized `[0, 1]` rect of the highlighted 3×3 cell, single socket gear, or `[×]` button.
     pub rect: NormRect,
     /// Strongly typed overlay corner tag formatted by `i18n::format_socket_hint_tag`.
     pub tag: SocketHintTag,
     /// True when the offered augment matches a user-starred augment or `"skill:<id>"`.
     pub is_starred: bool,
+}
+
+/// Detailed visual scan of one filled augment socket gear inside a 3×3 modal cell.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ScannedSocketGear {
+    /// Socket index `0..7` left-to-right inside the cell.
+    pub socket_k: u8,
+    /// Rarity tier (`1=Common/White, 2=Uncommon/Green, 3=Rare/Blue, 4=Legendary/Gold`; `0` = pure Eldritch).
+    pub tier: u8,
+    /// True for standalone pure Eldritch curse (giant red eye, no rarity gear; cleansable, NOT upgradeable).
+    pub is_pure_eldritch: bool,
+    /// True if cursed (either `is_pure_eldritch` OR top-left red Eldritch eye badge on a positive augment).
+    pub is_cursed: bool,
+    /// Visually matched icon ID in `assets/midway_aug_icons.bin` (`None` for pure Eldritch or low-confidence).
+    pub matched_icon_id: Option<u16>,
 }
 
 /// Visual socket-gear scan result for one cell of Dota 2's 3×3 augment socket-picker modal.
@@ -1316,6 +1359,14 @@ pub fn scan_socket_picker_gears_in_rects(
         let rx = (0.030f64 * cw).max(1.0);
         let ry = (0.22f64 * ch).max(1.0);
         let cy = rect.top as f64 + 0.50 * ch;
+        // Measure this cell's own blank right-edge interior luminance (`x_rel ≈ 0.94`) so empty
+        // sockets are distinguished accurately across both main-bag rows, darker backpack row 2,
+        // and dimmed Upgrade/Cleanse modals without a single fragile fixed threshold.
+        let bg_x = (rect.left as f64 + 0.94 * cw).round().clamp(0.0, (shot.w - 1) as f64) as i32;
+        let bg_y = cy.round().clamp(0.0, (shot.h - 1) as f64) as i32;
+        let (bgr, bgg, bgb) = shot.px(bg_x, bg_y);
+        let cell_bg_lum = 0.299 * bgr as f64 + 0.587 * bgg as f64 + 0.114 * bgb as f64;
+        let empty_lum_thresh = (cell_bg_lum - 3.5).clamp(13.0, 24.0);
         let mut filled: u8 = 0;
         let mut empty: u8 = 0;
 
@@ -1350,7 +1401,7 @@ pub fn scan_socket_picker_gears_in_rects(
                     let sat = rf.max(gf).max(bf) - rf.min(gf).min(bf);
                     total += 1;
                     lum_sum += lum;
-                    if lum < 13.0 && sat < 12.0 {
+                    if lum < empty_lum_thresh && sat < 12.0 {
                         black_cnt += 1;
                     }
                     if lum > 55.0 || sat > 32.0 || (rf - bf) > 18.0 {
@@ -1376,11 +1427,8 @@ pub fn scan_socket_picker_gears_in_rects(
     out
 }
 
-/// Scan all 9 cells of Dota 2's full-screen 3×3 socket-picker modal using `socket_picker_cell_rect`.
-/// Auto-detects small horizontal modal offsets (e.g. `0.4776` vs `0.4937` depending on shop/borderless
-/// framing) by locating cell 0's left inner border (`rgb≈21..32` right after a `lum<10` frame edge),
-/// so gear k=0 never drifts into the item icon and red Eldritch + empty sockets always read cleanly.
-pub fn scan_socket_picker_gears(shot: &Shot, place: &Place) -> [SocketSlotVisual; 9] {
+/// Detect horizontal pixel offset of cell 0's left inner border on 3×3 socket modals.
+fn detect_socket_picker_x_shift(shot: &Shot, place: &Place) -> i32 {
     let nr0 = socket_picker_cell_rect(place, 0);
     let default_x0 = (nr0.x as f64 * shot.w as f64).round() as i32;
     let probe_y = (((nr0.y + nr0.h * 0.14) as f64) * shot.h as f64)
@@ -1388,10 +1436,7 @@ pub fn scan_socket_picker_gears(shot: &Shot, place: &Place) -> [SocketSlotVisual
         .clamp(0.0, (shot.h - 1).max(0) as f64) as i32;
     let search_lo = (default_x0 - (0.015 * shot.w as f64) as i32).max(1);
     let search_hi = (default_x0 + (0.025 * shot.w as f64) as i32).min(shot.w - 8);
-    let mut x_shift = 0i32;
     if shot.w > 200 && shot.h > 200 && search_lo < search_hi {
-        // Cell 0's left edge has a sharp black border (`r,g,b < 8`) immediately followed by
-        // flat dark-slate cell header interior (`18..=36`, low saturation).
         let is_black = |x: i32| {
             let (r, g, b) = shot.px(x, probe_y);
             r < 10.0 && g < 10.0 && b < 10.0
@@ -1406,12 +1451,17 @@ pub fn scan_socket_picker_gears(shot: &Shot, place: &Place) -> [SocketSlotVisual
         };
         for x in search_lo..search_hi {
             if is_black(x - 1) && is_cell_bg(x) && is_cell_bg(x + 2) && is_cell_bg(x + 5) {
-                x_shift = x - default_x0;
-                break;
+                return x - default_x0;
             }
         }
     }
+    0
+}
 
+/// Scan all 9 cells of Dota 2's full-screen 3×3 socket-picker modal using `socket_picker_cell_rect`.
+/// Auto-detects small horizontal modal offsets by locating cell 0's left inner border.
+pub fn scan_socket_picker_gears(shot: &Shot, place: &Place) -> [SocketSlotVisual; 9] {
+    let x_shift = detect_socket_picker_x_shift(shot, place);
     let mut rects = [PixelRect::new(0, 0, 0, 0); 9];
     for (idx, slot_rect) in rects.iter_mut().enumerate() {
         let nr = socket_picker_cell_rect(place, idx);
@@ -1424,45 +1474,256 @@ pub fn scan_socket_picker_gears(shot: &Shot, place: &Place) -> [SocketSlotVisual
     scan_socket_picker_gears_in_rects(shot, &rects)
 }
 
-/// Find the normalized Y coordinate of Dota 2's 3×3 augment socket-picker modal title line.
-/// Covers both closed-shop and shop-overlaid positions across 16:9 / 16:10 / 21:9 aspect ratios.
-pub fn find_socket_picker_title_y(lines: &[Line]) -> Option<f64> {
+/// Detailed per-socket visual scan for 3×3 augment tool modals (`选择强化来升级` / `选择强化来净化` /
+/// `选择槽孔应用这个强化至`). Classifies each filled socket gear's rarity tier (`1..4`), standalone
+/// pure Eldritch curse vs top-left Eldritch eye badge (`is_cursed`), and matches the inner icon
+/// against `assets/midway_aug_icons.bin` filtered to legal candidate icons for `(hero_npc, souvenirs)`.
+pub fn scan_socket_picker_detailed(
+    shot: &Shot,
+    place: &Place,
+    db: &MidwayDb,
+    hero_npc: &str,
+    souvenirs: &[String],
+) -> ([SocketSlotVisual; 9], [Vec<ScannedSocketGear>; 9]) {
+    let summary = scan_socket_picker_gears(shot, place);
+    let mut detailed: [Vec<ScannedSocketGear>; 9] = Default::default();
+    if shot.w <= 200 || shot.h <= 200 {
+        return (summary, detailed);
+    }
+
+    // Build deduplicated legal candidate icon IDs for this hero + Item pool + owned souvenirs.
+    let owned_souv_ids: HashSet<&str> = souvenirs
+        .iter()
+        .filter_map(|s| db.souvenir(s).map(|sv| sv.id.as_str()))
+        .collect();
+    let mut cand_set: HashSet<u16> = HashSet::new();
+    for af in &db.raw.affixes {
+        if af.pool == "EventNPC" || af.pool == "Eldritch" {
+            continue;
+        }
+        if !af.hero.is_empty() && !hero_npc.is_empty() && af.hero != hero_npc {
+            continue;
+        }
+        if af.pool == "Souvenir" && !owned_souv_ids.contains(af.target.as_str()) {
+            continue;
+        }
+        if let Some(iid) = db
+            .aug_icon_id(&af.id, &af.target)
+            .or_else(|| db.aug_icon_id(&af.short, ""))
+        {
+            cand_set.insert(iid);
+        }
+    }
+    let candidate_icon_ids: Vec<u16> = cand_set.into_iter().collect();
+
+    let x_shift = detect_socket_picker_x_shift(shot, place) as f64;
+    let sw = shot.w as f64;
+    let sh = shot.h as f64;
+
+    for slot_idx in 0..9 {
+        let filled_cnt = summary[slot_idx].filled.min(7) as usize;
+        if filled_cnt == 0 {
+            continue;
+        }
+        for k in 0..filled_cnt {
+            let gr = socket_picker_gear_rect(place, slot_idx, k);
+            let cx = (gr.x as f64 + gr.w as f64 * 0.5) * sw + x_shift;
+            let cy = (gr.y as f64 + gr.h as f64 * 0.5) * sh;
+            let rx = (gr.w as f64 * sw * 0.5).max(4.0);
+            let ry = (gr.h as f64 * sh * 0.5).max(4.0);
+
+            // 1. Sample unoccluded outer gear rim (right half + bottom-left quadrant, skipping top-left
+            //    where the small red Eldritch eye badge sits on cursed positive augments) AND inner disc.
+            let x0 = ((cx - rx * 1.10).floor() as i32).clamp(0, shot.w - 1);
+            let x1 = ((cx + rx * 1.10).ceil() as i32).clamp(0, shot.w - 1);
+            let y0 = ((cy - ry * 1.10).floor() as i32).clamp(0, shot.h - 1);
+            let y1 = ((cy + ry * 1.10).ceil() as i32).clamp(0, shot.h - 1);
+
+            let (mut rim_n, mut grn_n, mut blu_n, mut gld_n, mut wht_n, mut eld_rim_n) =
+                (0u32, 0u32, 0u32, 0u32, 0u32, 0u32);
+            let (mut inner_n, mut inner_red_n) = (0u32, 0u32);
+            let (mut tl_n, mut tl_red_n) = (0u32, 0u32);
+
+            for yy in y0..=y1 {
+                let ny = (yy as f64 - cy) / ry;
+                for xx in x0..=x1 {
+                    let nx = (xx as f64 - cx) / rx;
+                    let dist = (nx * nx + ny * ny).sqrt();
+                    let (r, g, b) = shot.px(xx, yy);
+                    let sat = r.max(g).max(b) - r.min(g).min(b);
+                    let lum = 0.299 * r + 0.587 * g + 0.114 * b;
+
+                    if dist <= 0.55 {
+                        inner_n += 1;
+                        if r > 145.0 && (r - g) > 65.0 && (r - b) > 55.0 {
+                            inner_red_n += 1;
+                        }
+                    }
+
+                    // Top-left Eldritch eye badge zone
+                    if (-0.95..=-0.02).contains(&nx) && (-1.05..=-0.05).contains(&ny) {
+                        tl_n += 1;
+                        if r > 145.0 && (r - g) > 70.0 && (r - b) > 60.0 {
+                            tl_red_n += 1;
+                        }
+                    }
+
+                    // Unoccluded outer rarity gear rim (exclude top-left quadrant)
+                    if (0.72..=1.10).contains(&dist) && !(nx < 0.0 && ny < 0.0) {
+                        rim_n += 1;
+                        if g > 110.0 && (g - r) > 30.0 && (g - b) > 30.0 {
+                            grn_n += 1;
+                        } else if b > 120.0 && (b - r) > 30.0 && g > 60.0 {
+                            blu_n += 1;
+                        } else if r > 160.0
+                            && g > 100.0
+                            && b < 85.0
+                            && (r - b) > 65.0
+                            && (r - g) < 85.0
+                        {
+                            gld_n += 1;
+                        } else if lum > 120.0 && sat < 26.0 {
+                            wht_n += 1;
+                        } else if (r > 65.0 && b > 65.0 && g < 62.0 && (r + b) > g * 2.3)
+                            || (r > 115.0 && (r - g) > 50.0 && (r - b) > 40.0)
+                        {
+                            eld_rim_n += 1;
+                        }
+                    }
+                }
+            }
+
+            let rim_f = rim_n.max(1) as f64;
+            let inner_f = inner_n.max(1) as f64;
+            let tl_f = tl_n.max(1) as f64;
+
+            let max_tier_votes = grn_n.max(blu_n).max(gld_n).max(wht_n);
+            let inner_red_frac = inner_red_n as f64 / inner_f;
+            let eld_rim_frac = eld_rim_n as f64 / rim_f;
+            let tl_red_frac = tl_red_n as f64 / tl_f;
+
+            let is_pure_eldritch = (max_tier_votes as f64 / rim_f) < 0.08
+                && (inner_red_frac >= 0.25 || eld_rim_frac >= 0.14);
+
+            let (tier, is_cursed, matched_icon_id) = if is_pure_eldritch {
+                (0u8, true, None)
+            } else {
+                let tier = if grn_n == max_tier_votes && grn_n >= (rim_f * 0.08) as u32 {
+                    2
+                } else if blu_n == max_tier_votes && blu_n >= (rim_f * 0.08) as u32 {
+                    3
+                } else if gld_n == max_tier_votes && gld_n >= (rim_f * 0.08) as u32 {
+                    4
+                } else {
+                    1
+                };
+                let is_cursed = tl_red_frac >= 0.10;
+                let icon_rad = (0.0116 * sh).max(8.0);
+                let matched_icon_id = crate::core::midway::mom_icons::match_socket_aug_icon(
+                    shot,
+                    cx,
+                    cy,
+                    icon_rad,
+                    is_cursed,
+                    &candidate_icon_ids,
+                );
+                (tier, is_cursed, matched_icon_id)
+            };
+
+            detailed[slot_idx].push(ScannedSocketGear {
+                socket_k: k as u8,
+                tier,
+                is_pure_eldritch,
+                is_cursed,
+                matched_icon_id,
+            });
+        }
+    }
+
+    (summary, detailed)
+}
+
+/// Detect which 3×3 augment modal family is open from OCR lines, returning `(mode, title_y)`.
+/// Covers:
+/// - `SocketPickerMode::Apply`: `选择槽孔应用这个强化至` / `SELECT A SOCKET TO APPLY THIS AUGMENT TO`
+/// - `SocketPickerMode::Upgrade`: `选择强化来升级` / `SELECT AN AUGMENT TO UPGRADE`
+/// - `SocketPickerMode::Cleanse`: `选择强化来净化` / `SELECT AN AUGMENT TO CLEANSE`
+pub fn detect_socket_picker_modal(lines: &[Line]) -> Option<(SocketPickerMode, f64)> {
     lines.iter().find_map(|l| {
         if !(0.35..=0.98).contains(&l.x) || !(0.35..=0.76).contains(&l.y) {
             return None;
         }
         let raw = l.raw.trim();
-        if raw.contains("选择槽孔") || raw.contains("应用这个强化") || raw.contains("選擇槽孔") {
-            return Some(l.y);
-        }
         let low = l.s.to_ascii_lowercase();
-        if low.contains("select a socket")
+        if raw.contains("选择强化来升级")
+            || raw.contains("選擇強化來升級")
+            || low.contains("select an augment to upgrade")
+            || low.contains("augment to upgrade")
+        {
+            return Some((SocketPickerMode::Upgrade, l.y));
+        }
+        if raw.contains("选择强化来净化")
+            || raw.contains("選擇強化來淨化")
+            || low.contains("select an augment to cleanse")
+            || low.contains("augment to cleanse")
+        {
+            return Some((SocketPickerMode::Cleanse, l.y));
+        }
+        if raw.contains("选择槽孔")
+            || raw.contains("应用这个强化")
+            || raw.contains("選擇槽孔")
+            || low.contains("select a socket")
             || low.contains("apply this augment")
             || low.contains("socket to apply")
         {
-            return Some(l.y);
+            return Some((SocketPickerMode::Apply, l.y));
         }
         None
     })
 }
 
+/// Find the normalized Y coordinate of Dota 2's 3×3 augment socket-picker modal title line.
+/// Covers both closed-shop and shop-overlaid positions across 16:9 / 16:10 / 21:9 aspect ratios.
+pub fn find_socket_picker_title_y(lines: &[Line]) -> Option<f64> {
+    detect_socket_picker_modal(lines).map(|(_, y)| y)
+}
+
 /// Detect whether Dota 2's 3×3 augment socket-picker modal is currently open from OCR lines.
 pub fn is_socket_picker_modal_by_lines(lines: &[Line]) -> bool {
-    find_socket_picker_title_y(lines).is_some()
+    detect_socket_picker_modal(lines).is_some()
 }
 
 /// Exact screen-normalized bounding box of cell `slot_index` (`0..9`) inside Dota 2's 3×3
 /// augment socket-picker modal (`slot0..slot5` main bag + `slot6..slot8` backpack).
 /// Calibrated directly on real 4K capture (`3836×2156`):
-/// - Cols 0..2: `x0 = 0.4776 + col * 0.1585`, `w = 0.1564`
-/// - Rows 0..2: `y0 = 0.6656 + row * 0.0593`, `h = 0.0538`
+/// - Cols 0..2: `x0 = 0.4703 + col * 0.1585`, `w = 0.1554`
+/// - Rows 0..2: `y = [0.6656, 0.7250, 0.7913]`, `h = [0.0538, 0.0538, 0.0441]`
 pub fn socket_picker_cell_rect(place: &Place, slot_index: usize) -> NormRect {
     let idx = slot_index.min(8);
     let row = idx / 3;
     let col = idx % 3;
-    let x = 0.4776 + col as f64 * 0.1585;
-    let y = 0.6656 + row as f64 * 0.0593;
-    mid_norm_rect(place, x, y, 0.1564, 0.0538)
+    const ROW_Y: [f64; 3] = [0.6656, 0.7250, 0.7913];
+    const ROW_H: [f64; 3] = [0.0538, 0.0538, 0.0441];
+    let x = 0.4703 + col as f64 * 0.1585;
+    mid_norm_rect(place, x, ROW_Y[row], 0.1554, ROW_H[row])
+}
+
+/// Exact screen-normalized bounding box of the `socket_k`-th (`0..4`) circular augment gear inside
+/// cell `slot_index` (`0..9`) of Dota 2's 3×3 augment tool modal.
+/// Calibrated directly on real 4K capture (`3836×2156`):
+/// - Center: `cx(col, k) = 0.5188 + col * 0.1585 + k * 0.01695`, `cy = [0.6925, 0.7518, 0.8133][row]`
+/// - Box: `w = 0.0206, h = 0.0278` (tightly frames the single gear without occluding neighbors).
+pub fn socket_picker_gear_rect(place: &Place, slot_index: usize, socket_k: usize) -> NormRect {
+    let idx = slot_index.min(8);
+    let row = idx / 3;
+    let col = idx % 3;
+    let k = socket_k.min(6);
+    const ROW_CY: [f64; 3] = [0.6925, 0.7518, 0.8133];
+    const GEAR_W: f64 = 0.0206;
+    const GEAR_H: f64 = 0.0278;
+    let cx = 0.5188 + col as f64 * 0.1585 + k as f64 * 0.01695;
+    let cy = ROW_CY[row];
+    mid_norm_rect(place, cx - GEAR_W * 0.5, cy - GEAR_H * 0.5, GEAR_W, GEAR_H)
 }
 
 /// Exact screen-normalized bounding box of the 3×3 augment socket-picker modal `[×]` close button.
@@ -1804,6 +2065,7 @@ pub fn resolve_socket_picker_overlay_with_stacks(
                     affix_id: affix_id.to_string(),
                     kind: SocketPickerKind::BestItem,
                     target_slot: Some(slot_idx as u8),
+                    target_socket_k: None,
                     target_item_id: Some(item_id),
                     rect: socket_picker_cell_rect(place, slot_idx),
                     tag: SocketHintTag::Socket { reason },
@@ -1814,6 +2076,7 @@ pub fn resolve_socket_picker_overlay_with_stacks(
                     affix_id: affix_id.to_string(),
                     kind: SocketPickerKind::Unusable,
                     target_slot: None,
+                    target_socket_k: None,
                     target_item_id: None,
                     rect: socket_picker_close_btn_rect(place),
                     tag: SocketHintTag::FullHold,
@@ -1862,6 +2125,7 @@ pub fn resolve_socket_picker_overlay_with_stacks(
                     affix_id: affix_id.to_string(),
                     kind: SocketPickerKind::BestItem,
                     target_slot: Some(slot_idx as u8),
+                    target_socket_k: None,
                     target_item_id: Some(component_id),
                     rect: socket_picker_cell_rect(place, slot_idx),
                     tag: SocketHintTag::InheritTo { final_item_id },
@@ -1872,6 +2136,7 @@ pub fn resolve_socket_picker_overlay_with_stacks(
                     affix_id: affix_id.to_string(),
                     kind: SocketPickerKind::Unusable,
                     target_slot: None,
+                    target_socket_k: None,
                     target_item_id: None,
                     rect: socket_picker_close_btn_rect(place),
                     tag: SocketHintTag::HoldFor {
@@ -1895,6 +2160,7 @@ pub fn resolve_socket_picker_overlay_with_stacks(
                     affix_id: affix_id.to_string(),
                     kind: SocketPickerKind::TransitionCarrier,
                     target_slot: Some(slot_idx as u8),
+                    target_socket_k: None,
                     target_item_id: Some(item_id),
                     rect: socket_picker_cell_rect(place, slot_idx),
                     tag: SocketHintTag::TransitionSellClear,
@@ -1905,6 +2171,7 @@ pub fn resolve_socket_picker_overlay_with_stacks(
                     affix_id: affix_id.to_string(),
                     kind: SocketPickerKind::Unusable,
                     target_slot: None,
+                    target_socket_k: None,
                     target_item_id: None,
                     rect: socket_picker_close_btn_rect(place),
                     tag: SocketHintTag::HoldAvoidPollution,
@@ -1916,6 +2183,7 @@ pub fn resolve_socket_picker_overlay_with_stacks(
             affix_id: affix_id.to_string(),
             kind: SocketPickerKind::Unusable,
             target_slot: None,
+            target_socket_k: None,
             target_item_id: None,
             rect: socket_picker_close_btn_rect(place),
             tag: SocketHintTag::HoldAvoidPollution,
@@ -2008,6 +2276,7 @@ pub fn resolve_socket_picker_overlay_with_stacks(
                     affix_id: affix_id.to_string(),
                     kind: SocketPickerKind::AnySocket,
                     target_slot: Some(slot_idx as u8),
+                    target_socket_k: None,
                     target_item_id: Some(item_id),
                     rect: socket_picker_cell_rect(place, slot_idx),
                     tag,
@@ -2018,6 +2287,7 @@ pub fn resolve_socket_picker_overlay_with_stacks(
                     affix_id: affix_id.to_string(),
                     kind: SocketPickerKind::Unusable,
                     target_slot: None,
+                    target_socket_k: None,
                     target_item_id: None,
                     rect: socket_picker_close_btn_rect(place),
                     tag: if !starred_ids.is_empty() {
@@ -2035,6 +2305,7 @@ pub fn resolve_socket_picker_overlay_with_stacks(
             affix_id: affix_id.to_string(),
             kind: SocketPickerKind::Unusable,
             target_slot: None,
+            target_socket_k: None,
             target_item_id: None,
             rect: socket_picker_close_btn_rect(place),
             tag: SocketHintTag::HoldFor { item_id },
@@ -2044,11 +2315,421 @@ pub fn resolve_socket_picker_overlay_with_stacks(
             affix_id: affix_id.to_string(),
             kind: SocketPickerKind::Unusable,
             target_slot: None,
+            target_socket_k: None,
             target_item_id: None,
             rect: socket_picker_close_btn_rect(place),
             tag: SocketHintTag::Unusable(reason),
             is_starred,
         },
+    }
+}
+
+/// Real relative marginal stat gain `(v_{t+1} - v_t) / v_t` of upgrading `affix_id` from
+/// `from_tier` (`1..=3`) to `from_tier + 1`, read directly from `mom_data/affixes.json`.
+/// Returns `0.0` if the affix does not exist at `from_tier` or does not improve at `from_tier + 1`.
+fn affix_marginal_tier_gain(
+    mom: &crate::core::midway::mom::data::Data,
+    affix_id: &str,
+    from_tier: u8,
+) -> f32 {
+    if !(1..=3).contains(&from_tier) {
+        return 0.0;
+    }
+    let t = from_tier as usize;
+    let Some(aff) = mom.affix(affix_id) else {
+        return 0.0;
+    };
+    let mut sum = 0.0f64;
+    let mut cnt = 0u32;
+    for st in &aff.stats {
+        let v_cur = st.tiers[t].abs();
+        let v_next = st.tiers[t + 1].abs();
+        if v_cur > 0.0 && v_next > v_cur {
+            sum += (v_next - v_cur) / v_cur;
+            cnt += 1;
+        }
+    }
+    if cnt == 0 {
+        0.0
+    } else {
+        (sum / cnt as f64) as f32
+    }
+}
+
+/// Remaining survival fraction `∈ [0.0, 1.0]` of `item_id` inside the active kit/archetype
+/// at `round` (`1..=15`), derived strictly from recipe inheritance + `midway_data.json` empirical
+/// end-of-run retention (`arch_item_clear_share`):
+/// - Active kit / starred target OR recursive component of an active kit item: `1.0` (100% retained to endgame).
+/// - Non-kit transition item: empirical end-of-run cleared share `clear_share / 100.0` (`0.0` for
+///   purely disposable stepping stones like `item_boots_of_elves` that are sold before endgame;
+///   at R13+ final rounds, bounded below by remaining-round retention since items are no longer replaced).
+fn host_remaining_survival_weight(
+    db: &MidwayDb,
+    hero_npc: &str,
+    arch_id: &str,
+    kit_items: &HashSet<&str>,
+    kit_components: &HashSet<String>,
+    item_id: &str,
+    round: i32,
+) -> f32 {
+    let canon = db.item(item_id).map(|i| i.id.as_str()).unwrap_or(item_id);
+    if kit_items.contains(canon) || kit_components.contains(canon) {
+        return 1.0;
+    }
+    let end_prob = db
+        .arch_item_clear_share(hero_npc, arch_id, canon)
+        .map(|(s, _)| (s / 100.0).clamp(0.0, 1.0))
+        .unwrap_or(0.0);
+    if round >= 13 {
+        end_prob.max(1.0)
+    } else {
+        end_prob
+    }
+}
+
+/// Pure-data resolver for Dota 2's 3×3 augment tool modals without a preview card:
+/// - `SocketPickerMode::Upgrade` (`选择强化来升级` / `SELECT AN AUGMENT TO UPGRADE`)
+/// - `SocketPickerMode::Cleanse` (`选择强化来净化` / `SELECT AN AUGMENT TO CLEANSE`)
+///
+/// Highlights the exact single circular socket gear `(target_slot, target_socket_k)` with calibrated
+/// 4K geometry `socket_picker_gear_rect`.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_socket_picker_tool_overlay(
+    place: &Place,
+    db: &MidwayDb,
+    board: &RecommendationBoard,
+    mode: SocketPickerMode,
+    hero_npc: &str,
+    round: i32,
+    item_slots: &[Option<String>; 9],
+    bag_fallback: &[String],
+    has_shard: bool,
+    has_scepter: bool,
+    souvenirs: &[String],
+    detailed_gears: &[Vec<ScannedSocketGear>; 9],
+    owned_augs: &[crate::core::midway::OwnAug],
+    starred_augments: &[String],
+) -> SocketPickerOverlay {
+    let mut eff_slots: [Option<String>; 9] = item_slots.clone();
+    if eff_slots.iter().all(|s| s.is_none()) {
+        for (i, id) in bag_fallback.iter().take(9).enumerate() {
+            eff_slots[i] = Some(id.clone());
+        }
+    }
+
+    // Active kit + explicitly starred items define the permanent endgame equipment set.
+    let mut kit_targets: Vec<String> = Vec::new();
+    let mut seen_kit: HashSet<String> = HashSet::new();
+    for k in &board.kits {
+        for s in &k.slots {
+            if s.starred && seen_kit.insert(s.item_id.clone()) {
+                kit_targets.push(s.item_id.clone());
+            }
+        }
+    }
+    for r in board
+        .core
+        .iter()
+        .chain(board.utility.iter())
+        .chain(board.other.iter())
+    {
+        if r.starred && seen_kit.insert(r.item_id.clone()) {
+            kit_targets.push(r.item_id.clone());
+        }
+    }
+    if kit_targets.is_empty() {
+        if let Some(active_kit) = board.active_kit() {
+            for s in &active_kit.slots {
+                if seen_kit.insert(s.item_id.clone()) {
+                    kit_targets.push(s.item_id.clone());
+                }
+            }
+        }
+    }
+    let kit_items: HashSet<&str> = kit_targets
+        .iter()
+        .map(|s| db.item(s).map(|i| i.id.as_str()).unwrap_or(s.as_str()))
+        .collect();
+    let mut kit_components: HashSet<String> = HashSet::new();
+    for tid in &kit_targets {
+        crate::core::midway::augment::collect_recipe_components(db, tid, &mut kit_components);
+    }
+
+    let owned_souv_ids: HashSet<&str> = souvenirs
+        .iter()
+        .filter_map(|s| db.souvenir(s).map(|sv| sv.id.as_str()))
+        .collect();
+    let mom = crate::core::midway::mom_engine::embedded_mom_data_zh();
+
+    match mode {
+        SocketPickerMode::Cleanse => {
+            // Rank cursed sockets: permanent active-kit host (`w_surv`) first (selling a disposable
+            // transition item destroys its curse for free), then pure Eldritch curse (occupies a
+            // whole socket on a permanent item) and host item value.
+            let mut best: Option<(f32, usize, u8, String, String, bool)> = None;
+            for (slot_idx, gears) in detailed_gears.iter().enumerate() {
+                let Some(item_id) = eff_slots[slot_idx].as_deref() else {
+                    continue;
+                };
+                let w_surv = host_remaining_survival_weight(
+                    db,
+                    hero_npc,
+                    &board.archetype_id,
+                    &kit_items,
+                    &kit_components,
+                    item_id,
+                    round,
+                );
+                for g in gears {
+                    if !g.is_cursed {
+                        continue;
+                    }
+                    // Skip disposable 0%-retention transition items unless no permanent item is cursed.
+                    let item_cost = db.item(item_id).map(|i| i.cost as f32).unwrap_or(0.0);
+                    let pure_tie = if g.is_pure_eldritch { 0.05 } else { 0.0 };
+                    let score = w_surv * 100.0 + pure_tie + (item_cost / 100_000.0);
+                    let affix_id = if g.is_pure_eldritch {
+                        "item_dark_carnival_affix_eldritch_curse".to_string()
+                    } else {
+                        "item_dark_carnival_affix_eldritch_attached".to_string()
+                    };
+                    if best.as_ref().is_none_or(|b| score > b.0) {
+                        best = Some((
+                            score,
+                            slot_idx,
+                            g.socket_k,
+                            item_id.to_string(),
+                            affix_id,
+                            false,
+                        ));
+                    }
+                }
+            }
+            if let Some((score, slot_idx, socket_k, item_id, affix_id, is_starred)) = best {
+                if score > 0.0 {
+                    return SocketPickerOverlay {
+                        affix_id,
+                        kind: SocketPickerKind::CleanseSocket,
+                        target_slot: Some(slot_idx as u8),
+                        target_socket_k: Some(socket_k),
+                        target_item_id: Some(item_id),
+                        rect: socket_picker_gear_rect(place, slot_idx, socket_k as usize),
+                        tag: SocketHintTag::CleanseSocket,
+                        is_starred,
+                    };
+                }
+            }
+            SocketPickerOverlay {
+                affix_id: String::new(),
+                kind: SocketPickerKind::Unusable,
+                target_slot: None,
+                target_socket_k: None,
+                target_item_id: None,
+                rect: socket_picker_close_btn_rect(place),
+                tag: SocketHintTag::NoCleanseTarget,
+                is_starred: false,
+            }
+        }
+        SocketPickerMode::Upgrade | SocketPickerMode::Apply => {
+            // Track which `owned_augs` entries have already been matched to avoid double-binding.
+            let mut used_tracked: Vec<bool> = vec![false; owned_augs.len()];
+            let mut best: Option<(f32, usize, u8, u8, String, String, bool)> = None;
+
+            for (slot_idx, gears) in detailed_gears.iter().enumerate() {
+                let Some(item_id) = eff_slots[slot_idx].as_deref() else {
+                    continue;
+                };
+                let canon_item = db.item(item_id).map(|i| i.id.as_str()).unwrap_or(item_id);
+                let w_surv = host_remaining_survival_weight(
+                    db,
+                    hero_npc,
+                    &board.archetype_id,
+                    &kit_items,
+                    &kit_components,
+                    canon_item,
+                    round,
+                );
+                if w_surv <= 0.0 {
+                    continue;
+                }
+
+                for g in gears {
+                    if g.is_pure_eldritch || !(1..=3).contains(&g.tier) {
+                        continue;
+                    }
+
+                    // 1. Try exact match against session-tracked `owned_augs` first.
+                    let tracked_match = g.matched_icon_id.and_then(|iid| {
+                        owned_augs
+                            .iter()
+                            .enumerate()
+                            .filter(|(idx, a)| {
+                                !used_tracked[*idx]
+                                    && !crate::core::midway::data::is_eldritch_curse_affix_id(&a.id)
+                                    && db.affix(&a.id).is_some_and(|af| {
+                                        db.aug_icon_id(&af.id, &af.target)
+                                            .or_else(|| db.aug_icon_id(&af.short, ""))
+                                            == Some(iid)
+                                    })
+                            })
+                            .max_by_key(|(_, a)| {
+                                let host_ok = a
+                                    .on
+                                    .as_deref()
+                                    .and_then(|o| db.item(o).map(|i| i.id.as_str()).or(Some(o)))
+                                    == Some(canon_item);
+                                let tier_ok = a.tier == g.tier as usize;
+                                (host_ok, tier_ok)
+                            })
+                            .map(|(idx, a)| (idx, a.id.to_string()))
+                    });
+
+                    let (expected_gain, rep_affix_id, is_starred) =
+                        if let Some((t_idx, exact_id)) = tracked_match {
+                            used_tracked[t_idx] = true;
+                            let delta_rel = affix_marginal_tier_gain(mom, &exact_id, g.tier);
+                            if delta_rel <= 0.0 {
+                                continue;
+                            }
+                            let eb_lift = db
+                                .affix(&exact_id)
+                                .map(|af| {
+                                    crate::core::midway::compute_augment_causal_score(
+                                        db,
+                                        hero_npc,
+                                        &board.archetype_id,
+                                        af,
+                                        0.0,
+                                    )
+                                    .0
+                                })
+                                .unwrap_or(0.0);
+                            let starred = crate::core::midway::augment::is_augment_starred(
+                                db,
+                                &exact_id,
+                                starred_augments,
+                            );
+                            (eb_lift * delta_rel * w_surv, exact_id, starred)
+                        } else if let Some(iid) = g.matched_icon_id {
+                            // 2. Cold visual scan: gather all legal affixes sharing `iid` that exist
+                            //    at `g.tier` and strictly upgrade at `g.tier + 1`.
+                            let mut cands: Vec<(&crate::core::midway::data::MidwayAffix, f32, f32, f32)> =
+                                Vec::new();
+                            for af in &db.raw.affixes {
+                                if af.pool == "EventNPC" || af.pool == "Eldritch" {
+                                    continue;
+                                }
+                                if !af.hero.is_empty() && !hero_npc.is_empty() && af.hero != hero_npc {
+                                    continue;
+                                }
+                                if af.pool == "Shard" && !has_shard {
+                                    continue;
+                                }
+                                if af.pool == "Scepter" && !has_scepter {
+                                    continue;
+                                }
+                                if af.pool == "Souvenir" && !owned_souv_ids.contains(af.target.as_str())
+                                {
+                                    continue;
+                                }
+                                let af_iid = db
+                                    .aug_icon_id(&af.id, &af.target)
+                                    .or_else(|| db.aug_icon_id(&af.short, ""));
+                                if af_iid != Some(iid) {
+                                    continue;
+                                }
+                                let d_rel = affix_marginal_tier_gain(mom, &af.id, g.tier);
+                                if d_rel <= 0.0 {
+                                    continue;
+                                }
+                                let eb = crate::core::midway::compute_augment_causal_score(
+                                    db,
+                                    hero_npc,
+                                    &board.archetype_id,
+                                    af,
+                                    0.0,
+                                )
+                                .0;
+                                let share = db
+                                    .arch_aug_clear_share(hero_npc, &board.archetype_id, &af.short)
+                                    .unwrap_or(1.0)
+                                    .max(0.1);
+                                cands.push((af, eb, d_rel, share));
+                            }
+                            if cands.is_empty() {
+                                continue;
+                            }
+                            let starred = cands.iter().any(|(af, _, _, _)| {
+                                crate::core::midway::augment::is_augment_starred(
+                                    db,
+                                    &af.id,
+                                    starred_augments,
+                                )
+                            });
+                            let w_sum: f32 = cands.iter().map(|c| c.3).sum::<f32>().max(1e-6);
+                            let mean_gain: f32 =
+                                cands.iter().map(|c| c.3 * c.1 * c.2).sum::<f32>() / w_sum;
+                            // When a single affix maps 1-to-1 to this icon (e.g. Item pool or 1-affix skill),
+                            // use its exact signed `eb * delta_rel`; when multiple sub-affixes share one
+                            // skill icon and at least one valid sub-affix is positive, evaluate the
+                            // clear-share-weighted positive expectation `E[max(eb, 0) * delta_rel | icon, tier]`.
+                            let eff_gain = if cands.len() == 1 || mean_gain > 0.0 {
+                                mean_gain
+                            } else {
+                                cands
+                                    .iter()
+                                    .map(|c| c.3 * c.1.max(0.0) * c.2)
+                                    .sum::<f32>()
+                                    / w_sum
+                            };
+                            let rep = cands
+                                .iter()
+                                .max_by(|a, b| a.1.total_cmp(&b.1))
+                                .map(|c| c.0.id.clone())
+                                .unwrap_or_default();
+                            (eff_gain * w_surv, rep, starred)
+                        } else {
+                            continue;
+                        };
+
+                    if expected_gain > 0.0 && best.as_ref().is_none_or(|b| expected_gain > b.0) {
+                        best = Some((
+                            expected_gain,
+                            slot_idx,
+                            g.socket_k,
+                            g.tier,
+                            canon_item.to_string(),
+                            rep_affix_id,
+                            is_starred,
+                        ));
+                    }
+                }
+            }
+
+            if let Some((_, slot_idx, socket_k, from_tier, item_id, affix_id, is_starred)) = best {
+                SocketPickerOverlay {
+                    affix_id,
+                    kind: SocketPickerKind::UpgradeSocket,
+                    target_slot: Some(slot_idx as u8),
+                    target_socket_k: Some(socket_k),
+                    target_item_id: Some(item_id),
+                    rect: socket_picker_gear_rect(place, slot_idx, socket_k as usize),
+                    tag: SocketHintTag::UpgradeSocket { from_tier },
+                    is_starred,
+                }
+            } else {
+                SocketPickerOverlay {
+                    affix_id: String::new(),
+                    kind: SocketPickerKind::Unusable,
+                    target_slot: None,
+                    target_socket_k: None,
+                    target_item_id: None,
+                    rect: socket_picker_close_btn_rect(place),
+                    tag: SocketHintTag::NoUpgradeTarget,
+                    is_starred: false,
+                }
+            }
+        }
     }
 }
 
@@ -2311,8 +2992,8 @@ mod tests {
                 reason: crate::core::midway::augment::PlacementReason::PassiveCharge
             }
         );
-        // Verify cell rect lands squarely on Row 1 Col 2 (`x ≈ 0.7946`, `y ≈ 0.7250`)
-        assert!((ov_charge.rect.x - 0.7946).abs() < 0.002);
+        // Verify cell rect lands squarely on Row 1 Col 2 (`x ≈ 0.7873`, `y ≈ 0.7250`)
+        assert!((ov_charge.rect.x - 0.7873).abs() < 0.002);
         assert!((ov_charge.rect.y - 0.7250).abs() < 0.002);
 
         // 3. `item_active_bonus` -> BestItem on active item (Satanic `slot2`)
@@ -3010,11 +3691,13 @@ mod tests {
         let open_analysis = mk_analysis(
             slots_with_trans.clone(),
             Some(RawSocketPickerScan {
+                mode: SocketPickerMode::Apply,
                 affix_id: offbuild_af.clone(),
                 affix_zh: String::new(),
                 tier: 1,
                 frame_rect: PixelRect::new(0, 0, 1920, 1080),
                 slot_gears: Some(gears_before),
+                detailed_gears: None,
             }),
             Vec::new(),
         );

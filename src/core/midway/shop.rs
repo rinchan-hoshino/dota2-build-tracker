@@ -3571,11 +3571,13 @@ mod tests {
             hero_pick_scan: None,
             perk_modal_scan: None,
             socket_picker_scan: Some(RawSocketPickerScan {
+                mode: crate::core::midway::pregame::SocketPickerMode::Apply,
                 affix_id: "item_dark_carnival_affix_item_stat_bonus".into(),
                 affix_zh: "属性和被动加成".into(),
                 tier: 3,
                 frame_rect: PixelRect::new(0, 0, 3840, 2160),
                 slot_gears: None,
+                detailed_gears: None,
             }),
             item_slots: item_slots_r8,
             has_shard: false,
@@ -3671,9 +3673,12 @@ mod tests {
             augments_mode: MidwaySectionMode::Kit,
         };
         apply_archetype_reward_deltas_full(&db, hero, arch, &rew_ctx, &mut ditto_rew);
+        let exp_ditto = db
+            .arch_visitor_delta(hero, arch, "Ditto", "duplicate")
+            .unwrap_or(0.0);
         assert!(
-            ditto_rew.cards[0].win_delta > 1.0,
-            "Ditto must honor user-starred off-meta augment (never advise skipping): {:?}",
+            (ditto_rew.cards[0].win_delta - exp_ditto).abs() < 1e-4,
+            "Ditto must use pure visitor_stats directly (no hand-coded override): {:?}",
             ditto_rew.cards[0]
         );
         let mut tuner_rew = RewardOverlayState {
@@ -3694,9 +3699,12 @@ mod tests {
             }],
         };
         apply_archetype_reward_deltas_full(&db, hero, arch, &rew_ctx, &mut tuner_rew);
+        let exp_tuner = db
+            .arch_visitor_delta(hero, arch, "AugmentTuner", "reroll")
+            .unwrap_or(0.0);
         assert!(
-            tuner_rew.cards[0].win_delta < 0.0,
-            "AugmentTuner must NEVER advise washing away user-starred augments: {:?}",
+            (tuner_rew.cards[0].win_delta - exp_tuner).abs() < 1e-4,
+            "AugmentTuner must use pure visitor_stats directly (no hand-coded -1.5 override): {:?}",
             tuner_rew.cards[0]
         );
     }

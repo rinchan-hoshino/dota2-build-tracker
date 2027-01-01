@@ -21,7 +21,7 @@ use std::thread;
 use std::time::Duration;
 
 use dbt::core::midway::data::{
-    apply_splashy_sanity_gate, hero_primary_attr, AffixStackStat, ArchItemStat, ArchItemTiming,
+    hero_primary_attr, AffixStackStat, ArchItemStat, ArchItemTiming,
     ArchKit, ArchTransitionItem, Archetype, AugmentItemSynergy, HeroBuildArchetype,
     HeroNeutralOverride, ItemCategory, MidwayData, MidwayHero, MidwayItem, CORE_STEPPING_STONES,
 };
@@ -2057,7 +2057,7 @@ fn eb_shrink_visitor_delta(
 #[allow(clippy::too_many_arguments)]
 fn update_visitor_and_lto_from_agg(
     hero_npc: &str,
-    arch_role: Archetype,
+    _arch_role: Archetype,
     agg: &LiveArchAgg,
     eco: &EcoPoolAgg,
     visitor_stats: &mut BTreeMap<String, f32>,
@@ -2068,7 +2068,7 @@ fn update_visitor_and_lto_from_agg(
     let hero_pogo = (!hero_npc.is_empty())
         .then(|| eco.hero_pogo_by_bucket.get(hero_npc))
         .flatten();
-    let primary_attr = hero_primary_attr(hero_npc);
+    let _primary_attr = hero_primary_attr(hero_npc);
 
     // Offline `--local-lean` does not include visitor dialogs; preserve existing baked `visitor_stats`.
     let has_dialog_source = !eco.global_dialogs.is_empty() || !agg.dialogs.is_empty();
@@ -2142,12 +2142,9 @@ fn update_visitor_and_lto_from_agg(
         if arch_dn.is_none() && hero_dn.is_none_or(|(_, n)| n < 15.0) {
             continue;
         }
-        let Some(mut val) = eb_shrink_visitor_delta(arch_dn, hero_dn, glob_dn) else {
+        let Some(val) = eb_shrink_visitor_delta(arch_dn, hero_dn, glob_dn) else {
             continue;
         };
-        if npc == "Splashy" && !hero_npc.is_empty() {
-            val = apply_splashy_sanity_gate(primary_attr, arch_role, &opt, val);
-        }
         visitor_stats.insert(format!("{npc}:{opt}"), val);
     }
 

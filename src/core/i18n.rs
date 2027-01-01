@@ -2060,6 +2060,60 @@ pub fn format_socket_hint(
             Language::PtBr => "HERDAR",
         }
         .to_string(),
+        SocketHintTag::UpgradeSocket { from_tier } => {
+            let next_t = (from_tier + 1).min(4);
+            match lang {
+                Language::ZhCn => format!("升阶 T{from_tier}→T{next_t}"),
+                Language::ZhTw => format!("升階 T{from_tier}→T{next_t}"),
+                Language::EnUs => format!("UPGRADE T{from_tier}→T{next_t}"),
+                Language::RuRu => format!("УЛУЧШ. T{from_tier}→T{next_t}"),
+                Language::JaJp => format!("強化 T{from_tier}→T{next_t}"),
+                Language::KoKr => format!("강화 T{from_tier}→T{next_t}"),
+                Language::DeDe => format!("UPGRADE T{from_tier}→T{next_t}"),
+                Language::FrFr => format!("AMÉLIORER T{from_tier}→T{next_t}"),
+                Language::EsEs => format!("MEJORAR T{from_tier}→T{next_t}"),
+                Language::PtBr => format!("MELHORAR T{from_tier}→T{next_t}"),
+            }
+        }
+        SocketHintTag::CleanseSocket => match lang {
+            Language::ZhCn => "净化诅咒",
+            Language::ZhTw => "淨化詛咒",
+            Language::EnUs => "CLEANSE",
+            Language::RuRu => "ОЧИСТИТЬ",
+            Language::JaJp => "呪い浄化",
+            Language::KoKr => "저주 정화",
+            Language::DeDe => "LÄUTERN",
+            Language::FrFr => "PURIFIER",
+            Language::EsEs => "PURIFICAR",
+            Language::PtBr => "PURIFICAR",
+        }
+        .to_string(),
+        SocketHintTag::NoUpgradeTarget => match lang {
+            Language::ZhCn => "无可升词条·点×留存",
+            Language::ZhTw => "無可升詞條·點×留存",
+            Language::EnUs => "CLOSE × · SAVE TOOL",
+            Language::RuRu => "ЗАКРЫТЬ × · СОХРАНИТЬ",
+            Language::JaJp => "×保管·強化先なし",
+            Language::KoKr => "×보류·강화 대상 없음",
+            Language::DeDe => "× HALTEN · WERKZEUG SPAREN",
+            Language::FrFr => "× GARDER L'OUTIL",
+            Language::EsEs => "× GUARDAR HERRAM.",
+            Language::PtBr => "× GUARDAR FERRAM.",
+        }
+        .to_string(),
+        SocketHintTag::NoCleanseTarget => match lang {
+            Language::ZhCn => "无诅咒目标·点×留存",
+            Language::ZhTw => "無詛咒目標·點×留存",
+            Language::EnUs => "CLOSE × · NO CURSE",
+            Language::RuRu => "ЗАКРЫТЬ × · НЕТ ПРОКЛ.",
+            Language::JaJp => "×保管·呪いなし",
+            Language::KoKr => "×보류·저주 없음",
+            Language::DeDe => "× HALTEN · KEIN FLUCH",
+            Language::FrFr => "× GARDER · PAS DE MALÉD.",
+            Language::EsEs => "× GUARDAR · SIN MALD.",
+            Language::PtBr => "× GUARDAR · SEM MALD.",
+        }
+        .to_string(),
         SocketHintTag::HoldFor { item_id } => {
             let item = item_name_by_id(lang, item_id);
             match lang {
@@ -3137,6 +3191,10 @@ mod tests {
             SocketHintTag::InheritTo { final_item_id: "item_dc_ballista".to_string() },
             SocketHintTag::InheritAny,
             SocketHintTag::SocketAny,
+            SocketHintTag::UpgradeSocket { from_tier: 2 },
+            SocketHintTag::CleanseSocket,
+            SocketHintTag::NoUpgradeTarget,
+            SocketHintTag::NoCleanseTarget,
             SocketHintTag::HoldFor { item_id: "item_dc_ballista".to_string() },
             SocketHintTag::FullHold,
             SocketHintTag::Unusable(UnusableReason::EldritchCurse),
