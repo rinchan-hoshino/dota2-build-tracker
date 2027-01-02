@@ -2968,15 +2968,20 @@ mod tests {
 
         // 3. Risk 2 & redline source gates: bevel & chrome must NEVER hardcode opaque black backplates
         //    or call SetWindowDisplayAffinity / WDA_EXCLUDEFROMCAPTURE.
-        let bevel = include_str!("../platform/gpui_bevel.rs");
+        let bevel_shell = include_str!("../platform/gpui_bevel/shell.rs");
+        let bevel_controls = include_str!("../platform/gpui_bevel/controls.rs");
         let chrome = include_str!("../platform/gpui_chrome.rs");
         assert!(
-            !bevel.contains("stage_base_solid") && !bevel.contains("0x0E0A14"),
-            "gpui_bevel.rs must never hardcode an opaque solid black backdrop"
+            !bevel_shell.contains("stage_base_solid")
+                && !bevel_shell.contains("0x0E0A14")
+                && !bevel_controls.contains("stage_base_solid"),
+            "gpui_bevel must never hardcode an opaque solid black backdrop"
         );
         assert!(
-            !bevel.contains("SetWindowDisplayAffinity")
-                && !bevel.contains("WDA_EXCLUDEFROMCAPTURE")
+            !bevel_shell.contains("SetWindowDisplayAffinity")
+                && !bevel_shell.contains("WDA_EXCLUDEFROMCAPTURE")
+                && !bevel_controls.contains("SetWindowDisplayAffinity")
+                && !bevel_controls.contains("WDA_EXCLUDEFROMCAPTURE")
                 && !chrome.contains("SetWindowDisplayAffinity")
                 && !chrome.contains("WDA_EXCLUDEFROMCAPTURE"),
             "DBT must never enable WDA_EXCLUDEFROMCAPTURE"

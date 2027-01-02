@@ -108,13 +108,14 @@ fn main() {
     }
 }
 
-/// Bake 256px `assets/icon.png` and multi-resolution `assets/dbt.ico` (256/64/48/32/16px)
-/// from a transparent square PNG source, with targeted small-size sharpening and contrast lift
-/// for 32px/16px Windows taskbar & system tray crispness.
+/// Bake 256px `assets/icon.png` and multi-resolution `assets/dbt.ico` (256/64/48/32/16px).
+/// Defaults to 100% deterministic pure-Rust `resvg` rasterization of the 3-tier optical SVG
+/// masters (`assets/icons/dbt-256.svg`, `dbt-32.svg`, `dbt-16.svg`). Also supports legacy
+/// `--input <path.png>` raster baking.
 fn cmd_build_icon(args: &[String]) -> Result<(), String> {
     let root = repo_root();
     let assets = root.join("assets");
-    let mut input_path = assets.join("icon_source.png");
+    let mut input_path: Option<PathBuf> = None;
     let mut verify_out: Option<PathBuf> = None;
 
     let mut i = 0;
@@ -122,7 +123,7 @@ fn cmd_build_icon(args: &[String]) -> Result<(), String> {
         match args[i].as_str() {
             "--input" => {
                 if let Some(p) = args.get(i + 1) {
-                    input_path = PathBuf::from(p);
+                    input_path = Some(PathBuf::from(p));
                     i += 2;
                     continue;
                 }
@@ -139,61 +140,124 @@ fn cmd_build_icon(args: &[String]) -> Result<(), String> {
         i += 1;
     }
 
-    if !input_path.is_file() {
-        return Err(format!(
-            "Icon source PNG not found: {} (pass --input <path.png>)",
-            input_path.display()
-        ));
-    }
-
-    let src = image::open(&input_path)
-        .map_err(|e| format!("Failed to open icon source {}: {e}", input_path.display()))?;
-    let rgba_src = src.to_rgba8();
-    let (sw, sh) = rgba_src.dimensions();
-    let side = sw.min(sh);
-    let square = DynamicImage::ImageRgba8(
-        image::imageops::crop_imm(&rgba_src, (sw - side) / 2, (sh - side) / 2, side, side)
-            .to_image(),
-    );
-    // Tightly crop transparent margins for small sizes (16/32px) so every pixel counts in tray
-    let tight_square = crop_opaque_square(&rgba_src);
-
     fs::create_dir_all(&assets).map_err(|e| e.to_string())?;
-
-    // Save 256x256 PNG
-    let icon_256 = square.resize_exact(256, 256, FilterType::Lanczos3);
     let out_png = assets.join("icon.png");
-    icon_256
-        .save_with_format(&out_png, ImageFormat::Png)
-        .map_err(|e| format!("Failed to write {}: {e}", out_png.display()))?;
-
-    // Build multi-resolution ICO: 256, 64, 48, 32, 16px
+    let out_ico = assets.join("dbt.ico");
     let sizes = [256u32, 64, 48, 32, 16];
     let mut icon_dir = ico::IconDir::new(ico::ResourceType::Icon);
-    for sz in sizes {
-        let mut resized = if sz <= 32 {
-            tight_square
-                .resize_exact(sz, sz, FilterType::Lanczos3)
-                .to_rgba8()
-        } else {
-            square
-                .resize_exact(sz, sz, FilterType::Lanczos3)
-                .to_rgba8()
+
+    if let Some(png_input) = input_path {
+        if !png_input.is_file() {
+            return Err(format!("Icon source PNG not found: {}", png_input.display()));
+        }
+        let src = image::open(&png_input)
+            .map_err(|e| format!("Failed to open icon source {}: {e}", png_input.display()))?;
+        let rgba_src = src.to_rgba8();
+        let (sw, sh) = rgba_src.dimensions();
+        let side = sw.min(sh);
+        let square = DynamicImage::ImageRgba8(
+            image::imageops::crop_imm(&rgba_src, (sw - side) / 2, (sh - side) / 2, side, side)
+                .to_image(),
+        );
+        let tight_square = crop_opaque_square(&rgba_src);
+        let icon_256 = square.resize_exact(256, 256, FilterType::Lanczos3);
+        icon_256
+            .save_with_format(&out_png, ImageFormat::Png)
+            .map_err(|e| format!("Failed to write {}: {e}", out_png.display()))?;
+
+        for sz in sizes {
+            let mut resized = if sz <= 32 {
+                tight_square
+                    .resize_exact(sz, sz, FilterType::Lanczos3)
+                    .to_rgba8()
+            } else {
+                square
+                    .resize_exact(sz, sz, FilterType::Lanczos3)
+                    .to_rgba8()
+            };
+            if sz <= 32 {
+                enhance_small_icon(&mut resized, sz);
+            }
+            let icon_img = ico::IconImage::from_rgba_data(sz, sz, resized.into_raw());
+            let entry = if sz >= 256 {
+                ico::IconDirEntry::encode_as_png(&icon_img)
+            } else {
+                ico::IconDirEntry::encode(&icon_img)
+            }
+            .map_err(|e| format!("ICO encode failed for {sz}px: {e}"))?;
+            icon_dir.add_entry(entry);
+        }
+    } else {
+        // Pure-Rust 3-tier optical SVG rasterization via resvg
+        let icons_dir = assets.join("icons");
+        let svg_256 = icons_dir.join("dbt-256.svg");
+        let svg_32 = icons_dir.join("dbt-32.svg");
+        let svg_16 = icons_dir.join("dbt-16.svg");
+        for p in [&svg_256, &svg_32, &svg_16] {
+            if !p.is_file() {
+                return Err(format!("3-tier SVG master missing: {}", p.display()));
+            }
+        }
+        let rasterize_svg = |svg_path: &Path, sz: u32| -> Result<RgbaImage, String> {
+            let svg_bytes =
+                fs::read(svg_path).map_err(|e| format!("read {}: {e}", svg_path.display()))?;
+            let opt = resvg::usvg::Options::default();
+            let tree = resvg::usvg::Tree::from_data(&svg_bytes, &opt)
+                .map_err(|e| format!("parse {}: {e}", svg_path.display()))?;
+            let mut pixmap = resvg::tiny_skia::Pixmap::new(sz, sz)
+                .ok_or_else(|| format!("Pixmap::new({sz}) failed"))?;
+            let sx = sz as f32 / tree.size().width();
+            let sy = sz as f32 / tree.size().height();
+            let transform = resvg::tiny_skia::Transform::from_scale(sx, sy);
+            resvg::render(&tree, transform, &mut pixmap.as_mut());
+            // Un-premultiply tiny_skia RGBA into straight RGBA8
+            let mut out = RgbaImage::new(sz, sz);
+            for (idx, chunk) in pixmap.data().chunks_exact(4).enumerate() {
+                let a = chunk[3];
+                let (r, g, b) = if a == 0 {
+                    (0, 0, 0)
+                } else if a == 255 {
+                    (chunk[0], chunk[1], chunk[2])
+                } else {
+                    let af = a as f32 / 255.0;
+                    (
+                        (chunk[0] as f32 / af).round().clamp(0.0, 255.0) as u8,
+                        (chunk[1] as f32 / af).round().clamp(0.0, 255.0) as u8,
+                        (chunk[2] as f32 / af).round().clamp(0.0, 255.0) as u8,
+                    )
+                };
+                out.put_pixel((idx as u32) % sz, (idx as u32) / sz, Rgba([r, g, b, a]));
+            }
+            Ok(out)
         };
-        if sz <= 32 {
-            enhance_small_icon(&mut resized, sz);
+
+        let img_256 = rasterize_svg(&svg_256, 256)?;
+        DynamicImage::ImageRgba8(img_256.clone())
+            .save_with_format(&out_png, ImageFormat::Png)
+            .map_err(|e| format!("Failed to write {}: {e}", out_png.display()))?;
+
+        for sz in sizes {
+            let src_svg = match sz {
+                16 => &svg_16,
+                32 => &svg_32,
+                _ => &svg_256,
+            };
+            let rgba = if sz == 256 {
+                img_256.clone()
+            } else {
+                rasterize_svg(src_svg, sz)?
+            };
+            let icon_img = ico::IconImage::from_rgba_data(sz, sz, rgba.into_raw());
+            let entry = if sz >= 256 {
+                ico::IconDirEntry::encode_as_png(&icon_img)
+            } else {
+                ico::IconDirEntry::encode(&icon_img)
+            }
+            .map_err(|e| format!("ICO encode failed for {sz}px: {e}"))?;
+            icon_dir.add_entry(entry);
         }
-        let icon_img = ico::IconImage::from_rgba_data(sz, sz, resized.into_raw());
-        let entry = if sz >= 256 {
-            ico::IconDirEntry::encode_as_png(&icon_img)
-        } else {
-            ico::IconDirEntry::encode(&icon_img)
-        }
-        .map_err(|e| format!("ICO encode failed for {sz}px: {e}"))?;
-        icon_dir.add_entry(entry);
     }
 
-    let out_ico = assets.join("dbt.ico");
     let mut f = File::create(&out_ico).map_err(|e| e.to_string())?;
     icon_dir
         .write(&mut f)
@@ -202,8 +266,7 @@ fn cmd_build_icon(args: &[String]) -> Result<(), String> {
     let png_kb = fs::metadata(&out_png).map(|m| m.len()).unwrap_or(0) as f64 / 1024.0;
     let ico_kb = fs::metadata(&out_ico).map(|m| m.len()).unwrap_or(0) as f64 / 1024.0;
     println!(
-        "Baked icons from {} -> {} ({:.1} KB) & {} ({:.1} KB, sizes={:?})",
-        input_path.display(),
+        "Baked icons -> {} ({:.1} KB) & {} ({:.1} KB, sizes={:?})",
         out_png.display(),
         png_kb,
         out_ico.display(),

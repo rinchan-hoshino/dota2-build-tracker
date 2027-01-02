@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <defs>
+    <linearGradient id="b32" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F2C45A"/>
+      <stop offset="45%" stop-color="#B89352"/>
+      <stop offset="100%" stop-color="#5C421F"/>
+    </linearGradient>
+    <linearGradient id="rad32" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#388E5A"/>
+      <stop offset="100%" stop-color="#19422B"/>
+    </linearGradient>
+    <linearGradient id="dire32" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#8C262B"/>
+      <stop offset="100%" stop-color="#3D1015"/>
+    </linearGradient>
+    <clipPath id="clip32">
+      <rect x="4" y="4" width="24" height="24" rx="1"/>
+    </clipPath>
+  </defs>
+
+  <!-- Outer forged frame -->
+  <rect x="1" y="1" width="30" height="30" rx="2.5" fill="#0B080F"/>
+  <rect x="1.75" y="1.75" width="28.5" height="28.5" rx="2" fill="url(#b32)"/>
+  <!-- Specular top rim -->
+  <line x1="3.5" y1="2.25" x2="28.5" y2="2.25" stroke="#FFF4CE" stroke-opacity="0.7" stroke-width="0.75"/>
+  <rect x="3.5" y="3.5" width="25" height="25" rx="1.2" fill="#120C14"/>
+
+  <!-- Radiant / Dire diagonal split -->
+  <g clip-path="url(#clip32)">
+    <polygon points="4,4 28,4 4,28" fill="url(#rad32)"/>
+    <polygon points="28,4 28,28 4,28" fill="url(#dire32)"/>
+    <!-- Bold diagonal brass bridge -->
+    <path d="M 2 26.5 L 26.5 2 L 30 5.5 L 5.5 30 Z" fill="#120B07"/>
+    <path d="M 3 26.5 L 26.5 3 L 29 5.5 L 5.5 29 Z" fill="#D8AF60"/>
+    <line x1="4" y1="26" x2="26" y2="4" stroke="#FFF0B8" stroke-width="0.8" stroke-opacity="0.75"/>
+  </g>
+
+  <!-- Central 4-Facet Fulcrum Diamond -->
+  <polygon points="16,8.2 23.8,16 16,23.8 8.2,16" fill="#0D0810"/>
+  <polygon points="16,9.5 16,16 9.5,16" fill="#FCE083"/>
+  <polygon points="16,9.5 22.5,16 16,16" fill="#D8AF60"/>
+  <polygon points="9.5,16 16,16 16,22.5" fill="#9E7636"/>
+  <polygon points="22.5,16 16,22.5 16,16" fill="#5E421B"/>
+  <polygon points="16,9.5 22.5,16 16,22.5 9.5,16" fill="none" stroke="#24180B" stroke-width="0.7"/>
+</svg>

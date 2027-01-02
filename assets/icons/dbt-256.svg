@@ -1,0 +1,151 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <!-- Outer forged brass frame gradients -->
+    <linearGradient id="brassFrame" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#E6BA64"/>
+      <stop offset="28%" stop-color="#B89352"/>
+      <stop offset="72%" stop-color="#755930"/>
+      <stop offset="100%" stop-color="#4A351B"/>
+    </linearGradient>
+    <linearGradient id="brassInnerBevel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3A2916"/>
+      <stop offset="50%" stop-color="#1A120D"/>
+      <stop offset="100%" stop-color="#7C5E34"/>
+    </linearGradient>
+    <linearGradient id="bracketGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F2C45A"/>
+      <stop offset="45%" stop-color="#B89352"/>
+      <stop offset="100%" stop-color="#5C4220"/>
+    </linearGradient>
+    <radialGradient id="rivetDome" cx="35%" cy="32%" r="65%">
+      <stop offset="0%" stop-color="#FFF2CC"/>
+      <stop offset="42%" stop-color="#D8AF60"/>
+      <stop offset="100%" stop-color="#4D371A"/>
+    </radialGradient>
+
+    <!-- Radiant & Dire field gradients -->
+    <linearGradient id="radiantBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2E6B47"/>
+      <stop offset="55%" stop-color="#1D4731"/>
+      <stop offset="100%" stop-color="#11291D"/>
+    </linearGradient>
+    <linearGradient id="direBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3D1218"/>
+      <stop offset="50%" stop-color="#691D23"/>
+      <stop offset="100%" stop-color="#2B0B11"/>
+    </linearGradient>
+
+    <!-- Diagonal bridge & central diamond -->
+    <linearGradient id="bridgeBar" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#8A6836"/>
+      <stop offset="48%" stop-color="#E6BA64"/>
+      <stop offset="100%" stop-color="#B89352"/>
+    </linearGradient>
+    <linearGradient id="facetTL" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFF0B8"/>
+      <stop offset="100%" stop-color="#E6BA64"/>
+    </linearGradient>
+    <linearGradient id="facetTR" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#D8AF60"/>
+      <stop offset="100%" stop-color="#9A7234"/>
+    </linearGradient>
+    <linearGradient id="facetBL" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#B08843"/>
+      <stop offset="100%" stop-color="#6E4E21"/>
+    </linearGradient>
+    <linearGradient id="facetBR" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#755526"/>
+      <stop offset="100%" stop-color="#3D2A11"/>
+    </linearGradient>
+
+    <clipPath id="fieldClip">
+      <rect x="34" y="34" width="188" height="188" rx="4"/>
+    </clipPath>
+  </defs>
+
+  <!-- Outer forged obsidian shadow base -->
+  <rect x="10" y="10" width="236" height="236" rx="14" fill="#0B080F"/>
+  <!-- Outer forged brass armor body -->
+  <rect x="14" y="14" width="228" height="228" rx="11" fill="url(#brassFrame)"/>
+  <!-- Catfood 2.0 1px optical specular top rim -->
+  <path d="M 25 15.5 H 231" stroke="#FFF2C6" stroke-opacity="0.65" stroke-width="2" stroke-linecap="round"/>
+  <!-- Recessed inner iron groove -->
+  <rect x="28" y="28" width="200" height="200" rx="6" fill="url(#brassInnerBevel)"/>
+
+  <!-- Inner Battlefield Split (Radiant Upper-Left / Dire Lower-Right) -->
+  <g clip-path="url(#fieldClip)">
+    <!-- Radiant half -->
+    <polygon points="34,34 222,34 34,222" fill="url(#radiantBg)"/>
+    <!-- Radiant geometric carved stone facets -->
+    <polygon points="34,34 114,34 86,82 34,96" fill="#3B8559" fill-opacity="0.34"/>
+    <polygon points="114,34 188,34 134,88 86,82" fill="#23573B" fill-opacity="0.45"/>
+    <polygon points="34,96 86,82 108,128 34,168" fill="#183D29" fill-opacity="0.52"/>
+    <polygon points="86,82 134,88 108,128" fill="#469C68" fill-opacity="0.28"/>
+    <path d="M 34 96 L 86 82 L 114 34 M 86 82 L 108 128 L 34 168 M 134 88 L 86 82"
+          fill="none" stroke="#0C1C14" stroke-width="2.5" stroke-opacity="0.65"/>
+    <path d="M 36 94 L 85 80 L 112 35" fill="none" stroke="#7AE0A3" stroke-width="1.2" stroke-opacity="0.30"/>
+
+    <!-- Dire half -->
+    <polygon points="222,34 222,222 34,222" fill="url(#direBg)"/>
+    <!-- Dire geometric volcanic obsidian facets -->
+    <polygon points="222,74 222,154 164,168 152,118" fill="#8C282B" fill-opacity="0.38"/>
+    <polygon points="164,168 222,154 222,222 142,222" fill="#4A1219" fill-opacity="0.55"/>
+    <polygon points="88,222 152,118 164,168 142,222" fill="#A8322E" fill-opacity="0.32"/>
+    <polygon points="152,118 222,74 222,34 134,122" fill="#24090E" fill-opacity="0.48"/>
+    <path d="M 152 118 L 222 74 M 152 118 L 164 168 L 222 154 M 164 168 L 142 222 M 152 118 L 88 222"
+          fill="none" stroke="#120508" stroke-width="2.8" stroke-opacity="0.72"/>
+    <!-- Subtle molten ember veins -->
+    <path d="M 153 120 L 164 167 L 144 218 M 164 167 L 218 155"
+          fill="none" stroke="#F07C6B" stroke-width="1.4" stroke-opacity="0.42"/>
+
+    <!-- Inner perimeter shadow vignette -->
+    <rect x="34" y="34" width="188" height="188" fill="none" stroke="#09060C" stroke-width="8" stroke-opacity="0.55"/>
+
+    <!-- Diagonal Forged Brass River/Bridge Bar -->
+    <path d="M 22 214 L 214 22 L 234 42 L 42 234 Z" fill="#120C08"/>
+    <path d="M 28 214 L 214 28 L 228 42 L 42 228 Z" fill="url(#bridgeBar)"/>
+    <path d="M 32 212 L 212 32" stroke="#FFF0B8" stroke-width="2" stroke-opacity="0.65"/>
+    <path d="M 44 224 L 224 44" stroke="#3D2A11" stroke-width="2" stroke-opacity="0.75"/>
+  </g>
+
+  <!-- Crisp inner metallic frame rim -->
+  <rect x="33.5" y="33.5" width="189" height="189" rx="4" fill="none" stroke="#B89352" stroke-width="1.5" stroke-opacity="0.7"/>
+
+  <!-- 4 Forged Corner Brackets -->
+  <!-- Top-Left -->
+  <path d="M 14 14 H 66 L 56 26 H 26 V 56 L 14 66 Z" fill="url(#bracketGrad)" stroke="#1A120B" stroke-width="1.8"/>
+  <!-- Top-Right -->
+  <path d="M 242 14 H 190 L 200 26 H 230 V 56 L 242 66 Z" fill="url(#bracketGrad)" stroke="#1A120B" stroke-width="1.8"/>
+  <!-- Bottom-Left -->
+  <path d="M 14 242 H 66 L 56 230 H 26 V 200 L 14 190 Z" fill="url(#bracketGrad)" stroke="#1A120B" stroke-width="1.8"/>
+  <!-- Bottom-Right -->
+  <path d="M 242 242 H 190 L 200 230 H 230 V 200 L 242 190 Z" fill="url(#bracketGrad)" stroke="#1A120B" stroke-width="1.8"/>
+
+  <!-- Corner & Mid-Edge Rivets -->
+  <g stroke="#1C130A" stroke-width="1.4">
+    <circle cx="24" cy="24" r="4.8" fill="url(#rivetDome)"/>
+    <circle cx="232" cy="24" r="4.8" fill="url(#rivetDome)"/>
+    <circle cx="24" cy="232" r="4.8" fill="url(#rivetDome)"/>
+    <circle cx="232" cy="232" r="4.8" fill="url(#rivetDome)"/>
+    <circle cx="128" cy="21" r="3.8" fill="url(#rivetDome)"/>
+    <circle cx="128" cy="235" r="3.8" fill="url(#rivetDome)"/>
+    <circle cx="21" cy="128" r="3.8" fill="url(#rivetDome)"/>
+    <circle cx="235" cy="128" r="3.8" fill="url(#rivetDome)"/>
+  </g>
+
+  <!-- Central 4-Facet Forged-Gold Fulcrum Diamond -->
+  <g>
+    <!-- Deep obsidian collar shadow -->
+    <polygon points="128,74 182,128 128,182 74,128" fill="#0B070C"/>
+    <!-- Outer brass bevel ring -->
+    <polygon points="128,79 177,128 128,177 79,128" fill="#6E4E21" stroke="#E6BA64" stroke-width="1.5"/>
+    <!-- 4 Pyramid Facets -->
+    <polygon points="128,85 128,128 85,128" fill="url(#facetTL)"/>
+    <polygon points="128,85 171,128 128,128" fill="url(#facetTR)"/>
+    <polygon points="85,128 128,128 128,171" fill="url(#facetBL)"/>
+    <polygon points="171,128 128,171 128,128" fill="url(#facetBR)"/>
+    <!-- Crisp ridge cross-lines -->
+    <path d="M 128 85 V 171 M 85 128 H 171" stroke="#FFF4CE" stroke-opacity="0.45" stroke-width="1.4"/>
+    <polygon points="128,85 171,128 128,171 85,128" fill="none" stroke="#24180B" stroke-width="1.6"/>
+  </g>
+</svg>

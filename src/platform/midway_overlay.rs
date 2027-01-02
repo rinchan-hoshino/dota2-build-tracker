@@ -48,36 +48,57 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const OVERLAY_CLASS_NAME: &str = "DbtMidwayOverlayClass";
 
-// Original-tool minimalist shop palette (Midway of Madness Plus visual restraint):
-// - Buy / Finish / Reroll: crisp bright green `#4ADE80` rounded 2.6px frame + solid pill (`#0B0F14` dark ink)
-// - Pin: compact lavender `#C4A1FF` solid pill (`+4 DIP` right of pin icon, ZERO column box!)
-// - Unpin: compact amber `#FBBF24` solid pill (`+4 DIP` right of pin icon, ZERO column box!)
-// - Save note: quiet dark `#141019` single-line pill with amber border left of gold readout
-const BUY_GREEN_FRAME: D2D1_COLOR_F = rgba(74, 222, 128, 0.98); // #4ADE80
-const BUY_GREEN_PILL_BG: D2D1_COLOR_F = rgba(74, 222, 128, 0.96); // #4ADE80
-const PIN_LAVENDER_FRAME: D2D1_COLOR_F = rgba(196, 161, 255, 0.92); // #C4A1FF
-const PIN_LAVENDER_PILL_BG: D2D1_COLOR_F = rgba(196, 161, 255, 0.96); // #C4A1FF
-const UNPIN_AMBER_PILL_BG: D2D1_COLOR_F = rgba(251, 191, 36, 0.96); // #FBBF24
-const CURSED_RED_FRAME: D2D1_COLOR_F = rgba(248, 113, 113, 0.98); // #F87171
-const CURSED_RED_PILL_BG: D2D1_COLOR_F = rgba(220, 38, 38, 0.96); // #DC2626
+// Original-tool minimalist shop palette bound to Catfood 2.0 `FULCRUM_DOTA_DARK` tokens:
+// - Buy / Finish / Reroll: crisp bright emerald frame + solid pill (dark ink)
+// - Pin: compact violet/lavender solid pill (`+4 DIP` right of pin icon, ZERO column box!)
+// - Unpin: compact gold/amber solid pill (`+4 DIP` right of pin icon, ZERO column box!)
+// - Save note: quiet obsidian single-line pill with gold border left of gold readout
+const CATFOOD_P: crate::core::catfood_tokens::ModePalette =
+    crate::core::catfood_tokens::FULCRUM_DOTA_DARK.palette;
+const BUY_GREEN_FRAME: D2D1_COLOR_F = crate::platform::d2d::from_token_alpha(CATFOOD_P.ok, 0.98);
+const BUY_GREEN_PILL_BG: D2D1_COLOR_F = crate::platform::d2d::from_token_alpha(CATFOOD_P.ok, 0.96);
+const PIN_LAVENDER_FRAME: D2D1_COLOR_F =
+    crate::platform::d2d::from_token_alpha(CATFOOD_P.violet, 0.92);
+const PIN_LAVENDER_PILL_BG: D2D1_COLOR_F =
+    crate::platform::d2d::from_token_alpha(CATFOOD_P.violet, 0.96);
+const UNPIN_AMBER_PILL_BG: D2D1_COLOR_F =
+    crate::platform::d2d::from_token_alpha(CATFOOD_P.warn, 0.96);
+const CURSED_RED_FRAME: D2D1_COLOR_F =
+    crate::platform::d2d::from_token_alpha(CATFOOD_P.danger, 0.98);
+const CURSED_RED_PILL_BG: D2D1_COLOR_F =
+    crate::platform::d2d::from_token_alpha(CATFOOD_P.danger_line, 0.96);
 const RISK_AMBER_FRAME: D2D1_COLOR_F = rgba(251, 146, 60, 0.98); // #FB923C
 const RISK_AMBER_PILL_BG: D2D1_COLOR_F = rgba(234, 88, 12, 0.96); // #EA580C
-const LIGHT_INK: D2D1_COLOR_F = rgba(250, 250, 252, 0.98);
-const DARK_INK: D2D1_COLOR_F = rgba(11, 15, 20, 1.0); // #0B0F14
-const SAVE_NOTE_BG: D2D1_COLOR_F = rgba(20, 16, 25, 0.92); // #141019
-const SAVE_NOTE_BORDER: D2D1_COLOR_F = rgba(251, 191, 36, 0.85); // #FBBF24
-const HELD_BANNER_BORDER: D2D1_COLOR_F = rgba(196, 161, 255, 0.90); // #C4A1FF
+const LIGHT_INK: D2D1_COLOR_F =
+    crate::platform::d2d::from_token_alpha(CATFOOD_P.fg_primary, 0.98);
+const DARK_INK: D2D1_COLOR_F =
+    crate::platform::d2d::from_token_alpha(CATFOOD_P.fg_on_accent, 1.0);
+const SAVE_NOTE_BG: D2D1_COLOR_F =
+    crate::platform::d2d::from_token_alpha(CATFOOD_P.bg_surface_1, 0.92);
+const SAVE_NOTE_BORDER: D2D1_COLOR_F =
+    crate::platform::d2d::from_token_alpha(CATFOOD_P.warn, 0.85);
+const HELD_BANNER_BORDER: D2D1_COLOR_F =
+    crate::platform::d2d::from_token_alpha(CATFOOD_P.violet, 0.90);
 
 // Non-shop overlays (Reward / Hero Pick / Perk Tree / Socket Picker / Skill Up)
-const PRIMARY_GOLD_FRAME: D2D1_COLOR_F = rgba(243, 195, 90, 0.98); // #F3C35A
-const AMBER_STAR_FRAME: D2D1_COLOR_F = rgba(255, 184, 48, 0.98); // #FFB830
-const PRIMARY_GOLD_FILL: D2D1_COLOR_F = rgba(243, 195, 90, 0.12);
-const REWARD_CARD_BG: D2D1_COLOR_F = rgba(18, 22, 30, 0.94);
-const REWARD_PILL_BG: D2D1_COLOR_F = rgba(18, 22, 30, 0.88);
-const BRONZE_MUTED_BORDER: D2D1_COLOR_F = rgba(91, 75, 48, 0.92);
-const DARK_HALO: D2D1_COLOR_F = rgba(10, 12, 16, 0.80);
-const PILL_BG: D2D1_COLOR_F = rgba(17, 13, 26, 0.93);
-const TEXT_MUTED: D2D1_COLOR_F = rgba(203, 210, 220, 0.96);
+const PRIMARY_GOLD_FRAME: D2D1_COLOR_F =
+    crate::platform::d2d::from_token_alpha(CATFOOD_P.accent_ink, 0.98);
+const AMBER_STAR_FRAME: D2D1_COLOR_F =
+    crate::platform::d2d::from_token_alpha(CATFOOD_P.accent_hover, 0.98);
+const PRIMARY_GOLD_FILL: D2D1_COLOR_F =
+    crate::platform::d2d::from_token_alpha(CATFOOD_P.accent_ink, 0.12);
+const REWARD_CARD_BG: D2D1_COLOR_F =
+    crate::platform::d2d::from_token_alpha(CATFOOD_P.bg_surface_1, 0.94);
+const REWARD_PILL_BG: D2D1_COLOR_F =
+    crate::platform::d2d::from_token_alpha(CATFOOD_P.bg_surface_1, 0.88);
+const BRONZE_MUTED_BORDER: D2D1_COLOR_F =
+    crate::platform::d2d::from_token_alpha(CATFOOD_P.line_subtle, 0.92);
+const DARK_HALO: D2D1_COLOR_F =
+    crate::platform::d2d::from_token_alpha(CATFOOD_P.bg_overlay, 0.80);
+const PILL_BG: D2D1_COLOR_F =
+    crate::platform::d2d::from_token_alpha(CATFOOD_P.bg_canvas, 0.93);
+const TEXT_MUTED: D2D1_COLOR_F =
+    crate::platform::d2d::from_token_alpha(CATFOOD_P.fg_secondary, 0.96);
 
 unsafe extern "system" fn overlay_wndproc(
     hwnd: HWND,

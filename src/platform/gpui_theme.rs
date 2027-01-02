@@ -15,8 +15,17 @@ use gpui::{
     Hsla, Point,
 };
 
+use crate::core::catfood_tokens::{
+    ColorToken, ShadowSpec, ThemeSpec, DENSITY_WORKSPACE, FULCRUM_DOTA_DARK,
+};
 use crate::core::model::{AppMode, OpacityPreset, SurfaceAlphaProfile};
 use crate::core::ui_nav::Rgba8;
+
+/// Single-source Catfood 2.0 companion theme & workspace density spec bound to DBT.
+#[allow(dead_code)]
+pub const CATFOOD_THEME: &ThemeSpec = &FULCRUM_DOTA_DARK;
+#[allow(dead_code)]
+pub const CATFOOD_DENSITY: &crate::core::catfood_tokens::DensitySpec = &DENSITY_WORKSPACE;
 
 /// Dual-mode authentic native material skin:
 /// - `MidwayTheater`: Dota 2 Midway of Madness traveling puppet-theater backstage (deep plum-walnut
@@ -129,6 +138,27 @@ pub fn rgba8_to_hsla(c: Rgba8) -> Hsla {
     hex_alpha(hex, c.a)
 }
 
+/// Convert a Catfood 2.0 `ColorToken` into GPUI `Hsla`, multiplying its alpha by `alpha_scale`.
+#[inline]
+pub fn token_hsla(tok: ColorToken, alpha_scale: f32) -> Hsla {
+    hex_alpha(tok.rgb, (tok.a() * alpha_scale).clamp(0.0, 1.0))
+}
+
+/// Convert Catfood 2.0 `ShadowSpec` entries into GPUI `BoxShadow` values scaled by `alpha_scale`.
+#[inline]
+pub fn shadow_specs_to_gpui(specs: &[ShadowSpec], alpha_scale: f32) -> Vec<BoxShadow> {
+    specs
+        .iter()
+        .map(|s| BoxShadow {
+            color: token_hsla(s.color, alpha_scale),
+            offset: Point::new(px(s.offset_x), px(s.offset_y)),
+            blur_radius: px(s.blur),
+            spread_radius: px(s.spread),
+            inset: s.inset,
+        })
+        .collect()
+}
+
 // ============================================================================
 // PanoramaTheme (Single Source of Truth for Window 2 Surface & Semantic Tokens)
 // ============================================================================
@@ -140,6 +170,17 @@ pub struct PanoramaTheme {
     pub opacity: OpacityPreset,
     pub click_through: bool,
     pub alphas: SurfaceAlphaProfile,
+    pub catfood: &'static ThemeSpec,
+
+    // Catfood 2.0 material rims, borders & interactive states
+    pub specular_top: Hsla,
+    pub specular_hover: Hsla,
+    pub specular_pressed: Hsla,
+    pub line_subtle: Hsla,
+    pub line_default: Hsla,
+    pub line_strong: Hsla,
+    pub bg_hover: Hsla,
+    pub bg_active: Hsla,
 
     // Outer forged frame (scaled by `border_alpha`)
     pub frame_outer_seal: Hsla,
@@ -241,6 +282,7 @@ impl PanoramaTheme {
         let well_a = alphas.well_alpha;
         let border_a = alphas.border_alpha;
         let fg_a = alphas.foreground_alpha;
+        let p = &FULCRUM_DOTA_DARK.palette;
 
         match skin {
             PanoramaSkin::MidwayTheater => Self {
@@ -248,67 +290,87 @@ impl PanoramaTheme {
                 opacity,
                 click_through,
                 alphas,
+                catfood: &FULCRUM_DOTA_DARK,
 
-                frame_outer_seal: hex_alpha(0x060408, border_a),
-                frame_brass_top: hex_alpha(0xB89352, border_a),
-                frame_brass_side: hex_alpha(0x735B3A, border_a),
+                specular_top: token_hsla(p.specular_top, border_a),
+                specular_hover: token_hsla(p.specular_hover, border_a),
+                specular_pressed: token_hsla(p.specular_pressed, border_a),
+                line_subtle: token_hsla(p.line_subtle, border_a),
+                line_default: token_hsla(p.line_default, border_a),
+                line_strong: token_hsla(p.line_strong, border_a),
+                bg_hover: token_hsla(p.bg_hover, card_a),
+                bg_active: token_hsla(p.bg_active, card_a),
+
+                frame_outer_seal: token_hsla(p.bg_overlay.with_alpha(1.0), border_a),
+                frame_brass_top: token_hsla(p.line_default.with_alpha(1.0), border_a),
+                frame_brass_side: token_hsla(p.line_subtle.with_alpha(1.0), border_a),
                 frame_brass_bottom: hex_alpha(0x3A2B1B, border_a),
                 frame_inner_groove: hex_alpha(0x0A070D, border_a),
 
                 rivet_socket: hex_alpha(0x140D09, border_a),
                 rivet_ring: hex_alpha(0x5A4426, border_a),
-                rivet_core_hi: hex_alpha(0xDEB97A, border_a),
-                rivet_core_lo: hex_alpha(0x745836, border_a),
+                rivet_core_hi: token_hsla(p.accent, border_a),
+                rivet_core_lo: token_hsla(p.line_subtle.with_alpha(1.0), border_a),
                 rivet_specular: rgba_scaled(0xFFF5DAE0, border_a),
-                bracket_lit: hex_alpha(0xB89352, border_a),
+                bracket_lit: token_hsla(p.line_default.with_alpha(1.0), border_a),
                 bracket_mid: hex_alpha(0x6E5536, border_a),
                 bracket_shadow: hex_alpha(0x2B2014, border_a),
 
-                stage_top: hex_alpha(0x17111A, bg_a),
-                stage_bottom: hex_alpha(0x110C14, bg_a),
+                stage_top: token_hsla(p.bg_surface_1, bg_a),
+                stage_bottom: token_hsla(p.bg_canvas, bg_a),
                 plank_seam_dark: rgba_scaled(0x08050B24, bg_a),
                 plank_seam_light: rgba_scaled(0x2C213318, bg_a),
 
-                text_ivory: hex_alpha(0xF5EFE4, fg_a),
-                text_sand: hex_alpha(0xD0C1AA, fg_a),
-                text_ash: hex_alpha(0xA69888, fg_a),
-                text_muted: hex_alpha(0x8D7F73, fg_a),
+                text_ivory: token_hsla(p.fg_primary, fg_a),
+                text_sand: token_hsla(p.fg_secondary, fg_a),
+                text_ash: token_hsla(p.fg_muted, fg_a),
+                text_muted: token_hsla(p.fg_disabled, fg_a),
                 text_emerald_soft: hex_alpha(0x96C9A6, fg_a),
-                text_emerald_bright: hex_alpha(0x4EC976, fg_a),
-                text_dire_red: hex_alpha(0xE26A58, fg_a),
+                text_emerald_bright: token_hsla(p.ok, fg_a),
+                text_dire_red: token_hsla(p.danger, fg_a),
 
-                accent_gold_coin: hex_alpha(0xF2C45A, fg_a),
-                accent_gold_crown: hex_alpha(0xE6BA64, fg_a),
-                accent_gold_rim: hex_alpha(0xB89352, border_a),
-                accent_brass_line: hex_alpha(0x7C613B, border_a),
-                buyable_gold_top: hex_alpha(0xE5BC62, border_a),
-                buyable_gold_side: hex_alpha(0xB88E3E, border_a),
+                accent_gold_coin: token_hsla(p.accent_ink, fg_a),
+                accent_gold_crown: token_hsla(p.accent_hover, fg_a),
+                accent_gold_rim: token_hsla(p.line_default.with_alpha(1.0), border_a),
+                accent_brass_line: token_hsla(p.line_subtle.with_alpha(1.0), border_a),
+                buyable_gold_top: token_hsla(p.accent_hover, border_a),
+                buyable_gold_side: token_hsla(p.accent_active, border_a),
                 buyable_gold_bot: hex_alpha(0x6D5120, border_a),
-                tier_t0: hex_alpha(0x63CEE8, fg_a),
-                tier_t1: hex_alpha(0xD8AD5C, fg_a),
+                tier_t0: token_hsla(p.info, fg_a),
+                tier_t1: token_hsla(p.accent, fg_a),
                 tier_t2: hex_alpha(0x7A6244, border_a),
                 tier_t3: hex_alpha(0x3E3648, border_a),
-                antique_purple: hex_alpha(0xA974FF, fg_a),
-                danger_crimson: hex_alpha(0xC93B3B, fg_a),
-                online_emerald: hex_alpha(0x45B76B, fg_a),
-                radiant_green: hex_alpha(0x45B76B, fg_a),
-                dire_crimson: hex_alpha(0xC93B3B, fg_a),
+                antique_purple: token_hsla(p.violet, fg_a),
+                danger_crimson: token_hsla(p.danger_line.with_alpha(1.0), fg_a),
+                online_emerald: token_hsla(p.ok, fg_a),
+                radiant_green: token_hsla(p.ok, fg_a),
+                dire_crimson: token_hsla(p.danger_line.with_alpha(1.0), fg_a),
                 // Authentic Midway of Madness shop card rarity palette:
                 rarity_common: hex_alpha(0x2E7D47, fg_a),
                 rarity_uncommon: hex_alpha(0x2E66A8, fg_a),
                 rarity_rare: hex_alpha(0x7A3FA8, fg_a),
                 rarity_legendary: hex_alpha(0xC8963E, fg_a),
 
-                well_obsidian: hex_alpha(0x0D0A10, well_a),
+                well_obsidian: token_hsla(p.bg_sunken, well_a),
                 well_bottom_rim: hex_alpha(0x2D2334, border_a),
                 socket_frame_black: hex_alpha(0x07050A, card_a),
-                socket_owned_border: hex_alpha(0x358854, border_a),
+                socket_owned_border: token_hsla(p.ok_line.with_alpha(1.0), border_a),
             },
             PanoramaSkin::DraftSlate => Self {
                 skin,
                 opacity,
                 click_through,
                 alphas,
+                catfood: &FULCRUM_DOTA_DARK,
+
+                specular_top: rgba_scaled(0x8EB4D848, border_a),
+                specular_hover: rgba_scaled(0xB4D4F266, border_a),
+                specular_pressed: rgba_scaled(0x8EB4D81C, border_a),
+                line_subtle: rgba_scaled(0x33425288, border_a),
+                line_default: rgba_scaled(0x4E647AC8, border_a),
+                line_strong: rgba_scaled(0x80A2C4E8, border_a),
+                bg_hover: rgba_scaled(0x7DA8D41E, card_a),
+                bg_active: hex_alpha(0x243342, card_a),
 
                 frame_outer_seal: hex_alpha(0x05080B, border_a),
                 frame_brass_top: hex_alpha(0x485B6E, border_a),
@@ -407,6 +469,7 @@ impl PanoramaTheme {
 
     pub fn topbar_surface(&self) -> Background {
         let a = self.bar_alpha();
+        let p = &self.catfood.palette;
         if self.is_draft_slate() {
             linear_gradient(
                 180.0,
@@ -416,22 +479,47 @@ impl PanoramaTheme {
         } else {
             linear_gradient(
                 180.0,
-                linear_color_stop(hex_alpha(0x28151E, a), 0.0),
-                linear_color_stop(hex_alpha(0x150F19, a), 1.0),
+                linear_color_stop(token_hsla(p.bg_surface_3, a), 0.0),
+                linear_color_stop(token_hsla(p.bg_surface_1, a), 1.0),
             )
         }
+    }
+
+    pub fn header_ambient_glow(&self) -> Vec<BoxShadow> {
+        if !self.catfood.material.uses_ambient_glow {
+            return Vec::new();
+        }
+        if self.is_draft_slate() {
+            vec![BoxShadow {
+                color: rgba_scaled(0x5B86B026, self.alphas.border_alpha),
+                offset: Point::new(px(0.0), px(1.0)),
+                blur_radius: px(10.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }]
+        } else {
+            shadow_specs_to_gpui(self.catfood.palette.glow_header, self.alphas.border_alpha)
+        }
+    }
+
+    pub fn pressed_pit_shadow(&self) -> Vec<BoxShadow> {
+        if !self.catfood.material.uses_pressed_pit {
+            return Vec::new();
+        }
+        shadow_specs_to_gpui(self.catfood.palette.shadow_pressed, self.alphas.card_alpha)
     }
 
     pub fn statusbar_surface(&self) -> Hsla {
         if self.is_draft_slate() {
             hex_alpha(0x0A0E13, self.bar_alpha())
         } else {
-            hex_alpha(0x100B13, self.bar_alpha())
+            token_hsla(self.catfood.palette.bg_canvas, self.bar_alpha())
         }
     }
 
     pub fn popover_surface(&self) -> Background {
         let a = self.popover_alpha();
+        let p = &self.catfood.palette;
         if self.is_draft_slate() {
             linear_gradient(
                 180.0,
@@ -441,8 +529,8 @@ impl PanoramaTheme {
         } else {
             linear_gradient(
                 180.0,
-                linear_color_stop(hex_alpha(0x201725, a), 0.0),
-                linear_color_stop(hex_alpha(0x120D16, a), 1.0),
+                linear_color_stop(token_hsla(p.bg_surface_2, a), 0.0),
+                linear_color_stop(token_hsla(p.bg_canvas, a), 1.0),
             )
         }
     }
@@ -478,9 +566,10 @@ impl PanoramaTheme {
     /// Ref-08 deep matte emerald recessed slot for owned components.
     pub fn socket_owned_emerald(&self) -> Background {
         let a = self.alphas.card_alpha;
+        let p = &self.catfood.palette;
         linear_gradient(
             180.0,
-            linear_color_stop(hex_alpha(0x112118, a), 0.0),
+            linear_color_stop(token_hsla(p.ok_bg.with_alpha(1.0), a), 0.0),
             linear_color_stop(hex_alpha(0x0A140F, a), 1.0),
         )
     }
@@ -488,16 +577,17 @@ impl PanoramaTheme {
     /// Ref-08 warm lit golden-bronze face for immediately buyable components.
     pub fn card_buyable_gold(&self) -> Background {
         let a = self.alphas.card_alpha;
+        let p = &self.catfood.palette;
         linear_gradient(
             180.0,
-            linear_color_stop(hex_alpha(0x41331F, a), 0.0),
+            linear_color_stop(token_hsla(p.warn_bg.with_alpha(1.0), a), 0.0),
             linear_color_stop(hex_alpha(0x241C14, a), 1.0),
         )
     }
 
     /// Ref-09 muted teal-timber row strip for read-only Souvenir rankings.
     pub fn souvenir_row_surface(&self) -> Hsla {
-        rgba_scaled(0x132223B8, self.alphas.card_alpha)
+        token_hsla(self.catfood.palette.info_bg.with_alpha(0.72), self.alphas.card_alpha)
     }
 
     pub fn well_inset_shadow(&self) -> Vec<BoxShadow> {

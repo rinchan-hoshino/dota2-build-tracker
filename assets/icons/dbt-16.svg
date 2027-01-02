@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+  <!-- Pixel-grid crisp 16x16 taskbar & titlebar emblem -->
+  <rect x="0" y="0" width="16" height="16" rx="1.5" fill="#110C14"/>
+  <rect x="0.75" y="0.75" width="14.5" height="14.5" rx="1" fill="#C99E52"/>
+  <!-- 1px specular top rim -->
+  <rect x="1.5" y="0.75" width="13" height="1" fill="#FCE083" fill-opacity="0.85"/>
+  <rect x="2" y="2" width="12" height="12" fill="#120C14"/>
+
+  <!-- High-contrast Radiant Emerald (top-left) & Dire Crimson (bottom-right) -->
+  <polygon points="2,2 14,2 2,14" fill="#32995B"/>
+  <polygon points="14,2 14,14 2,14" fill="#B53333"/>
+
+  <!-- Unmistakable diagonal gold bridge -->
+  <polygon points="2,12.5 12.5,2 14,2 14,3.5 3.5,14 2,14" fill="#E6BA64"/>
+
+  <!-- Bold central 4-facet fulcrum diamond -->
+  <polygon points="8,3.6 12.4,8 8,12.4 3.6,8" fill="#110C14"/>
+  <polygon points="8,4.6 8,8 4.6,8" fill="#FFF2BE"/>
+  <polygon points="8,4.6 11.4,8 8,8" fill="#E6BA64"/>
+  <polygon points="4.6,8 8,8 8,11.4" fill="#B0843B"/>
+  <polygon points="11.4,8 8,11.4 8,8" fill="#6E4E21"/>
+</svg>

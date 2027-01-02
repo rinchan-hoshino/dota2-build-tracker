@@ -1,4 +1,5 @@
 pub mod atlas;
+pub mod catfood_tokens;
 pub mod engine;
 pub mod gsi;
 pub mod hotkey;

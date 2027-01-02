@@ -44,6 +44,7 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 
+use crate::core::catfood_tokens::ColorToken;
 use crate::platform::to_wide_null;
 
 #[inline]
@@ -52,6 +53,26 @@ pub const fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
         r: (r as f32) / 255.0,
         g: (g as f32) / 255.0,
         b: (b as f32) / 255.0,
+        a,
+    }
+}
+
+#[inline]
+pub const fn from_token(tok: ColorToken) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: tok.r(),
+        g: tok.g(),
+        b: tok.b(),
+        a: tok.a(),
+    }
+}
+
+#[inline]
+pub const fn from_token_alpha(tok: ColorToken, a: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: tok.r(),
+        g: tok.g(),
+        b: tok.b(),
         a,
     }
 }

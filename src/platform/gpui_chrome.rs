@@ -369,18 +369,19 @@ where
         .child(collapse_btn)
         .child(close_btn);
 
-    let bar_a = theme.bar_alpha();
     let border_a = theme.alphas.border_alpha;
 
-    let top_catchlight = if theme.is_draft_slate() {
-        rgba_scaled(0x8EB4D820, bar_a)
+    let top_catchlight = if theme.catfood.material.uses_specular_top_rim {
+        theme.specular_top
+    } else if theme.is_draft_slate() {
+        rgba_scaled(0x8EB4D820, theme.bar_alpha())
     } else {
-        rgba_scaled(0xE896A422, bar_a)
+        rgba_scaled(0xE896A422, theme.bar_alpha())
     };
     let brand_rim = if theme.is_draft_slate() {
         hex_alpha(0x38495B, border_a)
     } else {
-        hex_alpha(0x5E4730, border_a)
+        theme.line_subtle
     };
     let bottom_seam_dark = if theme.is_draft_slate() {
         hex_alpha(0x05080B, border_a)
@@ -390,16 +391,17 @@ where
     let bottom_seam_accent = if theme.is_draft_slate() {
         rgba_scaled(0x3B4E6268, border_a)
     } else {
-        rgba_scaled(0x8A6A4260, border_a)
+        rgba_scaled(0xB8935260, border_a)
     };
 
-    // 38 DIP total = 1.0 top catchlight + 35.0 content row (center y = 2.0 + 1.0 + 17.5 = 20.5 ->
+    // 38 DIP total = 1.0 top specular rim + 35.0 content row (center y = 2.0 + 1.0 + 17.5 = 20.5 ->
     // 24x24 button top = 8.5, matching ct_floating_rect_dip!) + 1.0 dark seam + 1.0 rim hairline.
     div()
         .w_full()
         .h(px(TOP_BAR_H))
         .flex_shrink_0()
         .bg(theme.topbar_surface())
+        .shadow(theme.header_ambient_glow())
         .flex()
         .flex_col()
         .child(div().w_full().h(px(1.0)).bg(top_catchlight))
