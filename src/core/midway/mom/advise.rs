@@ -282,7 +282,11 @@ pub fn reward(d: &Data, sc: &Screen, c: &Ctx) -> Option<Reward> {
                         } else if id == "item_dark_carnival_unwavering_condition" {
                             measured(d, "LifeBroker", "trade_unwavering_condition", &c.hero).map(|m| m.0).unwrap_or(-3.0)
                         } else {
-                            d.item_points(&c.hero, id, c.diff) + d.cost(id) as f64 / 1000.0 * 0.8 - tune::LIFE_POINTS[1]
+                            let life_pen = crate::core::midway::shop_d6_ev::diff6_asmodeal_max_life_penalty(
+                                c.lives.unwrap_or(2),
+                                crate::core::midway::shop_d6_ev::DIFF6_DEFAULT_LIFE_PRICE,
+                            );
+                            d.item_points(&c.hero, id, c.diff) + d.cost(id) as f64 / 1000.0 * 0.8 - life_pen
                         };
                         o.push(mk(id, d.name(id), v, d.tr("costs 1 max life"), l));
                     }

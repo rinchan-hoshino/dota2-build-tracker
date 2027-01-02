@@ -969,8 +969,8 @@ pub fn scan_mates(s: &Shot) -> Vec<String> {
 }
 
 /// Detect red hearts (lives remaining) under player portrait at top-left.
-/// Handles both standard 3-heart centered layout (`[389, 422, 455]`) and Asmodeal-reduced
-/// 2-heart centered layout (`[405.5, 438.5]`) so an offset single red heart is never split into 2.
+/// Handles standard 3-heart (`[389, 422, 455]`), Asmodeal-reduced 2-heart (`[405.5, 438.5]`),
+/// and +1 max-life perk 4-heart (`[372.5, 405.5, 438.5, 471.5]`) centered layouts.
 pub fn scan_lives(s: &Shot) -> Option<i32> {
     let k = s.h as f64 / 2160.0;
     let sample = |x: f64| -> (f64, f64) {
@@ -988,20 +988,43 @@ pub fn scan_lives(s: &Shot) -> Option<i32> {
     let is_full = |(r, o): (f64, f64)| r > 110.0 && r > o * 1.9;
     let is_empty = |(r, o): (f64, f64)| r < 75.0 && o < 60.0;
 
+    let s372 = sample(372.5);
     let s389 = sample(389.0);
     let s405 = sample(405.5);
     let s422 = sample(422.0);
     let s438 = sample(438.5);
     let s455 = sample(455.0);
+    let s471 = sample(471.5);
 
-    // In a 2-heart max-lives layout (centered at x=422), hearts sit at x=405.5 and x=438.5,
-    // which are strictly redder peaks than their ±16.5px edge neighbors (389/422 or 422/455).
+    // Peak detector for even-count centered layouts (2-heart & 4-heart), whose heart centers sit at
+    // half-pitch offsets (372.5, 405.5, 438.5, 471.5) strictly redder than odd-layout neighbors.
     let peak_over = |mid: (f64, f64), left: (f64, f64), right: (f64, f64)| {
         let m_diff = mid.0 - mid.1;
         let l_diff = left.0 - left.1;
         let r_diff = right.0 - right.1;
         mid.0 > 135.0 && mid.0 > mid.1 * 2.4 && m_diff > l_diff + 15.0 && m_diff > r_diff + 15.0
     };
+
+    // 4-heart layout (`+1 max life` perk unlocked): outer hearts at 372.5 / 471.5 are active
+    let s356 = sample(356.0);
+    let s488 = sample(488.0);
+    let has_4_hearts = peak_over(s372, s356, s389) || peak_over(s471, s455, s488);
+    if has_4_hearts {
+        let mut n = 0;
+        let mut seen = 0;
+        for st in [s372, s405, s438, s471] {
+            if is_full(st) {
+                n += 1;
+                seen += 1;
+            } else if is_empty(st) {
+                seen += 1;
+            }
+        }
+        if seen == 4 {
+            return Some(n);
+        }
+    }
+
     if peak_over(s405, s389, s422) || peak_over(s438, s422, s455) {
         let mut n = 0;
         let mut seen = 0;
@@ -1033,7 +1056,7 @@ pub fn scan_lives(s: &Shot) -> Option<i32> {
     }
 }
 
-/// Dual-source fallback: detect the 3 large heart icons inside the bottom-right shop `LIVES` / `生命`
+/// Dual-source fallback: detect 3 or 4 large heart icons inside the bottom-right shop `LIVES` / `生命`
 /// card (`y ≈ 0.720`, centered around `right_cx = 0.737` in 3-col or `0.8155` in 4-col shop).
 /// Used when top-left HUD `scan_lives` is occluded or unavailable on non-16:9 screens.
 pub fn scan_shop_life_hearts(s: &Shot, four_cols: bool) -> Option<i32> {
@@ -1041,31 +1064,54 @@ pub fn scan_shop_life_hearts(s: &Shot, four_cols: bool) -> Option<i32> {
         return None;
     }
     let right_cx = if four_cols { 0.8155 } else { 0.7374 };
-    // Three large overlapping hearts sit at `right_cx - 0.036, -0.020, -0.004`, `y ≈ 0.720`
-    let offsets = [-0.036, -0.020, -0.004];
     let cy = (0.720 * s.h as f64) as i32;
     let rad = ((s.h as f64 / 2160.0) * 8.0).round().max(3.0) as i32;
-    let mut filled = 0;
-    let mut seen = 0;
-    for dx_norm in offsets {
+    let sample_at = |dx_norm: f64| -> (f64, f64) {
         let cx = ((right_cx + dx_norm) * s.w as f64) as i32;
-        let (mut r, mut o, mut c) = (0.0, 0.0, 0.0);
+        let (mut r, mut o, mut c) = (0.0_f64, 0.0_f64, 0.0_f64);
         for dy in -rad..=rad {
             for dx in -rad..=rad {
                 let (a, g, b) = s.px(cx + dx, cy + dy);
-                r += a;
-                o += (g + b) / 2.0;
+                r += a as f64;
+                o += ((g + b) / 2.0) as f64;
                 c += 1.0;
             }
         }
-        if c <= 0.0 {
-            continue;
+        if c <= 0.0 { (0.0, 0.0) } else { (r / c, o / c) }
+    };
+    let is_full = |(r, o): (f64, f64)| r > 105.0 && r > o * 1.75;
+    let is_empty = |(r, o): (f64, f64)| r < 85.0 && o < 70.0;
+
+    // Check 4-heart layout (`+1 max life` perk) if 4th outer slot at `+0.012` is clearly a filled red heart
+    let extra4 = sample_at(0.012);
+    if is_full(extra4) {
+        let offsets4 = [-0.044, -0.025, -0.006, 0.012];
+        let mut filled = 0;
+        let mut seen = 0;
+        for dx_norm in offsets4 {
+            let st = sample_at(dx_norm);
+            if is_full(st) {
+                filled += 1;
+                seen += 1;
+            } else if is_empty(st) {
+                seen += 1;
+            }
         }
-        let (r, o) = (r / c, o / c);
-        if r > 105.0 && r > o * 1.75 {
+        if seen == 4 {
+            return Some(filled);
+        }
+    }
+
+    // Standard 3-heart layout: `right_cx - 0.036, -0.020, -0.004`
+    let offsets3 = [-0.036, -0.020, -0.004];
+    let mut filled = 0;
+    let mut seen = 0;
+    for dx_norm in offsets3 {
+        let st = sample_at(dx_norm);
+        if is_full(st) {
             filled += 1;
             seen += 1;
-        } else if r < 85.0 && o < 70.0 {
+        } else if is_empty(st) {
             seen += 1;
         }
     }

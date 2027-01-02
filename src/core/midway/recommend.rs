@@ -397,6 +397,8 @@ pub struct RecommendationBoard {
     pub other: Vec<RecommendedItem>,
     /// Clustered skill affinity profile (`CoreSkill` / `SupportSkill` / `OffBuildSkill`) for this archetype.
     pub core_skill_profile: ArchSkillProfile,
+    /// Stage 2C Difficulty 6 dynamic slot injections (early transitions & survival flex slots).
+    pub dynamic_slots: crate::core::midway::shop_d6_ev::ActiveDynamicSlots,
 }
 
 impl RecommendationBoard {
@@ -882,6 +884,23 @@ pub fn build_recommendation_board_for_archetype_with_kit(
         .collect();
 
     let core_skill_profile = db.classify_arch_skills(hero_npc, arch_id);
+    let dynamic_slots = kits
+        .get(eff_selected_kit_idx)
+        .map(|rk| {
+            crate::core::midway::shop_d6_ev::compute_active_dynamic_slots(
+                db,
+                hero_npc,
+                arch_id,
+                arch,
+                &rk.kit.items,
+                &rk.kit.flex_items,
+                bag,
+                1,
+                3,
+                false,
+            )
+        })
+        .unwrap_or_default();
 
     RecommendationBoard {
         hero_npc: hero_npc.to_string(),
@@ -893,6 +912,7 @@ pub fn build_recommendation_board_for_archetype_with_kit(
         utility,
         other,
         core_skill_profile,
+        dynamic_slots,
     }
 }
 

@@ -1,6 +1,7 @@
 pub mod archetype;
 pub mod augment;
 pub mod data;
+pub mod hud_skill_snap;
 pub mod models_sync;
 pub mod mom;
 pub mod mom_engine;
@@ -8,11 +9,13 @@ pub mod mom_icons;
 pub mod mom_place;
 pub mod ocr_nn;
 pub mod overlay_layout;
+pub mod perk_tree_d6;
 pub mod pregame;
 pub mod recipe;
 pub mod recommend;
 pub mod shop;
 pub mod shop_card_snap;
+pub mod shop_d6_ev;
 pub mod socket_ev;
 
 use crate::core::gsi::{GamePhase, GsiSnapshot};
@@ -228,6 +231,10 @@ pub struct MidwaySession {
     /// (immediately cleared on shop_open / reward / non-InGame / ability_points == 0).
     last_hud_plus_buttons: Vec<NormRect>,
     hud_plus_miss_streak: u8,
+    /// Stage 2A zero-jitter multi-frame hysteresis tracker for 40Hz HUD skill `+` buttons.
+    hud_skill_tracker: hud_skill_snap::HudSkillPlusTracker,
+    /// Stage 2C remembered last observed live shop life price (fallback when OCR misses a frame).
+    pub session_last_life_price: Option<i32>,
     /// Latest Crumpy / Door Prize / 17-visitor reward overlay state.
     pub reward: Option<RewardOverlayState>,
     /// Unread shop duration tracking (ms) for non-blocking 1500ms occlusion pill.
@@ -340,6 +347,8 @@ impl MidwaySession {
             skill_gift: 0,
             last_hud_plus_buttons: Vec::new(),
             hud_plus_miss_streak: 0,
+            hud_skill_tracker: hud_skill_snap::HudSkillPlusTracker::new(),
+            session_last_life_price: None,
             reward: None,
             unread_since_ms: None,
             last_mom_analysis: None,
@@ -354,6 +363,7 @@ impl MidwaySession {
                 utility: Vec::new(),
                 other: Vec::new(),
                 core_skill_profile: Default::default(),
+                dynamic_slots: Default::default(),
             },
             overlay: OverlayScene::default(),
         };
@@ -806,9 +816,24 @@ impl MidwaySession {
         btns: Vec<crate::core::midway::shop::NormRect>,
     ) -> bool {
         if !self.live_match_active || self.overlay.shop_open || self.reward.is_some() {
+            self.hud_skill_tracker.reset();
             return false;
         }
-        if btns.is_empty() {
+        let place = crate::core::midway::mom_place::Place::of(
+            crate::core::midway::mom_place::PixelRect::new(0, 0, 1920, 1080),
+        );
+        let gsi_slots = self
+            .skill_hint
+            .as_ref()
+            .map(|h| h.total_slots)
+            .unwrap_or(4);
+        let stable = self.hud_skill_tracker.update(&place, gsi_slots, &btns);
+        if stable.is_empty() {
+            if !self.overlay.hud_plus_buttons.is_empty() {
+                self.last_hud_plus_buttons.clear();
+                self.overlay.hud_plus_buttons.clear();
+                return true;
+            }
             return false;
         }
         if self.skill_hint.is_none() {
@@ -820,20 +845,20 @@ impl MidwaySession {
                     &self.souvenirs,
                     db.arch_skill_order(&self.hero_npc, &self.selected_archetype_id),
                     self.skill_gift,
-                    &btns,
+                    &stable,
                     1920,
                     1080,
                     &prio,
                 );
             }
         }
-        if self.skill_hint.is_none() || btns == self.last_hud_plus_buttons {
+        if self.skill_hint.is_none() || stable == self.last_hud_plus_buttons {
             return false;
         }
-        self.last_hud_plus_buttons = btns.clone();
+        self.last_hud_plus_buttons = stable.clone();
         self.hud_plus_miss_streak = 0;
         self.overlay.skill_hint = self.skill_hint.clone();
-        self.overlay.hud_plus_buttons = btns;
+        self.overlay.hud_plus_buttons = stable;
         true
     }
 
@@ -1129,6 +1154,8 @@ impl MidwaySession {
         self.skill_gift = 0;
         self.last_hud_plus_buttons.clear();
         self.hud_plus_miss_streak = 0;
+        self.hud_skill_tracker.reset();
+        self.session_last_life_price = None;
         self.reward = None;
         self.unread_since_ms = None;
         self.last_mom_analysis = None;
@@ -1773,19 +1800,35 @@ impl MidwaySession {
                 );
             }
         }
+        // Stage 2C: Remember live shop life price across frames & fallback to last-seen (or D6 800g)
+        // when the shop is open, not at max lives, and single-frame OCR missed the life price.
+        if analysis.shop.open && !analysis.shop.life_max {
+            if let Some(lp) = analysis.shop.life.filter(|&p| p > 0) {
+                self.session_last_life_price = Some(lp);
+            } else if analysis.shop.life.is_none() {
+                analysis.shop.life = Some(
+                    self.session_last_life_price
+                        .unwrap_or(shop_d6_ev::DIFF6_DEFAULT_LIFE_PRICE),
+                );
+            }
+        }
         if skill_hud_blocked || self.skill_hint.is_none() {
             self.last_hud_plus_buttons.clear();
             self.hud_plus_miss_streak = 0;
+            self.hud_skill_tracker.reset();
             analysis.hud_plus_buttons.clear();
         } else if !analysis.hud_plus_buttons.is_empty() {
             self.last_hud_plus_buttons = analysis.hud_plus_buttons.clone();
             self.hud_plus_miss_streak = 0;
         } else if analysis.has_live_frame {
             self.hud_plus_miss_streak = self.hud_plus_miss_streak.saturating_add(1);
-            if self.hud_plus_miss_streak <= 2 && !self.last_hud_plus_buttons.is_empty() {
+            if self.hud_plus_miss_streak < hud_skill_snap::HudSkillPlusTracker::VANISH_FRAMES
+                && !self.last_hud_plus_buttons.is_empty()
+            {
                 analysis.hud_plus_buttons = self.last_hud_plus_buttons.clone();
             } else {
                 self.last_hud_plus_buttons.clear();
+                self.hud_skill_tracker.reset();
             }
         }
         if let Some((r, _)) = analysis.round {

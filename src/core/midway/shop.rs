@@ -1227,9 +1227,9 @@ pub struct ShopPlanInput<'a> {
 
 /// Conservative per-round gold income `Δg_round(r)` aligned with `midway-of-madness-cn/src/core/src/plan.rs:98`:
 /// uses lower-quartile `mom.held(diff, r + 1, 1) - mom.held(diff, r, 1)` scaled by live `shop_factor`.
-pub(crate) fn expected_round_income(round: i32, diff: i32, shop_factor: f64) -> i32 {
+pub(crate) fn expected_round_income(round: i32, _diff: i32, shop_factor: f64) -> i32 {
     let r = round.clamp(1, 13);
-    let eff_diff = if diff > 0 { diff.clamp(1, 8) } else { 6 };
+    let eff_diff = 6;
     let eff_factor = if shop_factor.is_finite() && shop_factor > 0.2 {
         shop_factor
     } else {
@@ -1956,7 +1956,7 @@ pub fn plan_shop_overlay_with_modes(
         starred_augments,
         gold,
         round,
-        diff,
+        diff: _,
         shop_factor,
         lives,
         has_shard,
@@ -1978,7 +1978,7 @@ pub fn plan_shop_overlay_with_modes(
     } = input;
 
     let eff_round = round.clamp(1, 15);
-    let eff_diff = if diff > 0 { diff.clamp(1, 8) } else { 6 };
+    let eff_diff = 6;
     let eff_factor = if shop_factor.is_finite() && shop_factor > 0.2 {
         shop_factor
     } else {
@@ -2712,22 +2712,19 @@ pub fn plan_shop_overlay_with_modes(
             .then_with(|| a.item_id.cmp(&b.item_id))
     });
 
-    // If `lives == 1`, evaluate 1-life EV (`3.5` pts, `4.0` pts pre-boss) ahead of transition intermediates
-    // and non-core items; only yield to a closing top-priority core engine item if gold cannot buy both.
-    let life1_ev_per_k = if lives == 1 {
-        if let Some((lp, lmax, _)) = life_offer {
-            if !lmax && lp > 0 {
-                let pts = if is_pre_boss_round(eff_round) { 4.0 } else { 3.5 };
-                1000.0 * pts / (lp.max(250) as f32)
-            } else {
-                0.0
-            }
-        } else {
-            0.0
-        }
-    } else {
-        0.0
-    };
+    // Stage 2C: Unified Difficulty 6 `EV / Gold` for extra life (replaces dead `lp > 1400` cutoff
+    // and `lives == 2` R14-only rule).
+    let eff_life_ev_per_gold = life_offer
+        .filter(|&(lp, lmax, _)| !lmax && lp > 0)
+        .map(|(lp, _, _)| {
+            crate::core::midway::shop_d6_ev::diff6_life_ev_per_gold(
+                lives as i32,
+                eff_round,
+                is_pre_boss_round(eff_round),
+                lp,
+            )
+        })
+        .unwrap_or(0.0);
 
     // Cross-column cheaper / waste-affix-avoiding split-buy overrides recorded by Step 1 for Step 3A:
     // maps `(col_idx, part_idx)` -> target `item_id` being assembled across columns.
@@ -2740,8 +2737,8 @@ pub fn plan_shop_overlay_with_modes(
         // Smooth early-buy opportunity cost is already encoded in `goal_priority` (`phi * early_opportunity_discount`),
         // so earlier transitions naturally outrank late items when competing for gold without hard-banning
         // high-discount closures or `B_pin` locking.
-        // When `lives == 1`, non-top-core transition intermediates yield to 1-life EV (`3.5–4.0 pts`)
-        if lives == 1 && !life_bought && life1_ev_per_k >= 3.0 {
+        // When `lives == 1`, non-top-core transition intermediates yield to Difficulty 6 1-life EV
+        if lives == 1 && !life_bought && eff_life_ev_per_gold >= 1.15 {
             if let Some((lp, lmax, lrect)) = life_offer {
                 let is_top_core_finish = targets
                     .goal_order
@@ -2920,10 +2917,12 @@ pub fn plan_shop_overlay_with_modes(
         }
     }
 
-    // Buy 1-life right after top core finishes (before ordinary parts & secondary spends!)
-    if !life_bought && lives == 1 {
+    // Buy extra life via unified Difficulty 6 `EV / Gold` right after top core finishes
+    // (1-life always buys if affordable, never silently dropped at `lp > 1400`;
+    //  2-life buys pre-boss / late when `eff_life_ev_per_gold >= 1.35`).
+    if !life_bought && (lives == 1 || (lives == 2 && eff_life_ev_per_gold >= 1.35)) {
         if let Some((lp, lmax, lrect)) = life_offer {
-            if !lmax && lp > 0 && sim_gold >= lp && life1_ev_per_k >= 2.5 {
+            if !lmax && lp > 0 && sim_gold >= lp && eff_life_ev_per_gold > 0.0 {
                 sim_gold = (sim_gold - lp).max(0);
                 step_seq = step_seq.saturating_add(1);
                 life_bought = true;
@@ -2935,6 +2934,85 @@ pub fn plan_shop_overlay_with_modes(
                     risk_warning: false,
                     is_starred: false,
                     has_top_right_ribbon: false,
+                    tag: OverlayTag::Buy(step_seq),
+                });
+            }
+        }
+    }
+
+    // Stage 2C Waterfall Fix: Allow top-tier core right-column T3/T4 / passive-charge augments with
+    // superior `EV / Gold` to compete BEFORE ordinary secondary equipment parts starve them out.
+    if !augments_mode.is_custom() {
+        let mut high_ev_augs: Vec<(usize, f32, i32, NormRect, bool, bool)> = Vec::new();
+        let socket_occ_cost = crate::core::midway::augment::permanent_socket_occ_cost(db, &aug_ctx);
+        for (oi, offer) in offers.iter().enumerate() {
+            if handled_offers.contains(&oi)
+                || offer.item_id == "item_aghanims_shard"
+                || offer.item_id == "souvenir_augment"
+                || offer.item_id == "augment"
+                || db.souvenir(&offer.item_id).is_some()
+            {
+                continue;
+            }
+            if db.affix(&offer.item_id).is_some_and(|af| af.pool == "Souvenir") {
+                continue;
+            }
+            let tier = offer.tier.clamp(1, 4);
+            let eval = evaluate_augment(
+                db,
+                &aug_ctx,
+                &offer.item_id,
+                tier,
+                offer.has_penalty,
+                offer.price.max(0),
+                false,
+                false,
+            );
+            if matches!(
+                eval.placement,
+                AugmentPlacement::Unusable(_) | AugmentPlacement::HoldAvoidPollution
+            ) {
+                continue;
+            }
+            let price_f = offer.price.max(250) as f32;
+            let net_ev_gold = eval.gold_value.total_gold - (price_f + socket_occ_cost);
+            let ev_per_gold = crate::core::midway::shop_d6_ev::diff6_augment_ev_per_gold(
+                net_ev_gold,
+                offer.price,
+                tier,
+                eval.placement.is_passive_charge(),
+            );
+            let is_discounted = offer.lto || offer.was_price > offer.price;
+            let is_top_core_aug = is_discounted
+                && (tier >= 3 || eval.placement.is_passive_charge())
+                && net_ev_gold > 0.0
+                && eval.gold_value.direct_gold > 0.0
+                && ev_per_gold >= 0.85;
+            if is_top_core_aug {
+                high_ev_augs.push((
+                    oi,
+                    ev_per_gold,
+                    offer.price.max(0),
+                    offer.rect,
+                    is_augment_starred(db, &offer.item_id, starred_augments),
+                    offer.lto || offer.was_price > offer.price,
+                ));
+            }
+        }
+        high_ev_augs.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for (oi, _ev, price, rect, is_starred, has_ribbon) in high_ev_augs {
+            if price == 0 || sim_gold >= price {
+                sim_gold = (sim_gold - price).max(0);
+                step_seq = step_seq.saturating_add(1);
+                handled_offers.insert(oi);
+                boxes.push(OverlayBox {
+                    rect,
+                    kind: HighlightKind::PrimaryBuy,
+                    is_antique: false,
+                    cursed: false,
+                    risk_warning: false,
+                    is_starred,
+                    has_top_right_ribbon: has_ribbon,
                     tag: OverlayTag::Buy(step_seq),
                 });
             }
@@ -3619,12 +3697,13 @@ pub fn plan_shop_overlay_with_modes(
         }
     }
 
-    // Buy 2-lives in R14+ final shop ONLY if surplus gold remains
-    if !life_bought && lives == 2 && is_final_shop {
+    // Buy remaining extra life via unified Difficulty 6 `EV / Gold` if surplus gold remains
+    if !life_bought && eff_life_ev_per_gold >= 1.25 {
         if let Some((lp, lmax, lrect)) = life_offer {
             if !lmax && lp > 0 && sim_gold >= lp {
                 sim_gold = (sim_gold - lp).max(0);
                 step_seq = step_seq.saturating_add(1);
+                life_bought = true;
                 boxes.push(OverlayBox {
                     rect: lrect,
                     kind: HighlightKind::PrimaryBuy,
@@ -4069,8 +4148,8 @@ pub fn plan_shop_overlay_with_modes(
     let has_other_buy = boxes.iter().any(|b| b.kind == HighlightKind::PrimaryBuy);
 
     let mut zero_life_free_reroll_first = false;
-    if let Some((_lp, lrect)) = zero_life_reserved {
-        if !has_other_buy && reroll_is_free && gold >= tune::FREE_REROLL_KEEP && free_cols >= 1 {
+    if let Some((lp, lrect)) = zero_life_reserved {
+        if !has_other_buy && reroll_is_free && gold >= lp && free_cols >= 1 {
             zero_life_free_reroll_first = true;
         } else {
             for b in &mut boxes {
@@ -4123,6 +4202,23 @@ pub fn plan_shop_overlay_with_modes(
             }
         }
     }
+    // Stage 2C Anti-Bankruptcy Pin & Life Reserve:
+    // 1. Fold `committed_aug_pin_gold` (already-pinned or newly SuggestPin'd right-column augments)
+    //    into `final_keep_gold` so rerolling NEVER bankrupts a locked god-roll augment!
+    if !is_final_shop && committed_aug_pin_gold > 0 {
+        let aug_keep = (committed_aug_pin_gold - (next_income * 3 / 4)).clamp(0, sim_gold);
+        final_keep_gold = final_keep_gold.max(aug_keep);
+    }
+    // 2. Enforce survival reroll floor >= `eff_life_price` when `lives <= 1` (unbought) or
+    //    `is_pre_boss_round && lives <= 2` (unbought).
+    let eff_reroll_keep = crate::core::midway::shop_d6_ev::diff6_survival_reroll_floor(
+        dynamic_reroll_keep,
+        lives as i32,
+        life_bought || zero_life_reserved.is_some(),
+        life_offer.is_some_and(|(_, lmax, _)| lmax),
+        life_offer.map(|(lp, _, _)| lp),
+        is_pre_boss_round(eff_round),
+    );
     let has_any_buy = boxes.iter().any(|b| b.kind == HighlightKind::PrimaryBuy);
     let has_any_action = boxes
         .iter()
@@ -4149,7 +4245,7 @@ pub fn plan_shop_overlay_with_modes(
                 kit_all_completed,
                 is_final_shop,
                 has_open_perm_socket,
-                Some(dynamic_reroll_keep),
+                Some(eff_reroll_keep),
             ) > 0.0
     };
     let reroll_rect = reroll.map(|(_, _, r)| r);
@@ -5209,6 +5305,7 @@ mod tests {
                 slot_gears: None,
                 detailed_gears: None,
                 tooltip_occluded_slots: [false; 9],
+                snapped_gear_rects: None,
             }),
             item_slots: item_slots_r8,
             has_shard: false,

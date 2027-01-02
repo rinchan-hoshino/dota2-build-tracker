@@ -710,138 +710,11 @@ pub fn scan_perk_lit_matrix(shot: &Shot, place: &Place) -> [u8; 8] {
 /// Extract `(available_points, total_points)` from OCR lines near the bottom of the perk modal,
 /// cross-checked against `spent_points` from the lit matrix.
 pub fn parse_perk_points_from_lines(lines: &[Line], lit_per_row: &[u8; 8]) -> (i32, Option<i32>, i32) {
-    let spent: i32 = lit_per_row
-        .iter()
-        .enumerate()
-        .map(|(r, &cnt)| {
-            (0..(cnt as usize).min(8))
-                .map(|c| PERK_COSTS[r][c] as i32)
-                .sum::<i32>()
-        })
-        .sum();
-
-    let mut total_pts: Option<i32> = None;
-    let mut avail_pts: Option<i32> = None;
-
-    for l in lines {
-        if l.y < 0.70 || l.y > 0.94 {
-            continue;
-        }
-        let text = if !l.raw.is_empty() { &l.raw } else { &l.s };
-        // Look for `共39点` or `(共39点)`
-        if let Some(pos) = text.find('共') {
-            let digits: String = text[pos + '共'.len_utf8()..]
-                .chars()
-                .skip_while(|c| !c.is_ascii_digit())
-                .take_while(|c| c.is_ascii_digit())
-                .collect();
-            if let Ok(v) = digits.parse::<i32>() {
-                if (1..=146).contains(&v) {
-                    total_pts = Some(v);
-                }
-            }
-        }
-        // Look for standalone available points number in box around x=0.40..0.47, y=0.73..0.90
-        if l.x >= 0.39 && l.x <= 0.47 {
-            let trimmed = text.trim();
-            if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit()) {
-                if let Ok(v) = trimmed.parse::<i32>() {
-                    if (0..=146).contains(&v) {
-                        avail_pts = Some(v);
-                    }
-                }
-            }
-        }
-    }
-
-    // Cross-check: if total_pts is known, `total_pts - spent` is exact!
-    let final_avail = match (avail_pts, total_pts) {
-        (Some(a), Some(t)) if a + spent == t => a,
-        (_, Some(t)) => (t - spent).max(0),
-        (Some(a), None) => a,
-        (None, None) => 0,
-    };
-    (final_avail, total_pts, spent)
-}
-
-/// Archetype-aware deterministic priority plan for the 8×8 Strange Exchange tree.
-/// Returns an ordered sequence of `(row, target_col_count)` milestones.
-fn archetype_perk_milestones(role: Archetype) -> &'static [(u8, u8)] {
-    match role {
-        Archetype::Physical => &[
-            (0, 4), // 强化 0..3: 属性 + 开局免费强化 (6pt)
-            (1, 4), // 相关资源 0..3: 血蓝 + 药水 + 额外1条命 (6pt)
-            (2, 4), // 进攻 0..3: 攻击/攻速 + 80射程 (6pt)
-            (7, 4), // 运气 0..3: 双倍传说强化概率 (6pt)
-            (2, 8), // 进攻 4..7: 满攻速 + 8%物理吸血 (12pt)
-            (4, 4), // 生存 0..3: 护甲/魔抗/移速/闪避 (6pt)
-            (5, 4), // 商店 0..3: 开局金币 + 免费刷新 (6pt)
-            (6, 4), // 折扣 0..3: 商品与强化折扣 (6pt)
-            (0, 8), // 强化 4..7: 开局强化升级稀有度 (12pt)
-            (7, 8), // 运气 4..7: 额外附魔散件 (12pt)
-            (4, 8), // 生存 4..7: 满防御 (12pt)
-            (5, 8), // 商店 4..7: 额外商店栏位 (12pt)
-            (6, 8), // 折扣 4..7: 满折扣 (12pt)
-            (1, 8), // 相关资源 4..7: 生命上限+1 (12pt)
-            (3, 8), // 技能 0..7 (20pt)
-        ],
-        Archetype::Magic => &[
-            (0, 4), // 强化 0..3: 属性 + 开局强化 (6pt)
-            (1, 4), // 相关资源 0..3: 额外1条命 (6pt)
-            (3, 4), // 技能 0..3: 施法距离/法强/冷却缩减 (6pt)
-            (7, 4), // 运气 0..3: 双倍传说强化概率 (6pt)
-            (3, 6), // 技能 4..5: +50作用范围 (6pt)
-            (3, 8), // 技能 6..7: 8%法术吸血 (8pt)
-            (5, 4), // 商店 0..3: 开局金币 + 刷新 (6pt)
-            (6, 4), // 折扣 0..3: 折扣 (6pt)
-            (0, 8), // 强化 4..7: 开局强化升品质 (12pt)
-            (4, 4), // 生存 0..3: 基础双抗移速 (6pt)
-            (7, 8), // 运气 4..7 (12pt)
-            (5, 8), // 商店 4..7 (12pt)
-            (6, 8), // 折扣 4..7 (12pt)
-            (4, 8), // 生存 4..7 (12pt)
-            (1, 8), // 相关资源 4..7 (12pt)
-            (2, 8), // 进攻 0..7 (18pt)
-        ],
-        Archetype::Frontline => &[
-            (0, 4), // 强化 0..3 (6pt)
-            (1, 4), // 相关资源 0..3: 额外1条命 (6pt)
-            (4, 4), // 生存 0..3: 护甲/魔抗/移速/闪避 (6pt)
-            (2, 4), // 进攻 0..3: 攻击/攻速/距离 (6pt)
-            (7, 4), // 运气 0..3: 双倍传说强化 (6pt)
-            (4, 8), // 生存 4..7: 满生存 (12pt)
-            (2, 8), // 进攻 4..7: 8%物理吸血 (12pt)
-            (5, 4), // 商店 0..3 (6pt)
-            (6, 4), // 折扣 0..3 (6pt)
-            (0, 8), // 强化 4..7 (12pt)
-            (1, 8), // 相关资源 4..7: 生命上限+1 (12pt)
-            (7, 8), // 运气 4..7 (12pt)
-            (5, 8), // 商店 4..7 (12pt)
-            (6, 8), // 折扣 4..7 (12pt)
-            (3, 8), // 技能 0..7 (20pt)
-        ],
-        Archetype::Support => &[
-            (0, 4), // 强化 0..3 (6pt)
-            (1, 4), // 相关资源 0..3: 额外1条命 (6pt)
-            (3, 4), // 技能 0..3: 施法距离/冷却缩减 (6pt)
-            (4, 4), // 生存 0..3: 护甲/魔抗/移速 (6pt)
-            (7, 4), // 运气 0..3: 双倍传说强化 (6pt)
-            (5, 4), // 商店 0..3: 经济/刷新 (6pt)
-            (6, 4), // 折扣 0..3: 折扣 (6pt)
-            (3, 8), // 技能 4..7: AoE + 法术吸血 (14pt)
-            (0, 8), // 强化 4..7 (12pt)
-            (4, 8), // 生存 4..7 (12pt)
-            (7, 8), // 运气 4..7 (12pt)
-            (5, 8), // 商店 4..7 (12pt)
-            (6, 8), // 折扣 4..7 (12pt)
-            (1, 8), // 相关资源 4..7 (12pt)
-            (2, 8), // 进攻 0..7 (18pt)
-        ],
-    }
+    crate::core::midway::perk_tree_d6::parse_perk_points_from_lines_ex(lines, lit_per_row)
 }
 
 /// Solve the optimal ordered list of nodes to click next given `lit_per_row`, `available_points`,
-/// and the active hero's `role`. Respects linear prerequisites and never exceeds `available_points`.
+/// and the active hero's `role`. Delegates to the Difficulty 6 exact DP solver in `perk_tree_d6`.
 pub fn solve_perk_tree(
     place: &Place,
     lit_per_row: [u8; 8],
@@ -849,103 +722,17 @@ pub fn solve_perk_tree(
     total_points: Option<i32>,
     role: Archetype,
 ) -> PerkTreeOverlay {
-    let spent: i32 = lit_per_row
-        .iter()
-        .enumerate()
-        .map(|(r, &cnt)| {
-            (0..(cnt as usize).min(8))
-                .map(|c| PERK_COSTS[r][c] as i32)
-                .sum::<i32>()
-        })
-        .sum();
-
-    let mut cur = lit_per_row;
-    let mut rem = available_points.max(0);
-    let mut steps = Vec::new();
-
-    for &(row, target_cnt) in archetype_perk_milestones(role) {
-        let r = row as usize;
-        let goal = target_cnt.min(8);
-        while cur[r] < goal {
-            let c = cur[r] as usize;
-            let cost = PERK_COSTS[r][c] as i32;
-            if cost > rem {
-                break;
-            }
-            rem -= cost;
-            cur[r] += 1;
-            let is_milestone = c == 3 || c == 7;
-            let r_h = if is_milestone {
-                PERK_MILESTONE_DIAM_H
-            } else {
-                PERK_NODE_DIAM_H
-            };
-            let r_w = r_h * 9.0 / 16.0;
-            let rect = mid_norm_rect(
-                place,
-                PERK_COL_X[c] - r_w * 0.5,
-                PERK_ROW_Y[r] - r_h * 0.5,
-                r_w,
-                r_h,
-            );
-            steps.push(PerkStepHighlight {
-                order: (steps.len() + 1) as u8,
-                row,
-                col: c as u8,
-                cost: cost as u8,
-                rect,
-            });
-        }
-    }
-
-    // If any leftover points remain (e.g. 1-2 pts unable to buy a 3pt milestone), fill cheapest
-    // high-priority unlockable nodes so zero points go wasted.
-    if rem > 0 {
-        'fill: loop {
-            let mut bought = false;
-            for &(row, _) in archetype_perk_milestones(role) {
-                let r = row as usize;
-                if cur[r] < 8 {
-                    let c = cur[r] as usize;
-                    let cost = PERK_COSTS[r][c] as i32;
-                    if cost <= rem {
-                        rem -= cost;
-                        cur[r] += 1;
-                        let is_milestone = c == 3 || c == 7;
-                        let r_h = if is_milestone { 0.048 } else { 0.040 };
-                        let r_w = r_h * 9.0 / 16.0;
-                        let rect = mid_norm_rect(
-                            place,
-                            PERK_COL_X[c] - r_w * 0.5,
-                            PERK_ROW_Y[r] - r_h * 0.5,
-                            r_w,
-                            r_h,
-                        );
-                        steps.push(PerkStepHighlight {
-                            order: (steps.len() + 1) as u8,
-                            row,
-                            col: c as u8,
-                            cost: cost as u8,
-                            rect,
-                        });
-                        bought = true;
-                        break;
-                    }
-                }
-            }
-            if !bought || rem <= 0 {
-                break 'fill;
-            }
-        }
-    }
-
-    PerkTreeOverlay {
+    let grid = crate::core::midway::perk_tree_d6::default_perk_grid_zh();
+    crate::core::midway::perk_tree_d6::solve_perk_tree_d6(
+        place,
+        &grid,
+        lit_per_row,
         available_points,
         total_points,
-        spent_points: spent,
-        lit_per_row,
-        steps,
-    }
+        "",
+        role,
+        &[],
+    )
 }
 
 // ============================================================================
@@ -1201,171 +988,15 @@ pub fn resolve_hud_skill_rects(
     is_ultimate: bool,
     plus_buttons: &[NormRect],
 ) -> Option<(NormRect, NormRect)> {
-    let screen_w = place.w().max(1.0) as f32;
-    let screen_h = place.h().max(1.0) as f32;
-    let aspect = screen_w / screen_h;
-
-    if !plus_buttons.is_empty() {
-        let eff_16_9_w = place.full.min(place.w()).max(1.0) as f32;
-        let to_16_9 = screen_w / eff_16_9_w;
-
-        // Width-based slot preference for tie-breaking (e.g. when only 1 `+` button is visible).
-        let mut ws: Vec<f32> = plus_buttons.iter().map(|b| b.w * to_16_9).collect();
-        ws.sort_by(f32::total_cmp);
-        let med_bw_16_9 = ws[ws.len() / 2];
-        let width_pref: u8 = if med_bw_16_9 >= 0.0290 {
-            4
-        } else if med_bw_16_9 >= 0.0256 {
-            5
-        } else {
-            6
-        };
-
-        // Full multi-slot pitch fitting across n in [4, 5, 6].
-        // Evaluates candidate rigid shifts `dx = bcx - nom_cxs[k]` (within ±0.015 in 16:9 norm)
-        // so arbitrary subsets like `[Q, E]` (2× pitch) or `[Q, R]` (3× pitch) fit their exact slot count.
-        let max_dx = 0.015 / to_16_9;
-        let mut best_fit: Option<(u8, usize, f32, f32, Vec<f32>, f32)> = None; // (n, matched, rss_16_9, dx, nom_cxs, nom_pitch)
-
-        for n in [4u8, 5, 6] {
-            let nom_cxs: Vec<f32> = (0..n)
-                .map(|i| {
-                    let r = hud_skill_slot_rect(place, i, n);
-                    r.x + r.w * 0.5
-                })
-                .collect();
-            let nom_pitch = (nom_cxs[1] - nom_cxs[0]).abs().max(0.01);
-            let match_tol = nom_pitch * 0.28;
-
-            // Gather candidate rigid horizontal shifts `dx`
-            let mut cand_dxs: Vec<f32> = vec![0.0];
-            for b in plus_buttons {
-                let bcx = b.x + b.w * 0.5;
-                for &ncx in &nom_cxs {
-                    let d = bcx - ncx;
-                    if d.abs() <= max_dx {
-                        cand_dxs.push(d);
-                    }
-                }
-            }
-
-            let mut best_n_dx = (0usize, f32::INFINITY, 0.0f32);
-            for dx in cand_dxs {
-                let mut used_slots = [false; 6];
-                let mut matched = 0usize;
-                let mut rss_16_9 = 0.0f32;
-                let mut sum_err = 0.0f32;
-                let mut pairs: Vec<(usize, f32)> = Vec::new();
-                for b in plus_buttons {
-                    let bcx = b.x + b.w * 0.5;
-                    if let Some((slot_i, err)) = nom_cxs
-                        .iter()
-                        .enumerate()
-                        .filter(|&(si, _)| !used_slots[si])
-                        .map(|(si, &ncx)| (si, bcx - (ncx + dx)))
-                        .min_by(|a, c| a.1.abs().total_cmp(&c.1.abs()))
-                    {
-                        if err.abs() <= match_tol {
-                            used_slots[slot_i] = true;
-                            matched += 1;
-                            sum_err += err;
-                            pairs.push((slot_i, bcx));
-                        }
-                    }
-                }
-                if matched == 0 {
-                    continue;
-                }
-                // Refine `dx` to exact least-squares mean shift for this assignment
-                let refined_dx = (dx + sum_err / matched as f32).clamp(-max_dx, max_dx);
-                for (si, bcx) in pairs {
-                    let e16 = (bcx - (nom_cxs[si] + refined_dx)) * to_16_9;
-                    rss_16_9 += e16 * e16;
-                }
-                if matched > best_n_dx.0
-                    || (matched == best_n_dx.0 && rss_16_9 < best_n_dx.1 - 1e-9)
-                {
-                    best_n_dx = (matched, rss_16_9, refined_dx);
-                }
-            }
-
-            let (matched, rss_16_9, dx) = best_n_dx;
-            if matched == 0 {
-                continue;
-            }
-            let replace = match &best_fit {
-                None => true,
-                Some((bn, bm, brss, _, _, _)) => {
-                    let (bn, bm, brss) = (*bn, *bm, *brss);
-                    if matched != bm {
-                        matched > bm
-                    } else if (rss_16_9 - brss).abs() > 1e-6 {
-                        rss_16_9 < brss
-                    } else {
-                        // Tie-break (e.g. single `+` button where rss ≈ 0 for all n):
-                        // prefer width_pref, then GSI total_slots.
-                        let cur_key = (n == width_pref, n == total_slots);
-                        let best_key = (bn == width_pref, bn == total_slots);
-                        cur_key > best_key
-                    }
-                }
-            };
-            if replace {
-                best_fit = Some((n, matched, rss_16_9, dx, nom_cxs, nom_pitch));
-            }
-        }
-
-        let (eff_slots, _, _, dx, nom_cxs, nom_pitch) = best_fit?;
-        let idx = if is_ultimate {
-            eff_slots as usize - 1
-        } else {
-            (slot_index as usize).min(eff_slots as usize - 1)
-        };
-        let target_cx = nom_cxs[idx] + dx;
-
-        // Hard anti-blind-draw invariant: when live `+` buttons are present, ONLY draw if a real
-        // detected gold `+` button sits directly on the target slot!
-        let matched_btn = plus_buttons
-            .iter()
-            .min_by(|a, b| {
-                ((a.x + a.w * 0.5) - target_cx)
-                    .abs()
-                    .total_cmp(&((b.x + b.w * 0.5) - target_cx).abs())
-            })
-            .filter(|b| ((b.x + b.w * 0.5) - target_cx).abs() <= nom_pitch * 0.35)?;
-
-        let bcx = matched_btn.x + matched_btn.w * 0.5;
-        let icon_w = matched_btn.w * 0.883;
-        let icon_h = icon_w * aspect;
-        let gap_y = matched_btn.h * 0.39;
-        let icon_rect = NormRect {
-            x: (bcx - icon_w * 0.5).clamp(0.0, 1.0 - icon_w),
-            y: (matched_btn.y + matched_btn.h + gap_y).clamp(0.0, 1.0 - icon_h),
-            w: icon_w,
-            h: icon_h,
-        };
-        return Some((icon_rect, *matched_btn));
-    }
-
-    // Fallback: calibrated pure-GSI geometry (offline/synthetic callers with empty `plus_buttons`)
-    let eff_slots = total_slots.clamp(4, 6);
-    let idx = if is_ultimate {
-        eff_slots - 1
-    } else {
-        slot_index.min(eff_slots - 1)
-    };
-    let icon_rect = hud_skill_slot_rect(place, idx, eff_slots);
-    let plus_w = icon_rect.w * 1.132;
-    let plus_h = icon_rect.h * 0.604;
-    let gap_y = plus_h * 0.39;
-    let cx = icon_rect.x + icon_rect.w * 0.5;
-    let plus_rect = NormRect {
-        x: (cx - plus_w * 0.5).clamp(0.0, 1.0 - plus_w),
-        y: (icon_rect.y - gap_y - plus_h).max(0.0),
-        w: plus_w,
-        h: plus_h,
-    };
-    Some((icon_rect, plus_rect))
+    crate::core::midway::hud_skill_snap::resolve_hud_skill_rects_fixed(
+        place,
+        slot_index,
+        total_slots,
+        is_ultimate,
+        plus_buttons,
+        None,
+    )
+    .map(|(icon_r, plus_r, _, _)| (icon_r, plus_r))
 }
 
 // ============================================================================
@@ -2015,8 +1646,9 @@ pub fn socket_picker_gear_rect(place: &Place, slot_index: usize, socket_k: usize
     let col = idx % 3;
     let k = socket_k.min(6);
     const ROW_CY: [f64; 3] = [0.6925, 0.7518, 0.8133];
-    const GEAR_W: f64 = 0.0206;
-    const GEAR_H: f64 = 0.0278;
+    // Tight circular bounding box hugging the single gear (w=0.0142 < 0.01695 pitch -> never clips neighbors)
+    const GEAR_H: f64 = 0.0252;
+    const GEAR_W: f64 = GEAR_H * 9.0 / 16.0;
     let cx = SOCKET_PICKER_GEAR_CX0
         + col as f64 * SOCKET_PICKER_CELL_STEP_X
         + k as f64 * SOCKET_PICKER_GEAR_STEP_X;
@@ -3909,6 +3541,7 @@ mod tests {
                 slot_gears: Some(gears_before),
                 detailed_gears: None,
                 tooltip_occluded_slots: [false; 9],
+                snapped_gear_rects: None,
             }),
             Vec::new(),
         );

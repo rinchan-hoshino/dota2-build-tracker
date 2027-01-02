@@ -33,21 +33,22 @@ use crate::platform::d2d::{
 use crate::platform::to_wide_null;
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT_CENTER,
 };
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SetWindowPos, ShowWindow,
-    CS_HREDRAW, CS_VREDRAW, HTTRANSPARENT, HWND_TOPMOST, MA_NOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOOWNERZORDER, SWP_SHOWWINDOW, SW_HIDE, WM_DPICHANGED, WM_MOUSEACTIVATE, WM_NCHITTEST,
-    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, RegisterClassW, SetWindowPos,
+    ShowWindow, CS_HREDRAW, CS_VREDRAW, HTTRANSPARENT, HWND_TOPMOST, MA_NOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW, SW_HIDE, WM_DPICHANGED, WM_MOUSEACTIVATE,
+    WM_NCHITTEST, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const OVERLAY_CLASS_NAME: &str = "DbtMidwayOverlayClass";
@@ -230,9 +231,31 @@ impl MidwayOverlayWindow {
             }
         }
 
+        let cursor_norm = unsafe {
+            let mut pt = POINT::default();
+            if GetCursorPos(&mut pt).is_ok() && ScreenToClient(self.hwnd, &mut pt).as_bool() {
+                if pt.x >= 0 && pt.y >= 0 && (pt.x as u32) <= w && (pt.y as u32) <= h {
+                    Some((pt.x as f32 / w.max(1) as f32, pt.y as f32 / h.max(1) as f32))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
         let dpi = self.target.dpi;
         self.target.begin_frame();
-        render_midway_overlay(&self.target.dc, gfx, lang, scene, w, h, dpi);
+        render_midway_overlay_with_cursor(
+            &self.target.dc,
+            gfx,
+            lang,
+            scene,
+            w,
+            h,
+            dpi,
+            cursor_norm,
+        );
         self.target.end_frame(gfx);
     }
 }
@@ -569,10 +592,20 @@ fn from_dip_rect(r: OverlayDipRect) -> D2D_RECT_F {
     }
 }
 
+#[inline]
+fn scale_alpha(c: D2D1_COLOR_F, mult: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        a: (c.a * mult).clamp(0.0, 1.0),
+        ..c
+    }
+}
+
 /// Direct 3x3 augment socket-picker modal overlay (`DIVERGE_DESIGN.md` §4.5):
 /// - `BestItem` / `AnySocket`: closed frame around target cell + bottom-right interior badge (zero cross-row overlap)
+/// - `UpgradeSocket` / `CleanseSocket` / `ReplaceSocket`: concentric tight circle hugging the gear outer teeth
 /// - `Unusable` (`HoldFor` / `FullHold` / `Unusable`): `1.8px` forged bronze guide frame on `[×]` close button
 ///   + right-aligned guidance pill flush left (`-6.0 DIP`) of `[×]` (`暂存→{item} · 先关窗`)
+#[allow(clippy::too_many_arguments)]
 fn render_socket_picker_overlay(
     dc: &ID2D1DeviceContext,
     gfx: &GraphicsEngine,
@@ -581,7 +614,13 @@ fn render_socket_picker_overlay(
     h_dip: f32,
     f_sub: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
     lang: Language,
+    cursor_norm: Option<(f32, f32)>,
 ) {
+    let alpha_mult = crate::core::midway::hud_skill_snap::cursor_proximity_alpha(
+        cursor_norm,
+        picker.rect,
+        0.018,
+    );
     let r = D2D_RECT_F {
         left: picker.rect.x * w_dip,
         top: picker.rect.y * h_dip,
@@ -644,20 +683,17 @@ fn render_socket_picker_overlay(
             };
             if picker.tooltip_occluded {
                 let faded = D2D1_COLOR_F { a: 0.25, ..frame_col };
-                stroke_round_rect(dc, r, 6.0, faded, 1.8);
+                let cx = (r.left + r.right) * 0.5;
+                let cy = (r.top + r.bottom) * 0.5;
+                let rad = ((r.right - r.left).min(r.bottom - r.top) * 0.50).max(7.0);
+                stroke_circle(dc, cx, cy, rad, faded, 1.8);
                 return;
             }
-            draw_outer_glow(
-                dc,
-                r,
-                if is_upgrade { 244 } else { 78 },
-                if is_upgrade { 196 } else { 222 },
-                if is_upgrade { 72 } else { 142 },
-                0.34,
-                5.0,
-            );
-            stroke_round_rect(dc, r, 6.0, DARK_HALO, 4.0);
-            stroke_round_rect(dc, r, 6.0, frame_col, 2.4);
+            let cx = (r.left + r.right) * 0.5;
+            let cy = (r.top + r.bottom) * 0.5;
+            let rad = ((r.right - r.left).min(r.bottom - r.top) * 0.50).max(7.0);
+            stroke_circle(dc, cx, cy, rad + 1.8, scale_alpha(DARK_HALO, alpha_mult), 1.8);
+            stroke_circle(dc, cx, cy, rad, scale_alpha(frame_col, alpha_mult), 2.4);
             let desired_w =
                 (measure_label_width(gfx, &disp_picker_label, f_sub) + 14.0).clamp(52.0, 220.0);
             let cell_dip = picker
@@ -684,9 +720,16 @@ fn render_socket_picker_overlay(
                 desired_w,
                 w_dip,
             ));
-            fill_round_rect(dc, pill, 4.0, pill_bg);
-            stroke_round_rect(dc, pill, 4.0, DARK_INK, 1.2);
-            draw_text_simple(dc, gfx, &disp_picker_label, f_sub, pill, DARK_INK);
+            fill_round_rect(dc, pill, 4.0, scale_alpha(pill_bg, alpha_mult));
+            stroke_round_rect(dc, pill, 4.0, scale_alpha(DARK_INK, alpha_mult), 1.2);
+            draw_text_simple(
+                dc,
+                gfx,
+                &disp_picker_label,
+                f_sub,
+                pill,
+                scale_alpha(DARK_INK, alpha_mult),
+            );
         }
         SocketPickerKind::Unusable => {
             let is_pollution_hold = matches!(picker.tag, SocketHintTag::HoldAvoidPollution);
@@ -736,6 +779,7 @@ fn render_skill_up_direct(
     w_dip: f32,
     h_dip: f32,
     f_sub: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    cursor_norm: Option<(f32, f32)>,
 ) {
     if !hint.ready_now {
         return;
@@ -750,6 +794,12 @@ fn render_skill_up_direct(
         return;
     };
 
+    let alpha_mult = crate::core::midway::hud_skill_snap::cursor_proximity_alpha(
+        cursor_norm,
+        plus_nr,
+        0.022,
+    );
+
     let pr = D2D_RECT_F {
         left: plus_nr.x * w_dip - 1.5,
         top: plus_nr.y * h_dip - 1.5,
@@ -757,12 +807,14 @@ fn render_skill_up_direct(
         bottom: (plus_nr.y + plus_nr.h) * h_dip + 1.5,
     };
     let frame_col = if hint.is_starred_prio {
-        draw_outer_glow(dc, pr, 255, 184, 48, 0.34, 6.0);
-        AMBER_STAR_FRAME
+        if alpha_mult > 0.5 {
+            draw_outer_glow(dc, pr, 255, 184, 48, 0.34, 6.0);
+        }
+        scale_alpha(AMBER_STAR_FRAME, alpha_mult)
     } else {
-        PRIMARY_GOLD_FRAME
+        scale_alpha(PRIMARY_GOLD_FRAME, alpha_mult)
     };
-    fill_rect(dc, pr, PRIMARY_GOLD_FILL);
+    fill_rect(dc, pr, scale_alpha(PRIMARY_GOLD_FILL, alpha_mult));
     stroke_rect(dc, pr, frame_col, if hint.is_starred_prio { 2.6 } else { 2.2 });
 
     let skill_lbl = format_skill_up_label(lang, hint);
@@ -777,7 +829,7 @@ fn render_skill_up_direct(
         right: left + pill_w,
         bottom: top + pill_h,
     };
-    fill_chamfer_rect(dc, gfx, pill, 2.5, REWARD_CARD_BG);
+    fill_chamfer_rect(dc, gfx, pill, 2.5, scale_alpha(REWARD_CARD_BG, alpha_mult));
     stroke_rect(dc, pill, frame_col, 1.2);
     draw_text_simple(dc, gfx, &skill_lbl, f_sub, pill, frame_col);
 }
@@ -791,6 +843,20 @@ pub fn render_midway_overlay(
     client_w: u32,
     client_h: u32,
     dpi: f32,
+) {
+    render_midway_overlay_with_cursor(dc, gfx, lang, scene, client_w, client_h, dpi, None);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_midway_overlay_with_cursor(
+    dc: &ID2D1DeviceContext,
+    gfx: &GraphicsEngine,
+    lang: Language,
+    scene: &OverlayScene,
+    client_w: u32,
+    client_h: u32,
+    dpi: f32,
+    cursor_norm: Option<(f32, f32)>,
 ) {
     let scale = (dpi / 96.0).max(0.5);
     let place = Place::of(PixelRect::new(0, 0, client_w as i32, client_h as i32));
@@ -831,7 +897,7 @@ pub fn render_midway_overlay(
     // 1. Top-level modals ALWAYS take strict priority over underlying shop layer!
     // (In-game clicking an augment inside the open shop overlays the 3×3 socket picker above the shop.)
     if let Some(ref picker) = scene.socket_picker {
-        render_socket_picker_overlay(dc, gfx, picker, w_dip, h_dip, &f_sub, lang);
+        render_socket_picker_overlay(dc, gfx, picker, w_dip, h_dip, &f_sub, lang, cursor_norm);
         return;
     }
     if let Some(ref reward) = scene.reward {
@@ -858,6 +924,7 @@ pub fn render_midway_overlay(
                 w_dip,
                 h_dip,
                 &f_sub,
+                cursor_norm,
             );
         }
         return;

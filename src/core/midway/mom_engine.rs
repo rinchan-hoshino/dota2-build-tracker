@@ -369,6 +369,8 @@ pub struct RawPerkModalScan {
     pub available_points: i32,
     pub total_points: Option<i32>,
     pub frame_rect: PixelRect,
+    /// Image-fitted 8×8 circle grid calibration (falls back to EN/ZH calibrated defaults if None).
+    pub grid: Option<crate::core::midway::perk_tree_d6::PerkGridCalibration>,
 }
 
 /// Raw detected 3×3 augment modal (`选择槽孔应用这个强化至` / `选择强化来升级` / `选择强化来净化`).
@@ -387,6 +389,8 @@ pub struct RawSocketPickerScan {
     pub detailed_gears: Option<[Vec<pregame::ScannedSocketGear>; 9]>,
     /// Per-cell flag (`0..9`) indicating whether a native Dota 2 dark hover Tooltip currently occludes that cell.
     pub tooltip_occluded_slots: [bool; 9],
+    /// Live image-snapped tight circular gear rects `(socket_k, NormRect)` per cell (0..9).
+    pub snapped_gear_rects: Option<[Vec<(u8, NormRect)>; 9]>,
 }
 
 /// Full structured output from analyzing a single Dota 2 Midway frame.
@@ -2209,6 +2213,25 @@ impl MomVisionEngine {
                         } else {
                             (pregame::scan_socket_picker_gears(full_shot, &place), None)
                         };
+                        let snapped_gear_rects = detailed_gears.as_ref().map(|dg| {
+                            std::array::from_fn(|slot_i| {
+                                dg[slot_i]
+                                    .iter()
+                                    .map(|g| {
+                                        let nom = pregame::socket_picker_gear_rect_shifted(
+                                            &place,
+                                            slot_i,
+                                            g.socket_k as usize,
+                                            x_shift,
+                                        );
+                                        let snapped = crate::core::midway::perk_tree_d6::snap_socket_picker_gear_rect(
+                                            full_shot, &place, nom,
+                                        );
+                                        (g.socket_k, snapped)
+                                    })
+                                    .collect()
+                            })
+                        });
                         let affix_zh = self.data_zh.name(&aug.id);
                         socket_picker_scan = Some(RawSocketPickerScan {
                             mode: pregame::SocketPickerMode::Apply,
@@ -2220,6 +2243,7 @@ impl MomVisionEngine {
                             slot_gears: Some(slot_gears),
                             detailed_gears,
                             tooltip_occluded_slots,
+                            snapped_gear_rects,
                         });
                     }
                 }
@@ -2236,6 +2260,25 @@ impl MomVisionEngine {
                     } else {
                         (pregame::scan_socket_picker_gears(full_shot, &place), None)
                     };
+                    let snapped_gear_rects = detailed_gears.as_ref().map(|dg| {
+                        std::array::from_fn(|slot_i| {
+                            dg[slot_i]
+                                .iter()
+                                .map(|g| {
+                                    let nom = pregame::socket_picker_gear_rect_shifted(
+                                        &place,
+                                        slot_i,
+                                        g.socket_k as usize,
+                                        x_shift,
+                                    );
+                                    let snapped = crate::core::midway::perk_tree_d6::snap_socket_picker_gear_rect(
+                                        full_shot, &place, nom,
+                                    );
+                                    (g.socket_k, snapped)
+                                })
+                                .collect()
+                        })
+                    });
                     socket_picker_scan = Some(RawSocketPickerScan {
                         mode: modal_mode,
                         affix_id: String::new(),
@@ -2246,6 +2289,7 @@ impl MomVisionEngine {
                         slot_gears: Some(slot_gears),
                         detailed_gears,
                         tooltip_occluded_slots,
+                        snapped_gear_rects,
                     });
                 }
             }
@@ -2311,14 +2355,23 @@ impl MomVisionEngine {
             } else if pregame::is_in_game_perk_modal(full_shot, &place, &primary_screen.lines)
                 || pregame::is_in_game_perk_modal(full_shot, &place, &fallback_lines)
             {
-                let lit_per_row = pregame::scan_perk_lit_matrix(full_shot, &place);
+                let grid = crate::core::midway::perk_tree_d6::detect_perk_grid(full_shot, &place);
+                let lit_per_row = crate::core::midway::perk_tree_d6::scan_perk_lit_matrix_with_grid(
+                    full_shot, &place, &grid,
+                );
+                let mut combined_lines = primary_screen.lines.clone();
+                combined_lines.extend(fallback_lines.iter().cloned());
                 let (available_points, total_points, _) =
-                    pregame::parse_perk_points_from_lines(&primary_screen.lines, &lit_per_row);
+                    crate::core::midway::perk_tree_d6::parse_perk_points_from_lines_ex(
+                        &combined_lines,
+                        &lit_per_row,
+                    );
                 perk_modal_scan = Some(RawPerkModalScan {
                     lit_per_row,
                     available_points,
                     total_points,
                     frame_rect: PixelRect::new(0, 0, full_shot.w, full_shot.h),
+                    grid: Some(grid),
                 });
             }
         }
@@ -3363,6 +3416,27 @@ pub fn build_mom_overlay_scene_full_with_augs(
                 if let Some(slot_idx) = ov.target_slot {
                     if (slot_idx as usize) < 9 {
                         ov.tooltip_occluded = scan.tooltip_occluded_slots[slot_idx as usize];
+                        if matches!(
+                            ov.kind,
+                            pregame::SocketPickerKind::UpgradeSocket
+                                | pregame::SocketPickerKind::CleanseSocket
+                                | pregame::SocketPickerKind::ReplaceSocket
+                        ) {
+                            if let Some(ref snapped_all) = scan.snapped_gear_rects {
+                                let ov_cx = ov.rect.x + ov.rect.w * 0.5;
+                                if let Some((_, snapped_r)) = snapped_all[slot_idx as usize]
+                                    .iter()
+                                    .min_by(|a, b| {
+                                        let acx = a.1.x + a.1.w * 0.5;
+                                        let bcx = b.1.x + b.1.w * 0.5;
+                                        (acx - ov_cx).abs().total_cmp(&(bcx - ov_cx).abs())
+                                    })
+                                    .filter(|(_, sr)| ((sr.x + sr.w * 0.5) - ov_cx).abs() < 0.012)
+                                {
+                                    ov.rect = *snapped_r;
+                                }
+                            }
+                        }
                     }
                 }
                 ov
@@ -3443,12 +3517,19 @@ pub fn build_mom_overlay_scene_full_with_augs(
 
             let perk_tree: Option<PerkTreeOverlay> = analysis.perk_modal_scan.as_ref().map(|scan| {
                 let place = Place::of(scan.frame_rect);
-                pregame::solve_perk_tree(
+                let grid = scan
+                    .grid
+                    .clone()
+                    .unwrap_or_else(crate::core::midway::perk_tree_d6::default_perk_grid_zh);
+                crate::core::midway::perk_tree_d6::solve_perk_tree_d6(
                     &place,
+                    &grid,
                     scan.lit_per_row,
                     scan.available_points,
                     scan.total_points,
+                    &board.hero_npc,
                     board.archetype,
+                    &[],
                 )
             });
 
