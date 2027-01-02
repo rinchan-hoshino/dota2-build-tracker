@@ -884,6 +884,7 @@ pub fn cmd_verify_clear_rank(repo_root: &Path, args: &[String]) -> Result<(), St
         board: &r5_board,
         targets: &r5_targets,
         bag: &[],
+        item_slots: None,
         starred_targets: &r5_kit.items,
         pinned_extra_items: &[],
         starred_augments: &[],
