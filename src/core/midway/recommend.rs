@@ -333,6 +333,14 @@ pub struct RecommendedKitSlot {
     pub starred: bool,
     pub owned: bool,
     pub has_owned_parts: bool,
+    /// Non-stacking team aura group key if this slot (or its replaced original item) is a team aura.
+    pub aura_group_key: Option<String>,
+    /// Set when the original team aura item was auto-swapped to a flex/core replacement because
+    /// a teammate already owns this aura group: `(orig_item_id, orig_zh, orig_en)`.
+    pub swapped_from_aura: Option<(String, String, String)>,
+    /// True only when this slot is a duplicate teammate aura and no valid replacement was found,
+    /// telling shop target derivation to suppress it and all its exclusive components.
+    pub aura_suppressed: bool,
     pub craft: CraftTree,
 }
 
@@ -407,6 +415,15 @@ impl RecommendationBoard {
         self.kits
             .get(self.selected_kit_idx)
             .or_else(|| self.kits.first())
+    }
+
+    /// True when `item_id` is marked as already covered by a teammate's non-stacking team aura.
+    pub fn is_teammate_aura_covered(&self, item_id: &str) -> bool {
+        self.core
+            .iter()
+            .chain(self.utility.iter())
+            .chain(self.other.iter())
+            .any(|r| r.item_id == item_id && r.teammate_aura_note.is_some())
     }
 
     /// Full deduplicated pool of all legal Midway items across `core`, `utility`, and `other`,
@@ -627,7 +644,11 @@ pub fn build_recommendation_board_for_archetype_with_kit(
         );
         let in_native_pool = db.is_native_to_hero(&it.id, hero_npc);
         let aura_note = db.aura_group_of(&it.id).and_then(|g| {
-            if teammate_auras.contains(&g.key) {
+            if crate::core::midway::shop::is_duplicate_teammate_aura(
+                db,
+                Some(teammate_auras),
+                &it.id,
+            ) {
                 Some(format!(
                     "{}·{}",
                     tr(Language::ZhCn, UiKey::MidwayTeammateHasAura),
@@ -832,13 +853,106 @@ pub fn build_recommendation_board_for_archetype_with_kit(
             let kit_tiers = db.compute_kit_tiers(hero_npc, arch_id, &k.items);
             let mut slots = Vec::with_capacity(6);
             let mut starred_count = 0usize;
-            for item_id in &k.items {
-                let it = db.item(item_id);
-                let starred = starred_ids.contains(item_id);
-                if starred {
+
+            // Pre-identify non-swapped items in this kit so auto-swapped aura replacements
+            // never duplicate or clash with another active slot in the same kit.
+            let mut used_ids: HashSet<String> = HashSet::new();
+            let slot_flags: Vec<(Option<String>, bool, bool)> = k
+                .items
+                .iter()
+                .map(|item_id| {
+                    let owned = bag_set.contains(item_id.as_str());
+                    let aura_key = db.aura_group_of(item_id).map(|g| g.key.clone());
+                    let is_dup = !owned
+                        && crate::core::midway::shop::is_duplicate_teammate_aura(
+                            db,
+                            Some(teammate_auras),
+                            item_id,
+                        );
+                    if !is_dup {
+                        used_ids.insert(item_id.clone());
+                    }
+                    (aura_key, owned, is_dup)
+                })
+                .collect();
+
+            for (item_id, (aura_group_key, orig_owned, is_dup)) in
+                k.items.iter().zip(slot_flags)
+            {
+                let orig_it = db.item(item_id);
+                let orig_tier = kit_tiers.get(item_id).copied().unwrap_or(KitTier::T2);
+                let orig_starred = starred_ids.contains(item_id);
+
+                if is_dup {
+                    // Pick #1 non-clashing, non-duplicate-aura replacement from flex_items -> core -> utility.
+                    let replacement_id: Option<String> = k
+                        .flex_items
+                        .iter()
+                        .map(|s| s.as_str())
+                        .chain(core.iter().map(|r| r.item_id.as_str()))
+                        .chain(utility.iter().map(|r| r.item_id.as_str()))
+                        .find(|&cand_id| {
+                            db.item(cand_id).is_some()
+                                && !used_ids.contains(cand_id)
+                                && !crate::core::midway::shop::is_duplicate_teammate_aura(
+                                    db,
+                                    Some(teammate_auras),
+                                    cand_id,
+                                )
+                                && !used_ids.iter().any(|u| db.items_clash(u, cand_id))
+                                && resolve_craft_tree(
+                                    db,
+                                    cand_id,
+                                    bag,
+                                    forced_variants.get(cand_id).copied(),
+                                )
+                                .is_some()
+                        })
+                        .map(|s| s.to_string());
+
+                    if let Some(rep_id) = replacement_id {
+                        used_ids.insert(rep_id.clone());
+                        let rep_it = db.item(&rep_id);
+                        let rep_starred = orig_starred || starred_ids.contains(&rep_id);
+                        if rep_starred {
+                            starred_count += 1;
+                        }
+                        let rep_owned = bag_set.contains(rep_id.as_str());
+                        let forced = forced_variants.get(&rep_id).copied();
+                        if let Some(craft) = resolve_craft_tree(db, &rep_id, bag, forced) {
+                            let has_owned_parts = has_any_owned_component(db, &rep_id, bag);
+                            let orig_zh = orig_it
+                                .map(|x| x.zh.clone())
+                                .unwrap_or_else(|| item_id.clone());
+                            let orig_en = orig_it
+                                .map(|x| x.en.clone())
+                                .unwrap_or_else(|| item_id.clone());
+                            slots.push(RecommendedKitSlot {
+                                item_id: rep_id.clone(),
+                                icon_id: rep_it.map(|x| x.icon_id).unwrap_or(0),
+                                zh: rep_it.map(|x| x.zh.clone()).unwrap_or_else(|| rep_id.clone()),
+                                en: rep_it.map(|x| x.en.clone()).unwrap_or_else(|| rep_id.clone()),
+                                category: rep_it
+                                    .map(|x| x.category)
+                                    .unwrap_or(ItemCategory::Normal),
+                                tier: orig_tier,
+                                cost: rep_it.map(|x| x.cost).unwrap_or(0),
+                                starred: rep_starred,
+                                owned: rep_owned,
+                                has_owned_parts,
+                                aura_group_key,
+                                swapped_from_aura: Some((item_id.clone(), orig_zh, orig_en)),
+                                aura_suppressed: false,
+                                craft,
+                            });
+                            continue;
+                        }
+                    }
+                }
+
+                if orig_starred {
                     starred_count += 1;
                 }
-                let owned = bag_set.contains(item_id.as_str());
                 let forced = forced_variants.get(item_id).copied();
                 let Some(craft) = resolve_craft_tree(db, item_id, bag, forced) else {
                     continue;
@@ -846,15 +960,24 @@ pub fn build_recommendation_board_for_archetype_with_kit(
                 let has_owned_parts = has_any_owned_component(db, item_id, bag);
                 slots.push(RecommendedKitSlot {
                     item_id: item_id.clone(),
-                    icon_id: it.map(|x| x.icon_id).unwrap_or(0),
-                    zh: it.map(|x| x.zh.clone()).unwrap_or_else(|| item_id.clone()),
-                    en: it.map(|x| x.en.clone()).unwrap_or_else(|| item_id.clone()),
-                    category: it.map(|x| x.category).unwrap_or(ItemCategory::Normal),
-                    tier: kit_tiers.get(item_id).copied().unwrap_or(KitTier::T2),
-                    cost: it.map(|x| x.cost).unwrap_or(0),
-                    starred,
-                    owned,
+                    icon_id: orig_it.map(|x| x.icon_id).unwrap_or(0),
+                    zh: orig_it
+                        .map(|x| x.zh.clone())
+                        .unwrap_or_else(|| item_id.clone()),
+                    en: orig_it
+                        .map(|x| x.en.clone())
+                        .unwrap_or_else(|| item_id.clone()),
+                    category: orig_it
+                        .map(|x| x.category)
+                        .unwrap_or(ItemCategory::Normal),
+                    tier: orig_tier,
+                    cost: orig_it.map(|x| x.cost).unwrap_or(0),
+                    starred: orig_starred,
+                    owned: orig_owned,
                     has_owned_parts,
+                    aura_group_key,
+                    swapped_from_aura: None,
+                    aura_suppressed: is_dup,
                     craft,
                 });
             }

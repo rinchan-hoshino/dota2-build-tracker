@@ -199,6 +199,7 @@ impl MidwayOverlayWindow {
         let has_content = scene.shop_open
             || scene.reward.is_some()
             || scene.socket_picker.is_some()
+            || scene.visitor_item_picker.is_some()
             || scene.skill_hint.is_some()
             || scene.hero_pick_grid.is_some()
             || scene.perk_tree.is_some();
@@ -767,6 +768,105 @@ fn render_socket_picker_overlay(
     }
 }
 
+/// Render backstage special-visitor `CHOOSE AN ITEM` 3×3 item-picker sub-modal
+/// (Ditto / Smitty / Recycleseus / Rubick):
+/// - If `recommend_leave == true`: highlights the right-hand `LEAVE` card with a crisp gold frame & badge.
+/// - Otherwise: highlights `#1` (emerald/gold primary frame + top badge) and optional `#2` (subtle amber frame).
+#[allow(clippy::too_many_arguments)]
+fn render_visitor_item_picker_overlay(
+    dc: &ID2D1DeviceContext,
+    gfx: &GraphicsEngine,
+    picker: &crate::core::midway::visitor_item_picker::VisitorItemPickerOverlay,
+    w_dip: f32,
+    h_dip: f32,
+    f_bold: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    f_sub: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    lang: Language,
+) {
+    use crate::core::midway::visitor_item_picker::VisitorItemModalKind;
+    if picker.recommend_leave {
+        let lr = D2D_RECT_F {
+            left: picker.leave_rect.x * w_dip,
+            top: picker.leave_rect.y * h_dip,
+            right: (picker.leave_rect.x + picker.leave_rect.w) * w_dip,
+            bottom: (picker.leave_rect.y + picker.leave_rect.h) * h_dip,
+        };
+        stroke_round_rect(dc, lr, 6.0, DARK_HALO, 4.6);
+        stroke_round_rect(dc, lr, 6.0, PRIMARY_GOLD_FRAME, 2.8);
+        let lbl = tr(lang, UiKey::OverlayVisitorLeave);
+        let pill_w = (measure_label_width(gfx, lbl, f_bold) + 20.0).clamp(64.0, 180.0);
+        let pill_h = 22.0f32;
+        let cx = (lr.left + lr.right) * 0.5;
+        let pill = D2D_RECT_F {
+            left: (cx - pill_w * 0.5).clamp(4.0, (w_dip - pill_w - 4.0).max(4.0)),
+            top: (lr.top - pill_h - 6.0).max(4.0),
+            right: (cx - pill_w * 0.5).clamp(4.0, (w_dip - pill_w - 4.0).max(4.0)) + pill_w,
+            bottom: (lr.top - 6.0).max(26.0),
+        };
+        fill_round_rect(dc, pill, 4.0, PRIMARY_GOLD_FRAME);
+        stroke_round_rect(dc, pill, 4.0, DARK_INK, 1.2);
+        draw_text_simple(dc, gfx, lbl, f_bold, pill, DARK_INK);
+        return;
+    }
+
+    for mark in &picker.picks {
+        let r = D2D_RECT_F {
+            left: mark.rect.x * w_dip,
+            top: mark.rect.y * h_dip,
+            right: (mark.rect.x + mark.rect.w) * w_dip,
+            bottom: (mark.rect.y + mark.rect.h) * h_dip,
+        };
+        let is_top = mark.rank == 1;
+        let frame_col = if is_top {
+            BUY_GREEN_FRAME
+        } else {
+            RISK_AMBER_FRAME
+        };
+        let pill_bg = if is_top {
+            BUY_GREEN_PILL_BG
+        } else {
+            UNPIN_AMBER_PILL_BG
+        };
+        if mark.tooltip_occluded {
+            let faded = D2D1_COLOR_F { a: 0.25, ..frame_col };
+            stroke_round_rect(dc, r, 4.0, faded, 1.8);
+            continue;
+        }
+        stroke_round_rect(dc, r, 4.0, DARK_HALO, 4.4);
+        stroke_round_rect(dc, r, 4.0, frame_col, if is_top { 2.8 } else { 2.0 });
+
+        let lbl = if is_top {
+            match picker.kind {
+                VisitorItemModalKind::Ditto => tr(lang, UiKey::OverlayVisitorDuplicateTop),
+                VisitorItemModalKind::Smitty => tr(lang, UiKey::OverlayVisitorTuneTop),
+                VisitorItemModalKind::Recycleseus => tr(lang, UiKey::OverlayVisitorScrapTop),
+                VisitorItemModalKind::Rubick => tr(lang, UiKey::OverlayVisitorGiveTop),
+            }
+        } else {
+            tr(lang, UiKey::OverlayVisitorDuplicateAlt)
+        };
+        let desired_w = (measure_label_width(gfx, lbl, f_sub) + 12.0).clamp(48.0, 140.0);
+        let pill = if is_top {
+            from_dip_rect(socket_picker_cell_badge_rect(to_dip_rect(r), desired_w))
+        } else {
+            // Place `#2` alt pill below the bottom edge so adjacent `#1` (top) and `#2` NEVER overlap.
+            let pill_h = 16.0f32;
+            let cx = (r.left + r.right) * 0.5;
+            let left = (cx - desired_w * 0.5).clamp(4.0, (w_dip - desired_w - 4.0).max(4.0));
+            let top = (r.bottom + 3.0).min(h_dip - pill_h - 4.0);
+            D2D_RECT_F {
+                left,
+                top,
+                right: left + desired_w,
+                bottom: top + pill_h,
+            }
+        };
+        fill_round_rect(dc, pill, 3.5, pill_bg);
+        stroke_round_rect(dc, pill, 3.5, DARK_INK, 1.1);
+        draw_text_simple(dc, gfx, lbl, f_sub, pill, DARK_INK);
+    }
+}
+
 /// Direct bottom-HUD skill-up highlight (`ability_points > 0` ONLY; 0 points = zero drawing).
 #[allow(clippy::too_many_arguments)]
 fn render_skill_up_direct(
@@ -898,6 +998,10 @@ pub fn render_midway_overlay_with_cursor(
     // (In-game clicking an augment inside the open shop overlays the 3×3 socket picker above the shop.)
     if let Some(ref picker) = scene.socket_picker {
         render_socket_picker_overlay(dc, gfx, picker, w_dip, h_dip, &f_sub, lang, cursor_norm);
+        return;
+    }
+    if let Some(ref vis_picker) = scene.visitor_item_picker {
+        render_visitor_item_picker_overlay(dc, gfx, vis_picker, w_dip, h_dip, &f_bold, &f_sub, lang);
         return;
     }
     if let Some(ref reward) = scene.reward {

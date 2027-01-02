@@ -478,6 +478,10 @@ pub enum UiKey {
     MidwayNoKitsHint,
     MidwayRecipeScroll,
     MidwayTeammateHasAura,
+    MidwayAllyAuraBtn,
+    MidwayAuraSwappedPrefix,
+    MidwayAuraUndoBtn,
+    MidwayAuraSwappedOrig,
     MidwayArchSelectHero,
     MidwayArchBestSingleWr,
     MidwayArchBestHighDiffWr,
@@ -526,6 +530,12 @@ pub enum UiKey {
     OverlayCloseFirstSuffix,
     OverlayStarredAug,
     OverlayDataDiffPrefix,
+    OverlayVisitorDuplicateTop,
+    OverlayVisitorDuplicateAlt,
+    OverlayVisitorTuneTop,
+    OverlayVisitorScrapTop,
+    OverlayVisitorGiveTop,
+    OverlayVisitorLeave,
     // About modal details
     AboutAuthorLabel,
     AboutReleaseNotes,
@@ -660,6 +670,10 @@ impl UiKey {
         UiKey::MidwayNoKitsHint,
         UiKey::MidwayRecipeScroll,
         UiKey::MidwayTeammateHasAura,
+        UiKey::MidwayAllyAuraBtn,
+        UiKey::MidwayAuraSwappedPrefix,
+        UiKey::MidwayAuraUndoBtn,
+        UiKey::MidwayAuraSwappedOrig,
         UiKey::MidwayArchSelectHero,
         UiKey::MidwayArchBestSingleWr,
         UiKey::MidwayArchBestHighDiffWr,
@@ -708,6 +722,12 @@ impl UiKey {
         UiKey::OverlayCloseFirstSuffix,
         UiKey::OverlayStarredAug,
         UiKey::OverlayDataDiffPrefix,
+        UiKey::OverlayVisitorDuplicateTop,
+        UiKey::OverlayVisitorDuplicateAlt,
+        UiKey::OverlayVisitorTuneTop,
+        UiKey::OverlayVisitorScrapTop,
+        UiKey::OverlayVisitorGiveTop,
+        UiKey::OverlayVisitorLeave,
         UiKey::AboutAuthorLabel,
         UiKey::AboutReleaseNotes,
         UiKey::AboutNoNotes,
@@ -1190,6 +1210,22 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "队友已有", "隊友已有", "Ally has", "У союзника", "味方所持",
             "아군 보유", "Verbündeter hat", "Allié possède", "Aliado tiene", "Aliado possui",
         ],
+        UiKey::MidwayAllyAuraBtn => [
+            "队友已出", "隊友已出", "Ally Aura", "У союзника", "味方済",
+            "아군 보유", "Team-Aura", "Aura allié", "Aura aliado", "Aura aliado",
+        ],
+        UiKey::MidwayAuraSwappedPrefix => [
+            "⇄ 替补", "⇄ 替補", "⇄ Swap", "⇄ Замена", "⇄ 代替",
+            "⇄ 대체", "⇄ Ersatz", "⇄ Rempl.", "⇄ Cambio", "⇄ Troca",
+        ],
+        UiKey::MidwayAuraUndoBtn => [
+            "恢复", "恢復", "Undo", "Вернуть", "戻す",
+            "복원", "Zurück", "Annuler", "Deshacer", "Desfazer",
+        ],
+        UiKey::MidwayAuraSwappedOrig => [
+            "原", "原", "Was", "Был", "元",
+            "기존", "Vorher", "Orig.", "Antes", "Antes",
+        ],
         UiKey::MidwayArchSelectHero => [
             "请先选择英雄", "請先選擇英雄", "Select a hero first", "Сначала выберите героя", "先にヒーローを選択",
             "먼저 영웅을 선택하세요", "Zuerst Helden wählen", "Choisissez d'abord un héros", "Elige un héroe primero", "Escolha um herói primeiro",
@@ -1381,6 +1417,30 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
         UiKey::OverlayDataDiffPrefix => [
             "占比", "佔比", "Pick Rate", "Доля", "採用率",
             "선택률", "Rate", "Taux", "Tasa", "Taxa",
+        ],
+        UiKey::OverlayVisitorDuplicateTop => [
+            "#1 复制此件", "#1 複製此件", "#1 DUPLICATE", "#1 КОПИЯ", "#1 複製推奨",
+            "#1 복제 추천", "#1 DUPLIZ.", "#1 DUPLIQUER", "#1 DUPLICAR", "#1 DUPLICAR",
+        ],
+        UiKey::OverlayVisitorDuplicateAlt => [
+            "#2 备选", "#2 備選", "#2 ALT", "#2 ЗАПАС", "#2 候補",
+            "#2 차선", "#2 ALT", "#2 ALT", "#2 ALT", "#2 ALT",
+        ],
+        UiKey::OverlayVisitorTuneTop => [
+            "#1 重洗此件", "#1 重洗此件", "#1 TUNE", "#1 СБРОС", "#1 再抽選",
+            "#1 재조정", "#1 ANPASSEN", "#1 RÉGLER", "#1 AJUSTAR", "#1 AJUSTAR",
+        ],
+        UiKey::OverlayVisitorScrapTop => [
+            "#1 拆解此件", "#1 拆解此件", "#1 SCRAP", "#1 РАЗБОР", "#1 分解推奨",
+            "#1 분해 추천", "#1 ZERLEGEN", "#1 RECYCLER", "#1 RECICLAR", "#1 RECICLAR",
+        ],
+        UiKey::OverlayVisitorGiveTop => [
+            "#1 献礼此件", "#1 獻禮此件", "#1 OFFER", "#1 ОТДАТЬ", "#1 献上推奨",
+            "#1 헌납 추천", "#1 ANBIETEN", "#1 OFFRIR", "#1 OFRECER", "#1 OFERECER",
+        ],
+        UiKey::OverlayVisitorLeave => [
+            "直接离开", "直接離開", "LEAVE", "УЙТИ", "離れる",
+            "나가기", "VERLASSEN", "QUITTER", "SALIR", "SAIR",
         ],
         UiKey::AboutAuthorLabel => [
             "作者", "作者", "Author", "Автор", "作者",
@@ -3568,6 +3628,7 @@ mod tests {
             "src/core/midway/mom_icons.rs",
             "src/core/midway/pregame.rs",
             "src/core/midway/vision.rs",
+            "src/core/midway/visitor_item_picker.rs",
             "src/core/midway/mod.rs",
         ];
 

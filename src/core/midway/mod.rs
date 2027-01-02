@@ -17,6 +17,7 @@ pub mod shop;
 pub mod shop_card_snap;
 pub mod shop_d6_ev;
 pub mod socket_ev;
+pub mod visitor_item_picker;
 
 use crate::core::gsi::{GamePhase, GsiSnapshot};
 use crate::core::midway::archetype::{
@@ -115,6 +116,15 @@ struct LatchedSocketPicker {
     miss_streak: u8,
 }
 
+/// Hard steady-state latch for an open backstage visitor `CHOOSE AN ITEM` 3×3 sub-modal.
+/// Prevents hover tooltips over individual cells from flickering or jumping `#1`/`LEAVE`.
+#[derive(Debug, Clone)]
+struct LatchedVisitorItemPicker {
+    kind: visitor_item_picker::VisitorItemModalKind,
+    overlay: visitor_item_picker::VisitorItemPickerOverlay,
+    miss_streak: u8,
+}
+
 /// Hard steady-state latch for an open 3-pick-1 Visitor / Augment Reward modal.
 /// Prevents hover-glow / tooltip OCR dropout from flipping `pick_idx` or flickering cards off.
 #[derive(Debug, Clone)]
@@ -176,6 +186,11 @@ pub struct MidwaySession {
     pending_socket_picker_host: Option<String>,
     /// Hard steady-state latch for an active 3×3 augment modal (prevents hover/tooltip jumping).
     latched_socket_picker: Option<LatchedSocketPicker>,
+    /// Hard steady-state latch for an active backstage visitor `CHOOSE AN ITEM` 3×3 sub-modal.
+    latched_visitor_item_picker: Option<LatchedVisitorItemPicker>,
+    /// Last seen service visitor (`Ditto` / `Smitty` / `Recycleseus` / `Rubick`) to resolve
+    /// `CHOOSE AN ITEM` sub-modals even if the left visitor header is momentarily occluded.
+    last_visitor_item_kind: Option<visitor_item_picker::VisitorItemModalKind>,
     /// Hard steady-state latch for an active 3-pick-1 visitor/augment reward modal.
     latched_reward: Option<LatchedReward>,
     /// Set by `apply_mom_analysis` right before `recompute` so latch miss counters only tick on fresh OCR frames.
@@ -333,6 +348,8 @@ impl MidwaySession {
             pending_socket_picker_baseline: HashMap::new(),
             pending_socket_picker_host: None,
             latched_socket_picker: None,
+            latched_visitor_item_picker: None,
+            last_visitor_item_kind: None,
             latched_reward: None,
             pending_ocr_latch_tick: false,
             midway_prefs,
@@ -785,6 +802,7 @@ impl MidwaySession {
             self.archetype_manually_pinned = true;
             self.manual_archetype_locked = true;
             self.latched_socket_picker = None;
+            self.latched_visitor_item_picker = None;
             self.latched_reward = None;
             if self
                 .switch_hint
@@ -913,12 +931,15 @@ impl MidwaySession {
     pub fn clear_modals_fast(&mut self) {
         self.overlay.reward = None;
         self.overlay.socket_picker = None;
+        self.overlay.visitor_item_picker = None;
         self.latched_socket_picker = None;
+        self.latched_visitor_item_picker = None;
         self.latched_reward = None;
         if let Some(ref mut a) = self.last_mom_analysis {
             a.reward = None;
             a.raw_reward = None;
             a.socket_picker_scan = None;
+            a.visitor_item_picker_scan = None;
         }
     }
 
@@ -1813,6 +1834,7 @@ impl MidwaySession {
             analysis.hero_pick_scan = None;
             analysis.perk_modal_scan = None;
             analysis.socket_picker_scan = None;
+            analysis.visitor_item_picker_scan = None;
             analysis.reward = None;
             analysis.hud_plus_buttons.clear();
         }
@@ -1821,7 +1843,8 @@ impl MidwaySession {
             || analysis.reward.is_some()
             || analysis.hero_pick_scan.is_some()
             || analysis.perk_modal_scan.is_some()
-            || analysis.socket_picker_scan.is_some();
+            || analysis.socket_picker_scan.is_some()
+            || analysis.visitor_item_picker_scan.is_some();
         if !skill_hud_blocked && self.skill_hint.is_none() && !analysis.hud_plus_buttons.is_empty()
         {
             if let Some(ref game) = self.last_mom_game {
@@ -2119,7 +2142,8 @@ impl MidwaySession {
         let shop_souv_observable = analysis.shop.open
             && analysis.shop.unread == 0
             && analysis.reward.is_none()
-            && analysis.socket_picker_scan.is_none();
+            && analysis.socket_picker_scan.is_none()
+            && analysis.visitor_item_picker_scan.is_none();
         let in_non_match_phase = self.gsi_ever_seen
             && matches!(
                 self.phase,
@@ -2129,6 +2153,7 @@ impl MidwaySession {
             && analysis.shop.unread == 0
             && analysis.reward.is_none()
             && analysis.socket_picker_scan.is_none()
+            && analysis.visitor_item_picker_scan.is_none()
             && !in_non_match_phase;
 
         if shop_souv_observable {
@@ -2229,6 +2254,7 @@ impl MidwaySession {
             analysis.hero_pick_scan = None;
             analysis.perk_modal_scan = None;
             analysis.socket_picker_scan = None;
+            analysis.visitor_item_picker_scan = None;
             analysis.reward = None;
             analysis.hud_plus_buttons.clear();
         }
@@ -2655,6 +2681,20 @@ impl MidwaySession {
                     rew,
                 );
             }
+            if let Some(ref rew) = analysis.reward {
+                if let Some(k) = visitor_item_picker::VisitorItemModalKind::from_npc_name(&rew.npc_en)
+                    .or_else(|| visitor_item_picker::VisitorItemModalKind::from_npc_name(&rew.npc_zh))
+                {
+                    self.last_visitor_item_kind = Some(k);
+                }
+            }
+            if let Some(ref mut vis_scan) = analysis.visitor_item_picker_scan {
+                if let Some(k) = vis_scan.kind {
+                    self.last_visitor_item_kind = Some(k);
+                } else if let Some(prev_k) = self.last_visitor_item_kind {
+                    vis_scan.kind = Some(prev_k);
+                }
+            }
             if self.item_slots.iter().any(|s| s.is_some()) {
                 analysis.item_slots = self.item_slots.clone();
             }
@@ -2694,6 +2734,10 @@ impl MidwaySession {
                 .socket_picker_scan
                 .as_ref()
                 .map(|s| (s.mode, s.affix_id.clone()));
+            let visitor_occluded = analysis
+                .visitor_item_picker_scan
+                .as_ref()
+                .map(|s| s.tooltip_occluded_slots);
             let from_ocr = std::mem::take(&mut self.pending_ocr_latch_tick);
             if self.augments_mode().is_kit() {
                 if let (Some(sp), Some((mode, affix_id))) =
@@ -2737,6 +2781,49 @@ impl MidwaySession {
             }
 
             if self.overlay.socket_picker.is_none() {
+                if let Some(vis) = self.overlay.visitor_item_picker.clone() {
+                    let same_vis = self
+                        .latched_visitor_item_picker
+                        .as_ref()
+                        .is_some_and(|l| l.kind == vis.kind);
+                    if same_vis {
+                        if let Some(ref mut l) = self.latched_visitor_item_picker {
+                            // Lock picks & leave decision against hover tooltips; only refresh occlusion fade.
+                            if let Some(occ_slots) = visitor_occluded {
+                                for lp in &mut l.overlay.picks {
+                                    if lp.slot_idx < occ_slots.len() {
+                                        lp.tooltip_occluded = occ_slots[lp.slot_idx];
+                                    }
+                                }
+                            }
+                            l.miss_streak = 0;
+                            self.overlay.visitor_item_picker = Some(l.overlay.clone());
+                        }
+                    } else {
+                        self.latched_visitor_item_picker = Some(LatchedVisitorItemPicker {
+                            kind: vis.kind,
+                            overlay: vis,
+                            miss_streak: 0,
+                        });
+                    }
+                    self.latched_reward = None;
+                } else if let Some(ref mut l) = self.latched_visitor_item_picker {
+                    if from_ocr {
+                        l.miss_streak = l.miss_streak.saturating_add(1);
+                    }
+                    if l.miss_streak <= 2 {
+                        self.overlay.visitor_item_picker = Some(l.overlay.clone());
+                        self.overlay.reward = None;
+                        self.overlay.shop_open = false;
+                    } else {
+                        self.latched_visitor_item_picker = None;
+                    }
+                }
+            } else {
+                self.latched_visitor_item_picker = None;
+            }
+
+            if self.overlay.socket_picker.is_none() && self.overlay.visitor_item_picker.is_none() {
                 if let Some(rew) = self.overlay.reward.clone() {
                     let same_modal = self.latched_reward.as_ref().is_some_and(|l| {
                         l.npc_en == rew.npc_en
@@ -4509,6 +4596,8 @@ mod tests {
             hero_pick_scan: None,
             perk_modal_scan: None,
             socket_picker_scan: None,
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
             item_slots: Default::default(),
             has_shard: false,
             has_scepter: false,
@@ -5134,6 +5223,8 @@ mod tests {
             hero_pick_scan: None,
             perk_modal_scan: None,
             socket_picker_scan: None,
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
             item_slots: Default::default(),
             has_shard: false,
             has_scepter: false,
@@ -5293,6 +5384,8 @@ mod tests {
             hero_pick_scan: None,
             perk_modal_scan: None,
             socket_picker_scan: None,
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
             item_slots: Default::default(),
             has_shard: false,
             has_scepter: false,
@@ -5762,6 +5855,8 @@ mod tests {
             hero_pick_scan: None,
             perk_modal_scan: None,
             socket_picker_scan: None,
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
             item_slots: Default::default(),
             has_shard: false,
             has_scepter: false,
@@ -5899,6 +5994,8 @@ mod tests {
             hero_pick_scan: None,
             perk_modal_scan: None,
             socket_picker_scan: None,
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
             item_slots: Default::default(),
             has_shard: false,
             has_scepter: false,
@@ -6068,6 +6165,8 @@ mod tests {
             hero_pick_scan: None,
             perk_modal_scan: None,
             socket_picker_scan: None,
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
             item_slots: Default::default(),
             has_shard: false,
             has_scepter: false,
@@ -6498,6 +6597,8 @@ mod tests {
             hero_pick_scan: None,
             perk_modal_scan: None,
             socket_picker_scan: None,
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
             item_slots: Default::default(),
             has_shard: false,
             has_scepter: false,
@@ -6807,6 +6908,8 @@ mod tests {
             hero_pick_scan: None,
             perk_modal_scan: None,
             socket_picker_scan: None,
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
             item_slots: Default::default(),
             has_shard: false,
             has_scepter: false,
@@ -7067,6 +7170,8 @@ mod tests {
             hero_pick_scan: None,
             perk_modal_scan: None,
             socket_picker_scan: None,
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
             item_slots: Default::default(),
             has_shard: false,
             has_scepter: false,
@@ -7157,6 +7262,8 @@ mod tests {
                     tooltip_occluded_slots: occ,
                     snapped_gear_rects: None,
                 }),
+                visitor_item_picker_scan: None,
+                hud_buff_auras: vec![],
                 item_slots: base_slots.clone(),
                 has_shard: false,
                 has_scepter: false,

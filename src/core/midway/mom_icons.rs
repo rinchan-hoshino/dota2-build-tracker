@@ -597,6 +597,203 @@ pub fn scan_shop_icons(shot: &Shot, lines: &[Line]) -> Vec<IconHit> {
     parts
 }
 
+/// Match a single item icon inside an arbitrary pixel rect `(x0, y0, iw, ih)` of `shot`.
+/// Used as a visual fallback for the backstage visitor `CHOOSE AN ITEM` 3×3 grid when GSI is absent.
+pub fn match_item_icon_in_rect(
+    shot: &Shot,
+    x0: f64,
+    y0: f64,
+    iw: f64,
+    ih: f64,
+) -> Option<String> {
+    let fps = item_fps();
+    if fps.is_empty() || iw < 8.0 || ih < 8.0 {
+        return None;
+    }
+    if x0 < 0.0 || y0 < 0.0 || x0 + iw > shot.w as f64 || y0 + ih > shot.h as f64 {
+        return None;
+    }
+    let fp = item_grid(|u, v| shot.px((x0 + u * iw) as i32, (y0 + v * ih) as i32));
+    if fp.iter().map(|x| x.abs()).sum::<f32>() / fp.len() as f32 <= 6.0 {
+        return None;
+    }
+    let mut best = (f32::MAX, "");
+    let mut second = f32::MAX;
+    for (id, f) in fps.iter() {
+        let d = l1_dist(&fp, f);
+        if d < best.0 {
+            if id != best.1 {
+                second = best.0;
+            }
+            best = (d, id);
+        } else if d < second && id != best.1 {
+            second = d;
+        }
+    }
+    if best.0 < 16.0 && second - best.0 > 1.5 {
+        Some(best.1.to_string())
+    } else {
+        None
+    }
+}
+
+/// Friendly team-aura item IDs and their unified aura group keys for passive HUD buff-bar scanning.
+const HUD_BUFF_AURA_ITEMS: &[(&str, &str)] = &[
+    ("item_vladmir", "lifesteal"),
+    ("item_ristuls_devotion", "lifesteal"),
+    ("item_assault", "armor"),
+    ("item_pipe", "pipe"),
+    ("item_guardian_greaves", "heal"),
+    ("item_mekansm", "heal"),
+    ("item_ancient_janggo", "endurance"),
+    ("item_boots_of_bearing", "endurance"),
+    ("item_dc_boots_of_bearing", "endurance"),
+];
+
+const BUFF_N: usize = 6;
+const BUFF_LEN: usize = BUFF_N * BUFF_N * 3;
+type HudBuffZfpEntry = (String, Option<&'static str>, [f32; BUFF_LEN]);
+
+static HUD_BUFF_ITEM_ZFPS: OnceLock<Vec<HudBuffZfpEntry>> = OnceLock::new();
+
+fn sample_circular_zfp(px: impl Fn(f64, f64) -> (f32, f32, f32)) -> ([f32; BUFF_LEN], f32) {
+    let mut f = [0f32; BUFF_LEN];
+    let cell = 0.64 / BUFF_N as f64;
+    for gy in 0..BUFF_N {
+        for gx in 0..BUFF_N {
+            let u0 = 0.18 + cell * gx as f64;
+            let v0 = 0.18 + cell * gy as f64;
+            let (mut sr, mut sg, mut sb) = (0f32, 0f32, 0f32);
+            for sy in [0.25, 0.75] {
+                for sx in [0.25, 0.75] {
+                    let (r, g, b) = px(u0 + cell * sx, v0 + cell * sy);
+                    sr += r;
+                    sg += g;
+                    sb += b;
+                }
+            }
+            let i = (gy * BUFF_N + gx) * 3;
+            f[i] = sr * 0.25;
+            f[i + 1] = sg * 0.25;
+            f[i + 2] = sb * 0.25;
+        }
+    }
+    let m = f.iter().sum::<f32>() / BUFF_LEN as f32;
+    let sd = (f.iter().map(|x| (x - m) * (x - m)).sum::<f32>() / BUFF_LEN as f32).sqrt();
+    let denom = sd.max(1.0);
+    for x in &mut f {
+        *x = (*x - m) / denom;
+    }
+    (f, sd)
+}
+
+fn hud_buff_item_zfps() -> &'static Vec<HudBuffZfpEntry> {
+    HUD_BUFF_ITEM_ZFPS.get_or_init(|| {
+        let Ok(atlas) = PortraitAtlas::parse(ITEM_ATLAS_BYTES) else {
+            return Vec::new();
+        };
+        let Some(db) = EMBEDDED_MIDWAY_DB
+            .get_or_init(|| MidwayDb::from_json(MIDWAY_DATA_BYTES).ok())
+            .as_ref()
+        else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(db.raw.items.len());
+        for it in &db.raw.items {
+            let Some(jpg) = atlas.get(it.icon_id) else {
+                continue;
+            };
+            let Some((w, h, rgb)) = decode_jpeg_rgb(jpg) else {
+                continue;
+            };
+            if w == 0 || h == 0 || rgb.len() < w * h * 3 {
+                continue;
+            }
+            let (zfp, sd) = sample_circular_zfp(|u, v| {
+                let ix = ((u * w as f64) as usize).min(w - 1);
+                let iy = ((v * h as f64) as usize).min(h - 1);
+                let o = (iy * w + ix) * 3;
+                (rgb[o] as f32, rgb[o + 1] as f32, rgb[o + 2] as f32)
+            });
+            if sd < 8.0 {
+                continue;
+            }
+            let aura_key = HUD_BUFF_AURA_ITEMS
+                .iter()
+                .find(|(id, _)| *id == it.id)
+                .map(|(_, k)| *k);
+            out.push((it.id.clone(), aura_key, zfp));
+        }
+        out
+    })
+}
+
+/// Passive scan of the bottom-HUD circular buff strip (`x ∈ [0.38, 0.58], y ∈ [0.75, 0.87]` in 16:9)
+/// for friendly team-aura buff icons (`vladmir`, `ristuls_devotion`, `assault`, `pipe`,
+/// `guardian_greaves`, `mekansm`, `ancient_janggo`, `boots_of_bearing`).
+///
+/// Strict high-confidence gating (`l1 <= 0.60 && margin_over_other_group >= 0.14 && sd >= 22.0`)
+/// prevents false positives on hero ability icons or terrain, and excludes any aura group already
+/// owned by the local player (`my_bag`). Callers (`capture.rs`) additionally require `>= 3`
+/// consecutive frames before committing to `detected_teammate_auras`.
+pub fn scan_hud_buff_auras(shot: &Shot, my_bag: &[String]) -> Vec<String> {
+    let refs = hud_buff_item_zfps();
+    if refs.is_empty() || shot.w < 640 || shot.h < 360 {
+        return Vec::new();
+    }
+    let w = shot.w as f64;
+    let h = shot.h as f64;
+    let icon_d = (0.0225 * h).max(12.0);
+    let step_x = (0.0145 * w).max(8.0);
+    let mut found: Vec<String> = Vec::new();
+
+    // Two possible horizontal buff-icon rows above the ability/consumable bar in 16:9 HUD
+    for &row_cy_norm in &[0.795f64, 0.842f64] {
+        let cy = row_cy_norm * h;
+        let mut cx = 0.385 * w;
+        let max_cx = 0.575 * w;
+        while cx <= max_cx {
+            let x0 = cx - icon_d * 0.5;
+            let y0 = cy - icon_d * 0.5;
+            if x0 >= 0.0 && y0 >= 0.0 && x0 + icon_d < w && y0 + icon_d < h {
+                let (fp, sd) = sample_circular_zfp(|u, v| {
+                    shot.px((x0 + u * icon_d) as i32, (y0 + v * icon_d) as i32)
+                });
+                if sd >= 22.0 {
+                    let mut best_d = f32::MAX;
+                    let mut best_aura: Option<&'static str> = None;
+                    let mut second_other_d = f32::MAX;
+                    for (_id, aura_opt, rfp) in refs.iter() {
+                        let d = l1_dist(&fp, rfp);
+                        if d < best_d {
+                            if best_aura != *aura_opt {
+                                second_other_d = best_d;
+                            }
+                            best_d = d;
+                            best_aura = *aura_opt;
+                        } else if d < second_other_d && *aura_opt != best_aura {
+                            second_other_d = d;
+                        }
+                    }
+                    if let Some(aura_key) = best_aura {
+                        if best_d <= 0.60 && (second_other_d - best_d) >= 0.14 {
+                            let player_owns_group = HUD_BUFF_AURA_ITEMS
+                                .iter()
+                                .filter(|(_, k)| *k == aura_key)
+                                .any(|(id, _)| my_bag.iter().any(|b| b == id));
+                            if !player_owns_group && !found.iter().any(|k| k == aura_key) {
+                                found.push(aura_key.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            cx += step_x;
+        }
+    }
+    found
+}
+
 /// Match the selected unit's 6+3 inventory slots at bottom-center.
 pub fn scan_inventory(shot: &Shot) -> Vec<String> {
     let fps = item_fps();
@@ -1189,5 +1386,54 @@ mod tests {
         assert_eq!(souv_refs().len(), 186);
         assert!(item_fps().len() >= 190);
         assert_eq!(mate_refs().len(), 31);
+    }
+
+    #[test]
+    fn hud_buff_aura_scanner_rejects_flat_and_owned_and_detects_ally_assault() {
+        // 1. Blank dark frame produces zero false positives
+        let blank = Shot {
+            w: 1920,
+            h: 1080,
+            bgra: vec![18u8; 1920 * 1080 * 4],
+        };
+        assert!(scan_hud_buff_auras(&blank, &[]).is_empty());
+
+        // 2. Composite real Assault Cuirass icon onto HUD buff strip row 0 -> detected as "armor"
+        let atlas = PortraitAtlas::parse(ITEM_ATLAS_BYTES).expect("item atlas");
+        let db = MidwayDb::from_json(MIDWAY_DATA_BYTES).expect("midway db");
+        let assault_icon_id = db.item("item_assault").expect("assault item").icon_id;
+        let jpg = atlas.get(assault_icon_id).expect("assault jpeg");
+        let (iw, ih, irgb) = decode_jpeg_rgb(jpg).expect("decode assault jpeg");
+
+        let mut shot = blank.clone();
+        let icon_d = (0.0225 * 1080.0f64).round() as usize;
+        let cx = (0.385 * 1920.0f64).round() as usize;
+        let cy = (0.795 * 1080.0f64).round() as usize;
+        let x0 = cx - icon_d / 2;
+        let y0 = cy - icon_d / 2;
+        for dy in 0..icon_d {
+            for dx in 0..icon_d {
+                let sx = (dx * iw) / icon_d;
+                let sy = (dy * ih) / icon_d;
+                let src = (sy * iw + sx) * 3;
+                let dst = ((y0 + dy) * 1920 + (x0 + dx)) * 4;
+                shot.bgra[dst] = irgb[src + 2];
+                shot.bgra[dst + 1] = irgb[src + 1];
+                shot.bgra[dst + 2] = irgb[src];
+                shot.bgra[dst + 3] = 255;
+            }
+        }
+        let hits = scan_hud_buff_auras(&shot, &[]);
+        assert!(
+            hits.contains(&"armor".to_string()),
+            "HUD buff scanner must detect composited Assault Cuirass as armor aura, got: {hits:?}"
+        );
+
+        // 3. If local player already owns item_assault, scanner must NOT emit "armor" as teammate aura
+        let owned_hits = scan_hud_buff_auras(&shot, &["item_assault".to_string()]);
+        assert!(
+            !owned_hits.contains(&"armor".to_string()),
+            "Own Assault Cuirass must be excluded from teammate HUD buff auras: {owned_hits:?}"
+        );
     }
 }

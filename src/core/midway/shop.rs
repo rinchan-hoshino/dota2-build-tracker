@@ -35,21 +35,27 @@ const SOCKET_TOOL_UPGRADE: &str = "item_dark_carnival_socket_tool_upgrade";
 const SOCKET_TOOL_CLEANSE: &str = "item_dark_carnival_socket_tool_cleanse";
 
 /// Non-stacking team aura items whose duplicate value collapses when a teammate already owns one.
+/// Unified with `assets/midway_data.json` `team_auras` (8 groups, 11 items).
 pub const NON_STACKING_TEAM_AURA_ITEMS: &[&str] = &[
     "item_vladmir",
+    "item_ristuls_devotion",
     "item_assault",
-    "item_pipe",
-    "item_guardian_greaves",
     "item_shivas_guard",
+    "item_mekansm",
+    "item_guardian_greaves",
+    "item_pipe",
+    "item_crimson_guard",
     "item_ancient_janggo",
     "item_boots_of_bearing",
+    "item_dc_boots_of_bearing",
+    "item_radiance",
 ];
 
 /// Win-rate deduction (percentage points) applied when evaluating a duplicate non-stacking team aura.
 pub const DUPLICATE_AURA_PENALTY_PP: f32 = 4.5;
 
 /// True when `item_id` is a non-stacking team aura already covered by `teammate_auras`
-/// (matched either by exact item ID or by aura group key via `db.aura_group_of`).
+/// (matched via unified `db.aura_group_of` group key / member IDs, with canonical fallback).
 pub fn is_duplicate_teammate_aura(
     db: &MidwayDb,
     teammate_auras: Option<&HashSet<String>>,
@@ -62,14 +68,12 @@ pub fn is_duplicate_teammate_aura(
         return false;
     }
     let canon = db.item(item_id).map(|i| i.id.as_str()).unwrap_or(item_id);
-    if !NON_STACKING_TEAM_AURA_ITEMS.contains(&canon) {
-        return false;
+    if let Some(g) = db.aura_group_of(canon) {
+        return auras.contains(&g.key)
+            || auras.contains(canon)
+            || g.ids.iter().any(|id| auras.contains(id));
     }
-    if auras.contains(canon) {
-        return true;
-    }
-    db.aura_group_of(canon)
-        .is_some_and(|g| auras.contains(&g.key))
+    NON_STACKING_TEAM_AURA_ITEMS.contains(&canon) && auras.contains(canon)
 }
 
 /// Effective LTO delta for an item, applying EB-shrunk `arch_lto_delta` and deducting
@@ -374,6 +378,10 @@ pub struct OverlayScene {
     pub reward: Option<RewardOverlayState>,
     /// Direct 3×3 socket-picker modal overlay.
     pub socket_picker: Option<SocketPickerOverlay>,
+    /// Backstage special-visitor `CHOOSE AN ITEM` 3×3 item-picker sub-modal overlay
+    /// (Ditto / Smitty / Recycleseus / Rubick).
+    pub visitor_item_picker:
+        Option<crate::core::midway::visitor_item_picker::VisitorItemPickerOverlay>,
     /// Pure-GSI skill-up recommendation directly on bottom HUD Q/W/E/R skill icon.
     pub skill_hint: Option<SkillUpHint>,
     /// Live-detected Dota 2 bottom-HUD gold `+` skill-upgrade buttons in screen-normalized `[0, 1]` coords.
@@ -929,7 +937,10 @@ fn derive_targets_from_raw_ids(
             let bag_set_local: HashSet<&str> = bag.iter().map(|s| s.as_str()).collect();
             let mut sunk_cands: Vec<SunkCand> = Vec::new();
             for cand_id in shop_avail {
-                if out.finished.contains_key(cand_id) || bag_set_local.contains(cand_id.as_str()) {
+                if out.finished.contains_key(cand_id)
+                    || bag_set_local.contains(cand_id.as_str())
+                    || board.is_teammate_aura_covered(cand_id)
+                {
                     continue;
                 }
                 let Some(it) = db.item(cand_id) else {
@@ -1042,7 +1053,10 @@ fn derive_targets_internal(
 
     if let Some(active_kit) = board.active_kit() {
         for slot in &active_kit.slots {
-            if !slot.craft.completed && seen.insert(slot.item_id.clone()) {
+            if !slot.craft.completed
+                && !slot.aura_suppressed
+                && seen.insert(slot.item_id.clone())
+            {
                 raw_ids.push((slot.item_id.clone(), slot.category));
             }
         }
@@ -1053,7 +1067,7 @@ fn derive_targets_internal(
             .iter()
             .chain(board.utility.iter())
             .chain(board.other.iter())
-            .filter(|r| r.starred && !r.craft.completed)
+            .filter(|r| r.starred && !r.craft.completed && r.teammate_aura_note.is_none())
         {
             if seen.insert(item.item_id.clone()) {
                 raw_ids.push((item.item_id.clone(), item.category));
@@ -4426,6 +4440,7 @@ pub fn plan_shop_overlay_with_modes(
         perk_tree: None,
         reward: None,
         socket_picker: None,
+        visitor_item_picker: None,
         skill_hint: None,
         hud_plus_buttons: Vec::new(),
     }
@@ -5362,6 +5377,8 @@ mod tests {
                 tooltip_occluded_slots: [false; 9],
                 snapped_gear_rects: None,
             }),
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
             item_slots: item_slots_r8,
             has_shard: false,
             has_scepter: false,
@@ -10859,6 +10876,121 @@ mod tests {
         assert!(
             !reaver_offbuild_warn,
             "Early-thread-blocked late Satanic Reaver must NEVER emit PartOverpricedOffbuild"
+        );
+    }
+
+    #[test]
+    fn v0710_unified_team_auras_suppress_parts_auto_swap_flex_and_undo() {
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("embedded midway_data.json");
+
+        // 1. All 8 team aura groups & all 11 items are unified between MidwayDb and shop.rs
+        let all_pairs = [
+            ("lifesteal", "item_vladmir"),
+            ("lifesteal", "item_ristuls_devotion"),
+            ("armor", "item_assault"),
+            ("shiva", "item_shivas_guard"),
+            ("heal", "item_mekansm"),
+            ("heal", "item_guardian_greaves"),
+            ("pipe", "item_pipe"),
+            ("crimson", "item_crimson_guard"),
+            ("endurance", "item_ancient_janggo"),
+            ("endurance", "item_boots_of_bearing"),
+            ("burn", "item_radiance"),
+        ];
+        for (group_key, item_id) in all_pairs {
+            assert!(
+                NON_STACKING_TEAM_AURA_ITEMS.contains(&item_id),
+                "NON_STACKING_TEAM_AURA_ITEMS missing {item_id}"
+            );
+            let g = db
+                .aura_group_of(item_id)
+                .unwrap_or_else(|| panic!("db.aura_group_of({item_id}) returned None"));
+            assert_eq!(g.key, group_key, "wrong aura group for {item_id}");
+            let mut auras = HashSet::new();
+            auras.insert(group_key.to_string());
+            assert!(
+                is_duplicate_teammate_aura(&db, Some(&auras), item_id),
+                "is_duplicate_teammate_aura must match ({group_key}, {item_id})"
+            );
+        }
+
+        // 2. Active kit auto-swap + complete component suppression + undo restores original & blocks re-lock
+        let mut sess = crate::core::midway::MidwaySession::new(&db, Default::default(), false);
+        sess.select_hero(&db, "npc_dota_hero_keeper_of_the_light");
+        sess.round = 10;
+        let orig_kit = sess.board.active_kit().expect("KOTL has active kit").clone();
+        let ristul_idx = orig_kit
+            .slots
+            .iter()
+            .position(|s| s.item_id == "item_ristuls_devotion")
+            .expect("KOTL #1 kit contains item_ristuls_devotion");
+        assert_eq!(
+            orig_kit.slots[ristul_idx].aura_group_key.as_deref(),
+            Some("lifesteal")
+        );
+        assert!(orig_kit.slots[ristul_idx].swapped_from_aura.is_none());
+
+        // Toggle teammate aura `lifesteal` ON -> Ristul's Devotion is swapped out for #1 flex replacement
+        sess.toggle_teammate_aura(&db, "lifesteal");
+        let swapped_kit = sess.board.active_kit().expect("swapped kit").clone();
+        let swapped_slot = &swapped_kit.slots[ristul_idx];
+        assert_ne!(
+            swapped_slot.item_id, "item_ristuls_devotion",
+            "Colliding aura slot must be auto-swapped to a replacement item"
+        );
+        assert_eq!(
+            swapped_slot.swapped_from_aura.as_ref().map(|x| x.0.as_str()),
+            Some("item_ristuls_devotion")
+        );
+        assert_eq!(swapped_slot.aura_group_key.as_deref(), Some("lifesteal"));
+
+        // Shop target derivation must NOT include item_ristuls_devotion or its exclusive components,
+        // and MUST include the swapped-in replacement item!
+        let shop_avail: HashSet<String> = [
+            "item_ristuls_devotion",
+            "item_vladmir",
+            "item_buckler",
+            "item_lifesteal",
+            "item_ring_of_basilius",
+            swapped_slot.item_id.as_str(),
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let targets =
+            derive_active_targets_for_shop(&sess.board, &db, &[], &shop_avail, 10);
+        assert!(
+            !targets.finished.contains_key("item_ristuls_devotion"),
+            "Duplicate teammate aura finished item must be excluded from ActiveTargets"
+        );
+        assert!(
+            !targets.intermediate_finished.contains_key("item_vladmir"),
+            "Duplicate teammate aura exclusive intermediate (Vladmir) must be excluded from ActiveTargets"
+        );
+        assert!(
+            !targets.missing_parts.contains_key("item_lifesteal"),
+            "Duplicate teammate aura exclusive part (Morbid Mask) must be excluded from ActiveTargets"
+        );
+        assert!(
+            targets.finished.contains_key(&swapped_slot.item_id),
+            "Auto-swapped replacement item {} must enter ActiveTargets",
+            swapped_slot.item_id
+        );
+
+        // Toggle `lifesteal` OFF (Undo) -> restores original Ristul's Devotion & adds manual exclusion
+        sess.toggle_teammate_aura(&db, "lifesteal");
+        let restored_kit = sess.board.active_kit().expect("restored kit");
+        assert_eq!(restored_kit.slots[ristul_idx].item_id, "item_ristuls_devotion");
+        assert!(restored_kit.slots[ristul_idx].swapped_from_aura.is_none());
+        assert!(sess.manually_excluded_auras.contains("lifesteal"));
+
+        // Auto-scanner must NOT re-lock a manually excluded aura
+        sess.apply_detected_teammate_auras(&db, &["lifesteal".to_string()], 2000);
+        assert!(!sess.teammate_auras.contains("lifesteal"));
+        assert_eq!(
+            sess.board.active_kit().unwrap().slots[ristul_idx].item_id,
+            "item_ristuls_devotion"
         );
     }
 }

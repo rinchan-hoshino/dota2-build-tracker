@@ -1438,10 +1438,11 @@ impl MidwayDb {
 
     /// Returns the aura group key & Chinese label if `item_id` belongs to a unique team aura.
     pub fn aura_group_of(&self, item_id: &str) -> Option<&AuraGroup> {
+        let canon = self.canonical_item_id(item_id);
         self.raw
             .team_auras
             .iter()
-            .find(|g| g.ids.iter().any(|x| x == item_id))
+            .find(|g| g.ids.iter().any(|x| x == item_id || x == canon))
     }
 
     /// Total high-difficulty cleared player records `P_clear = sum C(h)` (`.max(1)` guarded).

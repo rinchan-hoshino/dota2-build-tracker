@@ -1693,6 +1693,12 @@ impl DbtView {
                 self.sync_midway_overlay();
                 cx.notify();
             }
+            MidwayAction::ToggleTeammateAura(aura_key) => {
+                self.midway_session
+                    .toggle_teammate_aura(&self.midway_db, &aura_key);
+                self.sync_midway_overlay();
+                cx.notify();
+            }
             MidwayAction::SelectOtherCategory(cat) => {
                 self.midway_session.select_other_category(cat);
                 cx.notify();

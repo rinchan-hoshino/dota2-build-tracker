@@ -3556,6 +3556,8 @@ mod tests {
             hero_pick_scan: None,
             perk_modal_scan: None,
             socket_picker_scan: sp,
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
             item_slots: slots,
             has_shard: false,
             has_scepter: false,

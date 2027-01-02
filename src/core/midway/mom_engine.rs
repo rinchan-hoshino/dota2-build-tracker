@@ -402,6 +402,11 @@ pub struct MomFrameAnalysis {
     pub hero_pick_scan: Option<RawHeroPickScan>,
     pub perk_modal_scan: Option<RawPerkModalScan>,
     pub socket_picker_scan: Option<RawSocketPickerScan>,
+    /// Backstage special-visitor `CHOOSE AN ITEM` 3×3 sub-modal scan (Ditto / Smitty / Recycleseus / Rubick).
+    pub visitor_item_picker_scan:
+        Option<crate::core::midway::visitor_item_picker::RawVisitorItemPickerScan>,
+    /// Friendly team-aura group keys passively matched from the bottom-HUD circular buff strip.
+    pub hud_buff_auras: Vec<String>,
     /// Exact 9-slot GSI mapping (`slot0..slot8`) synced from live session / capture ctx.
     pub item_slots: [Option<String>; 9],
     pub has_shard: bool,
@@ -2134,13 +2139,26 @@ impl MomVisionEngine {
             }
         }
 
-        // Priority 1: detect 3×3 Augment Modal FIRST (`选择槽孔应用这个强化至` / `选择强化来升级` / `选择强化来净化`).
-        // Whenever the 3×3 modal title is on screen, force `reward = None` so a fading visitor
-        // exit frame (e.g. Doozy -> 3×3 transition) can NEVER suppress 3×3 detection or hang a ghost `BEST Leave`!
+        // Priority 1: detect 3×3 Augment Modal OR Visitor `CHOOSE AN ITEM` 3×3 Modal FIRST.
+        // Whenever a 3×3 modal title is on screen, force `reward = None` so a fading visitor
+        // exit frame or the right-hand `LEAVE` card can NEVER suppress 3×3 detection!
         let detected_socket_modal = pregame::detect_socket_picker_modal(&primary_screen.lines)
             .or_else(|| pregame::detect_socket_picker_modal(&fallback_lines));
+        let detected_visitor_item_modal = if detected_socket_modal.is_none() {
+            crate::core::midway::visitor_item_picker::detect_visitor_item_picker_modal(
+                &primary_screen.lines,
+            )
+            .or_else(|| {
+                crate::core::midway::visitor_item_picker::detect_visitor_item_picker_modal(
+                    &fallback_lines,
+                )
+            })
+        } else {
+            None
+        };
 
-        let raw_reward = if detected_socket_modal.is_some() {
+        let raw_reward = if detected_socket_modal.is_some() || detected_visitor_item_modal.is_some()
+        {
             None
         } else {
             advise::reward(primary_data, &primary_screen, &eff_ctx).or_else(|| {
@@ -2295,12 +2313,44 @@ impl MomVisionEngine {
             }
         }
 
+        let visitor_item_picker_scan =
+            detected_visitor_item_modal.map(|(kind, cost_gold)| {
+                let cells = crate::core::midway::visitor_item_picker::scan_visitor_item_picker_cells(
+                    full_shot, &place,
+                );
+                let tooltip_occluded_slots: [bool; 9] = std::array::from_fn(|slot_i| {
+                    let cell_r = crate::core::midway::visitor_item_picker::visitor_item_cell_rect(
+                        &place, slot_i,
+                    );
+                    crate::core::midway::shop_card_snap::detect_tooltip_occlusion_in_rect(
+                        full_shot, cell_r,
+                    )
+                });
+                crate::core::midway::visitor_item_picker::RawVisitorItemPickerScan {
+                    kind,
+                    cost_gold,
+                    frame_rect: PixelRect::new(0, 0, full_shot.w, full_shot.h),
+                    cells,
+                    tooltip_occluded_slots,
+                }
+            });
+
+        let hud_buff_auras = if !shop.open
+            && reward.is_none()
+            && socket_picker_scan.is_none()
+            && visitor_item_picker_scan.is_none()
+        {
+            crate::core::midway::mom_icons::scan_hud_buff_auras(full_shot, &ctx.bag)
+        } else {
+            Vec::new()
+        };
+
         let combat_signal = classify_combat_signal_with_modals(
             &primary_screen,
             round,
             shop.open,
             reward.is_some(),
-            socket_picker_scan.is_some(),
+            socket_picker_scan.is_some() || visitor_item_picker_scan.is_some(),
         );
         let in_combat = matches!(combat_signal, CombatSignal::ActiveCombat);
 
@@ -2309,7 +2359,11 @@ impl MomVisionEngine {
         // 2) 8×8 Strange Exchange upgrade tree modal
         let mut hero_pick_scan = None;
         let mut perk_modal_scan = None;
-        if !shop.open && reward.is_none() && socket_picker_scan.is_none() {
+        if !shop.open
+            && reward.is_none()
+            && socket_picker_scan.is_none()
+            && visitor_item_picker_scan.is_none()
+        {
             if pregame::is_hero_pick_screen_by_lines(&primary_screen.lines)
                 || pregame::is_hero_pick_screen_by_lines(&fallback_lines)
             {
@@ -2376,8 +2430,12 @@ impl MomVisionEngine {
             }
         }
 
-        let hud_plus_buttons =
-            if scan_skill_plus && !shop.open && reward.is_none() && socket_picker_scan.is_none() {
+        let hud_plus_buttons = if scan_skill_plus
+            && !shop.open
+            && reward.is_none()
+            && socket_picker_scan.is_none()
+            && visitor_item_picker_scan.is_none()
+        {
                 pregame::scan_hud_plus_buttons(full_shot, &place)
             } else {
                 Vec::new()
@@ -2390,6 +2448,8 @@ impl MomVisionEngine {
             hero_pick_scan,
             perk_modal_scan,
             socket_picker_scan,
+            visitor_item_picker_scan,
+            hud_buff_auras,
             item_slots: Default::default(),
             has_shard: eff_ctx.shard,
             has_scepter: eff_ctx.scepter,
@@ -3444,7 +3504,28 @@ pub fn build_mom_overlay_scene_full_with_augs(
         } else {
             None
         };
-        if socket_picker.is_some() || analysis.reward.is_some() {
+        let visitor_item_picker = analysis.visitor_item_picker_scan.as_ref().map(|scan| {
+            let place = Place::of(scan.frame_rect);
+            let kind = scan
+                .kind
+                .unwrap_or(crate::core::midway::visitor_item_picker::VisitorItemModalKind::Ditto);
+            let eff_gold = if gsi_gold_authoritative {
+                gold
+            } else {
+                analysis.shop.gold.unwrap_or(gold)
+            };
+            crate::core::midway::visitor_item_picker::resolve_visitor_item_picker_overlay(
+                &place,
+                db,
+                board,
+                scan,
+                kind,
+                &analysis.item_slots,
+                eff_gold,
+                owned_augs,
+            )
+        });
+        if socket_picker.is_some() || visitor_item_picker.is_some() || analysis.reward.is_some() {
             return OverlayScene {
                 shop_open: false,
                 is_final_shop: false,
@@ -3459,12 +3540,13 @@ pub fn build_mom_overlay_scene_full_with_augs(
                 boxes: Vec::new(),
                 hero_pick_grid: None,
                 perk_tree: None,
-                reward: if socket_picker.is_some() {
+                reward: if socket_picker.is_some() || visitor_item_picker.is_some() {
                     None
                 } else {
                     analysis.reward.clone()
                 },
                 socket_picker,
+                visitor_item_picker,
                 skill_hint: None,
                 hud_plus_buttons: Vec::new(),
             };
@@ -3553,6 +3635,7 @@ pub fn build_mom_overlay_scene_full_with_augs(
                 perk_tree,
                 reward: analysis.reward.clone(),
                 socket_picker: None,
+                visitor_item_picker: None,
                 skill_hint: if show_skill { skill_hint } else { None },
                 hud_plus_buttons: if show_skill {
                     analysis.hud_plus_buttons.clone()
@@ -4002,6 +4085,8 @@ mod tests {
             hero_pick_scan: None,
             perk_modal_scan: None,
             socket_picker_scan: None,
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
             item_slots: Default::default(),
             has_shard: false,
             has_scepter: false,
@@ -4218,6 +4303,8 @@ mod tests {
             hero_pick_scan: None,
             perk_modal_scan: None,
             socket_picker_scan: None,
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
             item_slots: Default::default(),
             has_shard: false,
             has_scepter: false,
@@ -4533,6 +4620,8 @@ mod tests {
             hero_pick_scan: None,
             perk_modal_scan: None,
             socket_picker_scan: None,
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
             item_slots: Default::default(),
             has_shard: false,
             has_scepter: false,
@@ -4660,6 +4749,8 @@ mod tests {
             hero_pick_scan: None,
             perk_modal_scan: None,
             socket_picker_scan: None,
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
             item_slots: Default::default(),
             has_shard: false,
             has_scepter: false,
@@ -4896,6 +4987,8 @@ mod tests {
             hero_pick_scan: None,
             perk_modal_scan: None,
             socket_picker_scan: None,
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
             item_slots: Default::default(),
             has_shard: false,
             has_scepter: false,
@@ -5004,6 +5097,8 @@ mod tests {
             hero_pick_scan: None,
             perk_modal_scan: None,
             socket_picker_scan: None,
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
             item_slots: Default::default(),
             has_shard: false,
             has_scepter: false,
@@ -5112,6 +5207,8 @@ mod tests {
             hero_pick_scan: None,
             perk_modal_scan: None,
             socket_picker_scan: None,
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
             item_slots: Default::default(),
             has_shard: false,
             has_scepter: false,
@@ -5216,6 +5313,8 @@ mod tests {
             hero_pick_scan: None,
             perk_modal_scan: None,
             socket_picker_scan: None,
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
             item_slots: Default::default(),
             has_shard: false,
             has_scepter: false,
@@ -5460,6 +5559,8 @@ mod tests {
             hero_pick_scan: None,
             perk_modal_scan: None,
             socket_picker_scan: None,
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
             item_slots: Default::default(),
             has_shard: false,
             has_scepter: false,
@@ -5552,6 +5653,8 @@ mod tests {
             hero_pick_scan: None,
             perk_modal_scan: None,
             socket_picker_scan: None,
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
             item_slots: Default::default(),
             has_shard: false,
             has_scepter: false,
@@ -5664,6 +5767,8 @@ mod tests {
             hero_pick_scan: None,
             perk_modal_scan: None,
             socket_picker_scan: None,
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
             item_slots: Default::default(),
             has_shard: false,
             has_scepter: false,
@@ -5750,6 +5855,8 @@ mod tests {
                 hero_pick_scan: None,
                 perk_modal_scan: None,
                 socket_picker_scan: None,
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
                 item_slots: Default::default(),
                 has_shard,
                 has_scepter: false,
@@ -5843,6 +5950,8 @@ mod tests {
             hero_pick_scan: None,
             perk_modal_scan: None,
             socket_picker_scan: None,
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
             item_slots: Default::default(),
             has_shard: false,
             has_scepter: false,
@@ -6710,6 +6819,8 @@ mod tests {
             hero_pick_scan: None,
             perk_modal_scan: None,
             socket_picker_scan: None,
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
             item_slots: Default::default(),
             has_shard: false,
             has_scepter: false,
@@ -6870,6 +6981,8 @@ mod tests {
             hero_pick_scan: None,
             perk_modal_scan: None,
             socket_picker_scan: None,
+            visitor_item_picker_scan: None,
+            hud_buff_auras: vec![],
             item_slots: Default::default(),
             has_shard: false,
             has_scepter: false,

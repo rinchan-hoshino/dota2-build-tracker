@@ -93,6 +93,7 @@ pub enum MidwayAction {
     ToggleItemStar(String),
     ToggleExpandItem(String),
     CycleRecipeVariant(String),
+    ToggleTeammateAura(String),
     SelectOtherCategory(OtherCategory),
 }
 
@@ -1264,6 +1265,29 @@ where
     if is_antique {
         socket = socket.child(antique_corner_badge());
     }
+    if slot.swapped_from_aura.is_some() {
+        socket = socket.child(
+            div()
+                .absolute()
+                .top(px(0.5))
+                .left(px(0.5))
+                .px(px(2.5))
+                .h(px(10.0))
+                .rounded(px(1.5))
+                .bg(rgba(0x1C140EE8))
+                .border_1()
+                .border_color(t.accent_gold_rim)
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(FONT_UI)
+                .text_size(px(7.5))
+                .line_height(px(8.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(t.accent_gold_coin)
+                .child("⇄"),
+        );
+    }
     if slot.owned {
         socket = socket.child(
             div()
@@ -1282,7 +1306,7 @@ where
         );
     }
 
-    let d_left = dispatch;
+    let d_left = dispatch.clone();
     let hover_bg = linear_gradient(
         180.0,
         linear_color_stop(rgba_scaled(0x46342C72, t.alphas.card_alpha), 0.0),
@@ -1319,6 +1343,89 @@ where
                 );
             });
     }
+    let aura_pill: Option<AnyElement> =
+        if let Some(ref aura_key) = slot.aura_group_key {
+            if slot.swapped_from_aura.is_some() {
+                let ak = aura_key.clone();
+                let d_aura = dispatch.clone();
+                let pill_label = format!("⇄ {}", tr(lang, UiKey::MidwayAuraUndoBtn));
+                let mut btn = div()
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "mw-kit-{kit_idx}-slot-{slot_idx}-aura-undo"
+                    ))))
+                    .w_full()
+                    .h(px(14.0))
+                    .px(px(2.0))
+                    .rounded(px(1.5))
+                    .bg(rgba_scaled(0x221912E8, t.alphas.card_alpha))
+                    .border_1()
+                    .border_color(hex_alpha(0xD8AE58, t.alphas.border_alpha))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .font_family(FONT_UI)
+                    .text_size(px(8.0))
+                    .line_height(px(9.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.accent_gold_coin)
+                    .child(SharedString::from(pill_label));
+                if !t.click_through {
+                    let h_bg = rgba_scaled(0x3A2B1CE8, t.alphas.card_alpha);
+                    btn = btn
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(move |s| s.bg(h_bg))
+                        .on_click(move |_, w, cx| {
+                            cx.stop_propagation();
+                            d_aura(MidwayAction::ToggleTeammateAura(ak.clone()), w, cx);
+                        });
+                }
+                Some(btn.into_any_element())
+            } else if !slot.owned {
+                let ak = aura_key.clone();
+                let d_aura = dispatch.clone();
+                let pill_label = tr(lang, UiKey::MidwayAllyAuraBtn);
+                let mut btn = div()
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "mw-kit-{kit_idx}-slot-{slot_idx}-ally-aura"
+                    ))))
+                    .w_full()
+                    .h(px(14.0))
+                    .px(px(2.0))
+                    .rounded(px(1.5))
+                    .bg(rgba_scaled(0x161213D8, t.alphas.card_alpha))
+                    .border_1()
+                    .border_color(hex_alpha(0x5A4738, t.alphas.border_alpha))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .font_family(FONT_UI)
+                    .text_size(px(8.0))
+                    .line_height(px(9.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(hex_alpha(0xC6B69C, t.alphas.foreground_alpha))
+                    .child(SharedString::from(pill_label));
+                if !t.click_through {
+                    let h_bg = rgba_scaled(0x2D221BE8, t.alphas.card_alpha);
+                    let h_bd = hex_alpha(0xD8AE58, t.alphas.border_alpha);
+                    let h_fg = t.accent_gold_coin;
+                    btn = btn
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(move |s| s.bg(h_bg).border_color(h_bd).text_color(h_fg))
+                        .on_click(move |_, w, cx| {
+                            cx.stop_propagation();
+                            d_aura(MidwayAction::ToggleTeammateAura(ak.clone()), w, cx);
+                        });
+                }
+                Some(btn.into_any_element())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
     slot_el
         // Exact 9.5 DIP crisp localized item name — uniform 2-line height reserve & overflow guard
         .child(
@@ -1357,6 +1464,7 @@ where
                         .child(SharedString::from(slot_name)),
                 ),
         )
+        .when_some(aura_pill, |el, pill| el.child(pill))
         .into_any_element()
 }
 
@@ -1660,7 +1768,13 @@ where
         .items_center()
         .gap(px(5.0));
 
-    for (f_idx, fl) in kit.flex_items.iter().take(4).enumerate() {
+    for (f_idx, fl) in kit
+        .flex_items
+        .iter()
+        .filter(|fl| !kit.slots.iter().any(|s| s.item_id == fl.item_id))
+        .take(4)
+        .enumerate()
+    {
         let fid_l = fl.item_id.clone();
         let d_l = dispatch.clone();
         let fname = item_name(lang, &fl.item_id, &fl.zh, &fl.en);
@@ -1797,10 +1911,76 @@ where
                             active_slot_opt,
                             props,
                             t,
-                            dispatch,
+                            dispatch.clone(),
                         )),
                 )
                 .child(focus_slot_bridge(slot_idx, *t))
+                .when_some(
+                    focused_slot
+                        .swapped_from_aura
+                        .as_ref()
+                        .zip(focused_slot.aura_group_key.as_ref()),
+                    |el, ((orig_id, orig_zh, orig_en), aura_key)| {
+                        let orig_name = item_name(lang, orig_id, orig_zh, orig_en);
+                        let banner_txt = format!(
+                            "{} ({}: {})",
+                            tr(lang, UiKey::MidwayAuraSwappedPrefix),
+                            tr(lang, UiKey::MidwayAuraSwappedOrig),
+                            orig_name
+                        );
+                        let ak = aura_key.clone();
+                        let d_undo = dispatch.clone();
+                        let mut undo_btn = div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "mw-kit-{kit_idx}-banner-undo-{slot_idx}"
+                            ))))
+                            .px(px(6.0))
+                            .h(px(16.0))
+                            .rounded(px(1.5))
+                            .bg(rgba_scaled(0x281E14E8, t.alphas.card_alpha))
+                            .border_1()
+                            .border_color(t.accent_gold_rim)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .font_family(FONT_UI)
+                            .text_size(px(9.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.accent_gold_coin)
+                            .child(SharedString::from(tr(lang, UiKey::MidwayAuraUndoBtn)));
+                        if !t.click_through {
+                            let h_bg = rgba_scaled(0x3D2E1CE8, t.alphas.card_alpha);
+                            undo_btn = undo_btn
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(move |s| s.bg(h_bg))
+                                .on_click(move |_, w, cx| {
+                                    d_undo(MidwayAction::ToggleTeammateAura(ak.clone()), w, cx);
+                                });
+                        }
+                        el.child(
+                            div()
+                                .w_full()
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .bg(rgba_scaled(0x1D1610D8, t.alphas.card_alpha))
+                                .border_b_1()
+                                .border_color(rgba_scaled(0x523E2988, t.alphas.border_alpha))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .font_family(FONT_UI)
+                                        .text_size(px(9.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(t.accent_gold_crown)
+                                        .child(SharedString::from(banner_txt)),
+                                )
+                                .child(undo_btn),
+                        )
+                    },
+                )
                 .child(well_el)
                 .child(flex_bar),
         )

@@ -68,6 +68,8 @@ enum PreviewScenario {
     V079ZhFocusFlexEndgame,
     V079EnPerkTree48,
     V079ZhPerkTree48,
+    V0710ZhAuraSwap,
+    V0710EnAuraSwap,
 }
 
 impl PreviewScenario {
@@ -100,6 +102,8 @@ impl PreviewScenario {
             "v079-zh-focus-flex-endgame" => Self::V079ZhFocusFlexEndgame,
             "v079-en-perk-tree-48" => Self::V079EnPerkTree48,
             "v079-zh-perk-tree-48" => Self::V079ZhPerkTree48,
+            "v0710-zh-aura-swap" => Self::V0710ZhAuraSwap,
+            "v0710-en-aura-swap" => Self::V0710EnAuraSwap,
             other => {
                 eprintln!("Unknown scenario: {other}");
                 std::process::exit(2);
@@ -137,7 +141,8 @@ impl PreviewView {
             | PreviewScenario::V070UpdateAvailableEn
             | PreviewScenario::V071AboutUpdateEn
             | PreviewScenario::V079EnFocusFlexEndgame
-            | PreviewScenario::V079EnPerkTree48 => (Language::EnUs, AppMode::Midway),
+            | PreviewScenario::V079EnPerkTree48
+            | PreviewScenario::V0710EnAuraSwap => (Language::EnUs, AppMode::Midway),
             PreviewScenario::HdrPtCollapsed => (Language::PtBr, AppMode::Midway),
             PreviewScenario::RankedBpParity => (Language::ZhCn, AppMode::DraftBp),
             _ => (Language::ZhCn, AppMode::Midway),
@@ -412,6 +417,23 @@ impl PreviewView {
                 transient.augments_open = false;
                 transient.skill_route_open = false;
                 transient.perk_tree_open = true;
+            }
+            PreviewScenario::V0710ZhAuraSwap | PreviewScenario::V0710EnAuraSwap => {
+                // Keeper of the Light #1 kit has both Ristul's Devotion (lifesteal) and Boots of Bearing (endurance).
+                // Mark `lifesteal` as owned by teammate -> Slot 0 auto-swaps to #1 flex replacement (`⇄ 恢复`/`⇄ Undo`)
+                // while Boots of Bearing displays the normal `队友已出`/`Ally Aura` button side-by-side.
+                session.select_hero(&midway_db, "npc_dota_hero_keeper_of_the_light");
+                session.lives = Some(3);
+                session.round = 10;
+                session.gold = 3615;
+                session.live_match_active = true;
+                session.toggle_teammate_aura(&midway_db, "lifesteal");
+                session.expanded_kit_idx = Some(0);
+                transient.kits_open = true;
+                transient.augments_open = false;
+                transient.skill_route_open = false;
+                transient.perk_tree_open = false;
+                transient.focused_slot_idx = 0;
             }
         }
 

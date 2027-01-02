@@ -957,6 +957,8 @@ pub fn spawn_midway_vision_scanner(
         let mut sign_close_streak: u8 = 0;
         let mut last_frame_seq: u64 = 0;
         let mut prev_auras: Vec<String> = Vec::new();
+        let mut hud_aura_streaks: std::collections::HashMap<String, u8> =
+            std::collections::HashMap::new();
         let mut surface = WindowCaptureSurface::default();
 
         let notify = |tx: &Sender<MidwayVisionUpdate>, upd: MidwayVisionUpdate| {
@@ -1455,6 +1457,7 @@ pub fn spawn_midway_vision_scanner(
                                 }
 
                                 // 2-frame confirmed teammate aura extraction when inspecting a teammate
+                                let mut confirmed_auras: Vec<String> = Vec::new();
                                 if !analysis.shop.open
                                     && !my_bag.is_empty()
                                     && bag_age >= Duration::from_millis(1500)
@@ -1476,11 +1479,37 @@ pub fn spawn_midway_vision_scanner(
                                         }
                                     }
                                     if !auras.is_empty() && auras == prev_auras {
-                                        emitted_auras = Some(auras.clone());
+                                        confirmed_auras.extend(auras.iter().cloned());
                                     }
                                     prev_auras = auras;
                                 } else {
                                     prev_auras.clear();
+                                }
+
+                                // 3-frame confirmed passive HUD buff-bar friendly aura extraction
+                                if !analysis.shop.open
+                                    && analysis.reward.is_none()
+                                    && analysis.socket_picker_scan.is_none()
+                                    && analysis.visitor_item_picker_scan.is_none()
+                                {
+                                    let cur_set: std::collections::HashSet<&str> =
+                                        analysis.hud_buff_auras.iter().map(|s| s.as_str()).collect();
+                                    hud_aura_streaks.retain(|k, _| cur_set.contains(k.as_str()));
+                                    for aura_key in &analysis.hud_buff_auras {
+                                        let cnt = hud_aura_streaks
+                                            .entry(aura_key.clone())
+                                            .or_insert(0);
+                                        *cnt = cnt.saturating_add(1).min(10);
+                                        if *cnt >= 3 && !confirmed_auras.contains(aura_key) {
+                                            confirmed_auras.push(aura_key.clone());
+                                        }
+                                    }
+                                } else {
+                                    hud_aura_streaks.clear();
+                                }
+
+                                if !confirmed_auras.is_empty() {
+                                    emitted_auras = Some(confirmed_auras);
                                 }
 
                                 emitted_analysis = Some(analysis);
