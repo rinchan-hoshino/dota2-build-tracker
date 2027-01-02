@@ -1816,12 +1816,27 @@ impl MidwayDb {
         }
         vals.sort_by(|a, b| a.total_cmp(b));
         let mid = vals.len() / 2;
-        let median = if vals.len() % 2 == 1 {
+        if vals.len() % 2 == 1 {
             vals[mid]
         } else {
             0.5 * (vals[mid - 1] + vals[mid])
-        };
-        median.clamp(0.0, 2.0)
+        }
+    }
+
+    /// Mean absolute empirical win-rate penalty (`|global_delta|` in pp) across all baked
+    /// Eldritch curse affixes. Shared single source of truth across buy-time drag and cleanse EV.
+    pub fn mean_eldritch_abs_delta(&self) -> f32 {
+        let (sum, cnt) = self
+            .raw
+            .affixes
+            .iter()
+            .filter(|a| a.pool == "Eldritch" && a.global_delta.abs() > 0.0)
+            .fold((0.0f32, 0usize), |(s, c), a| (s + a.global_delta.abs(), c + 1));
+        if cnt > 0 {
+            sum / cnt as f32
+        } else {
+            0.8
+        }
     }
 
     /// Archetype-conditioned equal-wealth (`diff x net_worth`) Mantel-Haenszel + Hierarchical EB
@@ -2279,8 +2294,11 @@ impl MidwayDb {
     }
 
     /// Archetype-conditioned Diff-5 LTO item/relic win-rate delta.
+    /// For regular items (excluding dedicated socket tools, Shard/Scepter, and souvenirs),
+    /// applies Empirical Bayes shrinkage `w = n / (n + 40.0)` toward `win_model.json` item effect
+    /// so small-sample LTO entries cannot saturate at the `±12.0` clamp wall.
     pub fn arch_lto_delta(&self, hero_npc: &str, arch_id: &str, item_id: &str) -> Option<f32> {
-        if arch_id.starts_with("neutral:") {
+        let raw_opt = if arch_id.starts_with("neutral:") {
             // Aghanim's Shard and Scepter modify the current hero's abilities, not the neutral
             // souvenir, so never average across foreign heroes' global neutral `lto_stats`.
             if matches!(
@@ -2315,12 +2333,40 @@ impl MidwayDb {
                     }
                 }
             }
-            return self
-                .neutral_archetype(arch_id)
-                .and_then(|n| n.lto_stats.get(item_id).copied());
+            self.neutral_archetype(arch_id)
+                .and_then(|n| n.lto_stats.get(item_id).copied())
+        } else {
+            self.build_archetype(hero_npc, arch_id)
+                .and_then(|a| a.lto_stats.get(item_id).copied())
+        };
+
+        let raw = raw_opt?;
+        if !raw.is_finite() {
+            return None;
         }
-        self.build_archetype(hero_npc, arch_id)
-            .and_then(|a| a.lto_stats.get(item_id).copied())
+        let is_special_lto = item_id.starts_with("socket_tool_")
+            || matches!(
+                item_id,
+                "item_aghanims_shard"
+                    | "item_ultimate_scepter"
+                    | "item_ultimate_scepter_2"
+                    | "item_dark_carnival_socket_tool_upgrade"
+                    | "item_dark_carnival_socket_tool_cleanse"
+                    | "item_dark_carnival_socket_tool_extract"
+                    | "item_dark_carnival_socket_tool_duplicate"
+            )
+            || self.souvenir(item_id).is_some();
+        if is_special_lto {
+            return Some(raw);
+        }
+        let canonical = self.item(item_id).map(|i| i.id.as_str()).unwrap_or(item_id);
+        let sample_n = self
+            .arch_item_stat(hero_npc, arch_id, canonical)
+            .map(|s| s.sample_n)
+            .unwrap_or(0) as f32;
+        let w = sample_n / (sample_n + 40.0);
+        let prior = crate::core::midway::win_model_item_eb(hero_npc, canonical).unwrap_or(0.0);
+        Some(w * raw + (1.0 - w) * prior)
     }
 
     /// Empirical `(augment x item)` synergy entries for an `Item`-pool affix short ID.
@@ -2417,11 +2463,19 @@ impl MidwayDb {
         }
 
         if let Some(st) = self.arch_item_stat(hero_npc, arch_id, canonical) {
+            let prior = if st.sample_n > 0 && st.pick_rate.is_finite() {
+                (0.18 * st.pick_rate.clamp(0.0, 1.0)).clamp(0.0, 0.14)
+            } else {
+                0.0
+            };
             if (st.miss_eff_n > 0 || st.miss_drop != 0.0) && st.miss_drop.is_finite() {
-                return st.miss_drop.clamp(-0.5, 0.5);
+                let eff_n = st.miss_eff_n as f32;
+                let w = eff_n / (eff_n + 15.0);
+                let shrunk = w * st.miss_drop + (1.0 - w) * prior;
+                return shrunk.clamp(-0.5, 0.5);
             }
             if st.sample_n > 0 && st.pick_rate.is_finite() {
-                return (0.18 * st.pick_rate.clamp(0.0, 1.0)).clamp(0.0, 0.14);
+                return prior;
             }
         }
 

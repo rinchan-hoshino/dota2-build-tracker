@@ -4,8 +4,8 @@
 
 use crate::core::midway::augment::{
     affix_tier_rel_scale, clean_socket_eviction_cost_gold, collect_recipe_components,
-    find_lowest_clean_socket, is_passive_charge_synergy_item, scanned_gear_excess_value_pp,
-    stat_bonus_host_score, support_affix_tier_pct, AugmentCtx,
+    eldritch_curse_gold_cost, find_lowest_clean_socket, is_passive_charge_synergy_item,
+    scanned_gear_excess_value_pp, stat_bonus_host_score, support_affix_tier_pct, AugmentCtx,
 };
 use crate::core::midway::data::MidwayDb;
 use crate::core::midway::pregame::{
@@ -585,15 +585,24 @@ pub fn host_gross_gold(
             if is_passive_charge_synergy_item(&it.id) {
                 return Some((it.cost as f32 * 0.55 + 1400.0, None));
             }
+            if !it.is_legal_for_affix("item_extra_charge") {
+                return None;
+            }
+            let excess =
+                db.arch_aug_excess_utility(ctx.hero_npc, ctx.archetype_id, "item_extra_charge");
+            if excess <= 0.0 {
+                return Some((0.0, None));
+            }
             if it.is_boots && it.cost < 2400 {
-                return Some((100.0, None));
+                return Some(((excess * 150.0).min(150.0), None));
             }
             let emp_share = db
                 .augment_item_synergy("item_extra_charge", &it.id)
                 .filter(|s| s.sample_n >= 5)
                 .map(|s| s.pick_pct / 100.0)
                 .unwrap_or(0.0);
-            let base = (it.cost as f32 * 0.12) * (1.0 + (emp_share * 1.5).clamp(0.0, 0.75));
+            let t_rel = affix_tier_rel_scale(affix_id, eff_tier);
+            let base = (excess * 500.0 * t_rel) * (1.0 + (emp_share * 1.5).clamp(0.0, 0.75));
             Some((base, None))
         }
         _ => {
@@ -799,8 +808,8 @@ pub fn evaluate_best_socket_action(
                     .fold(f32::NEG_INFINITY, f32::max);
 
                 let net_ev = if is_permanent {
-                    let occ_drag = if is_item_pool {
-                        PERMANENT_SOCKET_DRAG_GOLD
+                    let occ_drag = if is_item_pool && v_now > 0.0 {
+                        PERMANENT_SOCKET_DRAG_GOLD.min(v_now * 0.45)
                     } else {
                         0.0
                     };
@@ -901,7 +910,8 @@ pub fn evaluate_best_socket_action(
 }
 
 /// Convenience wrapper for Shop Step 3C & Doozy visitor EV: returns the best lifetime placement
-/// net EV (in gold) for an item-scoped augment across owned slots & unfinished starred targets.
+/// net EV (in gold) for an item-scoped augment across owned slots (including positive-EV full-socket
+/// `ReplaceSocket` upgrades where `new_ev - evicted_ev > 0`) & unfinished starred targets.
 pub fn best_lifetime_placement_ev_gold(
     db: &MidwayDb,
     ctx: &AugmentCtx<'_>,
@@ -912,7 +922,7 @@ pub fn best_lifetime_placement_ev_gold(
     shop_factor: f64,
 ) -> f32 {
     evaluate_best_socket_action(db, ctx, affix_id, tier, current_gold, diff, shop_factor)
-        .map(|e| e.net_ev_gold)
+        .map(|e| e.net_ev_gold.max(0.0))
         .unwrap_or(0.0)
 }
 
@@ -1259,8 +1269,8 @@ pub fn evaluate_best_cleanse_target(
             if !g.is_cursed {
                 continue;
             }
-            // Look up a matched cursed affix ID if tracked in `owned_augs` or by icon ID.
-            let matched_curse_delta: Option<f32> = owned_augs
+            // Look up a matched cursed affix ID if tracked in `owned_augs`.
+            let matched_curse_id: Option<&str> = owned_augs
                 .iter()
                 .filter(|a| {
                     crate::core::midway::data::is_eldritch_curse_affix_id(&a.id)
@@ -1269,28 +1279,16 @@ pub fn evaluate_best_cleanse_target(
                             .map(|o| db.item(o).map(|i| i.id.as_str()).unwrap_or(o))
                             == Some(canon_item)
                 })
-                .filter_map(|a| db.affix(&a.id).map(|af| af.global_delta))
-                .find(|&d| d < 0.0);
+                .map(|a| a.id.as_str())
+                .find(|id| db.affix(id).is_some_and(|af| af.global_delta < 0.0));
 
-            let curse_severity_gold = if let Some(neg_delta) = matched_curse_delta {
-                neg_delta.abs().max(0.8) * 500.0
-            } else if g.is_pure_eldritch {
-                600.0
-            } else {
-                340.0
-            };
-
-            let socket_unlock_gold = if g.is_pure_eldritch {
-                if empty_sockets == 0 {
-                    650.0
-                } else {
-                    220.0
-                }
-            } else {
-                0.0
-            };
-
-            let recovery_gold = (curse_severity_gold + socket_unlock_gold) * w_surv;
+            let recovery_gold = eldritch_curse_gold_cost(
+                db,
+                matched_curse_id,
+                g.is_pure_eldritch,
+                empty_sockets == 0,
+                w_surv,
+            );
             let affix_id = if g.is_pure_eldritch {
                 "item_dark_carnival_affix_eldritch_curse".to_string()
             } else {

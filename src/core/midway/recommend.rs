@@ -3200,6 +3200,7 @@ mod tests {
             used_sockets: &[],
             owned_skill_stacks: &[],
             owned_augs: &[],
+            teammate_auras: None,
             columns: vec![],
             crafts: vec![],
             offers: vec![ShopPlanOffer {
@@ -3258,6 +3259,7 @@ mod tests {
             used_sockets: &[],
             owned_skill_stacks: &[],
             owned_augs: &[],
+            teammate_auras: None,
             columns: vec![],
             crafts: vec![],
             offers: vec![ShopPlanOffer {

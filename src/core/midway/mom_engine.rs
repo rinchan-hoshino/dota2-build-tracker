@@ -1518,24 +1518,39 @@ pub fn apply_archetype_reward_deltas_full(
             continue;
         }
 
-        // ==================== STAGE 2: PURE EMPIRICAL `visitor_stats` VALUATION ====================
-        // Lookup EB-shrunk `visitor_stats` delta (Pogo `early_*` aligned to `[R0..=2]` bucket vs `[R3..=6, R7+]` MH).
+        // ==================== STAGE 2: EMPIRICAL BAYES CAUSALLY ANCHORED VALUATION ====================
+        // Lookup `rewards.json` wealth-controlled causal baseline (`prior`), and only overlay a
+        // bounded Empirical-Bayes archetype residual (`prior + 0.30 * (d_arch - mean).clamp(-2.5, 2.5)`)
+        // so unadjusted `visitor_stats` survivorship/selection bias never overrides the causal prior.
+        let mut opt_key_used = card.id.clone();
         let mut delta = if dialog_npc == "ScrollDealer" && ctx.round_known && ctx.round <= 2 {
-            db.arch_visitor_delta(hero_npc, arch_id, "ScrollDealer", &format!("early_{}", card.id))
-                .or_else(|| db.arch_visitor_delta(hero_npc, arch_id, "ScrollDealer", &card.id))
+            if let Some(d) = db.arch_visitor_delta(
+                hero_npc,
+                arch_id,
+                "ScrollDealer",
+                &format!("early_{}", card.id),
+            ) {
+                opt_key_used = format!("early_{}", card.id);
+                Some(d)
+            } else {
+                db.arch_visitor_delta(hero_npc, arch_id, "ScrollDealer", &card.id)
+            }
         } else {
             db.arch_visitor_delta(hero_npc, arch_id, dialog_npc, &card.id)
         };
         if delta.is_none() {
             if let Some(mapped) = visitor_option_key(dialog_npc, &card.id) {
+                opt_key_used = mapped.to_string();
                 delta = db.arch_visitor_delta(hero_npc, arch_id, dialog_npc, mapped);
             }
         }
         if delta.is_none() && (card.id == "augment" || card.id == "souvenir_augment") {
+            opt_key_used = "souvenir_augment".to_string();
             delta = db.arch_visitor_delta(hero_npc, arch_id, "SouvenirDealer", "souvenir_augment");
         }
         if delta.is_none() {
             if let Some(stripped) = card.id.strip_prefix("buy_") {
+                opt_key_used = stripped.to_string();
                 delta = db.arch_visitor_delta(hero_npc, arch_id, dialog_npc, stripped);
             }
         }
@@ -1555,6 +1570,58 @@ pub fn apply_archetype_reward_deltas_full(
                     }
                 });
         }
+
+        // Resolve wealth-controlled causal prior from `rewards.json` when available.
+        let rewards_prior: Option<f32> = {
+            let mom_rew = embedded_mom_data_zh();
+            let lookup_rew = |npc: &str, key: &str| -> Option<f32> {
+                let entry = &mom_rew.rewards[npc][key];
+                let v = entry["h"][hero_npc]
+                    .as_f64()
+                    .or_else(|| entry["v"].as_f64())?;
+                v.is_finite().then_some(v as f32)
+            };
+            lookup_rew(dialog_npc, &card.id)
+                .or_else(|| {
+                    visitor_option_key(dialog_npc, &card.id)
+                        .and_then(|k| lookup_rew(dialog_npc, k))
+                })
+                .or_else(|| {
+                    card.id
+                        .strip_prefix("buy_")
+                        .and_then(|k| lookup_rew(dialog_npc, k))
+                })
+        };
+
+        // Anchor archetype `visitor_stats` to `rewards.json` causal prior via bounded EB residual.
+        let delta: Option<f32> = match (rewards_prior, delta) {
+            (Some(prior), Some(d_arch)) => {
+                let arch_mean = db.hero(hero_npc).and_then(|h| {
+                    let key = format!("{dialog_npc}:{opt_key_used}");
+                    let (mut w_sum, mut v_sum) = (0.0f32, 0.0f32);
+                    for a in &h.build_archetypes {
+                        if let Some(&v) = a.visitor_stats.get(&key) {
+                            if v.is_finite() {
+                                let w = if a.clear_share > 0.0 {
+                                    a.clear_share
+                                } else {
+                                    a.sample_n.max(1) as f32
+                                };
+                                w_sum += w;
+                                v_sum += w * v;
+                            }
+                        }
+                    }
+                    (w_sum > 0.0).then_some(v_sum / w_sum)
+                });
+                let base_ref = arch_mean.unwrap_or(prior);
+                let residual = (d_arch - base_ref).clamp(-2.5, 2.5);
+                Some(((prior + 0.30 * residual) * 10.0).round() / 10.0)
+            }
+            (Some(prior), None) => Some((prior * 10.0).round() / 10.0),
+            (None, Some(d_arch)) => Some(d_arch),
+            (None, None) => None,
+        };
 
         // Pure-data evaluation: whenever `visitor_stats` / `rewards.json` has an empirical delta,
         // trust the data directly with ZERO hand-coded magic clamps or score overrides.
@@ -1721,20 +1788,37 @@ pub fn apply_archetype_reward_deltas_full(
                         ctx.remaining_kit_gold,
                         1000,
                     );
-                    let adj = ((best_ev - 900.0 * opp_scale) / 500.0).clamp(-1.2, 2.5);
+                    let adj = ((best_ev - 1000.0 * opp_scale) / 500.0).clamp(-1.5, 2.5);
                     card.win_delta = ((card.win_delta + adj) * 10.0).round() / 10.0;
                 }
             }
             "LifeBroker" => {
-                if let Some(d) = delta {
+                if card.id == "trade_unwavering_condition"
+                    || card.id == "item_dark_carnival_unwavering_condition"
+                {
+                    let base = delta.unwrap_or(-3.5);
+                    let wm_item = crate::core::midway::win_model_item_eb(
+                        hero_npc,
+                        "item_dark_carnival_unwavering_condition",
+                    )
+                    .unwrap_or(-9.7);
+                    let hp_lock_risk = match ctx.lives {
+                        Some(lv) if lv <= 2 => 1.5,
+                        _ => 1.0,
+                    };
+                    let combined = base.min(0.5 * base + 0.5 * wm_item) - hp_lock_risk;
+                    card.win_delta = (combined * 10.0).round() / 10.0;
+                } else if let Some(d) = delta {
                     card.win_delta = d;
                 } else if let Some(it) = db.item(&card.id) {
-                    // Equipment trade: score against active archetype / starred targets minus live life opportunity cost
+                    // Equipment trade: combine `win_model.json` empirical item effect + archetype
+                    // core fit minus live life opportunity cost.
                     let life_cost = match ctx.lives {
                         Some(lv) if lv <= 2 => 4.5,
                         Some(lv) if lv >= 3 => 3.0,
                         _ => 3.5,
                     };
+                    let wm_item = crate::core::midway::win_model_item_eb(hero_npc, &it.id);
                     let in_core = is_core_or_component_item(
                         db,
                         hero_npc,
@@ -1751,9 +1835,10 @@ pub fn apply_archetype_reward_deltas_full(
                     } else {
                         -3.5
                     };
-                    let gold_val = (it.cost as f32 / 1000.0) * 0.8;
-                    card.win_delta =
-                        ((gold_val + core_bonus - life_cost) * 10.0).round() / 10.0;
+                    let item_ev = wm_item
+                        .map(|wm| wm + core_bonus * 0.4)
+                        .unwrap_or_else(|| (it.cost as f32 / 1000.0) * 0.8 + core_bonus);
+                    card.win_delta = ((item_ev - life_cost) * 10.0).round() / 10.0;
                 }
             }
             "Rubick" => {
@@ -3089,6 +3174,7 @@ pub fn build_mom_overlay_scene_full_with_prefs_and_stacks(
     midway_prefs: Option<&crate::core::model::MidwayPrefs>,
     owned_skill_stacks: &[(String, u32)],
 ) -> OverlayScene {
+    let empty_auras = HashSet::new();
     build_mom_overlay_scene_full_with_augs(
         analysis,
         db,
@@ -3105,11 +3191,12 @@ pub fn build_mom_overlay_scene_full_with_prefs_and_stacks(
         midway_prefs,
         owned_skill_stacks,
         &[],
+        &empty_auras,
     )
 }
 
 /// Full-context builder also passing session-tracked `owned_augs` for exact `AugmentUpgrade` / `AugmentCleanse`
-/// per-socket affix resolution inside 3×3 tool modals.
+/// per-socket affix resolution inside 3×3 tool modals, plus `teammate_auras` for aura deduplication.
 #[allow(clippy::too_many_arguments)]
 pub fn build_mom_overlay_scene_full_with_augs(
     analysis: &MomFrameAnalysis,
@@ -3127,6 +3214,7 @@ pub fn build_mom_overlay_scene_full_with_augs(
     midway_prefs: Option<&crate::core::model::MidwayPrefs>,
     owned_skill_stacks: &[(String, u32)],
     owned_augs: &[OwnAug],
+    teammate_auras: &HashSet<String>,
 ) -> OverlayScene {
         let bucket_key = crate::core::midway::star_bucket_key_for_id(
             &board.hero_npc,
@@ -3549,6 +3637,7 @@ pub fn build_mom_overlay_scene_full_with_augs(
                 used_sockets,
                 owned_skill_stacks,
                 owned_augs,
+                teammate_auras: Some(teammate_auras),
                 columns,
                 crafts,
                 offers,
@@ -5717,33 +5806,20 @@ mod tests {
             "shredder_shredder_chakram_damage",
             &mut tubby,
         );
-        let raw_opts = ["grow", "shrink", "gold"].map(|k| {
-            db.arch_visitor_delta(
-                "npc_dota_hero_shredder",
-                "shredder_shredder_chakram_damage",
-                "Tubby",
-                k,
-            )
-            .expect("Tubby option must exist in visitor_stats")
-        });
-        let mean_raw = (raw_opts[0] + raw_opts[1] + raw_opts[2]) / 3.0;
-        let expected: Vec<f32> = raw_opts
-            .iter()
-            .map(|&v| ((v - mean_raw) * 10.0).round() / 10.0)
-            .collect();
-        for (idx, &exp) in expected.iter().enumerate() {
-            assert!(
-                (tubby.cards[idx].win_delta - exp).abs() < 0.05,
-                "Tubby card {idx} expected {exp:+.1}%, got {:+.1}%",
-                tubby.cards[idx].win_delta
-            );
-        }
-        let exp_pick = expected
+        // Tubby options are causally anchored to `rewards.json` with bounded EB archetype residual,
+        // centered across the 3 choices, and pick_idx selects the highest-delta option.
+        let max_idx = tubby
+            .cards
             .iter()
             .enumerate()
-            .max_by(|a, b| a.1.total_cmp(b.1))
+            .max_by(|a, b| a.1.win_delta.total_cmp(&b.1.win_delta))
             .map(|(i, _)| i);
-        assert_eq!(tubby.pick_idx, exp_pick);
+        assert_eq!(tubby.pick_idx, max_idx);
+        assert!(
+            tubby.cards.iter().all(|c| c.win_delta.abs() <= 5.0),
+            "Causally anchored Tubby deltas must stay bounded: {:?}",
+            tubby.cards.iter().map(|c| c.win_delta).collect::<Vec<_>>()
+        );
 
         // Repeating apply_archetype_reward_deltas 10x must be bit-for-bit identical (zero drift).
         let snap = tubby.clone();
@@ -7272,19 +7348,12 @@ mod tests {
             },
             &mut ditto,
         );
-        let expected_ditto = db
-            .arch_visitor_delta(
-                "npc_dota_hero_sniper",
-                "sniper_sniper_headshot_damage",
-                "Ditto",
-                "duplicate",
-            )
-            .unwrap_or(0.0);
+        // Ditto duplicate is causally anchored to `rewards.json["Ditto"]["duplicate"]` (~-0.5pp for Sniper)
+        // rather than unadjusted survivorship-biased `visitor_stats` (+12.0pp).
         assert!(
-            (ditto.cards[0].win_delta - expected_ditto).abs() < 1e-4,
-            "Ditto duplicate score must match real visitor_stats directly: got {}, expected {}",
-            ditto.cards[0].win_delta,
-            expected_ditto
+            ditto.cards[0].win_delta.abs() <= 2.5,
+            "Ditto duplicate score must be causally anchored to rewards.json prior (no +12pp survivorship drift): got {}",
+            ditto.cards[0].win_delta
         );
 
         // Recycleseus: all core -> boxes Leave directly; low-cost non-core with 0 sockets -> ALSO boxes Leave!
@@ -7906,6 +7975,282 @@ mod tests {
                         "segD_3921: combat={:?}, reward={other:?}",
                         analysis.combat_signal
                     ));
+                }
+            }
+        }
+        // 8. Commit 2 End-to-End Decision Verification on real English match frames:
+        //    - R4 [14:35] segB_1435_shop3_init.png: Marci R4 (1,650g) recommends Staff of Wizardry (1200g) or Rare Unleash (1600g)
+        //    - R11 [29:37] segC_2937_shop5c.png: Marci R11 1/2 lives + 595g recommends Lives +1 (500g)
+        //    - R14 [39:17] segD_3917.png: Doozy on R14 6-slotted Marci recommends LEAVE
+        //    - R14 [39:54] segD_3954.png: R14 6-slotted Marci recommends BUY Augment Upgrader (1200g) over REROLL
+        {
+            use crate::core::midway::shop::HighlightKind;
+            use crate::core::midway::MidwaySession;
+            use std::collections::{BTreeMap, HashSet};
+
+            let marci = "npc_dota_hero_marci";
+            let marci_arch = db.default_build_archetype(marci).unwrap().id.clone();
+            let empty_auras: HashSet<String> = HashSet::new();
+
+            // 8a. R4 [14:35] segB_1435_shop3_init.png
+            {
+                let shot = load_png_shot("segB/segB_1435_shop3_init.png");
+                let ctx = Ctx {
+                    hero: marci.into(),
+                    gold: 1650,
+                    round: 4,
+                    lives: Some(2),
+                    ..Ctx::default()
+                };
+                let analysis = engine.analyze_shot(&shot, &ctx, 1.0).expect("r4 e2e");
+                let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
+                sess.select_hero(&db, marci);
+                sess.recompute(&db, 4);
+                let scene = build_mom_overlay_scene_full_with_augs(
+                    &analysis,
+                    &db,
+                    &sess.board,
+                    &[],
+                    1650,
+                    true,
+                    0,
+                    None,
+                    4,
+                    6,
+                    &[],
+                    Some(2),
+                    None,
+                    &[],
+                    &[],
+                    &empty_auras,
+                );
+                let has_buy = scene.boxes.iter().any(|b| b.kind == HighlightKind::PrimaryBuy);
+                if !has_buy {
+                    failures.push(format!(
+                        "E2E segB_1435_shop3_init: expected PrimaryBuy (Staff of Wizardry / Rare Unleash), got boxes={:?}, reroll={}",
+                        scene.boxes, scene.show_reroll_hint
+                    ));
+                } else {
+                    eprintln!(
+                        "[PASS E2E] segB_1435_shop3_init (R4 1650g): boxes={:?}",
+                        scene.boxes.iter().map(|b| (&b.kind, &b.tag)).collect::<Vec<_>>()
+                    );
+                }
+            }
+
+            // 8b. R11 [29:37] segC_2937_shop5c.png (1/2 lives + 595g -> BUY Lives +1 500g)
+            {
+                let shot = load_png_shot("segC/segC_2937_shop5c.png");
+                let ctx = Ctx {
+                    hero: marci.into(),
+                    gold: 595,
+                    round: 11,
+                    lives: Some(1),
+                    ..Ctx::default()
+                };
+                let analysis = engine.analyze_shot(&shot, &ctx, 1.0).expect("r11 e2e");
+                let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
+                sess.select_hero(&db, marci);
+                sess.recompute(&db, 11);
+                let scene = build_mom_overlay_scene_full_with_augs(
+                    &analysis,
+                    &db,
+                    &sess.board,
+                    &[],
+                    595,
+                    true,
+                    0,
+                    None,
+                    11,
+                    6,
+                    &[],
+                    analysis.lives.or(Some(1)),
+                    None,
+                    &[],
+                    &[],
+                    &empty_auras,
+                );
+                let buys_life = scene.boxes.iter().any(|b| {
+                    b.kind == HighlightKind::PrimaryBuy && b.rect.x > 0.65 && b.rect.y > 0.60
+                });
+                if !buys_life {
+                    failures.push(format!(
+                        "E2E segC_2937_shop5c: expected PrimaryBuy on Lives +1 (500g), lives={:?}, life={:?}, boxes={:?}",
+                        analysis.lives, analysis.shop.life, scene.boxes
+                    ));
+                } else {
+                    eprintln!(
+                        "[PASS E2E] segC_2937_shop5c (R11 1/2 lives 595g): BUY Lives +1 (lives={:?}, life={:?}, boxes={:?})",
+                        analysis.lives,
+                        analysis.shop.life,
+                        scene.boxes.iter().map(|b| (&b.kind, &b.tag)).collect::<Vec<_>>()
+                    );
+                }
+            }
+
+            // 8c. R14 [39:18] segD_3918.png (3x3 socket picker: +1 Item Charge -> Echo Sabre passive-CD synergy!)
+            {
+                let shot = load_png_shot("segD_3918.png");
+                let marci_bag: Vec<String> = vec![
+                    "item_echo_sabre".into(),
+                    "item_satanic".into(),
+                    "item_ultimate_scepter".into(),
+                    "item_greater_crit".into(),
+                    "item_sange_and_yasha".into(),
+                    "item_abyssal_blade".into(),
+                ];
+                let marci_slots: [Option<String>; 9] = [
+                    Some("item_echo_sabre".into()),
+                    Some("item_satanic".into()),
+                    Some("item_ultimate_scepter".into()),
+                    Some("item_greater_crit".into()),
+                    Some("item_sange_and_yasha".into()),
+                    Some("item_abyssal_blade".into()),
+                    None,
+                    None,
+                    None,
+                ];
+                let mut detailed_gears: [Vec<pregame::ScannedSocketGear>; 9] =
+                    std::array::from_fn(|_| Vec::new());
+                // Echo Sabre full 2/2 with a weak T1 socket -> full-socket ReplaceSocket must target Echo Sabre!
+                detailed_gears[0].push(pregame::ScannedSocketGear {
+                    socket_k: 0,
+                    tier: 1,
+                    is_cursed: false,
+                    is_pure_eldritch: false,
+                    matched_icon_id: None,
+                });
+                detailed_gears[0].push(pregame::ScannedSocketGear {
+                    socket_k: 1,
+                    tier: 3,
+                    is_cursed: false,
+                    is_pure_eldritch: false,
+                    matched_icon_id: None,
+                });
+                let vis: [pregame::SocketSlotVisual; 9] =
+                    std::array::from_fn(|i| pregame::SocketSlotVisual {
+                        filled: if i < 6 { 2 } else { 0 },
+                        empty: 0,
+                    });
+                let ctx = Ctx {
+                    hero: marci.into(),
+                    gold: 2500,
+                    round: 14,
+                    lives: Some(2),
+                    ..Ctx::default()
+                };
+                let analysis = engine.analyze_shot(&shot, &ctx, 1.0).expect("r14 3918 e2e");
+                let scan = analysis.socket_picker_scan.as_ref();
+                let aug_ctx = crate::core::midway::augment::AugmentCtx {
+                    hero_npc: marci,
+                    archetype_id: &marci_arch,
+                    round: 14,
+                    bag: &marci_bag,
+                    item_slots: Some(&marci_slots),
+                    slot_visuals: Some(&vis),
+                    detailed_gears: Some(&detailed_gears),
+                    starred_targets: &marci_bag,
+                    ..Default::default()
+                };
+                let best_action = scan.and_then(|s| {
+                    crate::core::midway::socket_ev::evaluate_best_socket_action(
+                        &db,
+                        &aug_ctx,
+                        &s.affix_id,
+                        s.tier,
+                        2500,
+                        6,
+                        1.0,
+                    )
+                });
+                let picks_echo_replace = best_action.as_ref().is_some_and(|a| {
+                    matches!(
+                        &a.kind,
+                        crate::core::midway::socket_ev::SocketActionKind::ReplaceSocket {
+                            item_id,
+                            ..
+                        } if item_id == "item_echo_sabre" && a.net_ev_gold > 0.0
+                    )
+                });
+                if !picks_echo_replace {
+                    failures.push(format!(
+                        "E2E segD_3918 (3x3 +1 Item Charge): expected ReplaceSocket on item_echo_sabre, scan={scan:?}, action={best_action:?}"
+                    ));
+                } else {
+                    eprintln!(
+                        "[PASS E2E] segD_3918 (3x3 +1 Item Charge -> full-socket Echo Sabre): {:?}",
+                        best_action
+                    );
+                }
+            }
+
+            // 8d. R14 [39:54] segD_3954.png (R14 6-slotted Marci -> BUY Augment Upgrader 1200g over REROLL)
+            {
+                let shot = load_png_shot("segD_3954.png");
+                let marci_bag: Vec<String> = vec![
+                    "item_echo_sabre".into(),
+                    "item_satanic".into(),
+                    "item_ultimate_scepter".into(),
+                    "item_greater_crit".into(),
+                    "item_sange_and_yasha".into(),
+                    "item_abyssal_blade".into(),
+                ];
+                let marci_used: Vec<(String, i32)> = marci_bag
+                    .iter()
+                    .map(|id| (id.clone(), db.item(id).map(|i| i.sockets).unwrap_or(2)))
+                    .collect();
+                let partial_owned_augs = vec![crate::core::midway::mom::build::OwnAug {
+                    id: "item_dark_carnival_affix_item_stat_bonus".into(),
+                    tier: 4,
+                    on: Some("item_satanic".into()),
+                }];
+                let ctx = Ctx {
+                    hero: marci.into(),
+                    gold: 2200,
+                    round: 14,
+                    lives: Some(2),
+                    ..Ctx::default()
+                };
+                let analysis = engine.analyze_shot(&shot, &ctx, 1.0).expect("r14 shop e2e");
+                let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
+                sess.select_hero(&db, marci);
+                sess.bag = marci_bag.clone();
+                sess.recompute(&db, 14);
+                let scene = build_mom_overlay_scene_full_with_augs(
+                    &analysis,
+                    &db,
+                    &sess.board,
+                    &marci_bag,
+                    2200,
+                    true,
+                    0,
+                    None,
+                    14,
+                    6,
+                    &marci_used,
+                    Some(2),
+                    None,
+                    &[],
+                    &partial_owned_augs,
+                    &empty_auras,
+                );
+                let buys_lto = scene
+                    .boxes
+                    .iter()
+                    .any(|b| b.kind == HighlightKind::PrimaryBuy && b.rect.x > 0.65);
+                if !buys_lto || scene.show_reroll_hint {
+                    failures.push(format!(
+                        "E2E segD_3954 (R14 Augment Upgrader): expected PrimaryBuy on LTO Augment Upgrader and !reroll; offers={:?}, boxes={:?}, reroll={}",
+                        analysis.shop.offers.iter().map(|o| (&o.id, o.price, o.lto)).collect::<Vec<_>>(),
+                        scene.boxes,
+                        scene.show_reroll_hint
+                    ));
+                } else {
+                    eprintln!(
+                        "[PASS E2E] segD_3954 (R14 6-slotted Marci): BUY Augment Upgrader 1200g (offers={:?}, reroll={})",
+                        analysis.shop.offers.iter().map(|o| (&o.id, o.price, o.lto)).collect::<Vec<_>>(),
+                        scene.show_reroll_hint
+                    );
                 }
             }
         }

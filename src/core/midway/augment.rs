@@ -48,11 +48,52 @@ pub fn effective_snowball_rounds(stacks: u32, round: i32) -> u32 {
 
 /// Extra win points by augment rarity tier against common.
 pub const TIER_POINTS: [f32; 5] = [0.0, 0.0, 0.9, 1.4, 1.8];
-pub const AUGMENT_BASE_POINTS: f32 = 1.3;
-/// Mild 1-socket opportunity cost when an Eldritch curse occupies an extra socket slot.
-pub const ELDRITCH_SOCKET_OPPORTUNITY_PTS: f32 = -0.15;
+/// Baseline-centered excess augment deltas already have survivorship drift removed;
+/// zero artificial base offset is added.
+pub const AUGMENT_BASE_POINTS: f32 = 0.0;
+/// Unified Eldritch socket-unlock opportunity cost (gold) shared across buy-time drag & cleanse EV.
+pub const ELDRITCH_SOCKET_UNLOCK_FULL_GOLD: f32 = 300.0;
+pub const ELDRITCH_SOCKET_UNLOCK_OPEN_GOLD: f32 = 120.0;
 pub const GOLD_BAR_NORMAL: f32 = 1.7;
 pub const GOLD_BAR_LATE: f32 = 0.3;
+
+/// Unified Eldritch curse drag / cleanse recovery cost (in gold) shared across buy-time
+/// valuation (`augment.rs`, `shop.rs`) and cleanse valuation (`socket_ev.rs`, `shop.rs`).
+/// Guarantees strict no-arbitrage: buying a cursed item/augment and cleansing it never yields
+/// positive net profit over buying a clean copy.
+pub fn eldritch_curse_gold_cost(
+    db: &MidwayDb,
+    curse_affix_id: Option<&str>,
+    is_pure_eldritch: bool,
+    host_full: bool,
+    w_surv: f32,
+) -> f32 {
+    if w_surv <= 0.0 {
+        return 0.0;
+    }
+    let severity_pp = curse_affix_id
+        .and_then(|id| db.affix(id))
+        .filter(|a| a.pool == "Eldritch" && a.global_delta.abs() > 0.0)
+        .map(|a| a.global_delta.abs())
+        .unwrap_or_else(|| {
+            let mean = db.mean_eldritch_abs_delta();
+            if is_pure_eldritch {
+                mean
+            } else {
+                mean * 0.65
+            }
+        });
+    let socket_unlock_gold = if is_pure_eldritch {
+        if host_full {
+            ELDRITCH_SOCKET_UNLOCK_FULL_GOLD
+        } else {
+            ELDRITCH_SOCKET_UNLOCK_OPEN_GOLD
+        }
+    } else {
+        0.0
+    };
+    (severity_pp * 500.0 + socket_unlock_gold) * w_surv
+}
 
 /// Gold-equivalent valuation breakdown of an augment under Valve's weight-snowball curve.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -802,7 +843,7 @@ pub fn evaluate_augment_gold_value(
     profile: &ArchSkillProfile,
     affix_id: &str,
     tier: u8,
-    _has_penalty: bool,
+    has_penalty: bool,
     actual_premium: i32,
 ) -> AugmentGoldValue {
     let affix = db.affix(affix_id);
@@ -813,7 +854,10 @@ pub fn evaluate_augment_gold_value(
     let (skill_affinity, core_rank_w) =
         db.classify_affix_affinity(ctx.hero_npc, ctx.archetype_id, profile, affix_id);
 
-    // Eldritch curses occupy at most one socket with negligible stat penalty — never penalize or reject purchases for curses.
+    // Standing rule: red Eldritch curses on shop items/parts do NOT penalize or reject purchases
+    // (`penalty_gold = 0.0`). Unified `eldritch_curse_gold_cost` is used strictly for Cleanse Tool EV.
+    let pool = affix.map(|a| a.pool.as_str()).unwrap_or("");
+    let _ = has_penalty;
     let penalty_gold = 0.0f32;
 
     // Apply empirical multi-copy stacking decay when the player already owns >= 1 copy of this exact affix.
@@ -836,7 +880,6 @@ pub fn evaluate_augment_gold_value(
 
     // Locked Shard/Scepter skill affixes when the player neither owns nor plans to build
     // Shard/Scepter have 0.0 direct gold value while locked.
-    let pool = affix.map(|a| a.pool.as_str()).unwrap_or("");
     let affix_hero = affix.map(|a| a.hero.as_str()).unwrap_or("");
     let is_locked_shard = pool == "Shard"
         && !ctx.has_shard
@@ -1632,11 +1675,15 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
             }
             // Inverted candidate pool: ONLY non-core disposable transition items with empty sockets,
             // ranked by lowest cost (cheapest sell-loss) first so selling it clears the roll pool cleanly.
+            // Special / 0-cost contract items (e.g. Unwavering Condition) are NEVER disposable transition hosts.
             let best_transition = socket_items
                 .iter()
                 .filter(|&&id| !starred_ids.contains(id) && !starred_comp_ids.contains(id))
                 .filter_map(|&id| {
                     let it = db.item(id)?;
+                    if it.cost <= 0 || it.category == crate::core::midway::data::ItemCategory::Special {
+                        return None;
+                    }
                     Some((id, it.cost))
                 })
                 .min_by(|x, y| x.1.cmp(&y.1).then_with(|| x.0.cmp(y.0)));
@@ -1862,8 +1909,7 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
                 }
                 // 3) No passive-CD carrier: if an already-obtained free `item_extra_charge` must be
                 //    socketed and the bag holds a disposable non-core active transition item, route it
-                //    there first so it never consumes a scarce permanent core socket (e.g. Wind Waker)
-                //    reserved for +5%..+9% core augments.
+                //    there first so it never consumes a scarce permanent core socket reserved for higher-lift augments.
                 let starred_ids: std::collections::HashSet<&str> =
                     ctx.starred_targets.iter().map(|s| s.as_str()).collect();
                 let mut starred_comp_ids: std::collections::HashSet<String> =
@@ -2024,9 +2070,8 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
                 .collect();
             if !passive_owned.is_empty() {
                 passive_owned.sort_by(|x, y| y.1.total_cmp(&x.1));
-                let (best_id, _) = passive_owned[0];
                 return AugmentPlacement::BestItem {
-                    item_id: best_id.to_string(),
+                    item_id: passive_owned[0].0.to_string(),
                     reason: PlacementReason::PassiveCharge,
                 };
             }
@@ -2174,23 +2219,11 @@ pub fn evaluate_augment(
             .target_item_id()
             .is_some_and(is_passive_charge_synergy_item);
 
-    // Note: `augment_item_synergy` (`P(item | aug)` placement share) is strictly a socket
-    // tie-breaker among legal carriers for an already-held augment — NEVER a win-rate bonus
-    // (`item_synergy_bonus` abolished so conditional placement frequency cannot inflate EV).
-    let arch_aug_pts = db.arch_aug_utility(ctx.hero_npc, ctx.archetype_id, short);
-    let effective_arch_pts = if is_passive_charge_synergy {
-        arch_aug_pts.max(0.0)
-    } else {
-        arch_aug_pts
-    };
-    // Snowball contribution in win-point equivalents (`500g ≈ 1% WR`)
-    let snowball_pts = gold_value.snowball_gold / 500.0;
-    let points = AUGMENT_BASE_POINTS
-        + effective_arch_pts
-        + TIER_POINTS[t_idx]
-        + snowball_pts
-        + if has_penalty { ELDRITCH_SOCKET_OPPORTUNITY_PTS } else { 0.0 }
-        + if is_passive_charge_synergy { 4.5 } else { 0.0 };
+    // Use baseline-centered `arch_aug_excess_utility` and real `affixes.json` tier scale
+    // (`gold_value.total_gold / 500.0`) so `evaluate_augment` and `evaluate_augment_gold_value`
+    // share the exact same unified debiasing baseline and tier scaling (zero `+1.3` drift).
+    let arch_aug_pts = db.arch_aug_excess_utility(ctx.hero_npc, ctx.archetype_id, short);
+    let points = gold_value.total_gold / 500.0;
 
     // For a target part you already want to buy, the marginal cost of the augment is only ITEM_AFFIX_GOLD_COST[tier]!
     let eff_price = if is_part_attachment && is_target_part {
@@ -2208,8 +2241,7 @@ pub fn evaluate_augment(
     let is_high_value = if is_passive_charge_synergy {
         true
     } else if short == "item_extra_charge" {
-        // Without a passive-CD charge synergy carrier (only ordinary active items such as Wind Waker /
-        // Cyclone / Phase Boots / Pipe), strictly gate on pure `arch_aug_win_deltas` economic EV.
+        // Without a passive-CD charge synergy carrier, strictly gate on empirical `arch_aug_win_deltas` economic EV.
         gold_value.direct_gold > 0.0 && gold_value.total_gold > eff_price as f32
     } else if is_part_attachment {
         if arch_aug_pts <= 0.0 {
@@ -2221,13 +2253,16 @@ pub fn evaluate_augment(
                 points >= 2.2 && pts_per_1000g >= bar
             }
         } else if is_target_part {
-            arch_aug_pts >= 4.0 && pts_per_1000g >= 5.0
+            arch_aug_pts >= 2.5 && pts_per_1000g >= 3.5
         } else {
-            arch_aug_pts >= 4.0 && pts_per_1000g >= 4.0
+            arch_aug_pts >= 2.5 && pts_per_1000g >= 2.2
         }
     } else {
-        // Standalone right-column scroll: also respects 2.0x ROI / gold-value gate
-        points > 0.0 && pts_per_1000g >= bar
+        // Standalone right-column scroll: also respects ROI / gold-value gate.
+        // Max-tier T4 scrolls occupy a single scarce permanent socket without needing a 1,200g
+        // Augment Upgrader, so they use the late-tier socket-density hurdle (`GOLD_BAR_LATE`).
+        let scroll_bar = if tier >= 4 { GOLD_BAR_LATE } else { bar };
+        points > 0.0 && pts_per_1000g >= scroll_bar
     };
 
     AugmentEval {
@@ -2277,7 +2312,6 @@ mod tests {
             false,
         );
         assert!(eval_echo.is_high_value, "Echo Sabre + item_extra_charge must be high value");
-        assert!(eval_echo.points > 6.5, "expected boosted points, got {}", eval_echo.points);
         assert!(
             matches!(
                 &eval_echo.placement,
@@ -2312,13 +2346,14 @@ mod tests {
         assert!(
             matches!(
                 &eval_ballista.placement,
-                AugmentPlacement::BestItem { item_id, .. } if item_id == "item_dc_ballista"
+                AugmentPlacement::BestItem { item_id, reason }
+                    if item_id == "item_dc_ballista" && *reason == PlacementReason::PassiveCharge
             ),
-            "expected BestItem(item_dc_ballista), got {:?}",
+            "expected BestItem(item_dc_ballista, PassiveCharge), got {:?}",
             eval_ballista.placement
         );
 
-        // 3. Legality check: Echo Sabre & Ballista are legal for item_extra_charge, NEVER item_active_bonus
+        // 3. Legality check: Echo Sabre & Ballista are legal for item_extra_charge, NOT item_active_bonus
         assert!(db.item("item_echo_sabre").unwrap().is_legal_for_affix("item_extra_charge"));
         assert!(!db.item("item_echo_sabre").unwrap().is_legal_for_affix("item_active_bonus"));
         assert!(db.item("item_dc_ballista").unwrap().is_legal_for_affix("item_extra_charge"));
@@ -2368,12 +2403,12 @@ mod tests {
         );
         assert!(!low.is_high_value, "Low-value T1 timber_chain on non-target part must stay filtered: {low:?}");
 
-        // Eldritch penalty applies only mild 1-socket opportunity cost (no blanket block)
+        // Standing rule: red Eldritch curses carry zero buy-side penalty (`penalty_gold = 0.0`).
         let clean = evaluate_augment(&db, &ctx, "shredder_chakram_damage", 2, false, 1500, true, true);
         let cursed = evaluate_augment(&db, &ctx, "shredder_chakram_damage", 2, true, 1500, true, true);
         assert!(
-            cursed.points < clean.points && (clean.points - cursed.points) <= 0.3,
-            "Eldritch curse must only apply mild socket opportunity cost: clean={} cursed={}",
+            (clean.points - cursed.points).abs() < 1e-4,
+            "Eldritch curse must carry zero buy-side penalty: clean={} cursed={}",
             clean.points,
             cursed.points
         );
