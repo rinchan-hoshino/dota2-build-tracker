@@ -662,7 +662,7 @@ pub fn cmd_build_midway(repo_root: &Path, args: &[String]) -> Result<(), String>
     let mut src_root = std::env::var("DBT_MOM_SRC")
         .or_else(|_| std::env::var("FULCRUM_MOM_SRC"))
         .map(PathBuf::from)
-        .unwrap_or_else(|_| repo_root.join("../midway-of-madness-cn"));
+        .unwrap_or_else(|_| repo_root.join("xtask/data/mom-upstream"));
     let mut skip_download = false;
     let mut i = 0;
     while i < args.len() {
@@ -1354,7 +1354,7 @@ pub fn cmd_bake_aug_icons(repo_root: &Path, args: &[String]) -> Result<(), Strin
     let mut src_root = std::env::var("DBT_MOM_SRC")
         .or_else(|_| std::env::var("FULCRUM_MOM_SRC"))
         .map(PathBuf::from)
-        .unwrap_or_else(|_| repo_root.join("../midway-of-madness-cn"));
+        .unwrap_or_else(|_| repo_root.join("xtask/data/mom-upstream"));
     let mut skip_download = false;
     let mut i = 0;
     while i < args.len() {

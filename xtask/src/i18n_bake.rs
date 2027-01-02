@@ -8,7 +8,7 @@
 //! 2. Official `BYVoid/OpenCC` dictionaries (`STPhrases.txt`, `STCharacters.txt`, `TWVariants.txt`)
 //!    for zero-residue Simplified -> Traditional Chinese (`zh-TW`) conversion across all
 //!    Dark Carnival exclusive items, souvenirs, archetype names, and guides.
-//! 3. `midway-of-madness-cn/data/{items,souvenirs}.json` (when present) for official in-game
+//! 3. `xtask/data/mom-upstream/data/{items,souvenirs}.json` (when present) for official in-game
 //!    `ru-RU` and `es-ES` Dark Carnival relic/item strings, supplemented by complete 10-language
 //!    tables for all 28 Dark Carnival / `item_affix_gear_*` items and all 74 archetypes + guides.
 
@@ -987,10 +987,8 @@ pub fn cmd_bake_i18n(repo_root: &Path) -> Result<(), String> {
 
     let s2tw = OpenCcS2Tw::fetch(&agent)?;
 
-    // Optional official in-game Russian/Spanish Dark Carnival strings from midway-of-madness-cn
-    let mom_data_dir = repo_root
-        .parent()
-        .map(|p| p.join("midway-of-madness-cn").join("data"));
+    // Optional official in-game Russian/Spanish Dark Carnival strings bundled in xtask/data/mom-upstream
+    let mom_data_dir = Some(repo_root.join("xtask/data/mom-upstream/data"));
     let mom_items_ru_es = mom_data_dir
         .as_ref()
         .map(|d| load_mom_raw_entries(&d.join("items.json")))
