@@ -142,7 +142,9 @@ impl Tongue {
                 ("ITEM GOLD COST", "Item Gold Cost"),
                 ("作用范围", "AoE Bonus"),
                 ("造成伤害", "Outgoing Damage"),
+                ("输出伤害", "Outgoing Damage"),
                 ("受到伤害", "Incoming Damage"),
+                ("承受伤害", "Incoming Damage"),
                 ("商店折扣", "Shop Discount"),
                 ("技能增强", "Spell Amp"),
                 ("魔法抗性", "Magic Resistance"),
@@ -286,7 +288,7 @@ impl Tongue {
         for w in ["owned", "augments", "lives", "max_lives", "rarity_uncommon", "rarity_common", "rarity_rare", "rarity_legendary", "rarity_ancient", "rarity_eldritch"] { if !s.contains([':', '：']) && k == self.w(w) { return Some(self.en(w).to_uppercase()); } }
         let shout = |en: &str| if caps(s) { en.to_uppercase() } else { en.to_string() };
         // names and the visitors' cards; the wear of the reader shows most in the small words, so those come after
-        let small = ["owned", "augments", "lives", "max_lives", "rarity_uncommon", "rarity_common", "rarity_rare", "rarity_legendary", "rarity_eldritch"].iter().filter_map(|w| self.ui.get(*w)).map(|x| (&x.0, &x.1));
+        let small = ["owned", "augments", "lives", "max_lives", "rarity_uncommon", "rarity_common", "rarity_rare", "rarity_legendary", "rarity_ancient", "rarity_eldritch"].iter().filter_map(|w| self.ui.get(*w)).map(|x| (&x.0, &x.1));
         if let Some((_, en)) = self.names.iter().find(|n| n.0 == k) { return Some(shout(en)); }
         // Match visitor card titles BEFORE the `stat` (`+`) guard so titles starting with `+`
         // (such as Doozy's `+1 物品充能强化` -> `+1 ITEM CHARGE AUGMENT`) are never skipped!
@@ -295,7 +297,7 @@ impl Tongue {
                 return Some(shout(en));
             }
         }
-        let stat = s.contains([':', '：', '+', '＋']); if !stat || k.len() > 12 { if let Some((_, en)) = Self::best(&k, self.names.iter().map(|c| (&c.0, &c.1)).chain(self.cards.iter().map(|c| (&c.0, &c.1))).chain(small)) { return Some(shout(en)); } }
+        let stat = s.contains([':', '：', '+', '＋']) || s.trim_start().starts_with(['-', '−', '–']); if !stat || k.len() > 12 { if let Some((_, en)) = Self::best(&k, self.names.iter().map(|c| (&c.0, &c.1)).chain(self.cards.iter().map(|c| (&c.0, &c.1))).chain(small)) { return Some(shout(en)); } }
         if let Some(t) = self.stat(s) { return Some(t); }
         if k.starts_with(self.w("progress")) && s.contains('/') { return Some(format!("Progress {}", after(self.w("progress").len()).trim_start_matches([':', '：', ' ']))); }
         // "X received a Y souvenir"
@@ -304,11 +306,88 @@ impl Tongue {
         if l.y > 0.3 && l.y < 0.7 && !s.contains([':', '：']) { let mut v: Vec<(usize, &str)> = ["strength", "agility", "intelligence"].iter().filter_map(|n| { let w = self.w(n); let w = &w[..if cjk(w) { w.len() } else { (w.len().max(5) - 2).min(w.len()) }]; k.windows(w.len().max(1)).position(|x| x == w).map(|i| (i, *n)) }).collect(); v.sort(); if !v.is_empty() { return Some(v.iter().map(|x| x.1).collect::<Vec<_>>().join(" ")); } }
         None
     }
-    /// "УРОН: +20" -> "DAMAGE: +20"
+    /// "УРОН: +20" -> "DAMAGE: +20"; also handles leading-number EventNPC lines such as
+    /// "+9% 冷却时间减少" -> "COOLDOWN REDUCTION: +9%" and "-30 作用范围" -> "AREA OF EFFECT: -30".
     fn stat(&self, s: &str) -> Option<String> {
         // a label can have a dash or a colon of its own: the cut that fits best, and of those the last
-        let (i, en) = s.char_indices().filter(|(_, c)| matches!(c, ':' | '：' | '+' | '＋' | '-' | '−' | '–')).filter_map(|(i, _)| { let k = key(&s[..i]); if k.len() < 2 { return None; } Self::best(&k, self.labels.iter()).map(|b| (b.0, std::cmp::Reverse(i), b.1)) }).min().map(|b| (b.1.0, b.2))?;
-        let c: Vec<char> = s[i..].chars().collect(); Some(format!("{}: {}", en.to_uppercase(), worth(&c)))
+        if let Some((i, en)) = s
+            .char_indices()
+            .filter(|(_, c)| matches!(c, ':' | '：' | '+' | '＋' | '-' | '−' | '–'))
+            .filter_map(|(i, _)| {
+                let k = key(&s[..i]);
+                if k.len() < 2 {
+                    return None;
+                }
+                Self::best(&k, self.labels.iter()).map(|b| (b.0, std::cmp::Reverse(i), b.1))
+            })
+            .min()
+            .map(|b| (b.1.0, b.2))
+        {
+            let c: Vec<char> = s[i..].chars().collect();
+            return Some(format!("{}: {}", en.to_uppercase(), worth(&c)));
+        }
+        // Leading-number no-colon stat lines: "+9% 冷却时间减少", "-30 作用范围", "+30 敏捷", "-20 力量"
+        let trimmed = s.trim();
+        let mut chars = trimmed.char_indices().peekable();
+        let (_, sign_ch) = chars.next()?;
+        if !matches!(sign_ch, '+' | '＋' | '-' | '−' | '–') {
+            return None;
+        }
+        while let Some(&(_, c)) = chars.peek() {
+            if c.is_whitespace() {
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        let mut has_digit = false;
+        let mut num_end = trimmed.len();
+        while let Some(&(idx, c)) = chars.peek() {
+            if c.is_ascii_digit() || matches!(c, '.' | ',') {
+                if c.is_ascii_digit() {
+                    has_digit = true;
+                }
+                chars.next();
+                num_end = idx + c.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if !has_digit {
+            return None;
+        }
+        let mut pct_probe = chars.clone();
+        while let Some(&(_, c)) = pct_probe.peek() {
+            if c.is_whitespace() {
+                pct_probe.next();
+            } else {
+                break;
+            }
+        }
+        if let Some(&(idx, c)) = pct_probe.peek() {
+            if matches!(c, '%' | '％') {
+                pct_probe.next();
+                num_end = idx + c.len_utf8();
+                chars = pct_probe;
+            }
+        }
+        let rhs = chars
+            .peek()
+            .map(|&(idx, _)| trimmed[idx..].trim())
+            .unwrap_or("");
+        if rhs.chars().count() < 2 {
+            return None;
+        }
+        let k = key(rhs);
+        if k.len() < 2 {
+            return None;
+        }
+        let (_, en) = Self::best(&k, self.labels.iter())?;
+        let num_chars: Vec<char> = trimmed[..num_end]
+            .chars()
+            .map(|c| if c == '％' { '%' } else { c })
+            .collect();
+        Some(format!("{}: {}", en.to_uppercase(), worth(&num_chars)))
     }
     fn diff(&self, s: &str) -> Option<String> {
         let d: String = s.chars().filter(|c| c.is_ascii_digit()).collect(); let k = key(&s.chars().filter(|c| !c.is_ascii_digit()).collect::<String>()); let mut v: Vec<&(Vec<char>, String)> = (1..=6).filter_map(|i| self.ui.get(&format!("diff_{i}"))).collect(); v.sort_by_key(|x| std::cmp::Reverse(x.0.len()));

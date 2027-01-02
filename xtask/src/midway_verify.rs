@@ -8303,4 +8303,219 @@ mod tests {
         assert_eq!(rec.target_slot, Some(5), "Must recommend slot 5 Octarine Core: {rec:?}");
         assert_eq!(rec.target_socket_k, Some(1), "Must target slot 5 k=1 T1 clean socket: {rec:?}");
     }
+
+    #[test]
+    fn v076_real4k_screenshot10_event_npc_ancient_and_pixel_calibrations() {
+        let Ok(path_str) = std::env::var("FULCRUM_TEST_SCREENSHOT_10") else {
+            return;
+        };
+        let img_path = std::path::Path::new(&path_str);
+        if !img_path.is_file() {
+            return;
+        }
+        let rgba = image::open(img_path)
+            .expect("open real 4K EventNPC Ancient Apply screenshot")
+            .to_rgba8();
+        let shot = dbt::core::midway::mom_place::Shot::from_rgba_scaled(
+            rgba.width(),
+            rgba.height(),
+            rgba.as_raw(),
+            0,
+        );
+        let place = dbt::core::midway::mom_place::Place::of(
+            dbt::core::midway::mom_place::PixelRect::new(0, 0, shot.w, shot.h),
+        );
+        let db = dbt::core::midway::data::MidwayDb::from_json(include_bytes!(
+            "../../assets/midway_data.json"
+        ))
+        .expect("embedded midway_data.json");
+
+        // 1. Verify EventNPC Ancient (`远古`, tier 5) preview card parsing (ZH leading-number lines)
+        let mom = dbt::core::midway::mom_engine::embedded_mom_data_zh();
+        let tongue = mom.tongue.as_ref().expect("zh tongue");
+        let raw_lines = vec![
+            dbt::core::midway::mom::read::Line {
+                s: "憨包的冷却时间减少".into(),
+                x: 0.65,
+                y: 0.515,
+                w: 0.08,
+                h: 0.015,
+                raw: String::new(),
+            },
+            dbt::core::midway::mom::read::Line {
+                s: "+9% 冷却时间减少".into(),
+                x: 0.65,
+                y: 0.535,
+                w: 0.08,
+                h: 0.014,
+                raw: String::new(),
+            },
+            dbt::core::midway::mom::read::Line {
+                s: "-30 作用范围".into(),
+                x: 0.65,
+                y: 0.553,
+                w: 0.07,
+                h: 0.014,
+                raw: String::new(),
+            },
+            dbt::core::midway::mom::read::Line {
+                s: "远古".into(),
+                x: 0.65,
+                y: 0.575,
+                w: 0.03,
+                h: 0.014,
+                raw: String::new(),
+            },
+            dbt::core::midway::mom::read::Line {
+                s: "选择槽孔应用这个强化至".into(),
+                x: 0.62,
+                y: 0.625,
+                w: 0.14,
+                h: 0.016,
+                raw: String::new(),
+            },
+        ];
+        let translated = tongue.screen(raw_lines);
+        assert!(
+            dbt::core::midway::pregame::detect_socket_picker_modal(&translated).is_some(),
+            "Modal title must be detected"
+        );
+        let sc = dbt::core::midway::mom::read::Screen {
+            ar: 16.0 / 9.0,
+            lines: translated,
+            ..Default::default()
+        };
+        let aug = dbt::core::midway::mom::read::read_socket_picker_augment(
+            mom,
+            &sc,
+            "npc_dota_hero_sniper",
+        )
+        .expect("must parse EventNPC Ancient tonko_cooldown_reduction");
+        assert_eq!(
+            aug.id,
+            "item_dark_carnival_affix_event_npc_tonko_cooldown_reduction"
+        );
+        assert_eq!(aug.tier, 5, "Ancient rarity must parse as tier 5");
+
+        // 2. Verify all 9 cells & detailed gears on real 4K Screenshot 10
+        let (summary, detailed) = dbt::core::midway::pregame::scan_socket_picker_detailed(
+            &shot,
+            &place,
+            &db,
+            "npc_dota_hero_sniper",
+            &[],
+        );
+
+        let totals: Vec<(u8, u8)> = summary.iter().map(|s| (s.total(), s.empty)).collect();
+        assert_eq!(
+            totals,
+            vec![
+                (3, 0), // [0] Power Treads
+                (3, 0), // [1] Eul
+                (1, 1), // [2] Mask of Madness
+                (4, 2), // [3] Ballista
+                (3, 0), // [4] Daedalus
+                (3, 2), // [5] Desolator
+                (1, 0), // [6] Reaver (desaturated filled)
+                (0, 0), // [7] empty
+                (0, 0), // [8] empty
+            ],
+            "Exact total/empty socket counts on Shot10: {totals:?}"
+        );
+
+        // [0] Treads: k0 T1, k1 T1, k2 T3+cursed
+        assert_eq!(detailed[0].len(), 3);
+        assert!(detailed[0][0].tier == 1 && !detailed[0][0].is_cursed);
+        assert!(detailed[0][1].tier == 1 && !detailed[0][1].is_cursed);
+        assert!(detailed[0][2].tier == 3 && detailed[0][2].is_cursed && !detailed[0][2].is_pure_eldritch);
+
+        // [1] Eul: k0 T1, k1 pure_eldritch, k2 T1
+        assert_eq!(detailed[1].len(), 3);
+        assert!(detailed[1][0].tier == 1 && !detailed[1][0].is_cursed);
+        assert!(detailed[1][1].is_pure_eldritch && detailed[1][1].tier == 0);
+        assert!(detailed[1][2].tier == 1 && !detailed[1][2].is_cursed);
+
+        // [3] Ballista: k0 T1+cursed, k3 T4 clean (k1, k2 empty)
+        assert_eq!(detailed[3].len(), 2);
+        assert_eq!(detailed[3][0].socket_k, 0);
+        assert!(detailed[3][0].tier == 1 && detailed[3][0].is_cursed);
+        assert_eq!(detailed[3][1].socket_k, 3);
+        assert!(detailed[3][1].tier == 4 && !detailed[3][1].is_cursed);
+
+        // [4] Daedalus: k0 T1, k1 pure_eldritch, k2 T2+cursed
+        assert_eq!(detailed[4].len(), 3);
+        assert!(detailed[4][0].tier == 1 && !detailed[4][0].is_cursed);
+        assert!(detailed[4][1].is_pure_eldritch && detailed[4][1].tier == 0);
+        assert!(detailed[4][2].tier == 2 && detailed[4][2].is_cursed);
+
+        // [5] Desolator: k0 T4 clean uncursed (k1, k2 empty)
+        assert_eq!(detailed[5].len(), 1);
+        assert_eq!(detailed[5][0].socket_k, 0);
+        assert!(detailed[5][0].tier == 4 && !detailed[5][0].is_cursed);
+
+        // [6] Reaver: desaturated greyscale filled -> non-overwritable (not clean T1)
+        assert_eq!(detailed[6].len(), 1);
+        assert!(
+            detailed[6][0].is_pure_eldritch || detailed[6][0].is_cursed,
+            "Desaturated backpack Reaver socket must not be classified as clean overwritable T1: {:?}",
+            detailed[6][0]
+        );
+
+        // 3. End-to-end SocketPickerOverlay recommendation for Ancient EventNPC augment
+        let hero = "npc_dota_hero_sniper";
+        let board = dbt::core::midway::recommend::build_recommendation_board_for_archetype(
+            &db,
+            hero,
+            dbt::core::midway::data::Archetype::Physical,
+            "",
+            &[],
+            &std::collections::HashSet::new(),
+            &std::collections::HashSet::new(),
+            &std::collections::HashMap::new(),
+        );
+        let slots: [Option<String>; 9] = [
+            Some("item_power_treads".into()),
+            Some("item_cyclone".into()),
+            Some("item_mask_of_madness".into()),
+            Some("item_dc_ballista".into()),
+            Some("item_greater_crit".into()),
+            Some("item_desolator".into()),
+            Some("item_reaver".into()),
+            None,
+            None,
+        ];
+        let bag: Vec<String> = slots.iter().flatten().cloned().collect();
+        let rec = dbt::core::midway::pregame::resolve_socket_picker_overlay_full(
+            &place,
+            &db,
+            &board,
+            hero,
+            10,
+            &slots,
+            &bag,
+            false,
+            false,
+            &[],
+            &[],
+            Some(&summary),
+            Some(&detailed),
+            &[],
+            &aug.id,
+            aug.tier as u8,
+            "憨包的冷却时间减少",
+            &[],
+            &[],
+            0.0,
+        );
+        assert_ne!(
+            rec.kind,
+            dbt::core::midway::pregame::SocketPickerKind::Unusable,
+            "EventNPC Ancient augment must produce a usable placement recommendation: {rec:?}"
+        );
+        assert!(
+            matches!(rec.target_slot, Some(2) | Some(3) | Some(5)),
+            "Expected Ballista (3), Mask of Madness (2), or Desolator (5) open socket, got: {rec:?}"
+        );
+        println!("Shot10 rec: {rec:?}");
+    }
 }

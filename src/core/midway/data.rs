@@ -130,6 +130,8 @@ pub enum SkillAffinity {
     /// Neutral/supportive skill or universal positive affix — direct combat value only.
     #[default]
     SupportSkill,
+    /// Voluntary general hero trade augment (e.g. `EventNPC` Ancient augments) — never causes skill-pool pollution.
+    General,
     /// Off-build or negative-EV hero skill — pollutes future augment rolls.
     OffBuildSkill,
 }
@@ -2591,8 +2593,11 @@ impl MidwayDb {
         let Some(af) = self.affix(affix_id) else {
             return (SkillAffinity::SupportSkill, 0.0);
         };
-        if af.pool == "Eldritch" || af.pool == "EventNPC" {
+        if af.pool == "Eldritch" {
             return (SkillAffinity::OffBuildSkill, 0.0);
+        }
+        if af.pool == "EventNPC" {
+            return (SkillAffinity::General, 0.0);
         }
         // Neutral souvenir archetypes bind their premise souvenir's derived affixes as CoreSkill.
         if let Some(souv_short) = arch_id.strip_prefix("neutral:") {
@@ -2631,6 +2636,7 @@ impl MidwayDb {
                         (SkillAffinity::SupportSkill, 0.0)
                     }
                 }
+                SkillAffinity::General => (SkillAffinity::General, 0.0),
                 SkillAffinity::OffBuildSkill => (SkillAffinity::OffBuildSkill, 0.0),
             };
         }

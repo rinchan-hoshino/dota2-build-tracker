@@ -6,14 +6,14 @@ use std::{collections::{HashMap, HashSet}, sync::Arc};
 pub const REL: &str = "item_dark_carnival_relic_";
 pub const AFF: &str = "item_dark_carnival_affix_";
 pub const HERO: &str = "npc_dota_hero_";
-pub const TIERS: [&str; 5] = ["", "common", "uncommon", "rare", "legendary"];
+pub const TIERS: [&str; 6] = ["", "common", "uncommon", "rare", "legendary", "ancient"];
 
 #[derive(Debug, Clone, Default)]
 pub struct Item { pub id: String, pub name: String, pub key: String, pub cost: i32, pub antique: bool, pub recipe: i32, pub variants: Vec<Vec<String>>, pub sockets: i32,
     pub values: HashMap<String, f64>, pub active: bool, pub cooldown: f64, pub desc: String, pub heroes: HashSet<String> }
 #[derive(Debug, Clone, Default)]
 pub struct Stat { pub label: String, /// the label as written, in the order of tongue::LANGS
-    pub said: [String; 5], pub show: String, pub tiers: [f64; 5], pub pct: bool, /// the number is taken away: a shorter cooldown, a smaller threshold
+    pub said: [String; 5], pub show: String, pub tiers: [f64; 6], pub pct: bool, /// the number is taken away: a shorter cooldown, a smaller threshold
     pub less: bool }
 #[derive(Debug, Clone, Default)]
 pub struct Affix { pub id: String, pub short: String, pub pool: String, pub name: String, pub key: String, pub target: String, pub hero: String, pub npc: String, pub stats: Vec<Stat>, pub desc: String }
@@ -90,8 +90,23 @@ impl Data {
             let id = s(&a["id"]); let name = s(&a["name_en"]); let tn = s(&a["target_name_en"]); let pool = s(&a["pool"]);
             d.local.insert(id.clone(), both(&a, if matches!(pool.as_str(), "Item" | "Eldritch" | "EventNPC") { "name" } else { "target_name" }));
             let title = if pool == "Item" || pool == "Eldritch" || pool == "EventNPC" { name.clone() } else { tn };
-            let stats = a["stats"].as_array().into_iter().flatten().map(|x| { let t = &x["tiers"]; Stat { said: labels(x), label: norm(&s(&x["stat_label_en"])), show: s(&x["stat_label_en"]), pct: x["is_pct"] == true, less: x["is_penalty"] == true || matches!(s(&x["stat_label_en"]).as_str(), "Cooldown" | "Mana Cost"),
-                tiers: std::array::from_fn(|k| if k == 0 { 0.0 } else { n(&t[TIERS[k]]) }) } }).collect();
+            let stats = a["stats"].as_array().into_iter().flatten().map(|x| {
+                let t = &x["tiers"];
+                let tiers = if t.is_object() {
+                    std::array::from_fn(|k| if k == 0 { 0.0 } else { n(&t[TIERS[k]]) })
+                } else {
+                    let val = n(t);
+                    [0.0, val, val, val, val, val]
+                };
+                Stat {
+                    said: labels(x),
+                    label: norm(&s(&x["stat_label_en"])),
+                    show: s(&x["stat_label_en"]),
+                    pct: x["is_pct"] == true,
+                    less: x["is_penalty"] == true || matches!(s(&x["stat_label_en"]).as_str(), "Cooldown" | "Mana Cost"),
+                    tiers,
+                }
+            }).collect();
             d.aff_ix.insert(id.clone(), d.affixes.len());
             d.affixes.push(Affix { short: id.trim_start_matches(AFF).to_string(), id, pool, key: norm(&title), name: title, target: s(&a["target_id"]), hero: s(&a["target_hero"]), npc: s(&a["npc_id"]), stats, desc: s(&a["description_en"]) });
         }
@@ -131,12 +146,12 @@ impl Data {
         for u in ["Use: Socket", "Использование: вставить", "Uso: Engarzar", "使用：镶嵌", "Usar: Acoplar"] { if let Some(x) = t.strip_prefix(u) { t = x.trim().to_string(); } }
         if a.pool == "EventNPC" { return t; }
         // a text that lists the numbers of all tiers keeps the one that counts
-        let mut told = false; if tier > 0 { for v in a.stats.iter().map(|s| s.tiers).chain([[0.0, 25.0, 50.0, 75.0, 100.0]]) { let n: Vec<String> = v[1..].iter().map(|x| x.to_string()).collect(); let some: Vec<String> = v[1..].iter().filter(|x| **x > 0.0).map(|x| format!("{x}%")).collect();
+        let mut told = false; if tier > 0 { for v in a.stats.iter().map(|s| s.tiers).chain([[0.0, 25.0, 50.0, 75.0, 100.0, 0.0]]) { let n: Vec<String> = v[1..5].iter().map(|x| x.to_string()).collect(); let some: Vec<String> = v[1..5].iter().filter(|x| **x > 0.0).map(|x| format!("{x}%")).collect();
             for all in [format!("{}%", n.join(" ")), some.join(" / ")] { if some.len() > 1 && t.contains(&all) { t = t.replace(&all, &format!("{}%", a.stats.first().map_or(v[tier], |s| s.tiers[tier]))); told = true; } } } }
         let lines = a.stats.iter().filter(|_| !told).filter_map(|s| { let w = if s.said[l].is_empty() { &s.said[0] } else { &s.said[l] }; let w = w.trim().trim_end_matches([':', '：']).trim_end_matches("(%)").trim(); if w.is_empty() { return None; }
             // some labels already speak of something bad or of a limit: a plus would read wrong
             let sign = if s.less { "-" } else if ["PENALTY", "TAKEN", "THRESHOLD", "RESTORE TIME", "RESET TIME", "DELAYED"].iter().any(|x| s.show.to_uppercase().contains(x)) { "" } else { "+" };
-            let v: Vec<String> = if tier > 0 { &s.tiers[tier..=tier] } else { &s.tiers[1..] }.iter().filter(|x| **x != 0.0).map(|x| format!("{sign}{x}{}", if s.pct { "%" } else { "" })).collect(); if v.is_empty() { None } else { Some(format!("{}: {}", calm(w), v.join(" / "))) } }).collect::<Vec<_>>().join("\n");
+            let v: Vec<String> = if tier > 0 { &s.tiers[tier..=tier] } else { &s.tiers[1..5] }.iter().filter(|x| **x != 0.0).map(|x| format!("{sign}{x}{}", if s.pct { "%" } else { "" })).collect(); if v.is_empty() { None } else { Some(format!("{}: {}", calm(w), v.join(" / "))) } }).collect::<Vec<_>>().join("\n");
         [t, lines].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n\n") }
     /// what an item adds to the hero, one line each
     pub fn gives(&self, id: &str) -> Vec<String> { let l = tongue::LANGS.iter().position(|l| *l == self.lang).unwrap_or(0); self.gives.get(id).map(|g| g[l].clone()).unwrap_or_default() }

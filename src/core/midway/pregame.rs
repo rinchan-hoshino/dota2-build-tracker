@@ -1426,7 +1426,10 @@ fn classify_socket_picker_cell_slots(shot: &Shot, rect: PixelRect) -> [RawSocket
         let black_frac = black_cnt as f64 / total_f;
         let filled_frac = filled_cnt as f64 / total_f;
         let mean_lum = lum_sum / total_f;
-        if filled_frac >= 0.28 || mean_lum > 56.0 {
+        if filled_frac >= 0.19
+            || mean_lum > 56.0
+            || (mean_lum >= 36.0 && filled_frac >= 0.14 && black_frac < 0.55)
+        {
             *slot_state = RawSocketSlotState::Filled;
         } else if black_frac >= 0.40 && filled_frac < 0.15 {
             *slot_state = RawSocketSlotState::Empty;
@@ -1606,6 +1609,7 @@ pub fn scan_socket_picker_detailed(
 
             let (mut rim_n, mut grn_n, mut blu_n, mut pur_n, mut org_n, mut eld_rim_n) =
                 (0u32, 0u32, 0u32, 0u32, 0u32, 0u32);
+            let (mut rim_sat_n, mut tb_rim_n, mut tb_tier_n) = (0u32, 0u32, 0u32);
             let (mut inner_n, mut inner_red_n) = (0u32, 0u32);
             let (mut tl_n, mut tl_red_n) = (0u32, 0u32);
 
@@ -1623,33 +1627,60 @@ pub fn scan_socket_picker_detailed(
                         }
                     }
 
-                    // Top-left Eldritch eye badge zone
+                    // Top-left Eldritch eye badge zone: require crimson hue so clean T4 Legendary
+                    // orange gear teeth (high G relative to R, G - B >= R - G) never false-positive.
                     if (-0.95..=-0.02).contains(&nx) && (-1.05..=-0.05).contains(&ny) {
                         tl_n += 1;
-                        if r > 95.0 && (r - g) > 45.0 && (r - b) > 40.0 {
+                        if r > 95.0
+                            && (r - g) > 45.0
+                            && (r - b) > 40.0
+                            && (r - g) > (g - b) + 10.0
+                            && g * 100.0 < r * 62.0
+                        {
                             tl_red_n += 1;
                         }
                     }
 
-                    // Unoccluded outer rarity gear rim (exclude top-left quadrant)
-                    if (0.72..=1.10).contains(&dist) && !(nx < 0.0 && ny < 0.0) {
+                    // Unoccluded outer rarity gear rim (exclude top-left quadrant and horizontal
+                    // flanks beyond r_norm > 0.86 so adjacent left/right sockets cannot bleed teeth).
+                    let in_inner_rim = (0.70..=0.86).contains(&dist) && !(nx < 0.0 && ny < 0.0);
+                    let in_outer_tb_rim = dist > 0.86
+                        && dist <= 1.08
+                        && !(nx < 0.0 && ny < 0.0)
+                        && nx.abs() <= 0.68 * dist
+                        && ny.abs() >= 0.55 * dist;
+                    if in_inner_rim || in_outer_tb_rim {
                         rim_n += 1;
+                        let sat = r.max(g).max(b) - r.min(g).min(b);
+                        if sat > 20.0 {
+                            rim_sat_n += 1;
+                        }
+                        let is_tb = ny.abs() >= 0.55 * dist;
+                        if is_tb {
+                            tb_rim_n += 1;
+                        }
+                        let mut is_tier_vote = false;
                         if g > 95.0 && (g - r) >= 25.0 && (g - b) > 25.0 {
                             grn_n += 1;
+                            is_tier_vote = true;
                         } else if b > 110.0 && (b - r) > 25.0 && (b - g) > 15.0 {
                             blu_n += 1;
+                            is_tier_vote = true;
                         } else if (r > 165.0
                             && g > 50.0
                             && b < 80.0
                             && (r - b) > 95.0
                             && (r - g) > 35.0)
                             || (r > 110.0
-                                && g > 75.0
+                                && g > 65.0
                                 && b < 80.0
-                                && (r - g).abs() <= 25.0
-                                && (g - b) >= 35.0)
+                                && (r - g) >= -25.0
+                                && (r - g) <= 50.0
+                                && (g - b) >= 30.0
+                                && (r - b) >= 60.0)
                         {
                             org_n += 1;
+                            is_tier_vote = true;
                         } else if r > 95.0
                             && b > 70.0
                             && g < 85.0
@@ -1657,10 +1688,14 @@ pub fn scan_socket_picker_detailed(
                             && (b - g) > 20.0
                         {
                             pur_n += 1;
+                            is_tier_vote = true;
                         } else if (r > 55.0 && b > 55.0 && g < 55.0 && (r + b) > g * 2.1)
                             || (r > 115.0 && (r - g) > 50.0 && (r - b) > 40.0)
                         {
                             eld_rim_n += 1;
+                        }
+                        if is_tb && is_tier_vote {
+                            tb_tier_n += 1;
                         }
                     }
                 }
@@ -1669,14 +1704,22 @@ pub fn scan_socket_picker_detailed(
             let rim_f = rim_n.max(1) as f64;
             let inner_f = inner_n.max(1) as f64;
             let tl_f = tl_n.max(1) as f64;
+            let tb_rim_f = tb_rim_n.max(1) as f64;
 
             let max_tier_votes = grn_n.max(blu_n).max(pur_n).max(org_n);
             let inner_red_frac = inner_red_n as f64 / inner_f;
             let eld_rim_frac = eld_rim_n as f64 / rim_f;
             let tl_red_frac = tl_red_n as f64 / tl_f;
+            let rim_sat_frac = rim_sat_n as f64 / rim_f;
+            let tb_tier_frac = tb_tier_n as f64 / tb_rim_f;
 
-            let is_pure_eldritch = (max_tier_votes as f64 / rim_f) < 0.08
-                && (inner_red_frac >= 0.25 || eld_rim_frac >= 0.14);
+            // Desaturated greyscale filled socket (e.g. backpack row `slot_idx >= 6` rendered in
+            // greyscale by Dota 2): never pretend it is a verified clean overwritable T1 socket.
+            let is_desaturated_greyscale = max_tier_votes == 0 && rim_sat_frac < 0.03;
+            let is_pure_eldritch = is_desaturated_greyscale
+                || ((max_tier_votes as f64 / rim_f) < 0.08
+                    && (inner_red_frac >= 0.25 || eld_rim_frac >= 0.14))
+                || (inner_red_frac >= 0.45 && tb_tier_frac < 0.05);
 
             let (tier, is_cursed, matched_icon_id) = if is_pure_eldritch {
                 (0u8, true, None)
@@ -2214,7 +2257,11 @@ pub fn resolve_socket_picker_overlay_full(
     let is_starred =
         crate::core::midway::augment::is_augment_starred(db, affix_id, starred_augments);
 
-    let eff_tier = affix_tier.clamp(1, 4);
+    let eff_tier = if affix_tier >= 5 {
+        5
+    } else {
+        affix_tier.clamp(1, 4)
+    };
     let slot_has_free_socket = |slot_idx: usize, item_id: &str| -> bool {
         if let Some(gears) = slot_gears {
             return gears[slot_idx].empty > 0;
@@ -4288,5 +4335,158 @@ mod tests {
             "When all 6 items are full and incoming tier (3) > min clean tier (1), must emit ReplaceSocket instead of NoEmptySocket: {rec_all_full:?}"
         );
         assert!(rec_all_full.target_socket_k.is_some());
+    }
+
+    #[test]
+    fn v076_socket_scanner_four_pixel_calibrations() {
+        let w = 1920i32;
+        let h = 1080i32;
+        let mut rgba = vec![255u8; (w * h * 4) as usize];
+        let place = Place::of(PixelRect::new(0, 0, w, h));
+
+        let set_px = |buf: &mut [u8], x: i32, y: i32, r: u8, g: u8, b: u8| {
+            if x >= 0 && x < w && y >= 0 && y < h {
+                let idx = ((y * w + x) * 4) as usize;
+                buf[idx] = r;
+                buf[idx + 1] = g;
+                buf[idx + 2] = b;
+                buf[idx + 3] = 255;
+            }
+        };
+
+        // Fill all 9 cells with realistic modal card background (row 0..1 RGB 27, row 2 RGB 19)
+        for slot_idx in 0..9 {
+            let nr = socket_picker_cell_rect(&place, slot_idx);
+            let x0 = (nr.x as f64 * w as f64).round() as i32;
+            let y0 = (nr.y as f64 * h as f64).round() as i32;
+            let x1 = ((nr.x + nr.w) as f64 * w as f64).round() as i32;
+            let y1 = ((nr.y + nr.h) as f64 * h as f64).round() as i32;
+            let bg = if slot_idx >= 6 { 19u8 } else { 27u8 };
+            for yy in y0..y1 {
+                for xx in x0..x1 {
+                    set_px(&mut rgba, xx, yy, bg, bg, bg);
+                }
+            }
+        }
+
+        let draw_gear = |buf: &mut [u8],
+                         slot_idx: usize,
+                         k: usize,
+                         rim_rgb: (u8, u8, u8),
+                         inner_rgb: (u8, u8, u8),
+                         tl_rgb: Option<(u8, u8, u8)>,
+                         rim_r_max: f64| {
+            let gr = socket_picker_gear_rect(&place, slot_idx, k);
+            let cx = (gr.x as f64 + gr.w as f64 * 0.5) * w as f64;
+            let cy = (gr.y as f64 + gr.h as f64 * 0.5) * h as f64;
+            let rx = gr.w as f64 * w as f64 * 0.5;
+            let ry = gr.h as f64 * h as f64 * 0.5;
+            for yy in (cy - ry * 1.15).floor() as i32..=(cy + ry * 1.15).ceil() as i32 {
+                let ny = (yy as f64 - cy) / ry;
+                for xx in (cx - rx * 1.15).floor() as i32..=(cx + rx * 1.15).ceil() as i32 {
+                    let nx = (xx as f64 - cx) / rx;
+                    let d = (nx * nx + ny * ny).sqrt();
+                    if d <= 0.65 {
+                        set_px(buf, xx, yy, inner_rgb.0, inner_rgb.1, inner_rgb.2);
+                    } else if d <= rim_r_max {
+                        set_px(buf, xx, yy, rim_rgb.0, rim_rgb.1, rim_rgb.2);
+                    }
+                    if let Some(tl) = tl_rgb {
+                        if (-0.85..=-0.10).contains(&nx) && (-0.95..=-0.15).contains(&ny) {
+                            set_px(buf, xx, yy, tl.0, tl.1, tl.2);
+                        }
+                    }
+                }
+            }
+        };
+
+        let draw_empty_hole = |buf: &mut [u8], slot_idx: usize, k: usize| {
+            let gr = socket_picker_gear_rect(&place, slot_idx, k);
+            let cx = (gr.x as f64 + gr.w as f64 * 0.5) * w as f64;
+            let cy = (gr.y as f64 + gr.h as f64 * 0.5) * h as f64;
+            let rx = gr.w as f64 * w as f64 * 0.5;
+            let ry = gr.h as f64 * h as f64 * 0.5;
+            for yy in (cy - ry).floor() as i32..=(cy + ry).ceil() as i32 {
+                let ny = (yy as f64 - cy) / ry;
+                for xx in (cx - rx).floor() as i32..=(cx + rx).ceil() as i32 {
+                    let nx = (xx as f64 - cx) / rx;
+                    if nx * nx + ny * ny <= 0.85 {
+                        set_px(buf, xx, yy, 8, 8, 8);
+                    }
+                }
+            }
+        };
+
+        // Case D1 (slot 0): dark cursed T3 purple gear (`k=0`) with ~27% filled pixels + empty `k=1`
+        // Inner disc mostly dark (35, 35, 35) with small bright patch so filled_frac ~ 0.25, mean_lum ~ 42
+        draw_gear(&mut rgba, 0, 0, (120, 50, 95), (38, 38, 38), Some((185, 35, 35)), 1.0);
+        // Add a small bright center strip to simulate dark inner icon (~26% filled)
+        {
+            let gr = socket_picker_gear_rect(&place, 0, 0);
+            let cx = (gr.x as f64 + gr.w as f64 * 0.5) * w as f64;
+            let cy = (gr.y as f64 + gr.h as f64 * 0.5) * h as f64;
+            let rx = gr.w as f64 * w as f64 * 0.5;
+            let ry = gr.h as f64 * h as f64 * 0.5;
+            for yy in (cy - ry * 0.25) as i32..=(cy + ry * 0.25) as i32 {
+                for xx in (cx - rx * 0.35) as i32..=(cx + rx * 0.35) as i32 {
+                    set_px(&mut rgba, xx, yy, 70, 55, 75);
+                }
+            }
+        }
+        draw_empty_hole(&mut rgba, 0, 1);
+
+        // Case D2 (slot 1): pure Eldritch red eye at `k=1` flanked by bright green gears at `k=0` and `k=2`
+        draw_gear(&mut rgba, 1, 0, (68, 175, 40), (90, 90, 90), None, 1.12);
+        draw_gear(&mut rgba, 1, 1, (35, 25, 30), (190, 35, 35), None, 0.95);
+        draw_gear(&mut rgba, 1, 2, (68, 175, 40), (90, 90, 90), None, 1.12);
+
+        // Case D3 (slot 2): clean T4 Legendary orange gear with orange teeth [193, 138, 60] in top-left
+        draw_gear(&mut rgba, 2, 0, (193, 138, 60), (110, 110, 110), Some((193, 138, 60)), 1.0);
+
+        // Case D4 (slot 6 & 7): desaturated greyscale backpack row
+        // slot 6 k=0: greyscale filled socket (must NOT be clean overwritable T1)
+        draw_gear(&mut rgba, 6, 0, (82, 80, 80), (95, 95, 95), None, 1.0);
+        // slot 7 k=0: empty dark hole in backpack (must still scan as empty == 1)
+        draw_empty_hole(&mut rgba, 7, 0);
+
+        let shot = Shot::from_rgba_scaled(w as u32, h as u32, &rgba, 0);
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("embedded midway_data.json");
+        let (summary, detailed) = scan_socket_picker_detailed(&shot, &place, &db, "", &[]);
+
+        // D1: slot 0 must detect both k=0 (filled, T3 cursed) and k=1 (empty) without premature break
+        assert_eq!(summary[0].filled, 1, "D1 slot0 filled: {:?}", summary[0]);
+        assert_eq!(summary[0].empty, 1, "D1 slot0 empty: {:?}", summary[0]);
+        assert_eq!(detailed[0].len(), 1);
+        assert!(detailed[0][0].tier == 3 && detailed[0][0].is_cursed, "D1 k0: {:?}", detailed[0][0]);
+
+        // D2: slot 1 k=1 must stay pure_eldritch despite adjacent green gears at k=0 and k=2
+        assert_eq!(detailed[1].len(), 3);
+        assert!(
+            detailed[1][1].is_pure_eldritch && detailed[1][1].tier == 0,
+            "D2 middle pure Eldritch must resist green flank bleed: {:?}",
+            detailed[1][1]
+        );
+
+        // D3: slot 2 k=0 clean T4 orange [193, 138, 60] in top-left must NOT false-positive as cursed
+        assert_eq!(detailed[2].len(), 1);
+        assert_eq!(detailed[2][0].tier, 4, "D3 tier: {:?}", detailed[2][0]);
+        assert!(
+            !detailed[2][0].is_cursed,
+            "D3 clean T4 orange teeth must NOT trigger is_cursed: {:?}",
+            detailed[2][0]
+        );
+
+        // D4: slot 6 desaturated filled backpack socket must NOT be clean overwritable T1;
+        //     slot 7 empty backpack socket must remain empty == 1.
+        assert_eq!(summary[6].filled, 1);
+        assert_eq!(detailed[6].len(), 1);
+        assert!(
+            detailed[6][0].is_pure_eldritch || detailed[6][0].is_cursed,
+            "D4 desaturated backpack filled socket must be non-overwritable: {:?}",
+            detailed[6][0]
+        );
+        assert_eq!(summary[7].filled, 0);
+        assert_eq!(summary[7].empty, 1, "D4 empty backpack hole must still scan as empty=1");
     }
 }

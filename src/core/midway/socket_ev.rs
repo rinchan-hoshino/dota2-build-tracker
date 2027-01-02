@@ -600,7 +600,12 @@ pub fn host_gross_gold(
             let excess = db.arch_aug_excess_utility(ctx.hero_npc, ctx.archetype_id, short);
             let t_rel = affix_tier_rel_scale(affix_id, eff_tier);
             let raw_v = excess * 500.0 * t_rel;
-            let base_v = if raw_v > 0.0 {
+            let base_v = if pool == "EventNPC" || tier >= 5 {
+                // Voluntary EventNPC / Ancient general hero trade augment: slots eagerly into
+                // empty permanent core sockets or claimed kit components, and in a full-socket bag
+                // can replace a weak T1 (500g) green socket without evicting T3 (1,900g) or T4 (3,500g).
+                1550.0
+            } else if raw_v > 0.0 {
                 raw_v.max(tier_baseline_gold(eff_tier) * 0.75)
             } else if excess.abs() < 1e-4 {
                 // Unknown / neutral affix: small tier baseline so positive sockets still fill cleanly

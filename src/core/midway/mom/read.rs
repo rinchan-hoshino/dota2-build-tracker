@@ -73,7 +73,7 @@ fn lines(sc: &Screen) -> Vec<L<'_>> {
 /// back from 16:9 to the real screen
 pub fn unscale(x: f64, ar: f64) -> f64 { if ar > 0.5 { 0.5 + (x - 0.5) * (16.0 / 9.0) / ar } else { x } }
 
-fn tier(n: &str) -> usize { (1..5).find(|t| n == TIERS[*t] || (n.len() >= 4 && close(n, TIERS[*t]).is_some_and(|d| d <= 1))).unwrap_or(0) }
+fn tier(n: &str) -> usize { (1..TIERS.len()).find(|t| n == TIERS[*t] || (n.len() >= 4 && close(n, TIERS[*t]).is_some_and(|d| d <= 1))).unwrap_or(0) }
 fn total(n: &str) -> bool { n.starts_with("total") || n.starts_with("tota1") || n.starts_with("t0tal") || n.starts_with("rotal") || n.starts_with("iotal") }
 
 /// prices under a name: (now, was)
@@ -138,6 +138,103 @@ fn is_eldritch_penalty_line(s: &L, a: &Affix) -> bool {
     false
 }
 
+/// Parse a stat line into `(normalized_label, is_negative_opt)`, supporting both
+/// `LABEL: +10%` and leading-number EventNPC lines such as `+9% Cooldown Reduction` / `-30 Area of Effect`.
+fn parse_stat_line(s: &str) -> (String, Option<bool>) {
+    if let Some((lhs, rhs)) = s.split_once([':', '：']) {
+        let lbl = norm(lhs)
+            .trim_end_matches(|c: char| c.is_ascii_digit())
+            .to_string();
+        let neg = if rhs.contains(['-', '\u{2212}', '–']) {
+            Some(true)
+        } else if rhs.contains(['+', '＋']) {
+            Some(false)
+        } else {
+            None
+        };
+        return (lbl, neg);
+    }
+    let trimmed = s.trim();
+    if let Some(first) = trimmed.chars().next() {
+        if matches!(first, '+' | '＋' | '-' | '\u{2212}' | '–') {
+            let neg = matches!(first, '-' | '\u{2212}' | '–');
+            let rest = trimmed[first.len_utf8()..].trim_start();
+            let mut idx = 0usize;
+            let mut has_digit = false;
+            for (i, c) in rest.char_indices() {
+                if c.is_ascii_digit() || matches!(c, '.' | ',') {
+                    if c.is_ascii_digit() {
+                        has_digit = true;
+                    }
+                    idx = i + c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            if has_digit {
+                let after = rest[idx..].trim_start();
+                let after = after
+                    .strip_prefix('%')
+                    .or_else(|| after.strip_prefix('％'))
+                    .unwrap_or(after)
+                    .trim_start();
+                let lbl = norm(after);
+                if lbl.len() >= 2 {
+                    return (lbl, Some(neg));
+                }
+            }
+        }
+    }
+    let lbl = norm(s.split([':', '+', '-', '\u{2212}']).next().unwrap_or(""))
+        .trim_end_matches(|c: char| c.is_ascii_digit())
+        .to_string();
+    let neg = if s.contains(['-', '\u{2212}', '–']) {
+        Some(true)
+    } else if s.contains(['+', '＋']) {
+        Some(false)
+    } else {
+        None
+    };
+    (lbl, neg)
+}
+
+/// Canonical primary-attribute key for Splashy `Bonus STR/AGI/INT` vs `STR/AGI/INT Penalty` equivalence.
+fn stat_attr_family(lbl: &str) -> Option<&'static str> {
+    match lbl {
+        "strength" | "bonusstr" | "strpenalty" | "str" => Some("str"),
+        "agility" | "bonusagi" | "agipenalty" | "agi" => Some("agi"),
+        "intelligence" | "bonusint" | "intpenalty" | "int" => Some("int"),
+        _ => None,
+    }
+}
+
+/// Match quality (`0.0` = no match) between a parsed OCR stat line and an `Affix`'s `Stat`.
+fn stat_match_score(k: &str, neg: Option<bool>, x: &Stat) -> f64 {
+    if k.len() < 3 {
+        return 0.0;
+    }
+    if let (Some(ka), Some(xa)) = (stat_attr_family(k), stat_attr_family(&x.label)) {
+        if ka == xa {
+            return match neg {
+                Some(is_neg) if is_neg == x.less => 1.0,
+                Some(_) => 0.0,
+                None => 0.8,
+            };
+        }
+        return 0.0;
+    }
+    if k == x.label {
+        return 1.0;
+    }
+    if close(k, &x.label).is_some() {
+        return 0.9;
+    }
+    if k.len() >= 5 && x.label.starts_with(k) {
+        return 0.4;
+    }
+    0.0
+}
+
 /// an augment title at line `l` with its stat lines and rarity under it
 fn augment(d: &Data, hero: &str, ls: &[L], l: &L) -> Option<(Aug, f64)> {
     if l.n.len() < 3 { return None; }
@@ -148,29 +245,67 @@ fn augment(d: &Data, hero: &str, ls: &[L], l: &L) -> Option<(Aug, f64)> {
         None if d.game == "zh" => (l.y + 0.06, 0, false),
         None => return None,
     };
-    let st: Vec<(String, &str)> = below.iter().filter(|s| s.y < tl_y && (s.s.contains(':') || s.s.contains('+') || s.s.contains('-'))).map(|s| (norm(s.s.split([':', '+', '-', '\u{2212}']).next().unwrap_or("")).trim_end_matches(|c: char| c.is_ascii_digit()).to_string(), s.s)).collect();
+    let st: Vec<(String, &str, Option<bool>)> = below
+        .iter()
+        .filter(|s| {
+            s.y < tl_y
+                && (s.s.contains(':')
+                    || s.s.contains('：')
+                    || s.s.contains('+')
+                    || s.s.contains('＋')
+                    || s.s.contains('-')
+                    || s.s.contains('\u{2212}')
+                    || s.s.contains('–'))
+        })
+        .map(|s| {
+            let (lbl, neg) = parse_stat_line(s.s);
+            (lbl, s.s, neg)
+        })
+        .collect();
     let mut best: Option<(f64, &Affix, usize)> = None;
-    for a in d.affixes.iter().filter(|a| a.pool != "EventNPC" && (a.hero.is_empty() || a.hero == hero)) {
-        let Some(e) = close(&l.n, &a.key) else { continue };
+    for a in d.affixes.iter().filter(|a| a.hero.is_empty() || a.hero == hero) {
+        let e = if let Some(d_e) = close(&l.n, &a.key) {
+            d_e
+        } else if a.pool == "EventNPC"
+            && ((l.n.starts_with("plunge") && a.key.starts_with("plunge"))
+                || (l.n.starts_with("splash") && a.key.starts_with("splash")))
+        {
+            // All 6 Splashy Plunge (`深潜`) and 6 Splash (`浅溅`) variants share one localized title;
+            // allow all siblings in the family to compete purely on stat labels, signs, and magnitudes.
+            0
+        } else {
+            continue;
+        };
         let mut hit = 0usize;
         let mut hit_score = 0.0f64;
         for x in &a.stats {
-            if st.iter().any(|(k, _)| k.len() >= 3 && k == &x.label) {
+            let best_s = st
+                .iter()
+                .map(|(k, _, neg)| stat_match_score(k, *neg, x))
+                .fold(0.0f64, f64::max);
+            if best_s > 0.0 {
                 hit += 1;
-                hit_score += 1.0;
-            } else if st.iter().any(|(k, _)| k.len() >= 3 && close(k, &x.label).is_some()) {
-                hit += 1;
-                hit_score += 0.9;
-            } else if st.iter().any(|(k, _)| k.len() >= 5 && x.label.starts_with(k.as_str())) {
-                hit += 1;
-                hit_score += 0.4;
+                hit_score += best_s;
             }
         }
         // Zero silent fallback / zero numeric guessing: deterministic label match required.
         if hit == 0 && (a.pool != "Item" || t == 0) { continue; }
-        let t = if t > 0 { t } else { let has = |t: usize| a.stats.iter().filter(|x| { let v = x.tiers[t].abs(); v > 0.0 && st.iter().any(|(_, s)| numbers_in(s).iter().any(|n| (n - v).abs() < 0.001)) }).count(); (1..5).rev().max_by_key(|t| has(*t)).unwrap_or(1) };
+        let t = if t > 0 {
+            t
+        } else if a.pool == "EventNPC" {
+            5
+        } else {
+            let has = |t: usize| a.stats.iter().filter(|x| { let v = x.tiers[t].abs(); v > 0.0 && st.iter().any(|(_, s, _)| numbers_in(s).iter().any(|n| (n - v).abs() < 0.001)) }).count();
+            (1..5).rev().max_by_key(|t| has(*t)).unwrap_or(1)
+        };
         // the shown numbers tell two augments with the same labels apart
-        let val = a.stats.iter().filter(|x| { let v = x.tiers[t].abs(); v > 0.0 && st.iter().any(|(_, s)| s.contains(&format!("{}", v))) }).count();
+        let val = a.stats.iter().filter(|x| {
+            let v = x.tiers[t].abs();
+            v > 0.0 && st.iter().any(|(k, s, neg)| {
+                let lbl_ok = if a.pool == "EventNPC" { stat_match_score(k, *neg, x) > 0.0 } else { true };
+                lbl_ok && numbers_in(s).iter().any(|n| (n - v).abs() < 0.001)
+            })
+        }).count();
         let sc = hit_score + 0.5 * val as f64 - 0.3 * (a.stats.len() as f64 - hit as f64) - 0.4 * e as f64;
         if best.as_ref().is_none_or(|b| sc > b.0) { best = Some((sc, a, t)); }
     }
@@ -235,7 +370,7 @@ pub fn read_socket_picker_augment(d: &Data, sc: &Screen, hero: &str) -> Option<A
         for a in d
             .affixes
             .iter()
-            .filter(|a| a.pool != "EventNPC" && (a.hero.is_empty() || a.hero == hero))
+            .filter(|a| a.hero.is_empty() || a.hero == hero)
         {
             if let Some(dist) = close(&l.n, &a.key) {
                 if best.is_none_or(|(bd, _)| dist < bd) {
@@ -246,7 +381,13 @@ pub fn read_socket_picker_augment(d: &Data, sc: &Screen, hero: &str) -> Option<A
     }
     best.map(|(_, a)| Aug {
         id: a.id.clone(),
-        tier: card_tier,
+        tier: if card_tier > 0 {
+            card_tier
+        } else if a.pool == "EventNPC" {
+            5
+        } else {
+            0
+        },
         pen: None,
     })
 }

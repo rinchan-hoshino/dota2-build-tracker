@@ -929,6 +929,7 @@ pub fn evaluate_augment_gold_value(
                     0.0
                 }
             }
+            SkillAffinity::General => 0.0,
             SkillAffinity::OffBuildSkill => -35.0 * (effective_rounds as f32) - 150.0,
         }
     };

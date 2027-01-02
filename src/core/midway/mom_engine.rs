@@ -5640,6 +5640,150 @@ mod tests {
         assert!(checked_affixes >= 18, "Expected >= 18 EventNPC affixes, got {checked_affixes}");
     }
 
+    #[test]
+    fn v076_all_20_event_npc_ancient_affixes_zh_and_en_and_general_affinity() {
+        use crate::core::midway::mom;
+        let mom_zh = embedded_mom_data_zh();
+        let tongue = mom_zh.tongue.as_ref().expect("zh tongue");
+        let mut mom_en = mom::data::Data::load(&|f| match f {
+            "items.json" => Some(include_str!("mom_data/items.json").to_string()),
+            "affixes.json" => Some(include_str!("mom_data/affixes.json").to_string()),
+            "souvenirs.json" => Some(include_str!("mom_data/souvenirs.json").to_string()),
+            _ => None,
+        });
+        mom_en.speak("en", "en");
+
+        // 1. All 20 EventNPC affixes load scalar tiers into tiers[1..=5] cleanly
+        let event_affixes: Vec<&mom::data::Affix> = mom_zh
+            .affixes
+            .iter()
+            .filter(|a| a.pool == "EventNPC")
+            .collect();
+        assert_eq!(event_affixes.len(), 20, "Expected exactly 20 EventNPC affixes");
+        for a in &event_affixes {
+            assert!(!a.stats.is_empty(), "EventNPC {} must have stats", a.id);
+            for st in &a.stats {
+                assert!(
+                    st.tiers[5] > 0.0 && (st.tiers[1] - st.tiers[5]).abs() < 1e-6,
+                    "Scalar tier must populate tiers[1..=5] for {}: {:?}",
+                    a.id,
+                    st.tiers
+                );
+            }
+        }
+
+        // 2. Verify all 20 EventNPC affixes resolve uniquely in BOTH ZH and EN with leading-number
+        //    no-colon stat lines and Ancient (`远古` / `ANCIENT`) tier == 5, including all 12
+        //    homonymous Splashy (`深潜` / `浅溅`) variants.
+        let cases_zh: &[(&str, &str, &[&str])] = &[
+            ("item_dark_carnival_affix_event_npc_tiny_grow", "长大", &["+25% 最大生命值", "-15 移动速度"]),
+            ("item_dark_carnival_affix_event_npc_tiny_shrink", "缩小", &["+65 移动速度", "-10% 最大生命值"]),
+            ("item_dark_carnival_affix_event_npc_tonko_cooldown_reduction", "憨包的冷却时间减少", &["+9% 冷却时间减少", "-30 作用范围"]),
+            ("item_dark_carnival_affix_event_npc_tonko_aoe_bonus", "憨包的作用范围", &["+65 作用范围", "+8% 冷却时间增加"]),
+            ("item_dark_carnival_affix_event_npc_glass_cannon", "玻璃大炮", &["+10% 输出伤害", "-10% 承受伤害"]),
+            ("item_dark_carnival_affix_event_npc_splashy_plunge_str_agi", "深潜", &["+30 力量", "-20 敏捷"]),
+            ("item_dark_carnival_affix_event_npc_splashy_plunge_str_int", "深潜", &["+30 力量", "-20 智力"]),
+            ("item_dark_carnival_affix_event_npc_splashy_plunge_agi_str", "深潜", &["+30 敏捷", "-20 力量"]),
+            ("item_dark_carnival_affix_event_npc_splashy_plunge_agi_int", "深潜", &["+30 敏捷", "-20 智力"]),
+            ("item_dark_carnival_affix_event_npc_splashy_plunge_int_str", "深潜", &["+30 智力", "-20 力量"]),
+            ("item_dark_carnival_affix_event_npc_splashy_plunge_int_agi", "深潜", &["+30 智力", "-20 敏捷"]),
+            ("item_dark_carnival_affix_event_npc_splashy_splash_str_agi", "浅溅", &["+10 力量", "-5 敏捷"]),
+            ("item_dark_carnival_affix_event_npc_splashy_splash_str_int", "浅溅", &["+10 力量", "-5 智力"]),
+            ("item_dark_carnival_affix_event_npc_splashy_splash_agi_str", "浅溅", &["+10 敏捷", "-5 力量"]),
+            ("item_dark_carnival_affix_event_npc_splashy_splash_agi_int", "浅溅", &["+10 敏捷", "-5 智力"]),
+            ("item_dark_carnival_affix_event_npc_splashy_splash_int_str", "浅溅", &["+10 智力", "-5 力量"]),
+            ("item_dark_carnival_affix_event_npc_splashy_splash_int_agi", "浅溅", &["+10 智力", "-5 敏捷"]),
+            ("item_dark_carnival_affix_event_npc_life_broker_shop_discount", "诅咒特价", &["+10% 商店折扣", "-15% 最大魔法值"]),
+            ("item_dark_carnival_affix_event_npc_zappy_spell_amp", "闪闪的技能增强", &["+8% 技能增强"]),
+            ("item_dark_carnival_affix_event_npc_zappy_magic_resistance", "闪闪的魔法抗性", &["+15% 魔法抗性"]),
+        ];
+        assert_eq!(cases_zh.len(), 20);
+        for &(expected_id, title_zh, stats_zh) in cases_zh {
+            let mut raw = vec![
+                Line { s: title_zh.into(), x: 0.65, y: 0.515, w: 0.08, h: 0.015, raw: String::new() },
+            ];
+            let mut y = 0.535;
+            for &st in stats_zh {
+                raw.push(Line { s: st.into(), x: 0.65, y, w: 0.08, h: 0.014, raw: String::new() });
+                y += 0.016;
+            }
+            raw.push(Line { s: "远古".into(), x: 0.65, y: y + 0.008, w: 0.03, h: 0.014, raw: String::new() });
+            raw.push(Line { s: "选择槽孔应用这个强化至".into(), x: 0.62, y: 0.625, w: 0.14, h: 0.016, raw: String::new() });
+            let sc = mom::read::Screen { ar: 16.0 / 9.0, lines: tongue.screen(raw), ..Default::default() };
+            let got = mom::read::read_socket_picker_augment(mom_zh, &sc, "npc_dota_hero_sniper")
+                .unwrap_or_else(|| panic!("ZH EventNPC failed to parse: {expected_id} ({title_zh})"));
+            assert_eq!(got.id, expected_id, "ZH EventNPC mismatch for {title_zh} {stats_zh:?}");
+            assert_eq!(got.tier, 5, "ZH Ancient tier must be 5 for {expected_id}");
+        }
+
+        // EN leading-number verification (including Splashy & Keeno)
+        let cases_en: &[(&str, &str, &[&str])] = &[
+            ("item_dark_carnival_affix_event_npc_tonko_cooldown_reduction", "Keeno's Cooldown Reduction", &["+9% Cooldown Reduction", "-30 Area of Effect"]),
+            ("item_dark_carnival_affix_event_npc_splashy_plunge_agi_str", "Plunge: +AGI / -STR", &["+30 Agility", "-20 Strength"]),
+            ("item_dark_carnival_affix_event_npc_splashy_splash_int_agi", "Splash: +INT / -AGI", &["+10 Intelligence", "-5 Agility"]),
+            ("item_dark_carnival_affix_event_npc_glass_cannon", "Glass Cannon", &["+10% Outgoing Damage", "-10% Incoming Damage"]),
+        ];
+        for &(expected_id, title_en, stats_en) in cases_en {
+            let mut raw = vec![
+                Line { s: title_en.into(), x: 0.65, y: 0.515, w: 0.10, h: 0.015, raw: String::new() },
+            ];
+            let mut y = 0.535;
+            for &st in stats_en {
+                raw.push(Line { s: st.into(), x: 0.65, y, w: 0.10, h: 0.014, raw: String::new() });
+                y += 0.016;
+            }
+            raw.push(Line { s: "ANCIENT".into(), x: 0.65, y: y + 0.008, w: 0.04, h: 0.014, raw: String::new() });
+            raw.push(Line { s: "SELECT A SOCKET TO APPLY THIS AUGMENT TO".into(), x: 0.60, y: 0.625, w: 0.18, h: 0.016, raw: String::new() });
+            let sc = mom::read::Screen { ar: 16.0 / 9.0, lines: raw, ..Default::default() };
+            let got = mom::read::read_socket_picker_augment(&mom_en, &sc, "npc_dota_hero_sniper")
+                .unwrap_or_else(|| panic!("EN EventNPC failed to parse: {expected_id}"));
+            assert_eq!(got.id, expected_id);
+            assert_eq!(got.tier, 5);
+        }
+
+        // 3. SkillAffinity::General & zero R1..=R12 pollution interception
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("embedded midway_data.json");
+        let hero = "npc_dota_hero_sniper";
+        let arch = "sniper_sniper_headshot";
+        let profile = db.classify_arch_skills(hero, arch);
+        for a in &event_affixes {
+            let (aff, w) = db.classify_affix_affinity(hero, arch, &profile, &a.id);
+            assert_eq!(
+                aff,
+                crate::core::midway::data::SkillAffinity::General,
+                "EventNPC {} must classify as SkillAffinity::General",
+                a.id
+            );
+            assert_eq!(w, 0.0);
+        }
+        // In R6 (R1..=R12), with only a permanent core item holding an open socket, EventNPC
+        // must NEVER trigger HoldAvoidPollution!
+        let bag = vec!["item_dc_ballista".to_string()];
+        let starred = vec!["item_dc_ballista".to_string()];
+        let ctx = crate::core::midway::augment::AugmentCtx {
+            hero_npc: hero,
+            archetype_id: arch,
+            round: 6,
+            bag: &bag,
+            starred_targets: &starred,
+            ..Default::default()
+        };
+        let place_res = crate::core::midway::augment::evaluate_placement(
+            &db,
+            &ctx,
+            "item_dark_carnival_affix_event_npc_tonko_cooldown_reduction",
+        );
+        assert!(
+            !matches!(
+                place_res,
+                crate::core::midway::augment::AugmentPlacement::HoldAvoidPollution
+                    | crate::core::midway::augment::AugmentPlacement::DisposableTransition { .. }
+            ),
+            "EventNPC must never be intercepted as skill-pool pollution in R1..=R12: {place_res:?}"
+        );
+    }
+
 
     #[test]
     fn v035_read_short_3char_affixes_and_gyro_homing_missile_damage() {
