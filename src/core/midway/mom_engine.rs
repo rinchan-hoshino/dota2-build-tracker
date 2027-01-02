@@ -1087,13 +1087,47 @@ pub fn apply_archetype_reward_deltas_full(
     // Valid low-cost non-core, non-antique sacrificial transition items (`cost < 2600`):
     // - Rubick `give_item`: cheapest valid non-core non-antique `cost < 2600` transition item.
     // - Recycleseus `scrap`: additionally requires real `used_sockets > 0` (must actually hold augments to salvage!).
+    // Build-aware sacrificial item filter for Rubick `give_item` and Recycleseus `scrap`:
+    // - When starred targets are active, protect starred kit items AND `SharedBagLedger`-claimed
+    //   components of unfinished starred kit items (no static `cost >= 2600` wall).
+    // - When no starred targets are set, fall back to `cost >= 2600` + top-kit core protection.
+    let starred_vec: Vec<String> = ctx.starred_items.iter().cloned().collect();
+    let mut bag_slots_9: [Option<String>; 9] = Default::default();
+    for (i, id) in equip_items.iter().take(9).enumerate() {
+        bag_slots_9[i] = Some((*id).to_string());
+    }
+    let wait_plan = if !starred_vec.is_empty() {
+        Some(crate::core::midway::socket_ev::estimate_starred_wait_rounds(
+            db,
+            hero_npc,
+            arch_id,
+            &bag_slots_9,
+            &starred_vec,
+            ctx.round,
+            0,
+            6,
+            1.0,
+        ))
+    } else {
+        None
+    };
+
     let mut give_candidates: Vec<(&str, i32)> = equip_items
         .iter()
-        .copied()
-        .filter_map(|id| {
+        .enumerate()
+        .filter_map(|(idx, &id)| {
             let it = db.item(id)?;
-            if it.category == crate::core::midway::data::ItemCategory::Antique
-                || it.cost >= 2600
+            if it.category == crate::core::midway::data::ItemCategory::Antique {
+                return None;
+            }
+            if let Some(ref plan) = wait_plan {
+                let is_starred = plan.starred_set.contains(it.id.as_str());
+                let is_claimed_comp =
+                    idx < 9 && plan.claimed_component_owner[idx].is_some();
+                if is_starred || is_claimed_comp {
+                    return None;
+                }
+            } else if it.cost >= 2600
                 || is_core_or_component_item(db, hero_npc, arch_id, ctx.starred_items, id)
             {
                 return None;
@@ -1109,6 +1143,148 @@ pub fn apply_archetype_reward_deltas_full(
         .copied()
         .find(|&(id, _)| real_item_used_sockets(id).unwrap_or(0) > 0)
         .map(|(id, _)| id);
+
+    // Precompute live bag EV helpers for Pogo (`ScrollDealer`) and Doozy.
+    let eff_starred_for_ev: Vec<String> = if !starred_vec.is_empty() {
+        starred_vec.clone()
+    } else {
+        db.arch_kits(hero_npc, arch_id)
+            .first()
+            .map(|k| k.items.to_vec())
+            .unwrap_or_default()
+    };
+    let mut kit_items_set: HashSet<&str> = HashSet::new();
+    let mut kit_comps_set: HashSet<String> = HashSet::new();
+    for s in &eff_starred_for_ev {
+        let canon = db.item(s).map(|i| i.id.as_str()).unwrap_or(s.as_str());
+        kit_items_set.insert(canon);
+        crate::core::midway::augment::collect_recipe_components(db, canon, &mut kit_comps_set);
+    }
+    let live_bag_owned: Vec<String> = raw_bag_ids.iter().map(|s| (*s).to_string()).collect();
+    let live_aug_ctx = crate::core::midway::augment::AugmentCtx {
+        hero_npc,
+        archetype_id: arch_id,
+        round: ctx.round,
+        bag: &live_bag_owned,
+        starred_targets: &eff_starred_for_ev,
+        starred_augments: ctx.starred_augments,
+        has_shard: ctx.has_perm_shard,
+        has_scepter: ctx.has_perm_scepter,
+        souvenirs: ctx.souvenirs,
+        used_sockets: ctx.used_sockets,
+        slot_filled_counts: if ctx.bar_item_sockets.is_empty() {
+            None
+        } else {
+            Some(ctx.bar_item_sockets)
+        },
+        owned_skill_stacks: ctx.owned_skill_stacks,
+        owned_augs: ctx.owned_augs,
+        detailed_gears: None,
+        item_slots: Some(&bag_slots_9),
+        slot_visuals: None,
+    };
+
+    let best_live_upgrade_gold: f32 = if !ctx.owned_augs.is_empty() {
+        let mom = embedded_mom_data_zh();
+        let arch_baseline = db.arch_aug_baseline(hero_npc, arch_id);
+        let role = db.effective_stat_bonus_role(hero_npc, arch_id);
+        ctx.owned_augs
+            .iter()
+            .filter_map(|a| {
+                if crate::core::midway::data::is_eldritch_curse_affix_id(&a.id) {
+                    return None;
+                }
+                let t = a.tier as u8;
+                if !(1..=3).contains(&t) {
+                    return None;
+                }
+                let af = db.affix(&a.id)?;
+                let host = a.on.as_deref().unwrap_or("");
+                let w_surv = if host.is_empty() {
+                    0.85
+                } else {
+                    crate::core::midway::pregame::host_remaining_survival_weight(
+                        db,
+                        hero_npc,
+                        arch_id,
+                        &kit_items_set,
+                        &kit_comps_set,
+                        host,
+                        ctx.round,
+                    )
+                };
+                if w_surv <= 0.0 {
+                    return None;
+                }
+                let gain = if af.short == "item_stat_bonus" {
+                    let dp = crate::core::midway::socket_ev::stat_bonus_tier_pct(t + 1)
+                        - crate::core::midway::socket_ev::stat_bonus_tier_pct(t);
+                    let hs = crate::core::midway::augment::stat_bonus_host_score(db, host, role)
+                        .unwrap_or(1800.0);
+                    dp * hs * w_surv
+                } else {
+                    if crate::core::midway::pregame::affix_marginal_tier_gain(mom, &af.id, t) <= 0.0
+                    {
+                        return None;
+                    }
+                    let eb = db.arch_aug_win_delta(hero_npc, arch_id, &af.short).unwrap_or(0.5);
+                    let excess_adj = (eb - 0.5 * arch_baseline).max(0.15);
+                    let dt = (crate::core::midway::augment::affix_tier_rel_scale(&af.id, t + 1)
+                        - crate::core::midway::augment::affix_tier_rel_scale(&af.id, t))
+                    .max(0.0);
+                    excess_adj * 500.0 * dt * w_surv
+                };
+                Some(gain)
+            })
+            .fold(0.0f32, f32::max)
+    } else if has_any_socketed_aug {
+        700.0
+    } else {
+        0.0
+    };
+
+    let cursed_augs_count = ctx
+        .owned_augs
+        .iter()
+        .filter(|a| crate::core::midway::data::is_eldritch_curse_affix_id(&a.id))
+        .count();
+    let best_live_cleanse_gold: f32 = ctx
+        .owned_augs
+        .iter()
+        .filter(|a| crate::core::midway::data::is_eldritch_curse_affix_id(&a.id))
+        .map(|a| {
+            let host = a.on.as_deref().unwrap_or("");
+            let w_surv = if host.is_empty() {
+                0.85
+            } else {
+                crate::core::midway::pregame::host_remaining_survival_weight(
+                    db,
+                    hero_npc,
+                    arch_id,
+                    &kit_items_set,
+                    &kit_comps_set,
+                    host,
+                    ctx.round,
+                )
+            };
+            let sev = db
+                .affix(&a.id)
+                .map(|af| {
+                    if af.global_delta < 0.0 {
+                        af.global_delta.abs().max(0.8) * 500.0
+                    } else {
+                        600.0
+                    }
+                })
+                .unwrap_or(600.0);
+            let unlock = if !host.is_empty() && real_item_empty_sockets(host) == Some(0) {
+                650.0
+            } else {
+                220.0
+            };
+            (sev + unlock) * w_surv
+        })
+        .fold(0.0f32, f32::max);
 
     for card in &mut reward.cards {
         // Always start from immutable raw baseline so repeated calls & archetype switches are 100% idempotent.
@@ -1309,12 +1485,46 @@ pub fn apply_archetype_reward_deltas_full(
             {
                 if ctx.augments_mode.is_custom() {
                     card.win_delta = 0.0;
-                } else if let Some((mean_ev, _max_ev, _cnt)) =
-                    db.owned_souvenir_augment_ev(hero_npc, arch_id, ctx.souvenirs)
+                } else if let Some(souv_pts) =
+                    db.owned_souvenir_augment_pts(hero_npc, arch_id, ctx.souvenirs)
                 {
-                    card.win_delta = (mean_ev * 10.0).round() / 10.0;
+                    card.win_delta = (souv_pts * 10.0).round() / 10.0;
                 } else if let Some(d) = delta {
                     card.win_delta = d;
+                }
+            }
+            "DoorPrize" => {
+                // Preserve contextual synergy/economic delta from `mom/advise.rs` (`raw_win_delta`)
+                // instead of blindly overwriting it with static archetype delta.
+                if let Some(d) = delta {
+                    let blended = if card.raw_win_delta.abs() > 0.001 {
+                        0.75 * d + 0.25 * card.raw_win_delta
+                    } else {
+                        d
+                    };
+                    card.win_delta = (blended * 10.0).round() / 10.0;
+                }
+            }
+            "ScrollDealer" if card.id == "buy" || card.id == "buy_upgrade_tool" => {
+                if let Some(d) = delta {
+                    card.win_delta = d;
+                }
+                if eff_bag_known || !ctx.owned_augs.is_empty() {
+                    let adj = ((best_live_upgrade_gold - 700.0) / 500.0).clamp(-1.5, 2.5);
+                    card.win_delta = ((card.win_delta + adj) * 10.0).round() / 10.0;
+                }
+            }
+            "ScrollDealer" if card.id == "buy_cleanse_tool" => {
+                if let Some(d) = delta {
+                    card.win_delta = d;
+                }
+                if eff_bag_known || !ctx.owned_augs.is_empty() {
+                    let adj = if cursed_augs_count == 0 {
+                        -1.2
+                    } else {
+                        ((best_live_cleanse_gold - 550.0) / 500.0).clamp(-0.8, 2.5)
+                    };
+                    card.win_delta = ((card.win_delta + adj) * 10.0).round() / 10.0;
                 }
             }
             "Scrappy" if card.id == "scrap" => {
@@ -1337,6 +1547,19 @@ pub fn apply_archetype_reward_deltas_full(
                 if let Some(d) = delta {
                     card.win_delta = d;
                 }
+                if eff_bag_known || !ctx.starred_items.is_empty() {
+                    let best_ev = crate::core::midway::socket_ev::best_lifetime_placement_ev_gold(
+                        db,
+                        &live_aug_ctx,
+                        "item_dark_carnival_affix_item_extra_charge",
+                        2,
+                        0,
+                        6,
+                        1.0,
+                    );
+                    let adj = ((best_ev - 900.0) / 500.0).clamp(-1.2, 2.5);
+                    card.win_delta = ((card.win_delta + adj) * 10.0).round() / 10.0;
+                }
                 if let Some(owned_id) = ctx
                     .bag
                     .iter()
@@ -1353,6 +1576,34 @@ pub fn apply_archetype_reward_deltas_full(
                     card.reason = RewardReasonTag::SynergyTarget {
                         item_id: star_id.clone(),
                     };
+                }
+            }
+            "Doozy" if card.id == "amplifier" || card.id == "universal_amplifier" => {
+                if let Some(d) = delta {
+                    card.win_delta = d;
+                }
+                if eff_bag_known || !ctx.starred_items.is_empty() {
+                    let ev_all = crate::core::midway::socket_ev::best_lifetime_placement_ev_gold(
+                        db,
+                        &live_aug_ctx,
+                        "item_dark_carnival_affix_support_all",
+                        2,
+                        0,
+                        6,
+                        1.0,
+                    );
+                    let ev_adj = crate::core::midway::socket_ev::best_lifetime_placement_ev_gold(
+                        db,
+                        &live_aug_ctx,
+                        "item_dark_carnival_affix_support_adjacent",
+                        2,
+                        0,
+                        6,
+                        1.0,
+                    );
+                    let best_ev = ev_all.max(ev_adj);
+                    let adj = ((best_ev - 900.0) / 500.0).clamp(-1.2, 2.5);
+                    card.win_delta = ((card.win_delta + adj) * 10.0).round() / 10.0;
                 }
             }
             "LifeBroker" => {

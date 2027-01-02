@@ -1361,6 +1361,19 @@ impl MidwayDb {
         }
     }
 
+    /// Unified souvenir-augment EV score (`mean_ev * 0.65 + max_ev * 0.35`) shared by Shop Step 3C
+    /// and Crumpy / DoorPrize visitor evaluation.
+    pub fn owned_souvenir_augment_pts(
+        &self,
+        hero_npc: &str,
+        arch_id: &str,
+        owned_souvenirs: &[String],
+    ) -> Option<f32> {
+        let (mean_ev, max_ev, _) =
+            self.owned_souvenir_augment_ev(hero_npc, arch_id, owned_souvenirs)?;
+        Some(mean_ev * 0.65 + max_ev * 0.35)
+    }
+
     /// Resolve official souvenir icon ID from `aug_icon_index`.
     pub fn souvenir_icon_id(&self, id_or_short: &str) -> Option<u16> {
         let idx = &self.raw.aug_icon_index;

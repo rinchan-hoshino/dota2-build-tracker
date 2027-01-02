@@ -2214,84 +2214,7 @@ pub fn resolve_socket_picker_overlay_full(
     let is_starred =
         crate::core::midway::augment::is_augment_starred(db, affix_id, starred_augments);
 
-    // First-principles physical multiplier path for `support_all` and `support_adjacent` in 3×3 Apply:
-    // - `support_adjacent`: enumerates every empty socket `k` on every open-socket carrier and directly
-    //   highlights the exact optimal single circular socket via `socket_picker_gear_rect(place, slot, k)`.
-    // - `support_all`: ranks open-socket high-retention carriers by real socketed augment excess lift
-    //   plus remaining-round expected fills of empty sockets.
     let eff_tier = affix_tier.clamp(1, 4);
-    if aff_short == "item_stat_bonus" {
-        if let Some((slot_idx, replace_k, item_id, _net_gold)) =
-            crate::core::midway::augment::evaluate_stat_bonus_best_slot(db, &aug_ctx, eff_tier)
-        {
-            return if let Some(best_k) = replace_k {
-                SocketPickerOverlay {
-                    affix_id: affix_id.to_string(),
-                    kind: SocketPickerKind::ReplaceSocket,
-                    target_slot: Some(slot_idx as u8),
-                    target_socket_k: Some(best_k),
-                    target_item_id: Some(item_id),
-                    rect: socket_picker_gear_rect_shifted(place, slot_idx, best_k as usize, x_shift),
-                    tag: SocketHintTag::ReplaceSocket,
-                    is_starred,
-                }
-            } else {
-                SocketPickerOverlay {
-                    affix_id: affix_id.to_string(),
-                    kind: SocketPickerKind::BestItem,
-                    target_slot: Some(slot_idx as u8),
-                    target_socket_k: None,
-                    target_item_id: Some(item_id),
-                    rect: socket_picker_cell_rect_shifted(place, slot_idx, x_shift),
-                    tag: SocketHintTag::Socket {
-                        reason: crate::core::midway::augment::PlacementReason::StatBonus,
-                    },
-                    is_starred,
-                }
-            };
-        }
-    } else if aff_short == "support_adjacent" {
-        if let Some((Some(slot_idx), Some(best_k), item_id, _gain)) =
-            crate::core::midway::augment::evaluate_support_adjacent_best_socket(
-                db, &aug_ctx, eff_tier,
-            )
-        {
-            return SocketPickerOverlay {
-                affix_id: affix_id.to_string(),
-                kind: SocketPickerKind::BestItem,
-                target_slot: Some(slot_idx as u8),
-                target_socket_k: Some(best_k),
-                target_item_id: Some(item_id),
-                rect: socket_picker_gear_rect_shifted(place, slot_idx, best_k as usize, x_shift),
-                tag: SocketHintTag::Socket {
-                    reason: crate::core::midway::augment::PlacementReason::AmplifyExisting,
-                },
-                is_starred,
-            };
-        }
-    } else if aff_short == "support_all" {
-        if let Some((Some(slot_idx), item_id, _gain)) =
-            crate::core::midway::augment::evaluate_support_all_best_carrier(
-                db,
-                &aug_ctx,
-                eff_tier.max(2),
-            )
-        {
-            return SocketPickerOverlay {
-                affix_id: affix_id.to_string(),
-                kind: SocketPickerKind::BestItem,
-                target_slot: Some(slot_idx as u8),
-                target_socket_k: None,
-                target_item_id: Some(item_id),
-                rect: socket_picker_cell_rect_shifted(place, slot_idx, x_shift),
-                tag: SocketHintTag::Socket {
-                    reason: crate::core::midway::augment::PlacementReason::AmplifyExisting,
-                },
-                is_starred,
-            };
-        }
-    }
-
     let slot_has_free_socket = |slot_idx: usize, item_id: &str| -> bool {
         if let Some(gears) = slot_gears {
             return gears[slot_idx].empty > 0;
@@ -2307,120 +2230,43 @@ pub fn resolve_socket_picker_overlay_full(
         it.sockets - used > 0
     };
 
-    let starred_ids: HashSet<&str> = starred_targets.iter().map(|s| s.as_str()).collect();
-    let mut starred_comp_ids: HashSet<String> = HashSet::new();
-    for tid in &starred_targets {
-        crate::core::midway::augment::collect_recipe_components(db, tid, &mut starred_comp_ids);
-    }
-
-    match evaluate_placement(db, &aug_ctx, affix_id) {
-        AugmentPlacement::BestItem { item_id, reason } => {
-            if let Some(slot_idx) = eff_slots.iter().enumerate().find_map(|(i, s)| {
-                (s.as_deref() == Some(item_id.as_str())
-                    && slot_gears.is_none_or(|g| g[i].empty > 0))
-                .then_some(i)
-            }) {
-                SocketPickerOverlay {
-                    affix_id: affix_id.to_string(),
-                    kind: SocketPickerKind::BestItem,
-                    target_slot: Some(slot_idx as u8),
-                    target_socket_k: None,
-                    target_item_id: Some(item_id),
-                    rect: socket_picker_cell_rect_shifted(place, slot_idx, x_shift),
-                    tag: SocketHintTag::Socket { reason },
-                    is_starred,
-                }
-            } else {
-                SocketPickerOverlay {
-                    affix_id: affix_id.to_string(),
-                    kind: SocketPickerKind::Unusable,
-                    target_slot: None,
-                    target_socket_k: None,
-                    target_item_id: None,
-                    rect: socket_picker_close_btn_rect_shifted(place, x_shift),
-                    tag: SocketHintTag::FullHold,
-                    is_starred,
-                }
-            }
-        }
-        AugmentPlacement::BestComponent {
-            component_id,
-            final_item_id,
-            ..
-        } => {
-            // When the bag holds multiple copies of the same component (one full, one open),
-            // verify the matched slot actually has a free socket instead of blindly taking the first match.
-            let slot_idx = if let Some(gears) = slot_gears {
-                eff_slots.iter().enumerate().find_map(|(i, s)| {
-                    (s.as_deref() == Some(component_id.as_str()) && gears[i].empty > 0)
-                        .then_some(i)
-                })
-            } else {
-                let cap = db.item(&component_id).map(|it| it.sockets).unwrap_or(0);
-                let mut rem_used: i32 = used_sockets
-                    .iter()
-                    .filter(|(k, _)| k == &component_id)
-                    .map(|(_, c)| *c)
-                    .sum();
-                let mut chosen = None;
-                for (i, s) in eff_slots.iter().enumerate() {
-                    if s.as_deref() == Some(component_id.as_str()) {
-                        if rem_used < cap {
-                            chosen = Some(i);
-                            break;
-                        }
-                        rem_used = (rem_used - cap).max(0);
-                    }
-                }
-                chosen.or_else(|| {
-                    eff_slots
-                        .iter()
-                        .enumerate()
-                        .find_map(|(i, s)| (s.as_deref() == Some(component_id.as_str())).then_some(i))
-                })
+    // 1) Check hard precondition gates & non-item weight-pollution interception first.
+    let placement = evaluate_placement(db, &aug_ctx, affix_id);
+    match &placement {
+        AugmentPlacement::Unusable(reason)
+            if !matches!(
+                reason,
+                crate::core::midway::augment::UnusableReason::NoEmptySocket
+                    | crate::core::midway::augment::UnusableReason::NoCompatibleTarget
+            ) =>
+        {
+            return SocketPickerOverlay {
+                affix_id: affix_id.to_string(),
+                kind: SocketPickerKind::Unusable,
+                target_slot: None,
+                target_socket_k: None,
+                target_item_id: None,
+                rect: socket_picker_close_btn_rect_shifted(place, x_shift),
+                tag: SocketHintTag::Unusable(*reason),
+                is_starred,
             };
-            if let Some(slot_idx) = slot_idx {
-                SocketPickerOverlay {
-                    affix_id: affix_id.to_string(),
-                    kind: SocketPickerKind::BestItem,
-                    target_slot: Some(slot_idx as u8),
-                    target_socket_k: None,
-                    target_item_id: Some(component_id),
-                    rect: socket_picker_cell_rect_shifted(place, slot_idx, x_shift),
-                    tag: SocketHintTag::InheritTo { final_item_id },
-                    is_starred,
-                }
-            } else {
-                SocketPickerOverlay {
-                    affix_id: affix_id.to_string(),
-                    kind: SocketPickerKind::Unusable,
-                    target_slot: None,
-                    target_socket_k: None,
-                    target_item_id: None,
-                    rect: socket_picker_close_btn_rect_shifted(place, x_shift),
-                    tag: SocketHintTag::HoldFor {
-                        item_id: final_item_id,
-                    },
-                    is_starred,
-                }
-            }
         }
         AugmentPlacement::DisposableTransition { item_id } => {
-            // Pick an open-socket slot holding the disposable transition item (preferring backpack slots 6..9
-            // on ties so main-bar core gear stays undisturbed).
             let slot_idx = eff_slots
                 .iter()
                 .enumerate()
-                .filter(|&(i, s)| s.as_deref() == Some(item_id.as_str()) && slot_has_free_socket(i, &item_id))
+                .filter(|&(i, s)| {
+                    s.as_deref() == Some(item_id.as_str()) && slot_has_free_socket(i, item_id)
+                })
                 .max_by_key(|&(i, _)| (i >= 6, std::cmp::Reverse(i)))
                 .map(|(i, _)| i);
-            if let Some(slot_idx) = slot_idx {
+            return if let Some(slot_idx) = slot_idx {
                 SocketPickerOverlay {
                     affix_id: affix_id.to_string(),
                     kind: SocketPickerKind::TransitionCarrier,
                     target_slot: Some(slot_idx as u8),
                     target_socket_k: None,
-                    target_item_id: Some(item_id),
+                    target_item_id: Some(item_id.clone()),
                     rect: socket_picker_cell_rect_shifted(place, slot_idx, x_shift),
                     tag: SocketHintTag::TransitionSellClear,
                     is_starred,
@@ -2436,112 +2282,164 @@ pub fn resolve_socket_picker_overlay_full(
                     tag: SocketHintTag::HoldAvoidPollution,
                     is_starred,
                 }
-            }
-        }
-        AugmentPlacement::HoldAvoidPollution => SocketPickerOverlay {
-            affix_id: affix_id.to_string(),
-            kind: SocketPickerKind::Unusable,
-            target_slot: None,
-            target_socket_k: None,
-            target_item_id: None,
-            rect: socket_picker_close_btn_rect_shifted(place, x_shift),
-            tag: SocketHintTag::HoldAvoidPollution,
-            is_starred,
-        },
-        AugmentPlacement::AnySocket => {
-            // Weight-aware placement for Tier A (Positive Lock) and Tier C (Endgame R13+):
-            // - Positive Lock (R1..=R12 CoreSkill or positive SupportSkill): lock into starred core / core component
-            //   to compound Valve's `+0.25/stack` roll weight (`核心·锁权重` / `继承·锁权重`).
-            // - Endgame (R13+): zero future roll pollution; allow filling any open socket (preferring non-core for
-            //   off-build affixes, else starred core -> core component -> any open socket).
-            let arch_role = db.archetype_role(hero_npc, &board.archetype_id);
-            let aff_opt = db.affix(affix_id);
-            let is_non_item = aff_opt.is_some_and(|a| a.pool != "Item");
-            let (positive_weight_lock, is_endgame_offbuild) = if is_non_item {
-                let short = aff_opt.map(|a| a.short.as_str()).unwrap_or(affix_id);
-                let profile = db.classify_arch_skills(hero_npc, &board.archetype_id);
-                let (affinity, _) =
-                    db.classify_affix_affinity(hero_npc, &board.archetype_id, &profile, short);
-                let delta = db.arch_aug_excess_utility(hero_npc, &board.archetype_id, short);
-                let pos_lock = round < 13
-                    && (affinity == crate::core::midway::data::SkillAffinity::CoreSkill
-                        || (affinity == crate::core::midway::data::SkillAffinity::SupportSkill
-                            && delta > 0.0));
-                let eg_off = round >= 13
-                    && !is_starred
-                    && (affinity == crate::core::midway::data::SkillAffinity::OffBuildSkill
-                        || (affinity == crate::core::midway::data::SkillAffinity::SupportSkill
-                            && delta <= 0.0));
-                (pos_lock, eg_off)
-            } else {
-                (false, false)
             };
+        }
+        AugmentPlacement::HoldAvoidPollution => {
+            return SocketPickerOverlay {
+                affix_id: affix_id.to_string(),
+                kind: SocketPickerKind::Unusable,
+                target_slot: None,
+                target_socket_k: None,
+                target_item_id: None,
+                rect: socket_picker_close_btn_rect_shifted(place, x_shift),
+                tag: SocketHintTag::HoldAvoidPollution,
+                is_starred,
+            };
+        }
+        _ => {}
+    }
 
-            let best_slot = eff_slots
-                .iter()
-                .enumerate()
-                .filter_map(|(i, opt)| {
-                    let id = opt.as_deref()?;
-                    if !slot_has_free_socket(i, id) {
-                        return None;
-                    }
-                    let it = db.item(id)?;
-                    let is_starred_item = starred_ids.contains(id);
-                    let is_starred_comp = starred_comp_ids.contains(id);
-                    let tier_bonus = if is_endgame_offbuild {
-                        // R13+ endgame liquidation: prefer non-core open sockets first, then starred open sockets.
-                        if !is_starred_item && !is_starred_comp {
-                            200_000
-                        } else if is_starred_item {
-                            100_000
-                        } else {
-                            50_000
-                        }
-                    } else if is_starred_item {
-                        200_000
-                    } else if is_starred_comp {
-                        100_000
-                    } else if !starred_ids.is_empty() && round < 13 {
-                        // Before R13, do not waste a positive core skill augment on a disposable transition item.
-                        return None;
-                    } else {
-                        0
-                    };
-                    let main_bag_bonus = if i < 6 { 10_000 } else { 0 };
-                    let is_comp = is_starred_comp && !is_starred_item;
-                    let is_core = is_starred_item || is_starred_comp;
-                    let stat_score = it.stat_passive_gold_value_for_role(arch_role).round() as i32;
-                    Some((
-                        i,
-                        id.to_string(),
-                        is_comp,
-                        is_core,
-                        tier_bonus + main_bag_bonus + stat_score,
-                    ))
-                })
-                .max_by_key(|&(_, _, _, _, score)| score);
+    // 2) Unified orthogonal gold-EV comparison across all 4 actions:
+    //    ApplyComponent, ApplyEmpty, ReplaceSocket, and HoldFor(H_future).
+    let aff_opt = db.affix(affix_id);
+    let is_item_pool = aff_opt.is_some_and(|a| a.pool == "Item");
+    let positive_weight_lock = if !is_item_pool {
+        let short = aff_opt.map(|a| a.short.as_str()).unwrap_or(aff_short);
+        let profile = db.classify_arch_skills(hero_npc, &board.archetype_id);
+        let (affinity, _) =
+            db.classify_affix_affinity(hero_npc, &board.archetype_id, &profile, short);
+        let delta = db.arch_aug_excess_utility(hero_npc, &board.archetype_id, short);
+        round < 13
+            && (affinity == crate::core::midway::data::SkillAffinity::CoreSkill
+                || (affinity == crate::core::midway::data::SkillAffinity::SupportSkill
+                    && delta > 0.0))
+    } else {
+        false
+    };
 
-            if let Some((slot_idx, item_id, is_comp, is_core, _)) = best_slot {
-                let tag = if positive_weight_lock && is_core {
-                    SocketHintTag::CoreLockWeight {
-                        is_component: is_comp,
-                    }
-                } else if is_comp {
-                    SocketHintTag::InheritAny
+    let item_reason_for = |target_id: &str| -> crate::core::midway::augment::PlacementReason {
+        match aff_short {
+            "item_stat_bonus" => crate::core::midway::augment::PlacementReason::StatBonus,
+            "support_all" | "support_adjacent" => {
+                crate::core::midway::augment::PlacementReason::AmplifyExisting
+            }
+            "item_active_bonus" => crate::core::midway::augment::PlacementReason::ActiveBonus,
+            "item_extra_charge" => {
+                if crate::core::midway::augment::is_passive_charge_synergy_item(target_id) {
+                    crate::core::midway::augment::PlacementReason::PassiveCharge
                 } else {
-                    SocketHintTag::SocketAny
-                };
-                SocketPickerOverlay {
-                    affix_id: affix_id.to_string(),
-                    kind: SocketPickerKind::AnySocket,
-                    target_slot: Some(slot_idx as u8),
-                    target_socket_k: None,
-                    target_item_id: Some(item_id),
-                    rect: socket_picker_cell_rect_shifted(place, slot_idx, x_shift),
-                    tag,
-                    is_starred,
+                    crate::core::midway::augment::PlacementReason::ExtraCharge
                 }
-            } else {
+            }
+            _ => crate::core::midway::augment::PlacementReason::Synergy,
+        }
+    };
+
+    if let Some(ev) = crate::core::midway::socket_ev::evaluate_best_socket_action(
+        db, &aug_ctx, affix_id, eff_tier, 0, 6, 1.0,
+    ) {
+        return match ev.kind {
+            crate::core::midway::socket_ev::SocketActionKind::ApplyComponent {
+                slot_idx,
+                item_id,
+                target_item_id,
+                target_socket_k,
+            } => {
+                let rect = if let Some(k) = target_socket_k {
+                    socket_picker_gear_rect_shifted(place, slot_idx, k as usize, x_shift)
+                } else {
+                    socket_picker_cell_rect_shifted(place, slot_idx, x_shift)
+                };
+                if is_item_pool {
+                    SocketPickerOverlay {
+                        affix_id: affix_id.to_string(),
+                        kind: SocketPickerKind::BestItem,
+                        target_slot: Some(slot_idx as u8),
+                        target_socket_k,
+                        target_item_id: Some(item_id),
+                        rect,
+                        tag: SocketHintTag::InheritTo {
+                            final_item_id: target_item_id,
+                        },
+                        is_starred,
+                    }
+                } else {
+                    let tag = if positive_weight_lock {
+                        SocketHintTag::CoreLockWeight { is_component: true }
+                    } else {
+                        SocketHintTag::InheritAny
+                    };
+                    SocketPickerOverlay {
+                        affix_id: affix_id.to_string(),
+                        kind: SocketPickerKind::AnySocket,
+                        target_slot: Some(slot_idx as u8),
+                        target_socket_k,
+                        target_item_id: Some(item_id),
+                        rect,
+                        tag,
+                        is_starred,
+                    }
+                }
+            }
+            crate::core::midway::socket_ev::SocketActionKind::ApplyEmpty {
+                slot_idx,
+                item_id,
+                target_socket_k,
+                is_permanent,
+            } => {
+                let rect = if let Some(k) = target_socket_k {
+                    socket_picker_gear_rect_shifted(place, slot_idx, k as usize, x_shift)
+                } else {
+                    socket_picker_cell_rect_shifted(place, slot_idx, x_shift)
+                };
+                if is_item_pool {
+                    let reason = item_reason_for(&item_id);
+                    SocketPickerOverlay {
+                        affix_id: affix_id.to_string(),
+                        kind: SocketPickerKind::BestItem,
+                        target_slot: Some(slot_idx as u8),
+                        target_socket_k,
+                        target_item_id: Some(item_id),
+                        rect,
+                        tag: SocketHintTag::Socket { reason },
+                        is_starred,
+                    }
+                } else {
+                    let tag = if positive_weight_lock && is_permanent {
+                        SocketHintTag::CoreLockWeight {
+                            is_component: false,
+                        }
+                    } else {
+                        SocketHintTag::SocketAny
+                    };
+                    SocketPickerOverlay {
+                        affix_id: affix_id.to_string(),
+                        kind: SocketPickerKind::AnySocket,
+                        target_slot: Some(slot_idx as u8),
+                        target_socket_k,
+                        target_item_id: Some(item_id),
+                        rect,
+                        tag,
+                        is_starred,
+                    }
+                }
+            }
+            crate::core::midway::socket_ev::SocketActionKind::ReplaceSocket {
+                slot_idx,
+                socket_k,
+                item_id,
+                ..
+            } => SocketPickerOverlay {
+                affix_id: affix_id.to_string(),
+                kind: SocketPickerKind::ReplaceSocket,
+                target_slot: Some(slot_idx as u8),
+                target_socket_k: Some(socket_k),
+                target_item_id: Some(item_id),
+                rect: socket_picker_gear_rect_shifted(place, slot_idx, socket_k as usize, x_shift),
+                tag: SocketHintTag::ReplaceSocket,
+                is_starred,
+            },
+            crate::core::midway::socket_ev::SocketActionKind::HoldFor { item_id } => {
                 SocketPickerOverlay {
                     affix_id: affix_id.to_string(),
                     kind: SocketPickerKind::Unusable,
@@ -2549,84 +2447,29 @@ pub fn resolve_socket_picker_overlay_full(
                     target_socket_k: None,
                     target_item_id: None,
                     rect: socket_picker_close_btn_rect_shifted(place, x_shift),
-                    tag: if !starred_ids.is_empty() {
-                        SocketHintTag::FullHold
-                    } else {
-                        SocketHintTag::Unusable(
-                            crate::core::midway::augment::UnusableReason::NoEmptySocket,
-                        )
-                    },
+                    tag: SocketHintTag::HoldFor { item_id },
                     is_starred,
                 }
             }
-        }
-        AugmentPlacement::ReserveForStarred { item_id, .. } => SocketPickerOverlay {
-            affix_id: affix_id.to_string(),
-            kind: SocketPickerKind::Unusable,
-            target_slot: None,
-            target_socket_k: None,
-            target_item_id: None,
-            rect: socket_picker_close_btn_rect_shifted(place, x_shift),
-            tag: SocketHintTag::HoldFor { item_id },
-            is_starred,
-        },
-        AugmentPlacement::Unusable(reason) => {
-            // Endgame all-full replacement fallback for generic/hero/souvenir augments:
-            // when all 6 main-bar items have `empty == 0` and `incoming_tier > min_clean_tier`,
-            // recommend overwriting the lowest-tier clean socket instead of falsely reporting `NoEmptySocket`.
-            if reason == crate::core::midway::augment::UnusableReason::NoEmptySocket {
-                if let Some(dg) = detailed_gears {
-                    let best_rep = eff_slots
-                        .iter()
-                        .enumerate()
-                        .take(6)
-                        .filter_map(|(i, opt)| {
-                            let id = opt.as_deref()?;
-                            let it = db.item(id)?;
-                            let (best_k, min_tier) =
-                                crate::core::midway::augment::find_lowest_clean_socket(&dg[i])?;
-                            if eff_tier <= min_tier {
-                                return None;
-                            }
-                            let is_core = starred_ids.contains(id);
-                            Some((i, best_k, id.to_string(), is_core, min_tier, it.cost))
-                        })
-                        .max_by(|a, b| {
-                            a.3.cmp(&b.3)
-                                .then_with(|| b.4.cmp(&a.4))
-                                .then_with(|| a.5.cmp(&b.5))
-                                .then_with(|| b.0.cmp(&a.0))
-                        });
-                    if let Some((slot_idx, best_k, item_id, _, _, _)) = best_rep {
-                        return SocketPickerOverlay {
-                            affix_id: affix_id.to_string(),
-                            kind: SocketPickerKind::ReplaceSocket,
-                            target_slot: Some(slot_idx as u8),
-                            target_socket_k: Some(best_k),
-                            target_item_id: Some(item_id),
-                            rect: socket_picker_gear_rect_shifted(
-                                place,
-                                slot_idx,
-                                best_k as usize,
-                                x_shift,
-                            ),
-                            tag: SocketHintTag::ReplaceSocket,
-                            is_starred,
-                        };
-                    }
-                }
-            }
-            SocketPickerOverlay {
-                affix_id: affix_id.to_string(),
-                kind: SocketPickerKind::Unusable,
-                target_slot: None,
-                target_socket_k: None,
-                target_item_id: None,
-                rect: socket_picker_close_btn_rect_shifted(place, x_shift),
-                tag: SocketHintTag::Unusable(reason),
-                is_starred,
-            }
-        }
+        };
+    }
+
+    let fallback_tag = if !is_item_pool && !starred_targets.is_empty() {
+        SocketHintTag::FullHold
+    } else if is_item_pool {
+        SocketHintTag::Unusable(crate::core::midway::augment::UnusableReason::NoCompatibleTarget)
+    } else {
+        SocketHintTag::Unusable(crate::core::midway::augment::UnusableReason::NoEmptySocket)
+    };
+    SocketPickerOverlay {
+        affix_id: affix_id.to_string(),
+        kind: SocketPickerKind::Unusable,
+        target_slot: None,
+        target_socket_k: None,
+        target_item_id: None,
+        rect: socket_picker_close_btn_rect_shifted(place, x_shift),
+        tag: fallback_tag,
+        is_starred,
     }
 }
 
@@ -2762,69 +2605,35 @@ pub fn resolve_socket_picker_tool_overlay(
         crate::core::midway::augment::collect_recipe_components(db, tid, &mut kit_components);
     }
 
-    let owned_souv_ids: HashSet<&str> = souvenirs
-        .iter()
-        .filter_map(|s| db.souvenir(s).map(|sv| sv.id.as_str()))
-        .collect();
-    let mom = crate::core::midway::mom_engine::embedded_mom_data_zh();
-
     match mode {
         SocketPickerMode::Cleanse => {
-            // Rank cursed sockets: permanent active-kit host (`w_surv`) first (selling a disposable
-            // transition item destroys its curse for free), then pure Eldritch curse (occupies a
-            // whole socket on a permanent item) and host item value.
-            let mut best: Option<(f32, usize, u8, String, String, bool)> = None;
-            for (slot_idx, gears) in detailed_gears.iter().enumerate() {
-                let Some(item_id) = eff_slots[slot_idx].as_deref() else {
-                    continue;
+            if let Some(ev) = crate::core::midway::socket_ev::evaluate_best_cleanse_target(
+                db,
+                hero_npc,
+                &board.archetype_id,
+                round,
+                &eff_slots,
+                &kit_items,
+                &kit_components,
+                detailed_gears,
+                owned_augs,
+                true,
+            ) {
+                return SocketPickerOverlay {
+                    affix_id: ev.affix_id,
+                    kind: SocketPickerKind::CleanseSocket,
+                    target_slot: Some(ev.slot_idx as u8),
+                    target_socket_k: Some(ev.socket_k),
+                    target_item_id: Some(ev.item_id),
+                    rect: socket_picker_gear_rect_shifted(
+                        place,
+                        ev.slot_idx,
+                        ev.socket_k as usize,
+                        x_shift,
+                    ),
+                    tag: SocketHintTag::CleanseSocket,
+                    is_starred: false,
                 };
-                let w_surv = host_remaining_survival_weight(
-                    db,
-                    hero_npc,
-                    &board.archetype_id,
-                    &kit_items,
-                    &kit_components,
-                    item_id,
-                    round,
-                );
-                for g in gears {
-                    if !g.is_cursed {
-                        continue;
-                    }
-                    // Skip disposable 0%-retention transition items unless no permanent item is cursed.
-                    let item_cost = db.item(item_id).map(|i| i.cost as f32).unwrap_or(0.0);
-                    let pure_tie = if g.is_pure_eldritch { 0.05 } else { 0.0 };
-                    let score = w_surv * 100.0 + pure_tie + (item_cost / 100_000.0);
-                    let affix_id = if g.is_pure_eldritch {
-                        "item_dark_carnival_affix_eldritch_curse".to_string()
-                    } else {
-                        "item_dark_carnival_affix_eldritch_attached".to_string()
-                    };
-                    if best.as_ref().is_none_or(|b| score > b.0) {
-                        best = Some((
-                            score,
-                            slot_idx,
-                            g.socket_k,
-                            item_id.to_string(),
-                            affix_id,
-                            false,
-                        ));
-                    }
-                }
-            }
-            if let Some((score, slot_idx, socket_k, item_id, affix_id, is_starred)) = best {
-                if score > 0.0 {
-                    return SocketPickerOverlay {
-                        affix_id,
-                        kind: SocketPickerKind::CleanseSocket,
-                        target_slot: Some(slot_idx as u8),
-                        target_socket_k: Some(socket_k),
-                        target_item_id: Some(item_id),
-                        rect: socket_picker_gear_rect_shifted(place, slot_idx, socket_k as usize, x_shift),
-                        tag: SocketHintTag::CleanseSocket,
-                        is_starred,
-                    };
-                }
             }
             SocketPickerOverlay {
                 affix_id: String::new(),
@@ -2838,197 +2647,38 @@ pub fn resolve_socket_picker_tool_overlay(
             }
         }
         SocketPickerMode::Upgrade | SocketPickerMode::Apply => {
-            // In `Upgrade` mode the socket is already occupied and the upgrade tool is already
-            // held, so upgrading T -> T+1 consumes neither gold nor an empty socket. Do not
-            // subtract `arch_aug_baseline` (the empty-socket opportunity cost); use raw archetype
-            // win-rate delta so any genuinely positive upgrade remains eligible.
-            let affix_lift = |af: &crate::core::midway::data::MidwayAffix| -> f32 {
-                if mode == SocketPickerMode::Upgrade {
-                    if let Some(raw_delta) =
-                        db.arch_aug_win_delta(hero_npc, &board.archetype_id, &af.short)
-                    {
-                        return raw_delta;
-                    }
-                }
-                crate::core::midway::compute_augment_causal_score(
-                    db,
-                    hero_npc,
-                    &board.archetype_id,
-                    af,
-                    0.0,
-                )
-                .0
-            };
-
-            // Track which `owned_augs` entries have already been matched to avoid double-binding.
-            let mut used_tracked: Vec<bool> = vec![false; owned_augs.len()];
-            let mut best: Option<(f32, usize, u8, u8, String, String, bool)> = None;
-
-            for (slot_idx, gears) in detailed_gears.iter().enumerate() {
-                let Some(item_id) = eff_slots[slot_idx].as_deref() else {
-                    continue;
-                };
-                let canon_item = db.item(item_id).map(|i| i.id.as_str()).unwrap_or(item_id);
-                let w_surv = host_remaining_survival_weight(
-                    db,
-                    hero_npc,
-                    &board.archetype_id,
-                    &kit_items,
-                    &kit_components,
-                    canon_item,
-                    round,
-                );
-                if w_surv <= 0.0 {
-                    continue;
-                }
-
-                for g in gears {
-                    if g.is_pure_eldritch || !(1..=3).contains(&g.tier) {
-                        continue;
-                    }
-
-                    // 1. Try exact match against session-tracked `owned_augs` first.
-                    let tracked_match = g.matched_icon_id.and_then(|iid| {
-                        owned_augs
-                            .iter()
-                            .enumerate()
-                            .filter(|(idx, a)| {
-                                !used_tracked[*idx]
-                                    && !crate::core::midway::data::is_eldritch_curse_affix_id(&a.id)
-                                    && db.affix(&a.id).is_some_and(|af| {
-                                        db.aug_icon_id(&af.id, &af.target)
-                                            .or_else(|| db.aug_icon_id(&af.short, ""))
-                                            == Some(iid)
-                                    })
-                            })
-                            .max_by_key(|(_, a)| {
-                                let host_ok = a
-                                    .on
-                                    .as_deref()
-                                    .and_then(|o| db.item(o).map(|i| i.id.as_str()).or(Some(o)))
-                                    == Some(canon_item);
-                                let tier_ok = a.tier == g.tier as usize;
-                                (host_ok, tier_ok)
-                            })
-                            .map(|(idx, a)| (idx, a.id.to_string()))
-                    });
-
-                    let (expected_gain, rep_affix_id, is_starred) =
-                        if let Some((t_idx, exact_id)) = tracked_match {
-                            used_tracked[t_idx] = true;
-                            let delta_rel = affix_marginal_tier_gain(mom, &exact_id, g.tier);
-                            if delta_rel <= 0.0 {
-                                continue;
-                            }
-                            let eb_lift = db
-                                .affix(&exact_id)
-                                .map(&affix_lift)
-                                .unwrap_or(0.0);
-                            let starred = crate::core::midway::augment::is_augment_starred(
-                                db,
-                                &exact_id,
-                                starred_augments,
-                            );
-                            (eb_lift * delta_rel * w_surv, exact_id, starred)
-                        } else if let Some(iid) = g.matched_icon_id {
-                            // 2. Cold visual scan: gather all legal affixes sharing `iid` that exist
-                            //    at `g.tier` and strictly upgrade at `g.tier + 1`.
-                            let mut cands: Vec<(&crate::core::midway::data::MidwayAffix, f32, f32, f32)> =
-                                Vec::new();
-                            for af in &db.raw.affixes {
-                                if af.pool == "EventNPC" || af.pool == "Eldritch" {
-                                    continue;
-                                }
-                                if !af.hero.is_empty() && !hero_npc.is_empty() && af.hero != hero_npc {
-                                    continue;
-                                }
-                                if af.pool == "Shard" && !has_shard {
-                                    continue;
-                                }
-                                if af.pool == "Scepter" && !has_scepter {
-                                    continue;
-                                }
-                                if af.pool == "Souvenir" && !owned_souv_ids.contains(af.target.as_str())
-                                {
-                                    continue;
-                                }
-                                let af_iid = db
-                                    .aug_icon_id(&af.id, &af.target)
-                                    .or_else(|| db.aug_icon_id(&af.short, ""));
-                                if af_iid != Some(iid) {
-                                    continue;
-                                }
-                                let d_rel = affix_marginal_tier_gain(mom, &af.id, g.tier);
-                                if d_rel <= 0.0 {
-                                    continue;
-                                }
-                                let eb = affix_lift(af);
-                                let share = db
-                                    .arch_aug_clear_share(hero_npc, &board.archetype_id, &af.short)
-                                    .unwrap_or(1.0)
-                                    .max(0.1);
-                                cands.push((af, eb, d_rel, share));
-                            }
-                            if cands.is_empty() {
-                                continue;
-                            }
-                            let starred = cands.iter().any(|(af, _, _, _)| {
-                                crate::core::midway::augment::is_augment_starred(
-                                    db,
-                                    &af.id,
-                                    starred_augments,
-                                )
-                            });
-                            let w_sum: f32 = cands.iter().map(|c| c.3).sum::<f32>().max(1e-6);
-                            let mean_gain: f32 =
-                                cands.iter().map(|c| c.3 * c.1 * c.2).sum::<f32>() / w_sum;
-                            // When a single affix maps 1-to-1 to this icon (e.g. Item pool or 1-affix skill),
-                            // use its exact signed `eb * delta_rel`; when multiple sub-affixes share one
-                            // skill icon and at least one valid sub-affix is positive, evaluate the
-                            // clear-share-weighted positive expectation `E[max(eb, 0) * delta_rel | icon, tier]`.
-                            let eff_gain = if cands.len() == 1 || mean_gain > 0.0 {
-                                mean_gain
-                            } else {
-                                cands
-                                    .iter()
-                                    .map(|c| c.3 * c.1.max(0.0) * c.2)
-                                    .sum::<f32>()
-                                    / w_sum
-                            };
-                            let rep = cands
-                                .iter()
-                                .max_by(|a, b| a.1.total_cmp(&b.1))
-                                .map(|c| c.0.id.clone())
-                                .unwrap_or_default();
-                            (eff_gain * w_surv, rep, starred)
-                        } else {
-                            continue;
-                        };
-
-                    if expected_gain > 0.0 && best.as_ref().is_none_or(|b| expected_gain > b.0) {
-                        best = Some((
-                            expected_gain,
-                            slot_idx,
-                            g.socket_k,
-                            g.tier,
-                            canon_item.to_string(),
-                            rep_affix_id,
-                            is_starred,
-                        ));
-                    }
-                }
-            }
-
-            if let Some((_, slot_idx, socket_k, from_tier, item_id, affix_id, is_starred)) = best {
+            if let Some(ev) = crate::core::midway::socket_ev::evaluate_best_upgrade_target(
+                db,
+                hero_npc,
+                &board.archetype_id,
+                round,
+                &eff_slots,
+                &kit_items,
+                &kit_components,
+                has_shard,
+                has_scepter,
+                souvenirs,
+                detailed_gears,
+                owned_augs,
+                starred_augments,
+                true,
+            ) {
                 SocketPickerOverlay {
-                    affix_id,
+                    affix_id: ev.affix_id,
                     kind: SocketPickerKind::UpgradeSocket,
-                    target_slot: Some(slot_idx as u8),
-                    target_socket_k: Some(socket_k),
-                    target_item_id: Some(item_id),
-                    rect: socket_picker_gear_rect_shifted(place, slot_idx, socket_k as usize, x_shift),
-                    tag: SocketHintTag::UpgradeSocket { from_tier },
-                    is_starred,
+                    target_slot: Some(ev.slot_idx as u8),
+                    target_socket_k: Some(ev.socket_k),
+                    target_item_id: Some(ev.item_id),
+                    rect: socket_picker_gear_rect_shifted(
+                        place,
+                        ev.slot_idx,
+                        ev.socket_k as usize,
+                        x_shift,
+                    ),
+                    tag: SocketHintTag::UpgradeSocket {
+                        from_tier: ev.from_tier,
+                    },
+                    is_starred: ev.is_starred,
                 }
             } else {
                 SocketPickerOverlay {

@@ -1633,13 +1633,39 @@ fn extract_item_official_meta(id: &str, raw: &Value) -> OfficialItemMeta {
             })
     });
 
-    let damage = parse_kv_f32(vals, &["bonus_damage", "damage_bonus", "bonus_attack_damage"]);
-    let str_ = parse_kv_f32(vals, &["bonus_strength", "bonus_str"]);
-    let agi = parse_kv_f32(vals, &["bonus_agility", "bonus_agi"]);
-    let int_ = parse_kv_f32(vals, &["bonus_intellect", "bonus_int"]);
-    let all_stats = parse_kv_f32(vals, &["bonus_all_stats", "bonus_stats"]);
+    let bonus_atk_dmg = parse_kv_f32(vals, &["bonus_attack_damage"]);
+    let bonus_dmg = parse_kv_f32(vals, &["bonus_damage", "damage_bonus"]);
+    let mut proc_bonus_dps_gold = 0.0f32;
+    let mut dagon_nuke_util_gold = 0.0f32;
+    let damage = if id.starts_with("item_dagon") {
+        let nuke_dmg = parse_kv_f32(vals, &["damage"]);
+        dagon_nuke_util_gold += nuke_dmg * 3.2;
+        0.0
+    } else if bonus_atk_dmg > 0.0 && bonus_dmg > 0.0 {
+        let kv_cd = parse_kv_f32(vals, &["passive_cooldown", "cooldown"]);
+        let cd = if kv_cd > 0.0 { kv_cd } else { cooldown }.max(1.0);
+        proc_bonus_dps_gold += (bonus_dmg / cd) * 18.0;
+        bonus_atk_dmg
+    } else if bonus_atk_dmg > 0.0 {
+        bonus_atk_dmg
+    } else if bonus_dmg > 0.0 {
+        bonus_dmg
+    } else if !active {
+        parse_kv_f32(vals, &["damage"])
+    } else {
+        0.0
+    };
+    let str_ = parse_kv_f32(vals, &["bonus_strength", "bonus_str", "strength"]);
+    let agi = parse_kv_f32(vals, &["bonus_agility", "bonus_agi", "agility"]);
+    let int_ = parse_kv_f32(
+        vals,
+        &["bonus_intellect", "bonus_intelligence", "bonus_int", "intellect"],
+    );
+    let selected_stat = parse_kv_f32(vals, &["bonus_selected_stat"]);
+    let all_stats =
+        parse_kv_f32(vals, &["bonus_all_stats", "bonus_stats"]) + selected_stat * 0.5;
     let attack_speed = parse_kv_f32(vals, &["bonus_attack_speed", "attack_speed"]);
-    let armor = parse_kv_f32(vals, &["bonus_armor", "armor_bonus"]);
+    let armor = parse_kv_f32(vals, &["bonus_armor", "armor_bonus", "armor"]);
     let magic_resist = parse_kv_f32(
         vals,
         &[
@@ -1664,7 +1690,12 @@ fn extract_item_official_meta(id: &str, raw: &Value) -> OfficialItemMeta {
     let mana_regen = parse_kv_f32(vals, &["bonus_mana_regen", "mana_regen"]);
     let move_speed = parse_kv_f32(
         vals,
-        &["bonus_movement_speed", "bonus_movement_speed_melee"],
+        &[
+            "bonus_movement_speed",
+            "bonus_movement_speed_melee",
+            "bonus_move_speed",
+            "movement_speed",
+        ],
     );
     let move_speed_pct = parse_kv_f32(
         vals,
@@ -1674,15 +1705,21 @@ fn extract_item_official_meta(id: &str, raw: &Value) -> OfficialItemMeta {
     let spell_amp = parse_kv_f32(vals, &["spell_amp", "spell_damage_amp"]);
     let cast_range = parse_kv_f32(vals, &["cast_range_bonus"]);
     let status_resist = parse_kv_f32(vals, &["status_resistance"]);
-    let lifesteal = parse_kv_f32(vals, &["lifesteal_percent"]);
-    let spell_lifesteal = parse_kv_f32(vals, &["spell_lifesteal"]);
+    let lifesteal = parse_kv_f32(vals, &["lifesteal_percent", "lifesteal_aura"]);
+    let spell_lifesteal = parse_kv_f32(vals, &["spell_lifesteal", "spell_lifesteal_aura"]);
     let manacost_reduction = parse_kv_f32(vals, &["manacost_reduction"]);
     let cooldown_reduction = parse_kv_f32(vals, &["bonus_cooldown", "cooldown_reduction"]);
     let crit_chance = parse_kv_f32(vals, &["crit_chance"]);
     let crit_mult = parse_kv_f32(vals, &["crit_multiplier"]);
-    let corruption_armor = parse_kv_f32(vals, &["corruption_armor"]).abs();
+    let aura_neg_armor = parse_kv_f32(vals, &["aura_negative_armor"]);
+    let corruption_armor = parse_kv_f32(vals, &["corruption_armor"]).abs()
+        + if aura_neg_armor < 0.0 {
+            aura_neg_armor.abs()
+        } else {
+            0.0
+        };
 
-    // Scaling passive DPS gold value (scales with `item_stat_bonus` +50% stats & passives!)
+    // Scaling passive DPS gold value (scales with `item_stat_bonus` +25%/50%/75%/100% stats & passives!)
     let crit_gold = if crit_chance > 0.0 && crit_mult > 100.0 {
         (crit_chance / 100.0) * (crit_mult - 100.0) * 105.0
     } else {
@@ -1693,6 +1730,7 @@ fn extract_item_official_meta(id: &str, raw: &Value) -> OfficialItemMeta {
     let chain_c = parse_kv_f32(vals, &["chain_chance"]);
     let chain_d = parse_kv_f32(vals, &["chain_damage"]);
     let aura_dmg = parse_kv_f32(vals, &["aura_damage"]);
+    let damage_aura_pct = parse_kv_f32(vals, &["damage_aura"]);
     let proc_dmg = parse_kv_f32(
         vals,
         &[
@@ -1707,25 +1745,100 @@ fn extract_item_official_meta(id: &str, raw: &Value) -> OfficialItemMeta {
     if proc_dmg > 0.0 && proc_ch <= 0.0 {
         proc_ch = 25.0;
     }
-    let mut extra_dps = cleave * 24.0
+    let mut extra_dps = proc_bonus_dps_gold
+        + cleave * 24.0
         + (chain_c / 100.0) * chain_d * 30.0
         + aura_dmg * 32.0
+        + damage_aura_pct * 28.0
         + (proc_ch / 100.0) * proc_dmg * 25.0;
     if matches!(id, "item_echo_sabre" | "item_harpoon") {
         extra_dps += 1100.0;
     }
+    let mut extra_util = dagon_nuke_util_gold;
+
+    // High-tier weapon & caster passives
+    let proc_dmg_pct = parse_kv_f32(vals, &["proc_dmg_pct"]);
+    let poison_base_damage = parse_kv_f32(vals, &["poison_base_damage"]);
+    extra_dps += proc_dmg_pct * 32.0 + poison_base_damage * 15.0;
+
+    let static_damage = parse_kv_f32(vals, &["static_damage"]);
+    let static_strikes = parse_kv_f32(vals, &["static_strikes"]);
+    if static_damage > 0.0 && static_strikes > 0.0 {
+        extra_dps += static_damage * static_strikes.min(4.0) * 1.5;
+    }
+
+    let int_dmg_mult = parse_kv_f32(vals, &["int_damage_multiplier"]);
+    if int_dmg_mult > 0.0 {
+        extra_dps += int_dmg_mult * 2200.0;
+        if parse_kv_f32(vals, &["slow"]) > 0.0 {
+            extra_util += 350.0;
+        }
+    }
+
+    let melee_attack_range = parse_kv_f32(vals, &["melee_attack_range"]);
+    if melee_attack_range > 0.0 {
+        extra_dps += 1400.0;
+    }
+    let maim_slow_movement = parse_kv_f32(vals, &["maim_slow_movement"]);
+    extra_util += maim_slow_movement * 15.0;
+
+    let silence_damage_percent = parse_kv_f32(vals, &["silence_damage_percent"]);
+    extra_dps += silence_damage_percent * 35.0;
+
+    let cc_immune_damage = parse_kv_f32(vals, &["cc_immune_damage"]);
+    let burn_dps = parse_kv_f32(vals, &["burn_dps"]);
+    extra_dps += cc_immune_damage * 5.0 + burn_dps * 20.0;
+
+    let spell_amp_debuff = parse_kv_f32(vals, &["spell_amp_debuff"]);
+    extra_util += spell_amp_debuff * 20.0;
+
+    let bonus_spell_damage = parse_kv_f32(vals, &["bonus_spell_damage"]);
+    let attack_damage_pct = parse_kv_f32(vals, &["attack_damage_pct"]);
+    extra_dps += bonus_spell_damage * 7.0 + attack_damage_pct * 22.0;
+
+    let berserk_bonus_as = parse_kv_f32(vals, &["berserk_bonus_attack_speed"]);
+    let vengeance_bonus_dmg = parse_kv_f32(vals, &["vengeance_bonus_damage"]);
+    let vengeance_bonus_armor = parse_kv_f32(vals, &["vengeance_bonus_armor"]);
+    let bonus_dmg_range = parse_kv_f32(vals, &["bonus_damage_range"]);
+    extra_dps += berserk_bonus_as * 20.0 + vengeance_bonus_dmg * 30.0 + bonus_dmg_range * 25.0;
+    extra_util += vengeance_bonus_armor * 50.0;
+
+    let unholy_bonus_dmg = parse_kv_f32(vals, &["unholy_bonus_damage"]);
+    let unholy_bonus_str = parse_kv_f32(vals, &["unholy_bonus_strength"]);
+    let unholy_bonus_armor = parse_kv_f32(vals, &["unholy_bonus_armor"]);
+    extra_dps += unholy_bonus_dmg * 28.0;
+    extra_util += unholy_bonus_str * 20.0 + unholy_bonus_armor * 50.0;
+
+    let target_as = parse_kv_f32(vals, &["target_attack_speed"]);
+    let target_armor = parse_kv_f32(vals, &["target_armor"]);
+    let barrier_block = parse_kv_f32(vals, &["barrier_block"]);
+    extra_dps += target_as * 15.0;
+    extra_util += barrier_block * 2.2 + target_armor * 80.0;
+
+    let pct_str_dps = parse_kv_f32(vals, &["pct_str_damage_per_second"]);
+    extra_dps += pct_str_dps * 18.0;
+
+    let burn_dps_units = parse_kv_f32(vals, &["burn_dps_units"]);
+    extra_dps += burn_dps_units * 30.0;
+
+    if parse_kv_f32(vals, &["unholy_lifesteal_percent"]) > 0.0 {
+        extra_util += 1100.0;
+    }
+
     let passive_dps_gold = crit_gold + corr_gold + extra_dps;
 
-    let atk_rng = parse_kv_f32(vals, &["base_attack_range", "attack_range_bonus"]);
-    let aura_arm = parse_kv_f32(vals, &["aura_positive_armor", "bonus_aoe_armor"]).abs();
+    let atk_rng = parse_kv_f32(vals, &["base_attack_range", "attack_range_bonus", "bonus_attack_range"]);
+    let aura_arm =
+        parse_kv_f32(vals, &["aura_positive_armor", "bonus_aoe_armor", "armor_aura"]).abs();
     let aura_as = parse_kv_f32(vals, &["aura_attack_speed"]).abs();
     let aura_hr = parse_kv_f32(vals, &["aura_health_regen"]);
-    let aura_mr = parse_kv_f32(vals, &["aura_mana_regen"]);
+    let aura_mr = parse_kv_f32(vals, &["aura_mana_regen", "mana_regen_aura"]);
     let block = parse_kv_f32(vals, &["block_damage_melee"]);
     let hp_amp = parse_kv_f32(vals, &["hp_regen_amp"]);
     let mp_amp = parse_kv_f32(vals, &["mana_regen_multiplier"]);
     let rest_red = parse_kv_f32(vals, &["restoration_reduction"]);
-    let passive_util_gold = atk_rng * 5.0
+    let passive_util_gold = extra_util
+        + atk_rng * 5.0
         + aura_arm * 140.0
         + aura_as * 20.0
         + aura_hr * 80.0

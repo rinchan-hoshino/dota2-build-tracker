@@ -11,6 +11,7 @@ pub mod pregame;
 pub mod recipe;
 pub mod recommend;
 pub mod shop;
+pub mod socket_ev;
 
 use crate::core::gsi::{GamePhase, GsiSnapshot};
 use crate::core::midway::archetype::{

@@ -7882,32 +7882,76 @@ mod tests {
             .socket_picker
             .as_ref()
             .expect("AugmentUpgrade overlay must be emitted in Kit mode");
+        // At R4, Phase Boots k=1 holds a low-impact Arena of Blood T1 socket (< 380g R4 reserve
+        // threshold), so cross-round tool reservation correctly recommends clicking [x] to save
+        // the Upgrade Tool rather than burning it early.
         assert_eq!(
             sp_ov.kind,
+            dbt::core::midway::pregame::SocketPickerKind::Unusable,
+            "At R4 with only a low-impact Arena of Blood T1 socket, Upgrade Tool must be reserved: {:?}",
+            sp_ov
+        );
+        assert_eq!(
+            sp_ov.tag,
+            dbt::core::midway::pregame::SocketHintTag::NoUpgradeTarget
+        );
+        // When a high-value core affix sits on Phase Boots k=1 (e.g. tracked god-tier Spear/Rebuke
+        // or item_stat_bonus), or when ranking the scanned board directly, slot 0 k=1 (Phase Boots)
+        // must outrank disposable Band of Elvenskin (slot 1) with exact 4K socket geometry.
+        let tracked_core_aug = vec![dbt::core::midway::mom::build::OwnAug {
+            id: "item_dark_carnival_affix_mars_gods_rebuke_dc_crit_mult".into(),
+            tier: 1,
+            on: Some("item_phase_boots".into()),
+        }];
+        let mut detailed_core = detailed.clone();
+        // Copy the real scanned God's Rebuke icon ID from slot 1 k=0 onto permanent Phase Boots k=1.
+        detailed_core[0][1].matched_icon_id = detailed[1][0].matched_icon_id;
+        let upg_core_ov = dbt::core::midway::pregame::resolve_socket_picker_tool_overlay(
+            &place,
+            &db,
+            &sess.board,
+            dbt::core::midway::pregame::SocketPickerMode::Upgrade,
+            "npc_dota_hero_mars",
+            4,
+            &gsi_slots,
+            &bag,
+            false,
+            false,
+            &[],
+            &detailed_core,
+            &tracked_core_aug,
+            &[],
+            0.0,
+        );
+        assert_eq!(
+            upg_core_ov.kind,
             dbt::core::midway::pregame::SocketPickerKind::UpgradeSocket
         );
         assert_eq!(
-            sp_ov.target_slot,
+            upg_core_ov.target_slot,
             Some(0),
             "Must highlight Phase Boots (slot 0, permanent kit item), NOT disposable Band of Elvenskin (slot 1): {:?}",
-            sp_ov
+            upg_core_ov
         );
         assert_eq!(
-            sp_ov.target_socket_k,
+            upg_core_ov.target_socket_k,
             Some(1),
-            "Must highlight Phase Boots socket k=1 (T2 upgradeable gear), NOT k=0 pure Eldritch curse: {:?}",
-            sp_ov
+            "Must highlight Phase Boots socket k=1, NOT k=0 pure Eldritch curse: {:?}",
+            upg_core_ov
         );
-        assert_eq!(sp_ov.target_item_id.as_deref(), Some("item_phase_boots"));
+        assert_eq!(
+            upg_core_ov.target_item_id.as_deref(),
+            Some("item_phase_boots")
+        );
         let exp_rect = dbt::core::midway::pregame::socket_picker_gear_rect(&place, 0, 1);
         assert!(
-            (sp_ov.rect.x - exp_rect.x).abs() < 1e-4
-                && (sp_ov.rect.y - exp_rect.y).abs() < 1e-4
-                && (sp_ov.rect.w - exp_rect.w).abs() < 1e-4
-                && (sp_ov.rect.h - exp_rect.h).abs() < 1e-4,
+            (upg_core_ov.rect.x - exp_rect.x).abs() < 1e-4
+                && (upg_core_ov.rect.y - exp_rect.y).abs() < 1e-4
+                && (upg_core_ov.rect.w - exp_rect.w).abs() < 1e-4
+                && (upg_core_ov.rect.h - exp_rect.h).abs() < 1e-4,
             "Highlight box must match exact 4K single-socket rect {:?}, got {:?}",
             exp_rect,
-            sp_ov.rect
+            upg_core_ov.rect
         );
 
         // 3. AugmentCleanse mode on the same scanned board prefers cursed socket on permanent Phase Boots (slot 0)

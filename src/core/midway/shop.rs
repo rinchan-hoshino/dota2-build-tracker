@@ -436,12 +436,12 @@ pub fn match_shop_item_target(
 /// Exclusive multi-target shared-component bag ledger (`STRATEGY_AUDIT.md` §5.2):
 /// Higher-priority targets exclusively claim shared bag components so lower-priority targets
 /// cannot double-count owned parts or steal reserved components.
-struct SharedBagLedger {
+pub(crate) struct SharedBagLedger {
     counts: HashMap<String, usize>,
 }
 
 impl SharedBagLedger {
-    fn from_bag(bag: &[String]) -> Self {
+    pub(crate) fn from_bag(bag: &[String]) -> Self {
         let mut counts = HashMap::new();
         for id in bag {
             *counts.entry(id.clone()).or_insert(0) += 1;
@@ -455,7 +455,7 @@ impl SharedBagLedger {
         }
     }
 
-    fn to_bag_vec(&self) -> Vec<String> {
+    pub(crate) fn to_bag_vec(&self) -> Vec<String> {
         let mut out = Vec::new();
         for (id, &c) in &self.counts {
             for _ in 0..c {
@@ -467,7 +467,7 @@ impl SharedBagLedger {
 
     /// Recursively claim owned parts of `item_id` from the ledger so subsequent targets see
     /// only the genuinely remaining unclaimed components.
-    fn claim_for_item(&mut self, db: &MidwayDb, item_id: &str) {
+    pub(crate) fn claim_for_item(&mut self, db: &MidwayDb, item_id: &str) {
         if let Some(cnt) = self.counts.get_mut(item_id) {
             if *cnt > 0 {
                 *cnt -= 1;
@@ -590,7 +590,7 @@ fn non_shared_owned_cost(
 /// `SharedBagLedger::claim_for_item` so a closer/on-shelf target (e.g. `#4 Bloodstone` with
 /// `Veil of Discord` on shelf) claims shared bag components (e.g. `Soul Booster`) before an
 /// unstarted later target (`#5 Octarine Core`).
-fn order_unfinished_by_claim_readiness(
+pub(crate) fn order_unfinished_by_claim_readiness(
     db: &MidwayDb,
     hero_npc: &str,
     arch_id: &str,
@@ -1157,7 +1157,7 @@ pub struct ShopPlanInput<'a> {
 
 /// Conservative per-round gold income `Δg_round(r)` aligned with `midway-of-madness-cn/src/core/src/plan.rs:98`:
 /// uses lower-quartile `mom.held(diff, r + 1, 1) - mom.held(diff, r, 1)` scaled by live `shop_factor`.
-fn expected_round_income(round: i32, diff: i32, shop_factor: f64) -> i32 {
+pub(crate) fn expected_round_income(round: i32, diff: i32, shop_factor: f64) -> i32 {
     let r = round.clamp(1, 13);
     let eff_diff = if diff > 0 { diff.clamp(1, 8) } else { 6 };
     let eff_factor = if shop_factor.is_finite() && shop_factor > 0.2 {
@@ -3148,10 +3148,11 @@ pub fn plan_shop_overlay_with_modes(
         // (e.g. empty or only `monkeys_paw` / `riftshadow_crystal`) NEVER recommends it!
         let is_generic_souv_aug = offer.item_id == "souvenir_augment" || offer.item_id == "augment";
         if is_generic_souv_aug {
-            let Some((mean_ev, max_ev, _cnt)) = owned_souv_aug_ev else {
+            let Some(souv_pts) =
+                db.owned_souvenir_augment_pts(&board.hero_npc, &board.archetype_id, souvenirs)
+            else {
                 continue;
             };
-            let souv_pts = mean_ev * 0.65 + max_ev * 0.35;
             if souv_pts >= 0.8 || (is_final_shop && souv_pts > 0.0) {
                 any_aug_offer_needed = true;
                 if offer.price <= 0 || spendable_extra >= offer.price {
@@ -6376,9 +6377,9 @@ mod tests {
         let eval_part = evaluate_augment(&db, &ctx_mars, "item_extra_charge", 4, false, 3800, true, true);
         assert!(!eval_part.is_high_value, "Mars +1200g extra_charge part must NOT be high value");
 
-        // 2. Accidental free `item_extra_charge` with a disposable non-core active transition item
-        //    (e.g. `item_force_staff` not in Kit) routes to the disposable item rather than stealing
-        //    a precious core socket on permanent `item_wind_waker`.
+        // 2. Under unified orthogonal gold-EV, `item_extra_charge` never artificially boosts
+        //    sellable non-kit transitional items (`item_force_staff`) over permanent kit hosts
+        //    (`item_wind_waker`).
         let bag_with_disp = vec!["item_wind_waker".to_string(), "item_force_staff".to_string()];
         let ctx_disp = AugmentCtx {
             bag: &bag_with_disp,
@@ -6389,9 +6390,9 @@ mod tests {
             matches!(
                 place_disp,
                 AugmentPlacement::BestItem { ref item_id, reason: PlacementReason::ExtraCharge }
-                    if item_id == "item_force_staff"
+                    if item_id == "item_wind_waker"
             ),
-            "Free item_extra_charge should prefer disposable active transition over core Wind Waker: {place_disp:?}"
+            "Free item_extra_charge must prefer permanent kit Wind Waker over non-kit Force Staff: {place_disp:?}"
         );
 
         // 3. Shop: Mars does NOT buy 2400g standalone `item_extra_charge` scroll AND does NOT

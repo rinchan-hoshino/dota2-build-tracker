@@ -853,31 +853,41 @@ pub fn evaluate_augment_gold_value(
             .iter()
             .any(|t| t == "item_ultimate_scepter" || t == "item_ultimate_scepter_2");
 
-    // Baseline-centered excess WR lift + real `affixes.json` tier multiplier (or physical carrier
-    // amplification for `support_all` / `support_adjacent`).
+    // Baseline-centered excess WR lift + real `affixes.json` tier multiplier, anchored to
+    // unified cross-round `socket_ev::best_lifetime_placement_ev_gold` for item-scoped augments
+    // so Shop Step 3C and the 3x3 Apply modal agree on the exact same expected host.
+    let is_item_scoped = matches!(
+        short,
+        "item_stat_bonus"
+            | "support_all"
+            | "support_adjacent"
+            | "item_active_bonus"
+            | "item_extra_charge"
+    );
     let (excess_delta, direct_gold) = if is_locked_shard || is_locked_scepter {
         (0.0, 0.0)
-    } else if short == "support_all" {
-        let best_s = ctx
-            .bag
-            .iter()
-            .chain(ctx.starred_targets.iter())
-            .filter_map(|id| db.item(id).map(|i| i.sockets))
-            .max()
-            .unwrap_or(0);
-        let gain_pp = if best_s <= 2 || (ctx.round <= 6 && best_s < 4) {
-            0.0
+    } else if is_item_scoped {
+        let best_ev = crate::core::midway::socket_ev::best_lifetime_placement_ev_gold(
+            db,
+            ctx,
+            affix_id,
+            tier,
+            0,
+            6,
+            1.0,
+        );
+        if best_ev <= 0.0 {
+            (0.0, 0.0)
+        } else if matches!(short, "support_all" | "support_adjacent") {
+            let direct = best_ev * stack_mult + penalty_gold;
+            (direct / 500.0, direct)
         } else {
-            evaluate_support_all_best_carrier(db, ctx, tier)
-                .map(|(_, _, g)| g)
-                .unwrap_or(0.0)
-        };
-        (gain_pp, gain_pp * 500.0 * stack_mult + penalty_gold)
-    } else if short == "support_adjacent" {
-        let gain_pp = evaluate_support_adjacent_best_socket(db, ctx, tier)
-            .map(|(_, _, _, g)| g)
-            .unwrap_or(0.0);
-        (gain_pp, gain_pp * 500.0 * stack_mult + penalty_gold)
+            let excess = db.arch_aug_excess_utility(ctx.hero_npc, ctx.archetype_id, short);
+            let t_rel = affix_tier_rel_scale(affix_id, tier);
+            let hist_gold = excess * t_rel * 500.0;
+            let blended = (0.65 * best_ev + 0.35 * hist_gold) * stack_mult + penalty_gold;
+            (blended / 500.0, blended)
+        }
     } else {
         let excess = db.arch_aug_excess_utility(ctx.hero_npc, ctx.archetype_id, short);
         let t_rel = affix_tier_rel_scale(affix_id, tier);
@@ -1270,7 +1280,8 @@ pub(crate) fn stat_bonus_host_score(db: &MidwayDb, item_id: &str, role: Archetyp
         .filter(|syn| syn.sample_n >= 5)
         .map(|syn| {
             let cond_rate = (syn.sample_n as f64 / global_item_n).clamp(0.0, 0.40);
-            (1.0 + cond_rate * 1.5) as f32
+            let emp_lift = (cond_rate / 0.40).clamp(0.0, 1.0);
+            (1.0 + 0.25 * emp_lift) as f32
         })
         .unwrap_or(1.0);
     let score = (base * emp_mult).max(1.0);
@@ -1354,7 +1365,7 @@ pub fn evaluate_stat_bonus_best_slot(
 
     match (best_replace, best_open) {
         (Some((r_slot, r_k, r_id, r_net)), Some((o_slot, o_id, o_net, o_major))) => {
-            if !o_major || r_net >= o_net + 250.0 {
+            if !o_major || r_net >= o_net {
                 Some((r_slot, Some(r_k), r_id, r_net))
             } else {
                 Some((o_slot, None, o_id, o_net))
@@ -1678,6 +1689,72 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
         return AugmentPlacement::AnySocket;
     }
 
+    // Unified cross-round gold-EV resolution for item-scoped augments (`item_stat_bonus`,
+    // `support_all`, `support_adjacent`, `item_active_bonus`, `item_extra_charge`) in both
+    // starred-kit mode and 0-star mode.
+    if matches!(
+        a.short.as_str(),
+        "item_stat_bonus"
+            | "support_all"
+            | "support_adjacent"
+            | "item_active_bonus"
+            | "item_extra_charge"
+    ) {
+        let default_tier = 2u8;
+        let reason_for = |target_id: &str| -> PlacementReason {
+            match a.short.as_str() {
+                "item_stat_bonus" => PlacementReason::StatBonus,
+                "support_all" | "support_adjacent" => PlacementReason::AmplifyExisting,
+                "item_active_bonus" => PlacementReason::ActiveBonus,
+                "item_extra_charge" => {
+                    if is_passive_charge_synergy_item(target_id) {
+                        PlacementReason::PassiveCharge
+                    } else {
+                        PlacementReason::ExtraCharge
+                    }
+                }
+                _ => PlacementReason::Synergy,
+            }
+        };
+        if let Some(ev) = crate::core::midway::socket_ev::evaluate_best_socket_action(
+            db,
+            ctx,
+            affix_id,
+            default_tier,
+            0,
+            6,
+            1.0,
+        ) {
+            return match ev.kind {
+                crate::core::midway::socket_ev::SocketActionKind::ApplyComponent {
+                    item_id,
+                    target_item_id,
+                    ..
+                } => AugmentPlacement::BestComponent {
+                    component_id: item_id,
+                    final_item_id: target_item_id.clone(),
+                    reason: reason_for(&target_item_id),
+                },
+                crate::core::midway::socket_ev::SocketActionKind::ApplyEmpty {
+                    item_id, ..
+                }
+                | crate::core::midway::socket_ev::SocketActionKind::ReplaceSocket {
+                    item_id, ..
+                } => AugmentPlacement::BestItem {
+                    reason: reason_for(&item_id),
+                    item_id,
+                },
+                crate::core::midway::socket_ev::SocketActionKind::HoldFor { item_id } => {
+                    AugmentPlacement::ReserveForStarred {
+                        reason: reason_for(&item_id),
+                        item_id,
+                    }
+                }
+            };
+        }
+        return AugmentPlacement::Unusable(UnusableReason::NoCompatibleTarget);
+    }
+
     // Build global eligible starred target pool: every starred item with `sockets > 0`
     // that is NOT already in bag with 0 free sockets.
     let mut starred_eligible: Vec<&str> = Vec::new();
@@ -1974,7 +2051,7 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
             // 0-star mode: deterministically rank ALL owned open-socket items by real panel stat/passive
             // budget (e.g. Satanic >> Mithril Hammer > Ogre Axe > Power Treads > Blight Stone),
             // never rejecting valid hosts via a rigid 1.25x tie-to-Unusable cliff.
-            let role = db.archetype_role(ctx.hero_npc, ctx.archetype_id);
+            let role = db.effective_stat_bonus_role(ctx.hero_npc, ctx.archetype_id);
             let mut scored: Vec<(&str, f32)> = socket_items
                 .iter()
                 .filter_map(|&id| Some((id, stat_bonus_host_score(db, id, role)?)))
