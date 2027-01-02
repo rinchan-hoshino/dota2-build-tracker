@@ -212,7 +212,9 @@ pub fn classify_hero_pick_slot(shot: &Shot, rect: NormRect) -> (HeroSlotAvailabi
     }
     let center_white = (white_cnt as f64 / center_cnt.max(1) as f64) as f32;
 
-    let status = if center_white >= 0.065 {
+    // Genuine locked padlock slots are desaturated gray; high-saturation colored portraits
+    // (e.g. Legion Commander armor highlights) must never be misclassified as Locked.
+    let status = if center_white >= 0.065 && mean_sat < 0.35 {
         HeroSlotAvailability::Locked
     } else if mean_sat < 0.30 {
         HeroSlotAvailability::Picked
@@ -277,7 +279,7 @@ pub fn scan_hero_pick_grid(
             continue;
         };
         let rank = (badges.len() + 1) as u8;
-        let badge_text = format!("#{rank} · {:.1}%", rec.clear_share);
+        let badge_text = format!("#{rank} · {:+.1}%", rec.score);
         badges.push(HeroPickSlotBadge {
             rank,
             hero_npc: rec.hero_npc,

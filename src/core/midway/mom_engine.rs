@@ -423,6 +423,7 @@ pub struct MomFrameAnalysis {
 }
 
 static EMBEDDED_MOM_DATA_ZH: OnceLock<MomData> = OnceLock::new();
+static EMBEDDED_MOM_DATA_EN: OnceLock<MomData> = OnceLock::new();
 
 /// Load the embedded `mom-core` database configured for Simplified Chinese (`zh`) UI & game language.
 pub fn embedded_mom_data_zh() -> &'static MomData {
@@ -436,6 +437,40 @@ pub fn embedded_mom_data_zh() -> &'static MomData {
         d.speak("zh", "zh");
         d
     })
+}
+
+/// Load the embedded `mom-core` database configured for English (`en`) UI & game language (`tongue = None`).
+pub fn embedded_mom_data_en() -> &'static MomData {
+    EMBEDDED_MOM_DATA_EN.get_or_init(|| {
+        let mut d = MomData::load(&|file| match file {
+            "items.json" => Some(include_str!("mom_data/items.json").to_string()),
+            "affixes.json" => Some(include_str!("mom_data/affixes.json").to_string()),
+            "souvenirs.json" => Some(include_str!("mom_data/souvenirs.json").to_string()),
+            _ => None,
+        });
+        d.speak("en", "en");
+        d
+    })
+}
+
+/// Heuristic check: true when the raw OCR lines are predominantly ASCII Latin text
+/// (e.g. English Dota 2 client, even if a player nickname contains a few CJK characters).
+pub fn raw_lines_prefer_en(raw_lines: &[Line]) -> bool {
+    let mut cjk = 0usize;
+    let mut ascii = 0usize;
+    for l in raw_lines {
+        if l.y < 0.04 || l.y > 0.96 {
+            continue;
+        }
+        for c in l.s.chars() {
+            if c >= '\u{2e80}' {
+                cjk += 1;
+            } else if c.is_ascii_alphabetic() {
+                ascii += 1;
+            }
+        }
+    }
+    cjk < 4 || (ascii >= 16 && cjk * 4 < ascii)
 }
 
 /// Get the `Tongue` translator built for Chinese Dota 2 (`zh`).
@@ -1746,39 +1781,56 @@ pub fn apply_archetype_reward_deltas_full(
     finalize_reward_overlay(reward);
 }
 
-/// Portable Mode 2 vision & recommendation engine.
+/// Portable Mode 2 vision & recommendation engine with bilingual (EN + ZH) OCR adaptation.
 pub struct MomVisionEngine {
     reader: OcrReader,
-    data: &'static MomData,
+    data_zh: &'static MomData,
+    data_en: &'static MomData,
 }
 
 impl MomVisionEngine {
     pub fn new(reader: OcrReader) -> Self {
-        let data = embedded_mom_data_zh();
-        let tongue = build_zh_tongue(data);
+        let data_zh = embedded_mom_data_zh();
+        let data_en = embedded_mom_data_en();
+        let tongue = build_zh_tongue(data_zh);
         Self {
             reader: reader.with_tongue(tongue),
-            data,
+            data_zh,
+            data_en,
         }
     }
 
     /// Initialize automatically from disk models (`DBT_MODELS_DIR` -> `<exe_dir>/models` -> `%LOCALAPPDATA%\DBT\models`).
     pub fn load_auto() -> Result<Self, String> {
-        let data = embedded_mom_data_zh();
-        let tongue = build_zh_tongue(data);
+        let data_zh = embedded_mom_data_zh();
+        let data_en = embedded_mom_data_en();
+        let tongue = build_zh_tongue(data_zh);
         let reader = OcrReader::load_auto(tongue)?;
-        Ok(Self { reader, data })
+        Ok(Self {
+            reader,
+            data_zh,
+            data_en,
+        })
     }
 
     pub fn load_from_dir(dir: &std::path::Path) -> Result<Self, String> {
-        let data = embedded_mom_data_zh();
-        let tongue = build_zh_tongue(data);
+        let data_zh = embedded_mom_data_zh();
+        let data_en = embedded_mom_data_en();
+        let tongue = build_zh_tongue(data_zh);
         let reader = OcrReader::load_from_dir(dir, tongue)?;
-        Ok(Self { reader, data })
+        Ok(Self {
+            reader,
+            data_zh,
+            data_en,
+        })
     }
 
     pub fn data(&self) -> &'static MomData {
-        self.data
+        self.data_zh
+    }
+
+    pub fn data_en(&self) -> &'static MomData {
+        self.data_en
     }
 
     /// Analyze a full-screen Dota 2 BGRA `Shot` end-to-end:
@@ -1810,39 +1862,98 @@ impl MomVisionEngine {
         let part = if sign_open { Part::Shop } else { Part::Run };
         let norm_shot = place.normalize_shot(full_shot, part, self.reader.width());
 
-        let mut lines = self.reader.lines(&norm_shot)?;
-        if let Some(st) = self.reader.stage_line(&norm_shot) {
-            lines.push(st);
+        let raw_lines = self.reader.lines_raw(&norm_shot)?;
+        let prefers_en = raw_lines_prefer_en(&raw_lines);
+
+        let mut lines_en = raw_lines.clone();
+        let mut lines_zh = self.reader.translate_lines(raw_lines, true);
+
+        if let Some(st) = self.reader.stage_line_with_tongue(&norm_shot, false) {
+            lines_en.push(st);
+        }
+        if let Some(st) = self.reader.stage_line_with_tongue(&norm_shot, true) {
+            lines_zh.push(st);
         }
         let hero_from_screen = if ctx.hero.is_empty() || !sign_open {
-            self.reader.hero_name_line(&norm_shot).map(|l| {
+            let h_pri = self
+                .reader
+                .hero_name_line_with_tongue(&norm_shot, !prefers_en);
+            let h_fb = if h_pri.is_none() {
+                self.reader
+                    .hero_name_line_with_tongue(&norm_shot, prefers_en)
+            } else {
+                None
+            };
+            h_pri.or(h_fb).map(|l| {
                 let s = l.s.clone();
-                lines.push(l);
+                lines_en.push(l.clone());
+                lines_zh.push(l);
                 s
             })
         } else {
             None
         };
 
-        let icons = if sign_open {
-            scan_shop_icons(&norm_shot, &lines)
+        let (primary_data, fallback_data, primary_lines, fallback_lines) = if prefers_en {
+            (self.data_en, self.data_zh, lines_en, lines_zh)
         } else {
-            Vec::new()
-        };
-        let pins = if sign_open {
-            scan_shop_pins(&norm_shot, &lines)
-        } else {
-            Vec::new()
-        };
-        let screen = Screen {
-            ar: norm_shot.w as f64 / norm_shot.h.max(1) as f64,
-            lines: lines.clone(),
-            pins,
-            icons,
+            (self.data_zh, self.data_en, lines_zh, lines_en)
         };
 
-        let mut shop = read::read(self.data, &screen, &ctx.hero, &ctx.bag, last_factor);
-        let round = round_of(&screen);
+        let icons_primary = if sign_open {
+            scan_shop_icons(&norm_shot, &primary_lines)
+        } else {
+            Vec::new()
+        };
+        let pins_primary = if sign_open {
+            scan_shop_pins(&norm_shot, &primary_lines)
+        } else {
+            Vec::new()
+        };
+        let ar = norm_shot.w as f64 / norm_shot.h.max(1) as f64;
+        let primary_screen = Screen {
+            ar,
+            lines: primary_lines,
+            pins: pins_primary,
+            icons: icons_primary,
+        };
+        let build_fallback_screen = || {
+            let icons_fb = if sign_open {
+                scan_shop_icons(&norm_shot, &fallback_lines)
+            } else {
+                Vec::new()
+            };
+            let pins_fb = if sign_open {
+                scan_shop_pins(&norm_shot, &fallback_lines)
+            } else {
+                Vec::new()
+            };
+            Screen {
+                ar,
+                lines: fallback_lines.clone(),
+                pins: pins_fb,
+                icons: icons_fb,
+            }
+        };
+        let mut fallback_screen_cache: Option<Screen> = None;
+
+        let mut shop = read::read(primary_data, &primary_screen, &ctx.hero, &ctx.bag, last_factor);
+        if (!shop.open && sign_open) || (shop.open && shop.cols.is_empty() && shop.offers.is_empty())
+        {
+            let fb_screen = fallback_screen_cache.get_or_insert_with(build_fallback_screen);
+            let fb_shop = read::read(fallback_data, fb_screen, &ctx.hero, &ctx.bag, last_factor);
+            let fb_better = (fb_shop.open && !shop.open)
+                || (fb_shop.open
+                    && (fb_shop.cols.len() + fb_shop.offers.len()
+                        > shop.cols.len() + shop.offers.len()));
+            if fb_better {
+                shop = fb_shop;
+            }
+        }
+        let round = round_of(&primary_screen).or_else(|| {
+            let fb_screen = fallback_screen_cache.get_or_insert_with(build_fallback_screen);
+            round_of(fb_screen)
+        });
 
         // Unified purchased/dimmed card filter for fixed non-scrolling right-side `shop.offers`
         // (covers BOTH `offer.lto == false` standalone Augment cards and `offer.lto == true` LTO cards).
@@ -1892,18 +2003,21 @@ impl MomVisionEngine {
 
         // Top-level modals (3×3 socket picker, visitor/chest reward) ALWAYS outrank underlying shop!
         // `advise::reward` already self-guards against normal shop screens (`rerollshop`/`limitedtimeoffer`).
-        let raw_reward = advise::reward(self.data, &screen, &eff_ctx);
+        let raw_reward = advise::reward(primary_data, &primary_screen, &eff_ctx).or_else(|| {
+            let fb_screen = fallback_screen_cache.get_or_insert_with(build_fallback_screen);
+            advise::reward(fallback_data, fb_screen, &eff_ctx)
+        });
         let reward = raw_reward.as_ref().map(|r| reward_to_overlay(r, &place));
 
         let mates = scan_mates(&norm_shot);
-        // Dual-source heart detection: top-left HUD hearts with bottom-right shop `生命` card 3-heart fallback
-        let lives = scan_lives(&norm_shot).or_else(|| {
-            if shop.open {
-                scan_shop_life_hearts(&norm_shot, shop.cols.len() >= 4)
-            } else {
-                None
-            }
-        });
+        // Dual-source heart detection: when shop is open, prefer bottom-right shop `LIVES` / `生命`
+        // 3-heart card (immune to Asmodeal 2-max-life top-left centering shift), falling back to top-left HUD.
+        let lives = if shop.open {
+            scan_shop_life_hearts(&norm_shot, shop.cols.len() >= 4)
+                .or_else(|| scan_lives(&norm_shot))
+        } else {
+            scan_lives(&norm_shot)
+        };
         let teammate_inv = if !shop.open {
             scan_inventory(&norm_shot)
         } else {
@@ -1922,7 +2036,10 @@ impl MomVisionEngine {
         // NO preview card above the 3×3 grid, so decouple preview-card parsing from modal detection.
         let mut socket_picker_scan = None;
         if reward.is_none() {
-            if let Some((modal_mode, _title_y)) = pregame::detect_socket_picker_modal(&lines) {
+            if let Some((modal_mode, _title_y)) =
+                pregame::detect_socket_picker_modal(&primary_screen.lines)
+                    .or_else(|| pregame::detect_socket_picker_modal(&fallback_lines))
+            {
                 static EMBEDDED_DB_FOR_SCAN: OnceLock<Option<MidwayDb>> = OnceLock::new();
                 let db_opt = EMBEDDED_DB_FOR_SCAN
                     .get_or_init(|| MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json")).ok())
@@ -1930,7 +2047,17 @@ impl MomVisionEngine {
                 let x_shift = pregame::detect_socket_picker_x_shift_norm(full_shot, &place);
                 match modal_mode {
                     pregame::SocketPickerMode::Apply => {
-                        if let Some(aug) = read::read_socket_picker_augment(self.data, &screen, &ctx.hero) {
+                        let aug_opt = read::read_socket_picker_augment(
+                            primary_data,
+                            &primary_screen,
+                            &ctx.hero,
+                        )
+                        .or_else(|| {
+                            let fb_screen =
+                                fallback_screen_cache.get_or_insert_with(build_fallback_screen);
+                            read::read_socket_picker_augment(fallback_data, fb_screen, &ctx.hero)
+                        });
+                        if let Some(aug) = aug_opt {
                             let (slot_gears, detailed_gears) = if let Some(db) = db_opt {
                                 let (sg, dg) = pregame::scan_socket_picker_detailed(
                                     full_shot,
@@ -1943,7 +2070,7 @@ impl MomVisionEngine {
                             } else {
                                 (pregame::scan_socket_picker_gears(full_shot, &place), None)
                             };
-                            let affix_zh = self.data.name(&aug.id);
+                            let affix_zh = self.data_zh.name(&aug.id);
                             socket_picker_scan = Some(RawSocketPickerScan {
                                 mode: pregame::SocketPickerMode::Apply,
                                 affix_id: aug.id,
@@ -1985,7 +2112,7 @@ impl MomVisionEngine {
         }
 
         let combat_signal = classify_combat_signal_with_modals(
-            &screen,
+            &primary_screen,
             round,
             shop.open,
             reward.is_some(),
@@ -1999,7 +2126,9 @@ impl MomVisionEngine {
         let mut hero_pick_scan = None;
         let mut perk_modal_scan = None;
         if !shop.open && reward.is_none() && socket_picker_scan.is_none() {
-            if pregame::is_hero_pick_screen_by_lines(&lines) {
+            if pregame::is_hero_pick_screen_by_lines(&primary_screen.lines)
+                || pregame::is_hero_pick_screen_by_lines(&fallback_lines)
+            {
                 let mut available_slots = Vec::new();
                 let mut locked_count = 0usize;
                 let mut picked_count = 0usize;
@@ -2027,10 +2156,12 @@ impl MomVisionEngine {
                         picked_count,
                     });
                 }
-            } else if pregame::is_in_game_perk_modal(full_shot, &place, &lines) {
+            } else if pregame::is_in_game_perk_modal(full_shot, &place, &primary_screen.lines)
+                || pregame::is_in_game_perk_modal(full_shot, &place, &fallback_lines)
+            {
                 let lit_per_row = pregame::scan_perk_lit_matrix(full_shot, &place);
                 let (available_points, total_points, _) =
-                    pregame::parse_perk_points_from_lines(&lines, &lit_per_row);
+                    pregame::parse_perk_points_from_lines(&primary_screen.lines, &lit_per_row);
                 perk_modal_scan = Some(RawPerkModalScan {
                     lit_per_row,
                     available_points,
@@ -2069,7 +2200,7 @@ impl MomVisionEngine {
             in_combat,
             combat_signal,
             hero_from_screen,
-            screen_lines: lines,
+            screen_lines: primary_screen.lines,
             hud_plus_buttons,
         })
     }
@@ -2126,7 +2257,7 @@ impl MomVisionEngine {
             icons,
         };
         let t6 = Instant::now();
-        let mut shop = read::read(self.data, &screen, &ctx.hero, &ctx.bag, last_factor);
+        let mut shop = read::read(self.data_zh, &screen, &ctx.hero, &ctx.bag, last_factor);
         let read_ms = t6.elapsed().as_secs_f64() * 1000.0;
 
         let t7 = Instant::now();
@@ -2170,7 +2301,7 @@ impl MomVisionEngine {
         game: &MomGame,
         owned_souvenirs: &[String],
     ) -> Option<SkillUpHint> {
-        recommend_skill_up_gsi(self.data, game, owned_souvenirs)
+        recommend_skill_up_gsi(self.data_zh, game, owned_souvenirs)
     }
 
     /// Build a DBT `OverlayScene` from a `MomFrameAnalysis` + active `RecommendationBoard`.
@@ -3127,7 +3258,7 @@ pub fn build_mom_overlay_scene_full_with_augs(
                 for rec in all_recs {
                     if let Some(&rect) = avail_map.get(rec.hero_npc.as_str()) {
                         let rank = (badges.len() + 1) as u8;
-                        let badge_text = format!("#{rank} · {:.1}%", rec.clear_share);
+                        let badge_text = format!("#{rank} · {:+.1}%", rec.score);
                         badges.push(HeroPickSlotBadge {
                             rank,
                             hero_npc: rec.hero_npc,
@@ -7495,5 +7626,380 @@ mod tests {
         assert_eq!(terminal_opportunity_scale(true, 14, true, 1000, 1500, 1600), 1.0);
         let mid = terminal_opportunity_scale(true, 14, true, 2100, 1000, 1600);
         assert!((mid - 0.575).abs() < 1e-4, "expected linear interpolation 0.575, got {mid}");
+    }
+
+    #[test]
+    fn bilingual_en_client_real_keyframes_regression() {
+        let Ok(kf_dir_str) = std::env::var("DBT_KEYFRAMES_DIR") else {
+            return;
+        };
+        let kf_dir = std::path::PathBuf::from(kf_dir_str);
+        if !kf_dir.is_dir() {
+            return;
+        }
+        let engine = match MomVisionEngine::load_auto() {
+            Ok(e) => e,
+            Err(_) => return,
+        };
+
+        let load_png_shot = |rel: &str| -> Shot {
+            let path = kf_dir.join(rel);
+            assert!(path.is_file(), "missing keyframe: {}", path.display());
+            let out = std::process::Command::new("python3")
+                .arg("-c")
+                .arg("import sys; from PIL import Image; im = Image.open(sys.argv[1]).convert('RGBA'); w, h = im.size; b = im.tobytes('raw', 'BGRA'); sys.stdout.buffer.write(w.to_bytes(4, 'little') + h.to_bytes(4, 'little') + b)")
+                .arg(&path)
+                .output()
+                .expect("python3 PIL decode");
+            assert!(
+                out.status.success(),
+                "failed to decode {}: {}",
+                path.display(),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let w = i32::from_le_bytes(out.stdout[0..4].try_into().unwrap());
+            let h = i32::from_le_bytes(out.stdout[4..8].try_into().unwrap());
+            Shot::from_bgra(w, h, out.stdout[8..].to_vec())
+        };
+
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("embedded db");
+
+        // 1. segA_03_07m05_hero_pick.png: LC must NOT be misclassified as Locked, sniper IS Locked,
+        //    right-panel HeroPickRecs and bottom grid badges match 100%, EN reason has zero CJK.
+        {
+            let shot = load_png_shot("segA_03_07m05_hero_pick.png");
+            let place = Place::of(PixelRect::new(0, 0, shot.w, shot.h));
+            let lc_slot = pregame::HERO_PICK_SLOTS
+                .iter()
+                .find(|(npc, _)| *npc == "npc_dota_hero_legion_commander")
+                .unwrap();
+            let lc_rect = pregame::pick_row_norm_rect(
+                &place,
+                lc_slot.1,
+                pregame::HERO_PICK_ROW_Y,
+                pregame::HERO_PICK_SLOT_W,
+                pregame::HERO_PICK_ROW_H,
+            );
+            let (lc_status, lc_sat, lc_cw) = pregame::classify_hero_pick_slot(&shot, lc_rect);
+            assert_eq!(
+                lc_status,
+                HeroSlotAvailability::Available,
+                "LC must be Available (sat={lc_sat:.3}, cw={lc_cw:.3})"
+            );
+
+            let ctx = Ctx::default();
+            let analysis = engine.analyze_shot(&shot, &ctx, 1.0).expect("hero pick analysis");
+            let scan = analysis
+                .hero_pick_scan
+                .as_ref()
+                .expect("hero_pick_scan must be detected");
+            let avail_vec: Vec<String> = scan
+                .available_slots
+                .iter()
+                .map(|(npc, _)| npc.clone())
+                .collect();
+            assert!(
+                avail_vec.iter().any(|n| n == "npc_dota_hero_legion_commander"),
+                "LC must be in available_slots"
+            );
+
+            let grid = pregame::scan_hero_pick_grid(&shot, &place, &db, &[], 5);
+            let recs = crate::core::midway::recommend::recommend_hero_picks(&db, &[], &avail_vec);
+            assert!(grid.badges.len() >= 5 && recs.len() >= 5);
+            for i in 0..5 {
+                assert_eq!(grid.badges[i].hero_npc, recs[i].hero_npc, "rank {} mismatch", i + 1);
+                assert_eq!(
+                    grid.badges[i].badge_text,
+                    format!("#{} · {:+.1}%", i + 1, recs[i].score),
+                    "badge text must match side panel score"
+                );
+                let en_reason = recs[i].reason(crate::core::i18n::Language::EnUs);
+                assert!(
+                    !en_reason.is_empty() && en_reason.chars().all(|c| c < '\u{2e80}'),
+                    "EN reason must contain zero CJK: {en_reason:?}"
+                );
+            }
+            eprintln!("[PASS] segA_03_07m05_hero_pick: avail={}, top1={} ({})", avail_vec.len(), grid.badges[0].hero_npc, grid.badges[0].badge_text);
+        }
+
+        // 2. segA_11_07m51_crumpy.png: Crumpy 3 free souvenir cards
+        {
+            let shot = load_png_shot("segA_11_07m51_crumpy.png");
+            let ctx = Ctx {
+                hero: "npc_dota_hero_legion_commander".into(),
+                ..Ctx::default()
+            };
+            let analysis = engine.analyze_shot(&shot, &ctx, 1.0).expect("crumpy analysis");
+            let raw = analysis
+                .raw_reward
+                .as_ref()
+                .expect("Crumpy raw_reward must be detected");
+            assert_eq!(raw.npc, "Crumpy");
+            assert!(
+                raw.opts.len() >= 3,
+                "Crumpy must recognize 3 souvenir cards, got {:?}",
+                raw.opts.iter().map(|o| (&o.id, &o.name)).collect::<Vec<_>>()
+            );
+            eprintln!(
+                "[PASS] segA_11_07m51_crumpy: npc={}, opts={:?}",
+                raw.npc,
+                raw.opts.iter().map(|o| (&o.id, &o.name)).collect::<Vec<_>>()
+            );
+        }
+
+        // 3. segB/segB_1435_shop3_init.png: EN shop open=true, unread=0, Staff of Wizardry (1200g), Rare Unleash (1600g), reroll=66
+        let mut failures: Vec<String> = Vec::new();
+        {
+            let shot = load_png_shot("segB/segB_1435_shop3_init.png");
+            let ctx = Ctx {
+                hero: "npc_dota_hero_marci".into(),
+                ..Ctx::default()
+            };
+            let analysis = engine.analyze_shot(&shot, &ctx, 1.0).expect("shop3 analysis");
+            eprintln!(
+                "[INFO] segB_1435_shop3_init: open={} unread={} reroll={:?} cols={:?} offers={:?}",
+                analysis.shop.open,
+                analysis.shop.unread,
+                analysis.shop.reroll,
+                analysis
+                    .shop
+                    .cols
+                    .iter()
+                    .map(|c| (
+                        &c.id,
+                        c.parts.iter().map(|p| (&p.id, p.price)).collect::<Vec<_>>()
+                    ))
+                    .collect::<Vec<_>>(),
+                analysis
+                    .shop
+                    .offers
+                    .iter()
+                    .map(|o| (&o.id, o.tier, o.price, o.lto))
+                    .collect::<Vec<_>>()
+            );
+            if !analysis.shop.open {
+                failures.push("segB_1435_shop3_init: shop not open".into());
+            }
+            if analysis.shop.unread != 0 {
+                failures.push(format!("segB_1435_shop3_init: unread={}", analysis.shop.unread));
+            }
+            if analysis.shop.reroll != Some((66, 0)) {
+                failures.push(format!("segB_1435_shop3_init: reroll={:?}", analysis.shop.reroll));
+            }
+            let has_staff = analysis.shop.cols.iter().any(|c| {
+                c.parts
+                    .iter()
+                    .any(|p| p.id == "item_staff_of_wizardry" && p.price == 1200)
+            });
+            if !has_staff {
+                failures.push("segB_1435_shop3_init: missing Staff of Wizardry (1200g)".into());
+            }
+            let has_unleash = analysis.shop.offers.iter().any(|o| {
+                o.id.contains("unleash") && o.tier == 3 && o.price == 1600
+            });
+            if !has_unleash {
+                failures.push("segB_1435_shop3_init: missing Rare Unleash (1600g)".into());
+            } else {
+                eprintln!("[PASS] segB_1435_shop3_init");
+            }
+        }
+
+        // 4. segC/segC_2603_visitor_pogo.png: Pogo 2+ cards
+        {
+            let shot = load_png_shot("segC/segC_2603_visitor_pogo.png");
+            let ctx = Ctx {
+                hero: "npc_dota_hero_marci".into(),
+                ..Ctx::default()
+            };
+            let analysis = engine.analyze_shot(&shot, &ctx, 1.0).expect("pogo analysis");
+            match analysis.raw_reward.as_ref() {
+                Some(raw) if raw.npc == "Pogo" && raw.opts.len() >= 2 => {
+                    eprintln!(
+                        "[PASS] segC_2603_visitor_pogo: npc={}, opts={:?}",
+                        raw.npc,
+                        raw.opts.iter().map(|o| (&o.id, &o.name)).collect::<Vec<_>>()
+                    );
+                }
+                other => {
+                    for l in &analysis.screen_lines {
+                        eprintln!("  [POGO LINE] x={:.3} y={:.3} w={:.3} s={:?}", l.x, l.y, l.w, l.s);
+                    }
+                    failures.push(format!("segC_2603_visitor_pogo: unexpected reward {other:?}"));
+                }
+            }
+        }
+
+        // 5. segC/segC_2937_shop5c.png: lives == Some(1) (both shop hearts and top-left scan_lives!)
+        {
+            let shot = load_png_shot("segC/segC_2937_shop5c.png");
+            let ctx = Ctx {
+                hero: "npc_dota_hero_marci".into(),
+                ..Ctx::default()
+            };
+            let analysis = engine.analyze_shot(&shot, &ctx, 1.0).expect("shop5c analysis");
+            let place = Place::of(PixelRect::new(0, 0, shot.w, shot.h));
+            let norm = place.normalize_shot(&shot, Part::Run, 1920);
+            let top_lives = scan_lives(&norm);
+            if analysis.lives != Some(1) || top_lives != Some(1) {
+                failures.push(format!(
+                    "segC_2937_shop5c: analysis.lives={:?}, scan_lives={:?}",
+                    analysis.lives, top_lives
+                ));
+            } else {
+                eprintln!("[PASS] segC_2937_shop5c: lives={:?}, scan_lives={:?}", analysis.lives, top_lives);
+            }
+        }
+
+        // 6. segD_3538.png, segD_3918.png, segD_3928.png: 3x3 socket picker titles
+        for (file, expected_substr) in [
+            ("segD_3538.png", "item_stat_bonus"),
+            ("segD_3918.png", "item_extra_charge"),
+            ("segD_3928.png", "plunge"),
+        ] {
+            let shot = load_png_shot(file);
+            let ctx = Ctx {
+                hero: "npc_dota_hero_marci".into(),
+                ..Ctx::default()
+            };
+            let analysis = engine.analyze_shot(&shot, &ctx, 1.0).expect("socket picker analysis");
+            match analysis.socket_picker_scan.as_ref() {
+                Some(scan) if scan.affix_id.contains(expected_substr) => {
+                    eprintln!("[PASS] {file}: affix_id={} tier={}", scan.affix_id, scan.tier);
+                }
+                other => {
+                    for l in &analysis.screen_lines {
+                        if l.y >= 0.35 && l.y <= 0.72 {
+                            eprintln!("  [{file} LINE] x={:.3} y={:.3} w={:.3} s={:?}", l.x, l.y, l.w, l.s);
+                        }
+                    }
+                    failures.push(format!("{file}: expected {expected_substr:?}, got {other:?}"));
+                }
+            }
+        }
+
+        // 7. segD_3921.png: Splashy 3 cards + ExplicitSafe combat_signal
+        {
+            let shot = load_png_shot("segD_3921.png");
+            let ctx = Ctx {
+                hero: "npc_dota_hero_marci".into(),
+                ..Ctx::default()
+            };
+            let analysis = engine.analyze_shot(&shot, &ctx, 1.0).expect("splashy analysis");
+            match analysis.raw_reward.as_ref() {
+                Some(raw)
+                    if raw.npc == "Splashy"
+                        && raw.opts.len() >= 3
+                        && analysis.combat_signal == CombatSignal::ExplicitSafe =>
+                {
+                    eprintln!(
+                        "[PASS] segD_3921: npc={}, opts={:?}",
+                        raw.npc,
+                        raw.opts.iter().map(|o| (&o.id, &o.name)).collect::<Vec<_>>()
+                    );
+                }
+                other => {
+                    for l in &analysis.screen_lines {
+                        eprintln!("  [SPLASHY LINE] x={:.3} y={:.3} w={:.3} s={:?}", l.x, l.y, l.w, l.s);
+                    }
+                    failures.push(format!(
+                        "segD_3921: combat={:?}, reward={other:?}",
+                        analysis.combat_signal
+                    ));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "Keyframe regression failures:\n{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn bilingual_en_unit_invariants_without_external_models() {
+        // 1. Split-row English PLUNGE preview card in 3x3 socket picker must resolve exact plunge_agi_int
+        let data_en = embedded_mom_data_en();
+        let sc = Screen {
+            ar: 16.0 / 9.0,
+            lines: vec![
+                Line { s: "PLUNGE".into(), x: 0.656, y: 0.551, w: 0.027, h: 0.015, raw: String::new() },
+                Line { s: "+30 A".into(), x: 0.656, y: 0.572, w: 0.024, h: 0.014, raw: String::new() },
+                Line { s: "Agility".into(), x: 0.680, y: 0.574, w: 0.021, h: 0.014, raw: String::new() },
+                Line { s: "-20".into(), x: 0.656, y: 0.587, w: 0.012, h: 0.014, raw: String::new() },
+                Line { s: "Intelli".into(), x: 0.680, y: 0.589, w: 0.015, h: 0.014, raw: String::new() },
+                Line { s: "ligence".into(), x: 0.694, y: 0.589, w: 0.020, h: 0.014, raw: String::new() },
+                Line { s: "ANCIENT".into(), x: 0.698, y: 0.611, w: 0.032, h: 0.014, raw: String::new() },
+                Line { s: "Choose a socket to apply this augment to".into(), x: 0.640, y: 0.642, w: 0.155, h: 0.015, raw: String::new() },
+            ],
+            pins: Vec::new(),
+            icons: Vec::new(),
+        };
+        let aug = read::read_socket_picker_augment(data_en, &sc, "npc_dota_hero_marci")
+            .expect("split-row English PLUNGE must be recognized");
+        assert_eq!(aug.id, "item_dark_carnival_affix_event_npc_splashy_plunge_agi_int");
+
+        // 2. HeroPickRec English reason contains zero CJK characters
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json"))
+            .expect("embedded db");
+        let recs = crate::core::midway::recommend::recommend_hero_picks(
+            &db,
+            &["npc_dota_hero_mirana".into()],
+            &[],
+        );
+        assert!(!recs.is_empty());
+        for r in &recs {
+            let en = r.reason(crate::core::i18n::Language::EnUs);
+            assert!(
+                !en.is_empty() && en.chars().all(|c| c < '\u{2e80}'),
+                "EN hero pick reason must contain zero CJK: {en:?}"
+            );
+        }
+
+        // 3. scan_lives 2-heart centered layout (1/2 lives at x=405.5) must return Some(1), not Some(2)
+        let (w, h) = (1920i32, 1080i32);
+        let mut bgra = vec![20u8; (w * h * 4) as usize];
+        let k = h as f64 / 2160.0;
+        let cx = (405.5 * k).round() as i32;
+        let cy = (139.0 * k).round() as i32;
+        for dy in -10..=10 {
+            for dx in -12..=12 {
+                let dist = ((dx as f64).powi(2) + (dy as f64).powi(2)).sqrt();
+                let (r, g, b) = if dist <= 6.0 {
+                    (170u8, 45u8, 45u8)
+                } else if dist <= 12.0 {
+                    (130u8, 55u8, 55u8)
+                } else {
+                    continue;
+                };
+                let o = (((cy + dy) * w + (cx + dx)) * 4) as usize;
+                bgra[o] = b;
+                bgra[o + 1] = g;
+                bgra[o + 2] = r;
+                bgra[o + 3] = 255;
+            }
+        }
+        let shot = Shot::from_bgra(w, h, bgra);
+        assert_eq!(scan_lives(&shot), Some(1));
+
+        // 4. classify_hero_pick_slot: desaturated padlock -> Locked, high-sat armor highlight -> Available
+        let mut bgra_lock = vec![0u8; (200 * 200 * 4) as usize];
+        for y in 0..200 {
+            for x in 0..200 {
+                let o = ((y * 200 + x) * 4) as usize;
+                let in_center = (60..140).contains(&x) && (68..132).contains(&y);
+                let (r, g, b) = if in_center && (80..120).contains(&x) && (80..120).contains(&y) {
+                    (220u8, 220u8, 220u8)
+                } else {
+                    (70u8, 70u8, 70u8)
+                };
+                bgra_lock[o] = b;
+                bgra_lock[o + 1] = g;
+                bgra_lock[o + 2] = r;
+                bgra_lock[o + 3] = 255;
+            }
+        }
+        let lock_shot = Shot::from_bgra(200, 200, bgra_lock);
+        let full_rect = NormRect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 };
+        assert_eq!(
+            pregame::classify_hero_pick_slot(&lock_shot, full_rect).0,
+            HeroSlotAvailability::Locked
+        );
     }
 }

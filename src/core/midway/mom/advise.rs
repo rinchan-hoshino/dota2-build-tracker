@@ -150,7 +150,7 @@ pub fn reward(d: &Data, sc: &Screen, c: &Ctx) -> Option<Reward> {
     {
         let mut o: Vec<Opt> = Vec::new();
         for (n, l) in &ls {
-            if l.y < 0.33 || l.y > 0.46 { continue; }
+            if l.y < 0.30 || l.y > 0.52 { continue; }
             let is_random_souv = n.contains("receivearandomsouvenir")
                 || n.contains("randomsouvenir")
                 || l.raw.contains("随机获得一个纪念品");
@@ -378,7 +378,8 @@ pub fn reward(d: &Data, sc: &Screen, c: &Ctx) -> Option<Reward> {
             let Some(p) = NPC.iter().find(|p| a.short.starts_with(p.0)) else { continue }; npc = (p.1, p.2); let opt = if p.3.is_empty() { a.short.trim_start_matches(p.0).to_string() } else { p.3.to_string() };
             let m = measured(d, p.1, &opt, &c.hero).unwrap_or((0.0, 0.0)); o.push(mk(&a.id, d.name(&a.id), m.0, d.about(&a.id).replace('\n', ", "), l)); } }
     // Splashy's two cards only differ in the text under the title: "Gain 30 Strength and lose 20 Agility"
-    for (n, l) in &ls { let kind = if n.starts_with("plungeaug") { "plunge" } else if n.starts_with("splashaug") { "splash" } else { continue }; let mid = l.x + l.w / 2.0;
+    // English client prints standalone "PLUNGE" / "SPLASH"; translated/legacy feeds may print "PLUNGE AUGMENT" / "SPLASH AUGMENT".
+    for (n, l) in &ls { let kind = if n == "plunge" || n.starts_with("plungeaug") { "plunge" } else if n == "splash" || n.starts_with("splashaug") { "splash" } else { continue }; let mid = l.x + l.w / 2.0;
         let mut below: Vec<&Line> = sc.lines.iter().filter(|x| x.y > l.y && x.y < l.y + 0.07 && (x.x + x.w / 2.0 - mid).abs() < 0.06).collect(); below.sort_by(|a, b| a.y.total_cmp(&b.y)); let txt = below.iter().map(|x| x.s.to_lowercase()).collect::<Vec<_>>().join(" ");
         let mut at: Vec<(usize, &str)> = [("streng", "str"), ("agil", "agi"), ("intel", "int")].iter().filter_map(|(w, k)| txt.find(w).map(|i| (i, *k))).collect(); at.sort(); if at.len() != 2 { continue; }
         let opt = format!("{kind}_{}_{}", at[0].1, at[1].1); let Some(m) = measured(d, "Splashy", &opt, &c.hero) else { continue }; npc = ("Splashy", "Splashy"); let up = |k: &str| match k { "str" => "Strength", "agi" => "Agility", _ => "Intelligence" };

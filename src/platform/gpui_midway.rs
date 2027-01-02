@@ -4063,7 +4063,7 @@ where
                                     .truncate()
                                     .child(SharedString::from(r_name)),
                             )
-                            .when(!rec.reason_zh.is_empty(), |el| {
+                            .when(!rec.reason(lang).is_empty(), |el| {
                                 el.child(
                                     div()
                                         .font_family(FONT_UI)
@@ -4071,7 +4071,7 @@ where
                                         .line_height(px(14.0))
                                         .text_color(t.text_sand)
                                         .truncate()
-                                        .child(SharedString::from(rec.reason_zh.clone())),
+                                        .child(SharedString::from(rec.reason(lang))),
                                 )
                             }),
                     ),

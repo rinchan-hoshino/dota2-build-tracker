@@ -204,6 +204,9 @@ fn stat_attr_family(lbl: &str) -> Option<&'static str> {
         "strength" | "bonusstr" | "strpenalty" | "str" => Some("str"),
         "agility" | "bonusagi" | "agipenalty" | "agi" => Some("agi"),
         "intelligence" | "bonusint" | "intpenalty" | "int" => Some("int"),
+        _ if lbl.contains("streng") => Some("str"),
+        _ if lbl.contains("agilit") => Some("agi"),
+        _ if lbl.contains("intelli") => Some("int"),
         _ => None,
     }
 }
@@ -239,10 +242,16 @@ fn stat_match_score(k: &str, neg: Option<bool>, x: &Stat) -> f64 {
 fn augment(d: &Data, hero: &str, ls: &[L], l: &L) -> Option<(Aug, f64)> {
     if l.n.len() < 3 { return None; }
     let below: Vec<&L> = ls.iter().filter(|s| s.y > l.y + 0.008 && s.y < l.y + 0.105 && s.x > l.x - 0.012 && s.x < l.x + 0.09).collect();
-    // Windows does not find the short rarity words in Chinese; the numbers of the augment tell the rarity then
+    // Windows does not find the short rarity words in Chinese, and EventNPC augments (e.g. Splashy Plunge/Splash)
+    // have no Common..Legendary rarity banner in English either.
+    let is_event_npc_title = l.n.starts_with("plunge")
+        || l.n.starts_with("splash")
+        || d.affixes
+            .iter()
+            .any(|a| a.pool == "EventNPC" && close(&l.n, &a.key).is_some());
     let (tl_y, t, tl_seen) = match below.iter().filter(|s| tier(&s.n) > 0 || s.n == "eldritch").min_by(|a, b| a.y.total_cmp(&b.y)) {
         Some(line) => (line.y, tier(&line.n).max(1), true),
-        None if d.game == "zh" => (l.y + 0.06, 0, false),
+        None if d.game == "zh" || is_event_npc_title => (l.y + 0.08, 0, false),
         None => return None,
     };
     let st: Vec<(String, &str, Option<bool>)> = below
@@ -332,16 +341,58 @@ fn augment(d: &Data, hero: &str, ls: &[L], l: &L) -> Option<(Aug, f64)> {
 /// Anchors the preview card ROI relative to the detected modal title line when present
 /// (so shop-overlaid or aspect-shifted modals never fall outside a fixed Y band).
 pub fn read_socket_picker_augment(d: &Data, sc: &Screen, hero: &str) -> Option<Aug> {
-    let ls = lines(sc);
     let title_y = crate::core::midway::pregame::find_socket_picker_title_y(&sc.lines);
     let (y_min, y_max) = match title_y {
         Some(ty) => ((ty - 0.17).clamp(0.20, 0.55), (ty + 0.03).clamp(0.50, 0.78)),
         None => (0.49, 0.65),
     };
-    let card_ls: Vec<L<'_>> = ls
-        .into_iter()
-        .filter(|l| l.x >= 0.45 && l.x <= 0.92 && l.y >= y_min && l.y <= y_max)
+
+    // Merge horizontally split OCR fragments on the same row inside the preview card ROI
+    // (e.g. "+30 A" + "Agility", "-20" + "Intelli" + "ligence") before matching.
+    let k = if sc.ar > 0.5 { sc.ar / (16.0 / 9.0) } else { 1.0 };
+    let mut roi_lines: Vec<Line> = sc
+        .lines
+        .iter()
+        .filter(|l| {
+            let x16 = 0.5 + (l.x - 0.5) * k;
+            x16 >= 0.45 && x16 <= 0.92 && l.y >= y_min && l.y <= y_max
+        })
+        .cloned()
         .collect();
+    if roi_lines.is_empty() {
+        return None;
+    }
+    roi_lines.sort_by(|a, b| a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x)));
+    let mut merged: Vec<Line> = Vec::with_capacity(roi_lines.len());
+    for l in roi_lines {
+        if let Some(prev) = merged.last_mut() {
+            let same_row = (l.y - prev.y).abs() <= 0.006;
+            let gap = l.x - (prev.x + prev.w);
+            if same_row && gap >= -0.015 && gap <= 0.035 {
+                let right = (prev.x + prev.w).max(l.x + l.w);
+                prev.w = (right - prev.x).max(0.0);
+                if !prev.s.is_empty() && !l.s.is_empty() {
+                    prev.s.push(' ');
+                }
+                prev.s.push_str(&l.s);
+                if !l.raw.is_empty() {
+                    if !prev.raw.is_empty() {
+                        prev.raw.push(' ');
+                    }
+                    prev.raw.push_str(&l.raw);
+                }
+                continue;
+            }
+        }
+        merged.push(l);
+    }
+    let merged_sc = Screen {
+        ar: sc.ar,
+        lines: merged,
+        pins: Vec::new(),
+        icons: Vec::new(),
+    };
+    let card_ls = lines(&merged_sc);
     if card_ls.is_empty() {
         return None;
     }

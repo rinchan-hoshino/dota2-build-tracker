@@ -462,6 +462,24 @@ pub struct HeroPickRec {
     /// Total decision score (pp): `mh_win_delta + sum pair_delta + role_gap`.
     pub score: f32,
     pub reason_zh: String,
+    /// Structured localization keys for the pick reason (rendered dynamically via `reason(lang)`).
+    pub reason_keys: Vec<UiKey>,
+}
+
+impl HeroPickRec {
+    /// Format the pick reason in the active UI language (`Language::ZhCn` or `Language::En`).
+    pub fn reason(&self, lang: Language) -> String {
+        if !self.reason_keys.is_empty() {
+            return self
+                .reason_keys
+                .iter()
+                .map(|&k| tr(lang, k))
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+        }
+        self.reason_zh.clone()
+    }
 }
 
 /// Build the real-data dual-column recommendation board for `(hero_npc, arch)`.
@@ -956,16 +974,16 @@ where
             .sum();
 
         // Linear team role-gap bonus (aligned with `mom::advise::picks` proven scale)
-        let (gap_bonus, gap_reason) = if !picked_allies.is_empty() {
+        let (gap_bonus, gap_key) = if !picked_allies.is_empty() {
             match h.role.as_str() {
-                "front" if !has_front => (2.2f32, tr(Language::ZhCn, UiKey::MidwayHeroPickGapFront)),
-                "heal" if !has_heal => (1.8f32, tr(Language::ZhCn, UiKey::MidwayHeroPickGapHeal)),
-                "rphys" if !has_rphys => (1.5f32, tr(Language::ZhCn, UiKey::MidwayHeroPickGapRphys)),
-                "magic" if !has_magic => (1.2f32, tr(Language::ZhCn, UiKey::MidwayHeroPickGapMagic)),
-                _ => (0.0f32, ""),
+                "front" if !has_front => (2.2f32, Some(UiKey::MidwayHeroPickGapFront)),
+                "heal" if !has_heal => (1.8f32, Some(UiKey::MidwayHeroPickGapHeal)),
+                "rphys" if !has_rphys => (1.5f32, Some(UiKey::MidwayHeroPickGapRphys)),
+                "magic" if !has_magic => (1.2f32, Some(UiKey::MidwayHeroPickGapMagic)),
+                _ => (0.0f32, None),
             }
         } else {
-            (0.0f32, "")
+            (0.0f32, None)
         };
 
         let clear_count = h.clear_count;
@@ -982,23 +1000,28 @@ where
         };
         let primary_archetype = h.archetypes.first().copied().unwrap_or(Archetype::Physical);
         let strong_syn = !picked_allies.is_empty() && pair_delta_sum >= 0.8;
-        let reason_zh = if !gap_reason.is_empty() && strong_syn {
-            format!(
-                "{gap_reason} · {}",
-                tr(Language::ZhCn, UiKey::MidwayHeroPickStrongSynergy)
-            )
-        } else if !gap_reason.is_empty() {
-            gap_reason.to_string()
-        } else if strong_syn {
-            tr(Language::ZhCn, UiKey::MidwayHeroPickWithAllySynergy).to_string()
-        } else {
-            match h.role.as_str() {
-                "front" => tr(Language::ZhCn, UiKey::MidwayHeroPickRoleFront).to_string(),
-                "heal" => tr(Language::ZhCn, UiKey::MidwayHeroPickRoleHeal).to_string(),
-                "magic" => tr(Language::ZhCn, UiKey::MidwayHeroPickRoleMagic).to_string(),
-                _ => tr(Language::ZhCn, UiKey::MidwayHeroPickRoleRphys).to_string(),
+        let reason_keys: Vec<UiKey> = if let Some(gk) = gap_key {
+            if strong_syn {
+                vec![gk, UiKey::MidwayHeroPickStrongSynergy]
+            } else {
+                vec![gk]
             }
+        } else if strong_syn {
+            vec![UiKey::MidwayHeroPickWithAllySynergy]
+        } else {
+            let rk = match h.role.as_str() {
+                "front" => UiKey::MidwayHeroPickRoleFront,
+                "heal" => UiKey::MidwayHeroPickRoleHeal,
+                "magic" => UiKey::MidwayHeroPickRoleMagic,
+                _ => UiKey::MidwayHeroPickRoleRphys,
+            };
+            vec![rk]
         };
+        let reason_zh = reason_keys
+            .iter()
+            .map(|&k| tr(Language::ZhCn, k))
+            .collect::<Vec<_>>()
+            .join(" · ");
 
         out.push(HeroPickRec {
             hero_npc: h.npc.clone(),
@@ -1011,6 +1034,7 @@ where
             total_runs,
             score,
             reason_zh,
+            reason_keys,
         });
     }
 

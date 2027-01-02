@@ -297,8 +297,8 @@ impl OcrReader {
         1920
     }
 
-    /// Run full-frame detection + recognition and translate via `Tongue` if configured.
-    pub fn lines(&self, s: &Shot) -> Result<Vec<Line>, String> {
+    /// Run full-frame detection + recognition WITHOUT applying `Tongue` translation.
+    pub fn lines_raw(&self, s: &Shot) -> Result<Vec<Line>, String> {
         let (w, h) = (s.w as f64, s.h as f64);
         let r4 = |v: f64| (v * 10000.0).round() / 10000.0;
         let line = |p: Piece| {
@@ -319,11 +319,25 @@ impl OcrReader {
             .read(s, (detect_wide(w, h) as f64 * k) as i32)?
             .into_iter()
             .map(|v| v.into_iter().map(line).collect::<Vec<_>>());
-        let first = v.next().unwrap_or_default();
-        Ok(match &self.tongue {
-            Some(t) => t.both(first, vec![]),
-            None => first,
-        })
+        Ok(v.next().unwrap_or_default())
+    }
+
+    /// Translate raw OCR lines via configured `Tongue` when `use_tongue` is true, or keep raw English lines.
+    pub fn translate_lines(&self, raw: Vec<Line>, use_tongue: bool) -> Vec<Line> {
+        if use_tongue {
+            match &self.tongue {
+                Some(t) => t.both(raw, vec![]),
+                None => raw,
+            }
+        } else {
+            raw
+        }
+    }
+
+    /// Run full-frame detection + recognition and translate via `Tongue` if configured.
+    pub fn lines(&self, s: &Shot) -> Result<Vec<Line>, String> {
+        let first = self.lines_raw(s)?;
+        Ok(self.translate_lines(first, true))
     }
 
     /// Run full-frame detection + recognition with stage timing `(lines, det_ms, rec_ms, box_count)`.
@@ -422,7 +436,7 @@ impl OcrReader {
         ))
     }
 
-    fn known(&self, at: &Line, t: &[String]) -> Option<Line> {
+    fn known_with_tongue(&self, at: &Line, t: &[String], use_tongue: bool) -> Option<Line> {
         let v: Vec<Line> = t
             .first()
             .filter(|s| !s.is_empty())
@@ -432,35 +446,44 @@ impl OcrReader {
             })
             .into_iter()
             .collect();
-        let v = match &self.tongue {
-            Some(k) => k.both(v, vec![]),
-            None => v,
-        };
+        let v = self.translate_lines(v, use_tongue);
         v.into_iter()
             .find(|l| l.s.chars().any(char::is_alphabetic))
     }
 
     /// Second look at the hero's name above the bottom-center portrait.
     pub fn hero_name_line(&self, s: &Shot) -> Option<Line> {
+        self.hero_name_line_with_tongue(s, true)
+    }
+
+    /// Second look at the hero's name above the bottom-center portrait with optional `Tongue` translation.
+    pub fn hero_name_line_with_tongue(&self, s: &Shot, use_tongue: bool) -> Option<Line> {
         let (at, t) = self.placed(s, 0.8525, (0.27, 0.41), (0.312, 0.352))?;
-        if let Some(n) = self
-            .tongue
-            .as_ref()
-            .filter(|k| k.lang == "zh")
-            .and_then(|k| k.hero(t.first()?))
-        {
-            return Some(Line {
-                s: n.to_uppercase(),
-                raw: t[0].clone(),
-                ..at
-            });
+        if use_tongue {
+            if let Some(n) = self
+                .tongue
+                .as_ref()
+                .filter(|k| k.lang == "zh")
+                .and_then(|k| k.hero(t.first()?))
+            {
+                return Some(Line {
+                    s: n.to_uppercase(),
+                    raw: t[0].clone(),
+                    ..at
+                });
+            }
         }
-        self.known(&at, &t)
+        self.known_with_tongue(&at, &t, use_tongue)
     }
 
     /// Second look at the stage banner at top-center ("UP NEXT: STAGE 1-2" / "接下来: ...").
     pub fn stage_line(&self, s: &Shot) -> Option<Line> {
+        self.stage_line_with_tongue(s, true)
+    }
+
+    /// Second look at the stage banner at top-center with optional `Tongue` translation.
+    pub fn stage_line_with_tongue(&self, s: &Shot, use_tongue: bool) -> Option<Line> {
         let (at, t) = self.placed(s, 0.0667, (0.39, 0.61), (0.465, 0.535))?;
-        self.known(&at, &t)
+        self.known_with_tongue(&at, &t, use_tongue)
     }
 }

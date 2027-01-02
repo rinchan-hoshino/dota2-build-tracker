@@ -969,25 +969,60 @@ pub fn scan_mates(s: &Shot) -> Vec<String> {
 }
 
 /// Detect red hearts (lives remaining) under player portrait at top-left.
+/// Handles both standard 3-heart centered layout (`[389, 422, 455]`) and Asmodeal-reduced
+/// 2-heart centered layout (`[405.5, 438.5]`) so an offset single red heart is never split into 2.
 pub fn scan_lives(s: &Shot) -> Option<i32> {
     let k = s.h as f64 / 2160.0;
-    let mut n = 0;
-    let mut seen = 0;
-    for x in [389.0, 422.0, 455.0] {
-        let (mut r, mut o, mut c) = (0.0, 0.0, 0.0);
+    let sample = |x: f64| -> (f64, f64) {
+        let (mut r, mut o, mut c) = (0.0_f64, 0.0_f64, 0.0_f64);
         for dy in -6..=6 {
             for dx in -6..=6 {
                 let (a, g, b) = s.px(((x + dx as f64) * k) as i32, ((139.0 + dy as f64) * k) as i32);
-                r += a;
-                o += (g + b) / 2.0;
+                r += a as f64;
+                o += ((g + b) / 2.0) as f64;
                 c += 1.0;
             }
         }
-        let (r, o) = (r / c, o / c);
-        if r > 110.0 && r > o * 1.9 {
+        (r / c, o / c)
+    };
+    let is_full = |(r, o): (f64, f64)| r > 110.0 && r > o * 1.9;
+    let is_empty = |(r, o): (f64, f64)| r < 75.0 && o < 60.0;
+
+    let s389 = sample(389.0);
+    let s405 = sample(405.5);
+    let s422 = sample(422.0);
+    let s438 = sample(438.5);
+    let s455 = sample(455.0);
+
+    // In a 2-heart max-lives layout (centered at x=422), hearts sit at x=405.5 and x=438.5,
+    // which are strictly redder peaks than their ±16.5px edge neighbors (389/422 or 422/455).
+    let peak_over = |mid: (f64, f64), left: (f64, f64), right: (f64, f64)| {
+        let m_diff = mid.0 - mid.1;
+        let l_diff = left.0 - left.1;
+        let r_diff = right.0 - right.1;
+        mid.0 > 135.0 && mid.0 > mid.1 * 2.4 && m_diff > l_diff + 15.0 && m_diff > r_diff + 15.0
+    };
+    if peak_over(s405, s389, s422) || peak_over(s438, s422, s455) {
+        let mut n = 0;
+        let mut seen = 0;
+        for st in [s405, s438] {
+            if is_full(st) {
+                n += 1;
+                seen += 1;
+            } else if is_empty(st) {
+                seen += 1;
+            }
+        }
+        return if seen == 2 { Some(n) } else { None };
+    }
+
+    let mut n = 0;
+    let mut seen = 0;
+    for st in [s389, s422, s455] {
+        if is_full(st) {
             n += 1;
             seen += 1;
-        } else if r < 75.0 && o < 60.0 {
+        } else if is_empty(st) {
             seen += 1;
         }
     }

@@ -102,6 +102,9 @@ pub struct SwitchHint {
 #[derive(Debug, Clone)]
 pub struct MidwaySession {
     pub hero_npc: String,
+    /// True only once GSI has confirmed a real locked/selected hero for the current match
+    /// (prevents displaying placeholder `heroes[0]` in the status bar before hero lock).
+    pub hero_confirmed: bool,
     pub round: i32,
     /// True once OCR (or manual override) has actually confirmed the current match's round,
     /// preventing default `round == 1` from false-triggering Stage 1 visitors when launched mid-match.
@@ -204,6 +207,8 @@ pub struct MidwaySession {
     /// Allows suppressing all pregame/in-game overlays whenever GSI explicitly reports `Idle` / `PostGame`.
     pub gsi_ever_seen: bool,
     pub hero_pick_recs: Vec<HeroPickRec>,
+    /// Live-scanned available hero pool from the 31-hero pick grid (single source of truth for both side panel & grid badges).
+    pub hero_pick_available_pool: Vec<String>,
     /// True when the user clicked a hero card or picker during HeroSelection to preview builds.
     pub manual_hero_preview: bool,
     /// True strictly when `MomVisionEngine` + `CombatDebounce` confirm active combat
@@ -266,6 +271,7 @@ impl MidwaySession {
             resolve_initial_archetype_for_hero(db, &midway_prefs, &default_hero);
         let mut s = Self {
             hero_npc: default_hero.clone(),
+            hero_confirmed: false,
             round: 1,
             round_confirmed: false,
             round_manually_pinned: false,
@@ -323,6 +329,7 @@ impl MidwaySession {
             phase: GamePhase::Idle,
             gsi_ever_seen: false,
             hero_pick_recs: Vec::new(),
+            hero_pick_available_pool: Vec::new(),
             manual_hero_preview: false,
             in_combat: false,
             combat_debounce: CombatDebounce::default(),
@@ -1097,7 +1104,9 @@ impl MidwaySession {
         self.dismissed_switch_hints.clear();
         self.selected_archetype_id = init_arch_id;
         self.lives = None;
+        self.hero_confirmed = false;
         self.hero_pick_recs.clear();
+        self.hero_pick_available_pool.clear();
         self.manual_hero_preview = false;
         self.in_combat = false;
         self.combat_debounce.force_safe();
@@ -1268,6 +1277,7 @@ impl MidwaySession {
         }
         if let Some(ref hero_npc) = snap.my_hero_npc {
             if let Some(h) = db.hero(hero_npc) {
+                self.hero_confirmed = true;
                 if self.hero_npc != h.npc {
                     self.hero_npc = h.npc.clone();
                     let (init_arch_id, starred_locked) =
@@ -1580,13 +1590,14 @@ impl MidwaySession {
         // The instant GSI reports `my_hero_npc.is_some()` (locked hero) or phase leaves HeroSelection,
         // immediately clear `hero_pick_recs` so the full panel is dedicated to the locked hero's build.
         if snap.phase == GamePhase::HeroSelection && snap.my_hero_npc.is_none() {
+            self.hero_confirmed = false;
             if prev_phase != GamePhase::HeroSelection {
                 self.manual_hero_preview = false;
             }
             self.hero_pick_recs = recommend_hero_picks_with_ids(
                 db,
                 &self.teammates,
-                &[],
+                &self.hero_pick_available_pool,
                 &hero_id_of,
             );
             self.combat_debounce.force_safe();
@@ -1596,7 +1607,13 @@ impl MidwaySession {
             self.last_hud_plus_buttons.clear();
             self.hud_plus_miss_streak = 0;
         } else {
+            if matches!(snap.phase, GamePhase::Idle | GamePhase::PostGame)
+                && snap.my_hero_npc.is_none()
+            {
+                self.hero_confirmed = false;
+            }
             self.hero_pick_recs.clear();
+            self.hero_pick_available_pool.clear();
             self.manual_hero_preview = false;
             if !snap.is_game_in_progress() {
                 self.combat_debounce.force_safe();
@@ -2116,6 +2133,34 @@ impl MidwaySession {
         if !self.live_match_active {
             if let Some(g) = analysis.shop.gold {
                 self.gold = g;
+            }
+        }
+        if let Some(ref scan) = analysis.hero_pick_scan {
+            let mate_set: HashSet<&str> = self.teammates.iter().map(|s| s.as_str()).collect();
+            let avail_vec: Vec<String> = scan
+                .available_slots
+                .iter()
+                .filter(|(npc, _)| !mate_set.contains(npc.as_str()))
+                .map(|(npc, _)| npc.clone())
+                .collect();
+            if !avail_vec.is_empty() {
+                self.hero_pick_available_pool = avail_vec;
+                if !self.hero_confirmed
+                    && (self.phase == GamePhase::HeroSelection || !self.hero_pick_recs.is_empty())
+                {
+                    let id_map: HashMap<String, u16> = self
+                        .hero_pick_recs
+                        .iter()
+                        .filter(|r| r.hero_id != 0)
+                        .map(|r| (r.hero_npc.clone(), r.hero_id))
+                        .collect();
+                    self.hero_pick_recs = recommend_hero_picks_with_ids(
+                        db,
+                        &self.teammates,
+                        &self.hero_pick_available_pool,
+                        |npc| id_map.get(npc).copied().unwrap_or(0),
+                    );
+                }
             }
         }
         self.in_combat = self.combat_debounce.update(analysis.combat_signal, now_ms);

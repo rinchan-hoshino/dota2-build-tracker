@@ -2161,12 +2161,13 @@ impl DbtView {
                 }
                 ModelSyncStatus::Ready => {
                     if self.gsi_connected || self.midway_session.live_match_active {
-                        if let Some(h) = self.midway_db.hero(&self.midway_session.hero_npc) {
-                            let hname = crate::core::i18n::hero_name(lang, &h.npc, &h.zh, &h.en);
-                            format!("{} · {}", tr(lang, UiKey::StatusGsiLive), hname)
-                        } else {
-                            tr(lang, UiKey::StatusGsiLive).to_string()
+                        if self.midway_session.hero_confirmed {
+                            if let Some(h) = self.midway_db.hero(&self.midway_session.hero_npc) {
+                                let hname = crate::core::i18n::hero_name(lang, &h.npc, &h.zh, &h.en);
+                                return format!("{} · {}", tr(lang, UiKey::StatusGsiLive), hname);
+                            }
                         }
+                        tr(lang, UiKey::StatusGsiLive).to_string()
                     } else {
                         tr(lang, UiKey::StatusWaitingGsi).to_string()
                     }

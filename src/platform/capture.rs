@@ -609,6 +609,8 @@ impl WindowCaptureSurface {
 }
 
 /// Fast sparse FNV-1a hash of a BGRA `Shot` to skip redundant OCR when the frame is static.
+/// Includes high-density local sampling bands over the shop reroll price strip and bottom-right
+/// HUD gold box so reroll cost / gold digit changes never slip through the coarse 48×32 grid.
 fn shot_sample_hash_bgra(shot: &Shot) -> u64 {
     if shot.w <= 0 || shot.h <= 0 || shot.bgra.is_empty() {
         return 0;
@@ -616,26 +618,54 @@ fn shot_sample_hash_bgra(shot: &Shot) -> u64 {
     let w = shot.w as usize;
     let h = shot.h as usize;
     let mut hash: u64 = 0xcbf29ce484222325;
+    let mut mix_px = |x: usize, y: usize| {
+        let off = (y * w + x) * 4;
+        if off + 3 <= shot.bgra.len() {
+            // Quantize top 5 bits per channel to ignore 1-bit DWM noise
+            let b = (shot.bgra[off] >> 3) as u64;
+            let g = (shot.bgra[off + 1] >> 3) as u64;
+            let r = (shot.bgra[off + 2] >> 3) as u64;
+            let v = (r << 10) | (g << 5) | b;
+            hash ^= v;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    };
+
     let step_x = (w / 48).max(1);
     let step_y = (h / 32).max(1);
     let mut y = step_y / 2;
     while y < h {
         let mut x = step_x / 2;
         while x < w {
-            let off = (y * w + x) * 4;
-            if off + 3 <= shot.bgra.len() {
-                // Quantize top 5 bits per channel to ignore 1-bit DWM noise
-                let b = (shot.bgra[off] >> 3) as u64;
-                let g = (shot.bgra[off + 1] >> 3) as u64;
-                let r = (shot.bgra[off + 2] >> 3) as u64;
-                let v = (r << 10) | (g << 5) | b;
-                hash ^= v;
-                hash = hash.wrapping_mul(0x100000001b3);
-            }
+            mix_px(x, y);
             x += step_x;
         }
         y += step_y;
     }
+
+    // High-density local bands:
+    // 1) Shop reroll button & shop gold strip (x: 0.05..0.55, y: 0.78..0.90)
+    // 2) Bottom-right HUD gold box (x: 0.86..0.99, y: 0.91..0.99)
+    let dense_step = (h / 270).max(2);
+    for (fx0, fx1, fy0, fy1) in [
+        (0.05_f64, 0.55_f64, 0.78_f64, 0.90_f64),
+        (0.86_f64, 0.99_f64, 0.91_f64, 0.99_f64),
+    ] {
+        let x0 = ((fx0 * w as f64) as usize).min(w.saturating_sub(1));
+        let x1 = ((fx1 * w as f64) as usize).min(w);
+        let y0 = ((fy0 * h as f64) as usize).min(h.saturating_sub(1));
+        let y1 = ((fy1 * h as f64) as usize).min(h);
+        let mut yy = y0;
+        while yy < y1 {
+            let mut xx = x0;
+            while xx < x1 {
+                mix_px(xx, yy);
+                xx += dense_step;
+            }
+            yy += dense_step;
+        }
+    }
+
     hash
 }
 
@@ -825,6 +855,7 @@ pub fn spawn_midway_vision_scanner(
 
         let mut last_frame_hash: u64 = 0;
         let mut steady_hits: u8 = 0;
+        let mut last_gsi_gold: Option<i32> = None;
         let mut last_rect: Option<(i32, i32, u32, u32)> = None;
         let mut last_fg = false;
         let mut last_shop_open = false;
@@ -1196,6 +1227,13 @@ pub fn spawn_midway_vision_scanner(
                             .unwrap_or_default();
                         let want_skill_plus = snap_ctx.ability_points > 0;
                         let wake_on_skill = want_skill_plus && !last_scan_skill_points;
+                        // Whenever authoritative GSI gold changes (e.g. reroll / purchase),
+                        // force one fresh OCR pass even if the sparse hash looks static.
+                        if snap_ctx.gsi_gold_active && last_gsi_gold != Some(snap_ctx.gold) {
+                            last_gsi_gold = Some(snap_ctx.gold);
+                            last_frame_hash = 0;
+                            steady_hits = 0;
+                        }
                         let h = shot_sample_hash_bgra(&shot);
                         if !wake_on_open
                             && !wake_on_skill
