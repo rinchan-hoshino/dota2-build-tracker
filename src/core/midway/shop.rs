@@ -1004,7 +1004,8 @@ fn compute_pin_benefit_and_wait(
     hero_npc: &str,
     arch_id: &str,
     starred_targets: &[String],
-    item_id: &str,
+    timing_item_id: &str,
+    value_target_id: &str,
     round: i32,
     diff: i32,
     shop_factor: f64,
@@ -1021,17 +1022,18 @@ fn compute_pin_benefit_and_wait(
     let time_wait = (p50_round - 2 - r).max(0) as f32;
     let t_wait = gold_wait.max(time_wait).max(1.0);
 
-    let it = db.item(item_id);
+    let it = db.item(timing_item_id);
     let recipe_cost = it.map(|i| i.recipe_cost).unwrap_or(0);
-    let is_antique = it.is_some_and(|i| i.category == ItemCategory::Antique);
-    let gamma_col: f64 = if recipe_cost == 0 && !is_antique { 0.65 } else { 1.0 };
+    let is_antique_timing = it.is_some_and(|i| i.category == ItemCategory::Antique);
+    let gamma_col: f64 = if recipe_cost == 0 && !is_antique_timing { 0.65 } else { 1.0 };
 
     // Valve `.vdata`: passing on an already-seen column halves its subsequent roll weight (`0.5×`).
     const ALREADY_SEEN_NOT_BOUGHT_MULT: f64 = 0.5;
     let mom = embedded_mom_data_zh();
     let mut miss_prod = 1.0f64;
     for u in (r + 1)..=13 {
-        let q = (mom.chance(hero_npc, item_id, u, has_part_after_buys) * ALREADY_SEEN_NOT_BOUGHT_MULT)
+        let q = (mom.chance(hero_npc, timing_item_id, u, has_part_after_buys)
+            * ALREADY_SEEN_NOT_BOUGHT_MULT)
             .clamp(0.0, 1.0);
         miss_prod *= (1.0 - q).clamp(0.0, 1.0);
     }
@@ -1039,7 +1041,7 @@ fn compute_pin_benefit_and_wait(
 
     // Continuous delay probability up to `t_wait <= 2.0` (eliminates the R6 `t_wait == 2` zero cliff).
     let p_delay = if t_wait <= 2.0 && (is_sunk_closure || r + 2 >= p50_round - 1) {
-        let q_next = (mom.chance(hero_npc, item_id, (r + 1).min(13), has_part_after_buys)
+        let q_next = (mom.chance(hero_npc, timing_item_id, (r + 1).min(13), has_part_after_buys)
             * ALREADY_SEEN_NOT_BOUGHT_MULT)
             .clamp(0.0, 1.0);
         ((1.0 - q_next) as f32) / t_wait.max(1.0)
@@ -1048,10 +1050,14 @@ fn compute_pin_benefit_and_wait(
     };
 
     let miss_drop = db
-        .item_miss_drop(hero_npc, arch_id, starred_targets, item_id)
+        .item_miss_drop(hero_npc, arch_id, starred_targets, value_target_id)
         .clamp(0.0, 0.35);
-    let is_explicit_star = starred_targets.iter().any(|s| s == item_id);
-    let raw_v_core = 2.5 + miss_drop * 18.0 + if is_antique { 1.5 } else { 0.0 };
+    let is_explicit_star = starred_targets.iter().any(|s| s == value_target_id);
+    let is_antique_value = is_antique_timing
+        || db
+            .item(value_target_id)
+            .is_some_and(|i| i.category == ItemCategory::Antique);
+    let raw_v_core = 2.5 + miss_drop * 18.0 + if is_antique_value { 1.5 } else { 0.0 };
     let v_core_floor = if is_sunk_closure {
         4.2
     } else if is_explicit_star {
@@ -1885,13 +1891,21 @@ pub fn plan_shop_overlay_with_modes(
         .chain(starred_targets.iter())
         .any(|id| is_passive_charge_synergy_item(id));
 
-    let eval_part_affix_tie_and_warn = |part: &ShopPlanPart| -> (f32, bool) {
+    #[derive(Clone, Copy, Default)]
+    struct PartAffixEval {
+        tie_pts: f32,
+        warn: bool,
+        net_ev_gold: f32,
+        is_god_roll_part: bool,
+    }
+
+    let eval_part_affix = |part: &ShopPlanPart| -> PartAffixEval {
         let base_cost = db.item(&part.item_id).map(|i| i.cost).unwrap_or(0);
         let socket_cost = if part.cursed { -0.15 } else { 0.0 };
         if let Some(aug) = &part.aug {
             let t_idx = (aug.tier as usize).clamp(1, 4);
-            let actual_premium = if part.price > base_cost && base_cost > 0 {
-                part.price - base_cost
+            let actual_premium = if part.price > 0 && base_cost > 0 {
+                (part.price - base_cost).max(0)
             } else {
                 ITEM_AFFIX_GOLD_COST[t_idx]
             };
@@ -1914,11 +1928,74 @@ pub fn plan_shop_overlay_with_modes(
                 && gv.total_gold < actual_premium as f32;
             let warn = augments_mode.is_kit()
                 && (gv.is_overpriced_offbuild || unmatched_charge_overpriced);
-            ((gv.total_gold - actual_premium as f32) / 500.0 + socket_cost, warn)
+            let net_ev_gold = -gv.net_loss_gold;
+            let is_god_roll_part = augments_mode.is_kit()
+                && !warn
+                && !gv.is_overpriced_offbuild
+                && gv.is_core_part_boost
+                && net_ev_gold >= 800.0;
+            PartAffixEval {
+                tie_pts: (gv.total_gold - actual_premium as f32) / 500.0 + socket_cost,
+                warn,
+                net_ev_gold,
+                is_god_roll_part,
+            }
         } else {
-            (socket_cost, false)
+            PartAffixEval {
+                tie_pts: socket_cost,
+                warn: false,
+                net_ev_gold: 0.0,
+                is_god_roll_part: false,
+            }
         }
     };
+
+    // Precompute conservative next-round income + pinned next-round reserve for both pinned
+    // target columns and pinned god-roll enchanted sub-part columns.
+    let next_income = expected_round_income(eff_round, eff_diff, eff_factor);
+    let mut pinned_god_roll_reserve: i32 = 0;
+    let mut pinned_god_roll_cols: HashSet<usize> = HashSet::new();
+    let mut pinned_god_roll_parents: HashSet<String> = HashSet::new();
+    if !is_final_shop {
+        let next_round_reach_pre = sim_gold + ((next_income as f32 * 1.35).round() as i32);
+        for (ci, col) in columns.iter().enumerate() {
+            if col_bought[ci] || col.pinned != Some(true) || !col_preferred_parents[ci].is_empty() {
+                continue;
+            }
+            for part in &col.parts {
+                if part.owned || part.price <= sim_gold || part.price > next_round_reach_pre {
+                    continue;
+                }
+                let matched_parent = match match_shop_item_target(
+                    targets,
+                    db,
+                    &part.item_id,
+                    &bag_set,
+                    &[],
+                    true,
+                ) {
+                    Some(ShopTargetMatch::MissingPart { parent_id })
+                    | Some(ShopTargetMatch::Intermediate { parent_id, .. }) => Some(parent_id),
+                    _ => None,
+                };
+                let Some(parent_id) = matched_parent else {
+                    continue;
+                };
+                if bought_items.contains(&parent_id) {
+                    continue;
+                }
+                let affix_eval = eval_part_affix(part);
+                if affix_eval.is_god_roll_part {
+                    let reserve = (part.price - next_income).clamp(0, sim_gold);
+                    if reserve > 0 {
+                        pinned_god_roll_reserve = pinned_god_roll_reserve.max(reserve);
+                        pinned_god_roll_cols.insert(ci);
+                        pinned_god_roll_parents.insert(parent_id);
+                    }
+                }
+            }
+        }
+    }
 
     // Continuous empirical sub-item/intermediate timing priority (zero hardcoded item names,
     // zero arbitrary step thresholds): when a sub-item `S` inside an unfinished kit item's craft
@@ -2103,8 +2180,11 @@ pub fn plan_shop_overlay_with_modes(
         let (net_delta, consumed) = finish_net_slot_delta(db, &bag_counts, &cand.item_id);
         let can_afford = cand.price <= 0 || cand.price <= sim_gold;
         let slot_ok = sim_free_slots - net_delta >= 0;
+        let blocked_by_pinned_god_roll = pinned_god_roll_reserve > 0
+            && !pinned_god_roll_parents.contains(&cand.item_id)
+            && sim_gold - cand.price.max(0) < pinned_god_roll_reserve;
 
-        if can_afford && slot_ok {
+        if can_afford && slot_ok && !blocked_by_pinned_god_roll {
             if let Step1Source::Column(ci) = cand.source {
                 col_bought[ci] = true;
             }
@@ -2189,13 +2269,12 @@ pub fn plan_shop_overlay_with_modes(
     // and can naturally use the last empty bag slot (`sim_free_slots - net_delta >= 0`).
     // ------------------------------------------------------------------------
     // Precompute conservative next-round income + pinned-target next-round craft reserve BEFORE Step 3A:
-    // If a pinned target core column cannot be bought this round (`need_gold > sim_gold`) but is reachable
-    // next round (`need_gold <= sim_gold + round(next_income * 1.35)`), reserve `need_gold - next_income`
-    // so buying unrelated loose parts into backpack slots 7..9 never delays finishing the pinned core item.
-    let next_income = expected_round_income(eff_round, eff_diff, eff_factor);
-    let mut pinned_next_round_reserve: i32 = 0;
-    let mut pinned_reserve_cols: HashSet<usize> = HashSet::new();
-    let mut pinned_reserve_parents: HashSet<String> = HashSet::new();
+    // If a pinned target core column (or pinned god-roll sub-part column) cannot be bought this round
+    // (`need_gold > sim_gold`) but is reachable next round (`need_gold <= sim_gold + round(next_income * 1.35)`),
+    // reserve `need_gold - next_income` so buying unrelated loose parts never delays finishing the pinned pickup.
+    let mut pinned_next_round_reserve: i32 = pinned_god_roll_reserve.min(sim_gold);
+    let mut pinned_reserve_cols: HashSet<usize> = pinned_god_roll_cols;
+    let mut pinned_reserve_parents: HashSet<String> = pinned_god_roll_parents;
     if !is_final_shop {
         let next_round_reach = sim_gold + ((next_income as f32 * 1.35).round() as i32);
         for (ci, col) in columns.iter().enumerate() {
@@ -2229,20 +2308,24 @@ pub fn plan_shop_overlay_with_modes(
         parent_prio: f32,
         price: i32,
         tie_pts: f32,
+        net_ev_gold: f32,
+        is_god_roll_part: bool,
         is_overpriced_offbuild: bool,
         source_col: Option<usize>,
+        source_part_idx: Option<usize>,
         rect: NormRect,
     }
 
     let mut part_cands: Vec<PartCand> = Vec::new();
     let mut shelf_missing_part_parents: HashSet<String> = HashSet::new();
+    let mut bought_col_parts: HashSet<(usize, usize)> = HashSet::new();
 
     for (ci, col) in columns.iter().enumerate() {
         if col_bought[ci] {
             continue;
         }
         let pref_refs: Vec<&str> = col_preferred_parents[ci].iter().map(|s| s.as_str()).collect();
-        for part in &col.parts {
+        for (pi, part) in col.parts.iter().enumerate() {
             if part.owned {
                 continue;
             }
@@ -2262,7 +2345,7 @@ pub fn plan_shop_overlay_with_modes(
                 if part.price > 0 && part.price > sim_gold {
                     continue;
                 }
-                let (tie_pts, is_overpriced_offbuild) = eval_part_affix_tie_and_warn(part);
+                let affix_eval = eval_part_affix(part);
                 let raw_parent_prio = targets
                     .goal_priority
                     .get(&parent_id)
@@ -2274,9 +2357,12 @@ pub fn plan_shop_overlay_with_modes(
                     parent_id,
                     parent_prio,
                     price: part.price,
-                    tie_pts,
-                    is_overpriced_offbuild,
+                    tie_pts: affix_eval.tie_pts,
+                    net_ev_gold: affix_eval.net_ev_gold,
+                    is_god_roll_part: affix_eval.is_god_roll_part,
+                    is_overpriced_offbuild: affix_eval.warn,
                     source_col: Some(ci),
+                    source_part_idx: Some(pi),
                     rect: part.rect,
                 });
             }
@@ -2299,17 +2385,29 @@ pub fn plan_shop_overlay_with_modes(
             parent_prio,
             price: offer.price,
             tie_pts: 0.0,
+            net_ev_gold: 0.0,
+            is_god_roll_part: false,
             is_overpriced_offbuild: false,
             source_col: None,
+            source_part_idx: None,
             rect: offer.rect,
         });
     }
 
-    // Focus order: highest urgency target DESC, clean/positive copies STRICTLY BEFORE overpriced off-build copies,
-    // better-affix/cleaner copy first, pricier part first.
+    // Focus order: god-roll core-affix parts strictly before plain/minor parts (ranked by net_ev_gold DESC,
+    // then parent_prio DESC, tie_pts DESC), followed by ordinary parts sorted by urgency target DESC,
+    // clean/positive copies strictly before overpriced off-build copies, better-affix/cleaner copy first.
     part_cands.sort_by(|a, b| {
-        b.parent_prio
-            .total_cmp(&a.parent_prio)
+        b.is_god_roll_part
+            .cmp(&a.is_god_roll_part)
+            .then_with(|| {
+                if a.is_god_roll_part && b.is_god_roll_part {
+                    b.net_ev_gold.total_cmp(&a.net_ev_gold)
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+            .then_with(|| b.parent_prio.total_cmp(&a.parent_prio))
             .then_with(|| a.parent_id.cmp(&b.parent_id))
             .then_with(|| a.is_overpriced_offbuild.cmp(&b.is_overpriced_offbuild))
             .then_with(|| b.tie_pts.total_cmp(&a.tie_pts))
@@ -2323,13 +2421,16 @@ pub fn plan_shop_overlay_with_modes(
     // - When a pinned target column is reachable next round (`pinned_next_round_reserve > 0`), unrelated
     //   pure loose parts must leave at least `pinned_next_round_reserve` gold unspent so the pinned core
     //   item finishes on schedule next round.
-    // - Once the highest-priority target on shelf has a part bought or unaffordable, lock focus onto
+    // - God-roll core-affix parts bypass cross-parent `focused_part_parent` blocking and never overwrite
+    //   `focused_part_parent` for subsequent ordinary loose parts.
+    // - Once the highest-priority target on shelf has an ordinary part bought or unaffordable, lock focus onto
     //   that single target so the engine never sprawls loose parts across 3–5 unfinished items simultaneously.
     let mut focused_part_parent: Option<String> = None;
     for cand in part_cands {
-        if focused_part_parent
-            .as_deref()
-            .is_some_and(|f| f != cand.parent_id)
+        if !cand.is_god_roll_part
+            && focused_part_parent
+                .as_deref()
+                .is_some_and(|f| f != cand.parent_id)
         {
             continue;
         }
@@ -2367,13 +2468,13 @@ pub fn plan_shop_overlay_with_modes(
             continue;
         }
         if cand.price > 0 && cand.price > sim_gold {
-            if focused_part_parent.is_none() {
+            if !cand.is_god_roll_part && focused_part_parent.is_none() {
                 focused_part_parent = Some(cand.parent_id.clone());
             }
             continue;
         }
 
-        if focused_part_parent.is_none() {
+        if !cand.is_god_roll_part && focused_part_parent.is_none() {
             focused_part_parent = Some(cand.parent_id.clone());
         }
         sim_gold = (sim_gold - cand.price.max(0)).max(0);
@@ -2386,6 +2487,9 @@ pub fn plan_shop_overlay_with_modes(
             apply_consumed_to_bag(&mut bag_counts, &consumed, &merged_id);
         } else {
             *bag_counts.entry(cand.item_id.clone()).or_insert(0) += 1;
+        }
+        if let (Some(ci), Some(pi)) = (cand.source_col, cand.source_part_idx) {
+            bought_col_parts.insert((ci, pi));
         }
         step_seq = step_seq.saturating_add(1);
         boxes.push(OverlayBox {
@@ -2657,88 +2761,165 @@ pub fn plan_shop_overlay_with_modes(
         b_pin: f32,
         t_wait: f32,
         rect: NormRect,
+        god_roll_part: Option<(String, i32)>,
     }
 
     let mut pin_cands: Vec<PinEval> = Vec::new();
     let mut keep_pinned_cols: HashSet<usize> = HashSet::new();
+    let mut kept_god_roll_part_pins: HashMap<usize, (String, i32, f32)> = HashMap::new();
     let mut active_m = 0usize;
     let mut unpinned_leftover: Vec<PinEval> = Vec::new();
 
     if !is_final_shop {
+        let post_bag_vec = SharedBagLedger::from_counts(&bag_counts).to_bag_vec();
+        let pin_income = (expected_round_income(eff_round, eff_diff, eff_factor).max(500)) as f64;
         for (ci, col) in columns.iter().enumerate() {
             if col_bought[ci] {
                 continue;
             }
-            let Some(m) = match_shop_item_target(targets, db, &col.item_id, &bag_set, &[], false)
-            else {
-                continue;
-            };
-            let (target_id, is_antique) = match m {
-                ShopTargetMatch::Finished { item_id, is_antique } => (item_id, is_antique),
-                ShopTargetMatch::Intermediate { parent_id, .. } => {
-                    let is_ant = targets.finished.get(&parent_id).copied().unwrap_or(false);
-                    (parent_id, is_ant)
-                }
-                _ => continue,
-            };
-            if bought_items.contains(&target_id) {
-                continue;
-            }
-            let it_rec_cost = db.item(&col.item_id).map(|i| i.recipe_cost).unwrap_or(0);
-            let need_gold = col.total_price.max(0);
-            if it_rec_cost == 0 && !is_antique && need_gold == 0 {
-                continue;
-            }
-            let has_part_after = has_any_part_of_item(db, &bag_counts, &col.item_id);
-            let p50 = if let Some(sub_t) = db
-                .arch_item_timing(&board.hero_npc, &board.archetype_id, &col.item_id)
-                .filter(|t| t.p50_round > 0)
+            if let Some(m) = match_shop_item_target(targets, db, &col.item_id, &bag_set, &[], false)
             {
-                sub_t.p50_round as i32
-            } else {
-                let parent_p50 = targets
-                    .item_p50_round
-                    .get(&target_id)
-                    .copied()
-                    .unwrap_or_else(|| {
-                        item_p50_round(db, &board.hero_npc, &board.archetype_id, &target_id)
-                    });
-                if col.item_id != target_id {
-                    (parent_p50 - 3).max(2)
-                } else {
-                    parent_p50
+                let header_target = match m {
+                    ShopTargetMatch::Finished { item_id, is_antique } => Some((item_id, is_antique)),
+                    ShopTargetMatch::Intermediate { parent_id, .. } => {
+                        let is_ant = targets.finished.get(&parent_id).copied().unwrap_or(false);
+                        Some((parent_id, is_ant))
+                    }
+                    _ => None,
+                };
+                if let Some((target_id, is_antique)) = header_target {
+                    if !bought_items.contains(&target_id) {
+                        let it_rec_cost = db.item(&col.item_id).map(|i| i.recipe_cost).unwrap_or(0);
+                        let need_gold = col.total_price.max(0);
+                        if !(it_rec_cost == 0 && !is_antique && need_gold == 0) {
+                            let has_part_after = has_any_part_of_item(db, &bag_counts, &col.item_id);
+                            let p50 = if let Some(sub_t) = db
+                                .arch_item_timing(&board.hero_npc, &board.archetype_id, &col.item_id)
+                                .filter(|t| t.p50_round > 0)
+                            {
+                                sub_t.p50_round as i32
+                            } else {
+                                let parent_p50 = targets
+                                    .item_p50_round
+                                    .get(&target_id)
+                                    .copied()
+                                    .unwrap_or_else(|| {
+                                        item_p50_round(
+                                            db,
+                                            &board.hero_npc,
+                                            &board.archetype_id,
+                                            &target_id,
+                                        )
+                                    });
+                                if col.item_id != target_id {
+                                    (parent_p50 - 3).max(2)
+                                } else {
+                                    parent_p50
+                                }
+                            };
+                            let is_sunk_closure = targets.sunk_closure_ids.contains(&target_id);
+                            let prio = targets
+                                .goal_priority
+                                .get(&target_id)
+                                .copied()
+                                .unwrap_or(1000.0);
+                            let (b_pin, t_wait) = compute_pin_benefit_and_wait(
+                                db,
+                                &board.hero_npc,
+                                &board.archetype_id,
+                                starred_targets,
+                                &col.item_id,
+                                &target_id,
+                                eff_round,
+                                eff_diff,
+                                eff_factor,
+                                need_gold,
+                                sim_gold,
+                                p50,
+                                has_part_after,
+                                is_sunk_closure,
+                            );
+                            pin_cands.push(PinEval {
+                                col_idx: ci,
+                                is_antique,
+                                currently_pinned: col.pinned == Some(true),
+                                prio,
+                                b_pin,
+                                t_wait,
+                                rect: col.header_rect,
+                                god_roll_part: None,
+                            });
+                        }
+                    }
                 }
-            };
-            let is_sunk_closure = targets.sunk_closure_ids.contains(&target_id);
-            let prio = targets
-                .goal_priority
-                .get(&target_id)
-                .copied()
-                .unwrap_or(1000.0);
-            let (b_pin, t_wait) = compute_pin_benefit_and_wait(
-                db,
-                &board.hero_npc,
-                &board.archetype_id,
-                starred_targets,
-                &col.item_id,
-                eff_round,
-                eff_diff,
-                eff_factor,
-                need_gold,
-                sim_gold,
-                p50,
-                has_part_after,
-                is_sunk_closure,
-            );
-            pin_cands.push(PinEval {
-                col_idx: ci,
-                is_antique,
-                currently_pinned: col.pinned == Some(true),
-                prio,
-                b_pin,
-                t_wait,
-                rect: col.header_rect,
-            });
+            }
+
+            // Scan column sub-parts for unaffordable high-EV core-affix parts (`is_god_roll_part`)
+            // still missing after Step 3A simulated buys, reachable within 1-2 rounds (`gold_wait <= 2.0`).
+            let pref_refs: Vec<&str> = col_preferred_parents[ci].iter().map(|s| s.as_str()).collect();
+            let mut best_part_pin: Option<PinEval> = None;
+            for (pi, part) in col.parts.iter().enumerate() {
+                if part.owned || bought_col_parts.contains(&(ci, pi)) {
+                    continue;
+                }
+                if part.price <= 0 || part.price <= sim_gold {
+                    continue;
+                }
+                let matched_parent = match match_shop_item_target(
+                    targets,
+                    db,
+                    &part.item_id,
+                    &bag_set,
+                    &pref_refs,
+                    true,
+                ) {
+                    Some(ShopTargetMatch::MissingPart { parent_id })
+                    | Some(ShopTargetMatch::Intermediate { parent_id, .. }) => Some(parent_id),
+                    _ => None,
+                };
+                let Some(parent_id) = matched_parent else {
+                    continue;
+                };
+                if bought_items.contains(&parent_id) {
+                    continue;
+                }
+                if let Some(craft) =
+                    crate::core::midway::recipe::resolve_craft_tree(db, &parent_id, &post_bag_vec, None)
+                {
+                    if craft.completed || !craft.missing_any_ids.contains(&part.item_id) {
+                        continue;
+                    }
+                }
+                let affix_eval = eval_part_affix(part);
+                if !affix_eval.is_god_roll_part {
+                    continue;
+                }
+                let gold_wait = ((part.price - sim_gold) as f64 / pin_income).ceil().max(1.0) as f32;
+                if gold_wait > 2.0 {
+                    continue;
+                }
+                let b_pin = (affix_eval.net_ev_gold / 500.0) * 0.85;
+                let prio = targets
+                    .goal_priority
+                    .get(&parent_id)
+                    .copied()
+                    .unwrap_or(1000.0);
+                if best_part_pin.as_ref().is_none_or(|cur| b_pin > cur.b_pin) {
+                    best_part_pin = Some(PinEval {
+                        col_idx: ci,
+                        is_antique: false,
+                        currently_pinned: col.pinned == Some(true),
+                        prio,
+                        b_pin,
+                        t_wait: gold_wait,
+                        rect: col.header_rect,
+                        god_roll_part: Some((part.item_id.clone(), part.price)),
+                    });
+                }
+            }
+            if let Some(part_cand) = best_part_pin {
+                pin_cands.push(part_cand);
+            }
         }
 
         let mut remaining = pin_cands;
@@ -2756,9 +2937,15 @@ pub fn plan_shop_overlay_with_modes(
                 .map(|(i, _)| i);
             let Some(pos) = best_pos else { break };
             let cand = remaining.remove(pos);
+            if keep_pinned_cols.contains(&cand.col_idx) {
+                continue;
+            }
             let c_slot = compute_slot_cost(cand.t_wait, active_m, total_cols, n_open_targets);
             if cand.b_pin > c_slot {
                 keep_pinned_cols.insert(cand.col_idx);
+                if let Some((part_id, part_price)) = cand.god_roll_part {
+                    kept_god_roll_part_pins.insert(cand.col_idx, (part_id, part_price, cand.prio));
+                }
                 active_m += 1;
                 if !cand.currently_pinned {
                     boxes.push(OverlayBox {
@@ -2783,6 +2970,7 @@ pub fn plan_shop_overlay_with_modes(
     // Whenever this turn has 0 buy actions and will NOT reroll, if any active-kit target,
     // prerequisite intermediate, or sunk-cost half-built closure target sits on the shelf with
     // `t_wait <= 2.0`, ALWAYS emit `Pin` for the highest-priority one (keeping >= 1 free rolling slot)!
+    // Flash god-roll sub-part pins strictly require `B_pin > C_slot` and are excluded from Idle-Shelf fallback.
     if !is_final_shop && active_m < total_cols.saturating_sub(1) && !unpinned_leftover.is_empty() {
         let has_buy_now = boxes.iter().any(|b| b.kind == HighlightKind::PrimaryBuy);
         let has_rollable_pre = has_rollable_target_for_round(db, targets, eff_round);
@@ -2802,7 +2990,11 @@ pub fn plan_shop_overlay_with_modes(
         if !has_buy_now && !would_reroll {
             if let Some(best_idle) = unpinned_leftover
                 .into_iter()
-                .filter(|c| c.t_wait <= 2.0)
+                .filter(|c| {
+                    c.god_roll_part.is_none()
+                        && c.t_wait <= 2.0
+                        && !keep_pinned_cols.contains(&c.col_idx)
+                })
                 .max_by(|a, b| {
                     a.prio
                         .total_cmp(&b.prio)
@@ -2893,8 +3085,28 @@ pub fn plan_shop_overlay_with_modes(
     // Re-evaluate `keep_gold` against actually-kept/pinned columns after Step 3D so any
     // unpinned/unkept column never holds back surplus rerolls or emits false `攒钱合`.
     // ------------------------------------------------------------------------
-    let (later_target_id, final_keep_gold) =
+    let (mut later_target_id, mut final_keep_gold) =
         compute_shelf_later_and_keep(Some(&keep_pinned_cols), sim_gold);
+    if !is_final_shop && !kept_god_roll_part_pins.is_empty() {
+        let mut best_part_save: Option<(&str, i32, f32)> = None;
+        for (part_id, part_price, prio) in kept_god_roll_part_pins.values() {
+            if *part_price > 0 && sim_gold < *part_price {
+                let part_keep = (*part_price - next_income).clamp(0, sim_gold);
+                let replace = best_part_save.is_none_or(|(_, cur_keep, cur_prio)| {
+                    part_keep > cur_keep || (part_keep == cur_keep && *prio > cur_prio)
+                });
+                if replace {
+                    best_part_save = Some((part_id.as_str(), part_keep, *prio));
+                }
+            }
+        }
+        if let Some((part_id, part_keep, _)) = best_part_save {
+            if part_keep > final_keep_gold || (later_target_id.is_none() && part_keep > 0) {
+                final_keep_gold = final_keep_gold.max(part_keep);
+                later_target_id = Some(part_id.to_string());
+            }
+        }
+    }
     let has_any_buy = boxes.iter().any(|b| b.kind == HighlightKind::PrimaryBuy);
     let has_any_action = boxes
         .iter()
@@ -6847,6 +7059,438 @@ mod tests {
                 .any(|b| b.kind == HighlightKind::PrimaryBuy && (b.rect.x - souv_rect.x).abs() < 1e-4),
             "Scenario C: negative net_ev_gold souvenir scroll (2400g) must NOT be auto-bought even with 5500g surplus: {:?}",
             scene_souv.boxes
+        );
+    }
+
+    #[test]
+    fn v075_lina_god_roll_subitem_pin_buy_unpin_and_next_round_reserve() {
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json")).unwrap();
+        let hero = "npc_dota_hero_lina";
+        let arch = "neutral:deploy_turrets";
+        let bag = vec![
+            "item_boots".to_string(),
+            "item_staff_of_wizardry".to_string(),
+            "item_fluffy_hat".to_string(),
+        ];
+        let souvenirs = vec!["item_dark_carnival_relic_deploy_turrets".to_string()];
+        let lina_kits = db.arch_kits(hero, arch);
+        assert!(
+            !lina_kits.is_empty(),
+            "Lina neutral:deploy_turrets must have baked kits"
+        );
+        let lina_kit1 = &lina_kits[0].items;
+        let star_set: HashSet<String> = lina_kit1.iter().cloned().collect();
+        let board = build_recommendation_board_for_archetype(
+            &db,
+            hero,
+            Archetype::Magic,
+            arch,
+            &bag,
+            &star_set,
+            &HashSet::new(),
+            &HashMap::new(),
+        );
+
+        let col1_rect = NormRect { x: 0.10, y: 0.20, w: 0.18, h: 0.08 };
+        let col2_rect = NormRect { x: 0.32, y: 0.20, w: 0.18, h: 0.08 };
+        let col3_rect = NormRect { x: 0.54, y: 0.20, w: 0.18, h: 0.08 };
+        let pt_booster_rect = NormRect { x: 0.12, y: 0.36, w: 0.06, h: 0.06 };
+        let alacrity_rect = NormRect { x: 0.34, y: 0.36, w: 0.06, h: 0.06 };
+        let elves_rect = NormRect { x: 0.42, y: 0.36, w: 0.06, h: 0.06 };
+        let robe_rect = NormRect { x: 0.56, y: 0.36, w: 0.06, h: 0.06 };
+        let force_craft_rect = NormRect { x: 0.20, y: 0.72, w: 0.10, h: 0.06 };
+        let reroll_rect = NormRect { x: 0.48, y: 0.80, w: 0.10, h: 0.04 };
+
+        let mk_cols = |col1_item: &str, col3_pinned: bool| {
+            vec![
+                ShopPlanColumn {
+                    item_id: col1_item.to_string(),
+                    total_price: 2850,
+                    pinned: Some(false),
+                    header_rect: col1_rect,
+                    parts: vec![ShopPlanPart {
+                        item_id: "item_point_booster".to_string(),
+                        price: 1200,
+                        owned: false,
+                        cursed: false,
+                        eldritch_text: None,
+                        rect: pt_booster_rect,
+                        aug_rect: None,
+                        aug: None,
+                    }],
+                },
+                ShopPlanColumn {
+                    item_id: "item_yasha".to_string(),
+                    total_price: 2250,
+                    pinned: Some(false),
+                    header_rect: col2_rect,
+                    parts: vec![
+                        ShopPlanPart {
+                            item_id: "item_blade_of_alacrity".to_string(),
+                            price: 1250,
+                            owned: false,
+                            cursed: false,
+                            eldritch_text: None,
+                            rect: alacrity_rect,
+                            aug_rect: None,
+                            aug: Some(ShopPlanAug {
+                                affix_id: "item_dark_carnival_affix_lina_dragon_slave_damage"
+                                    .to_string(),
+                                tier: 1,
+                                has_penalty: false,
+                            }),
+                        },
+                        ShopPlanPart {
+                            item_id: "item_boots_of_elves".to_string(),
+                            price: 450,
+                            owned: false,
+                            cursed: false,
+                            eldritch_text: None,
+                            rect: elves_rect,
+                            aug_rect: None,
+                            aug: None,
+                        },
+                    ],
+                },
+                ShopPlanColumn {
+                    item_id: "item_veil_of_discord".to_string(),
+                    total_price: 1725,
+                    pinned: Some(col3_pinned),
+                    header_rect: col3_rect,
+                    parts: vec![ShopPlanPart {
+                        item_id: "item_robe".to_string(),
+                        price: 1250,
+                        owned: false,
+                        cursed: false,
+                        eldritch_text: None,
+                        rect: robe_rect,
+                        aug_rect: Some(robe_rect),
+                        aug: Some(ShopPlanAug {
+                            affix_id: "item_dark_carnival_affix_relic_deploy_turrets_damage"
+                                .to_string(),
+                            tier: 3,
+                            has_penalty: false,
+                        }),
+                    }],
+                },
+            ]
+        };
+
+        let mut shop_avail: HashSet<String> = [
+            "item_dagon",
+            "item_point_booster",
+            "item_yasha",
+            "item_blade_of_alacrity",
+            "item_boots_of_elves",
+            "item_veil_of_discord",
+            "item_robe",
+            "item_force_staff",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let targets = derive_active_targets_for_shop(&board, &db, &bag, &shop_avail, 3);
+
+        // Scenario 1a: Lina R3 423g (unpinned) -> Col 3 (Veil w/ god-roll Robe 1250g) MUST emit Pin,
+        // while Col 2 (Yasha 2250g) MUST NOT be mis-pinned.
+        let scene_r3_unpinned = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &board,
+            targets: &targets,
+            bag: &bag,
+            item_slots: None,
+            starred_targets: lina_kit1,
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: 423,
+            round: 3,
+            diff: 7,
+            shop_factor: 1.0,
+            lives: 3,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &souvenirs,
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            owned_augs: &[],
+            columns: mk_cols("item_dagon", false),
+            crafts: vec![],
+            offers: vec![],
+            aug_pinned: Some(false),
+            first_aug_rect: None,
+            life_offer: None,
+            reroll: Some((125, 0, reroll_rect)),
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+        assert!(
+            scene_r3_unpinned.boxes.iter().any(|b| {
+                b.kind == HighlightKind::SuggestPin
+                    && b.tag == OverlayTag::Pin
+                    && (b.rect.x - col3_rect.x).abs() < 1e-4
+            }),
+            "Scenario 1a: R3 423g MUST recommend Pin on Col 3 for god-roll Robe (1250g): {:?}",
+            scene_r3_unpinned.boxes
+        );
+        assert!(
+            !scene_r3_unpinned.boxes.iter().any(|b| {
+                b.kind == HighlightKind::SuggestPin && (b.rect.x - col2_rect.x).abs() < 1e-4
+            }),
+            "Scenario 1a: R3 423g MUST NOT mis-pin Col 2 Yasha (2250g): {:?}",
+            scene_r3_unpinned.boxes
+        );
+
+        // Scenario 1b: Once Col 3 is pinned at R3 423g -> stays pinned (no Unpin) and
+        // `save_for_item_id == Some("item_robe")` (saving for 1250g Robe, NOT Veil of Discord).
+        let scene_r3_pinned = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &board,
+            targets: &targets,
+            bag: &bag,
+            item_slots: None,
+            starred_targets: lina_kit1,
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: 423,
+            round: 3,
+            diff: 7,
+            shop_factor: 1.0,
+            lives: 3,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &souvenirs,
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            owned_augs: &[],
+            columns: mk_cols("item_dagon", true),
+            crafts: vec![],
+            offers: vec![],
+            aug_pinned: Some(false),
+            first_aug_rect: None,
+            life_offer: None,
+            reroll: Some((125, 0, reroll_rect)),
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+        assert!(
+            !scene_r3_pinned.boxes.iter().any(|b| {
+                b.kind == HighlightKind::SuggestUnpin && (b.rect.x - col3_rect.x).abs() < 1e-4
+            }),
+            "Scenario 1b: pinned Col 3 with god-roll Robe MUST stay pinned at R3 423g: {:?}",
+            scene_r3_pinned.boxes
+        );
+        assert_eq!(
+            scene_r3_pinned.save_for_item_id.as_deref(),
+            Some("item_robe"),
+            "Scenario 1b: save_for_item_id MUST target item_robe (1250g), not Veil of Discord"
+        );
+
+        // Scenario 2: Gold = 1250g with Col 3 pinned AND Col 1 offering Scepter's plain Point Booster (1200g):
+        // Step 3A MUST prioritize cross-parent god-roll Robe (1250g) over plain Point Booster, and emit Unpin on Col 3!
+        shop_avail.insert("item_ultimate_scepter".to_string());
+        let targets_scepter = derive_active_targets_for_shop(&board, &db, &bag, &shop_avail, 4);
+        let scene_buy_and_unpin = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &board,
+            targets: &targets_scepter,
+            bag: &bag,
+            item_slots: None,
+            starred_targets: lina_kit1,
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: 1250,
+            round: 4,
+            diff: 7,
+            shop_factor: 1.0,
+            lives: 3,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &souvenirs,
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            owned_augs: &[],
+            columns: mk_cols("item_ultimate_scepter", true),
+            crafts: vec![],
+            offers: vec![],
+            aug_pinned: Some(false),
+            first_aug_rect: None,
+            life_offer: None,
+            reroll: Some((125, 0, reroll_rect)),
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+        assert!(
+            scene_buy_and_unpin.boxes.iter().any(|b| {
+                b.kind == HighlightKind::PrimaryBuy && (b.rect.x - robe_rect.x).abs() < 1e-4
+            }),
+            "Scenario 2: 1250g MUST prioritize buying god-roll Robe (1250g) over plain Point Booster (1200g): {:?}",
+            scene_buy_and_unpin.boxes
+        );
+        assert!(
+            !scene_buy_and_unpin.boxes.iter().any(|b| {
+                b.kind == HighlightKind::PrimaryBuy && (b.rect.x - pt_booster_rect.x).abs() < 1e-4
+            }),
+            "Scenario 2: 1250g MUST NOT spend gold on plain Point Booster instead of god-roll Robe: {:?}",
+            scene_buy_and_unpin.boxes
+        );
+        assert!(
+            scene_buy_and_unpin.boxes.iter().any(|b| {
+                b.kind == HighlightKind::SuggestUnpin
+                    && b.tag == OverlayTag::Unpin
+                    && (b.rect.x - col3_rect.x).abs() < 1e-4
+            }),
+            "Scenario 2: after simulating purchase of god-roll Robe, Col 3 MUST emit Unpin: {:?}",
+            scene_buy_and_unpin.boxes
+        );
+
+        // Scenario 3: Next-round reserve guard — Col 3 pinned, gold = 960g (enough for bottom Force Staff craft 950g,
+        // short of god-roll Robe 1250g which is reachable next round): MUST protect gold, NOT buy Force Staff,
+        // and keep Col 3 pinned! Also verify positive control: when Col 3 is NOT pinned, Force Staff craft IS bought.
+        let mut kit_with_force = lina_kit1.to_vec();
+        if !kit_with_force.iter().any(|id| id == "item_force_staff" || id == "item_hurricane_pike") {
+            kit_with_force.push("item_force_staff".to_string());
+        }
+        let star_set_force: HashSet<String> = kit_with_force.iter().cloned().collect();
+        let board_force = build_recommendation_board_for_archetype(
+            &db,
+            hero,
+            Archetype::Magic,
+            arch,
+            &bag,
+            &star_set_force,
+            &HashSet::new(),
+            &HashMap::new(),
+        );
+        let targets_force = derive_active_targets_for_shop(&board_force, &db, &bag, &shop_avail, 3);
+        let scene_reserve_control = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &board_force,
+            targets: &targets_force,
+            bag: &bag,
+            item_slots: None,
+            starred_targets: &kit_with_force,
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: 960,
+            round: 3,
+            diff: 7,
+            shop_factor: 1.0,
+            lives: 3,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &souvenirs,
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            owned_augs: &[],
+            columns: mk_cols("item_dagon", false),
+            crafts: vec![ShopPlanCraft {
+                item_id: "item_force_staff".to_string(),
+                price: 950,
+                rect: force_craft_rect,
+            }],
+            offers: vec![],
+            aug_pinned: Some(false),
+            first_aug_rect: None,
+            life_offer: None,
+            reroll: Some((125, 0, reroll_rect)),
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+        assert!(
+            scene_reserve_control.boxes.iter().any(|b| {
+                b.kind == HighlightKind::PrimaryBuy && (b.rect.x - force_craft_rect.x).abs() < 1e-4
+            }),
+            "Scenario 3 positive control: unpinned Col 3 at 960g MUST allow buying Force Staff craft (950g): {:?}",
+            scene_reserve_control.boxes
+        );
+
+        let scene_reserve = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &board_force,
+            targets: &targets_force,
+            bag: &bag,
+            item_slots: None,
+            starred_targets: &kit_with_force,
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: 960,
+            round: 3,
+            diff: 7,
+            shop_factor: 1.0,
+            lives: 3,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &souvenirs,
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            owned_augs: &[],
+            columns: mk_cols("item_dagon", true),
+            crafts: vec![ShopPlanCraft {
+                item_id: "item_force_staff".to_string(),
+                price: 950,
+                rect: force_craft_rect,
+            }],
+            offers: vec![],
+            aug_pinned: Some(false),
+            first_aug_rect: None,
+            life_offer: None,
+            reroll: Some((125, 0, reroll_rect)),
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+        assert!(
+            !scene_reserve.boxes.iter().any(|b| {
+                b.kind == HighlightKind::PrimaryBuy && (b.rect.x - force_craft_rect.x).abs() < 1e-4
+            }),
+            "Scenario 3: pinned god-roll Robe (1250g) reserve MUST block spending 950g on Force Staff craft: {:?}",
+            scene_reserve.boxes
+        );
+        assert!(
+            !scene_reserve.boxes.iter().any(|b| {
+                b.kind == HighlightKind::SuggestUnpin && (b.rect.x - col3_rect.x).abs() < 1e-4
+            }),
+            "Scenario 3: Col 3 MUST remain pinned while saving for god-roll Robe: {:?}",
+            scene_reserve.boxes
+        );
+
+        // Fix 1 direct check: intermediate item inherits parent value_target_id miss_drop & star while keeping own timing.
+        let sniper_stars = vec!["item_greater_crit".to_string()];
+        let (b_inherited, t_inherited) = compute_pin_benefit_and_wait(
+            &db,
+            "npc_dota_hero_sniper",
+            "sniper_sniper_headshot_damage",
+            &sniper_stars,
+            "item_lesser_crit",
+            "item_greater_crit",
+            3,
+            5,
+            1.0,
+            560,
+            12,
+            6,
+            true,
+            false,
+        );
+        let (b_self, t_self) = compute_pin_benefit_and_wait(
+            &db,
+            "npc_dota_hero_sniper",
+            "sniper_sniper_headshot_damage",
+            &sniper_stars,
+            "item_lesser_crit",
+            "item_lesser_crit",
+            3,
+            5,
+            1.0,
+            560,
+            12,
+            6,
+            true,
+            false,
+        );
+        assert_eq!(t_inherited, t_self, "Intermediate timing t_wait must remain identical");
+        assert!(
+            b_inherited > b_self,
+            "Intermediate pin benefit ({b_inherited:.3}) must inherit parent target value over self ({b_self:.3})"
         );
     }
 }
