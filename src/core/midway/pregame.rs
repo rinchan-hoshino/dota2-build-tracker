@@ -1370,7 +1370,8 @@ fn classify_socket_picker_cell_slots(shot: &Shot, rect: PixelRect) -> [RawSocket
     let empty_lum_thresh = (cell_bg_lum - 3.5).clamp(13.0, 24.0);
 
     for (k, slot_state) in states.iter_mut().enumerate() {
-        let cx = rect.left as f64 + (0.298 + k as f64 * 0.106) * cw;
+        let cx = rect.left as f64
+            + (SOCKET_PICKER_GEAR_REL_X0 + k as f64 * SOCKET_PICKER_GEAR_REL_STEP_X) * cw;
         let x0 = ((cx - rx).floor() as i32).clamp(0, shot.w - 1);
         let x1 = ((cx + rx).ceil() as i32).clamp(0, shot.w - 1);
         let y0 = ((cy - ry).floor() as i32).clamp(0, shot.h - 1);
@@ -1485,6 +1486,14 @@ fn detect_socket_picker_x_shift(shot: &Shot, place: &Place) -> i32 {
         }
     }
     0
+}
+
+/// Detect horizontal normalized screen-width offset of cell 0's left inner border on 3×3 socket modals.
+pub fn detect_socket_picker_x_shift_norm(shot: &Shot, place: &Place) -> f32 {
+    if shot.w <= 0 {
+        return 0.0;
+    }
+    detect_socket_picker_x_shift(shot, place) as f32 / shot.w as f32
 }
 
 /// Scan all 9 cells of Dota 2's full-screen 3×3 socket-picker modal using `socket_picker_cell_rect`.
@@ -1739,6 +1748,23 @@ pub fn is_socket_picker_modal_by_lines(lines: &[Line]) -> bool {
     detect_socket_picker_modal(lines).is_some()
 }
 
+const SOCKET_PICKER_CELL_X0: f64 = 0.4703;
+const SOCKET_PICKER_CELL_W: f64 = 0.1554;
+const SOCKET_PICKER_CELL_STEP_X: f64 = 0.1585;
+const SOCKET_PICKER_GEAR_CX0: f64 = 0.5188;
+const SOCKET_PICKER_GEAR_STEP_X: f64 = 0.01695;
+const SOCKET_PICKER_GEAR_REL_X0: f64 =
+    (SOCKET_PICKER_GEAR_CX0 - SOCKET_PICKER_CELL_X0) / SOCKET_PICKER_CELL_W;
+const SOCKET_PICKER_GEAR_REL_STEP_X: f64 = SOCKET_PICKER_GEAR_STEP_X / SOCKET_PICKER_CELL_W;
+
+#[inline]
+fn shift_norm_rect_x(mut rect: NormRect, x_shift: f32) -> NormRect {
+    if x_shift != 0.0 && x_shift.is_finite() {
+        rect.x = (rect.x + x_shift).clamp(0.0, (1.0 - rect.w).max(0.0));
+    }
+    rect
+}
+
 /// Exact screen-normalized bounding box of cell `slot_index` (`0..9`) inside Dota 2's 3×3
 /// augment socket-picker modal (`slot0..slot5` main bag + `slot6..slot8` backpack).
 /// Calibrated directly on real 4K capture (`3836×2156`):
@@ -1750,8 +1776,13 @@ pub fn socket_picker_cell_rect(place: &Place, slot_index: usize) -> NormRect {
     let col = idx % 3;
     const ROW_Y: [f64; 3] = [0.6656, 0.7250, 0.7913];
     const ROW_H: [f64; 3] = [0.0538, 0.0538, 0.0441];
-    let x = 0.4703 + col as f64 * 0.1585;
-    mid_norm_rect(place, x, ROW_Y[row], 0.1554, ROW_H[row])
+    let x = SOCKET_PICKER_CELL_X0 + col as f64 * SOCKET_PICKER_CELL_STEP_X;
+    mid_norm_rect(place, x, ROW_Y[row], SOCKET_PICKER_CELL_W, ROW_H[row])
+}
+
+/// `socket_picker_cell_rect` shifted horizontally by live-detected `x_shift` (normalized screen width).
+pub fn socket_picker_cell_rect_shifted(place: &Place, slot_index: usize, x_shift: f32) -> NormRect {
+    shift_norm_rect_x(socket_picker_cell_rect(place, slot_index), x_shift)
 }
 
 /// Exact screen-normalized bounding box of the `socket_k`-th (`0..4`) circular augment gear inside
@@ -1767,15 +1798,32 @@ pub fn socket_picker_gear_rect(place: &Place, slot_index: usize, socket_k: usize
     const ROW_CY: [f64; 3] = [0.6925, 0.7518, 0.8133];
     const GEAR_W: f64 = 0.0206;
     const GEAR_H: f64 = 0.0278;
-    let cx = 0.5188 + col as f64 * 0.1585 + k as f64 * 0.01695;
+    let cx = SOCKET_PICKER_GEAR_CX0
+        + col as f64 * SOCKET_PICKER_CELL_STEP_X
+        + k as f64 * SOCKET_PICKER_GEAR_STEP_X;
     let cy = ROW_CY[row];
     mid_norm_rect(place, cx - GEAR_W * 0.5, cy - GEAR_H * 0.5, GEAR_W, GEAR_H)
+}
+
+/// `socket_picker_gear_rect` shifted horizontally by live-detected `x_shift` (normalized screen width).
+pub fn socket_picker_gear_rect_shifted(
+    place: &Place,
+    slot_index: usize,
+    socket_k: usize,
+    x_shift: f32,
+) -> NormRect {
+    shift_norm_rect_x(socket_picker_gear_rect(place, slot_index, socket_k), x_shift)
 }
 
 /// Exact screen-normalized bounding box of the 3×3 augment socket-picker modal `[×]` close button.
 /// Calibrated directly on 4K (`3840×2160`) real capture (`cx=0.9529, cy=0.6075, r=43.5px`).
 pub fn socket_picker_close_btn_rect(place: &Place) -> NormRect {
     mid_norm_rect(place, 0.9414, 0.5872, 0.0229, 0.0407)
+}
+
+/// `socket_picker_close_btn_rect` shifted horizontally by live-detected `x_shift` (normalized screen width).
+pub fn socket_picker_close_btn_rect_shifted(place: &Place, x_shift: f32) -> NormRect {
+    shift_norm_rect_x(socket_picker_close_btn_rect(place), x_shift)
 }
 
 /// Cross-platform DIP rectangle for Window 1 badge anchoring & geometric regression tests.
@@ -2017,6 +2065,7 @@ pub fn resolve_socket_picker_overlay_with_stacks(
         affix_hint,
         starred_augments,
         owned_skill_stacks,
+        0.0,
     )
 }
 
@@ -2046,6 +2095,7 @@ pub fn resolve_socket_picker_overlay_full(
     _affix_hint: &str,
     starred_augments: &[String],
     owned_skill_stacks: &[(String, u32)],
+    x_shift: f32,
 ) -> SocketPickerOverlay {
     // Prefer authoritative GSI `slot0..slot8`; fall back to `bag_fallback[0..9]` only when all 9 slots are None.
     let mut eff_slots: [Option<String>; 9] = item_slots.clone();
@@ -2151,7 +2201,7 @@ pub fn resolve_socket_picker_overlay_full(
                 target_slot: Some(slot_idx as u8),
                 target_socket_k: Some(best_k),
                 target_item_id: Some(item_id),
-                rect: socket_picker_gear_rect(place, slot_idx, best_k as usize),
+                rect: socket_picker_gear_rect_shifted(place, slot_idx, best_k as usize, x_shift),
                 tag: SocketHintTag::Socket {
                     reason: crate::core::midway::augment::PlacementReason::AmplifyExisting,
                 },
@@ -2172,7 +2222,7 @@ pub fn resolve_socket_picker_overlay_full(
                 target_slot: Some(slot_idx as u8),
                 target_socket_k: None,
                 target_item_id: Some(item_id),
-                rect: socket_picker_cell_rect(place, slot_idx),
+                rect: socket_picker_cell_rect_shifted(place, slot_idx, x_shift),
                 tag: SocketHintTag::Socket {
                     reason: crate::core::midway::augment::PlacementReason::AmplifyExisting,
                 },
@@ -2215,7 +2265,7 @@ pub fn resolve_socket_picker_overlay_full(
                     target_slot: Some(slot_idx as u8),
                     target_socket_k: None,
                     target_item_id: Some(item_id),
-                    rect: socket_picker_cell_rect(place, slot_idx),
+                    rect: socket_picker_cell_rect_shifted(place, slot_idx, x_shift),
                     tag: SocketHintTag::Socket { reason },
                     is_starred,
                 }
@@ -2226,7 +2276,7 @@ pub fn resolve_socket_picker_overlay_full(
                     target_slot: None,
                     target_socket_k: None,
                     target_item_id: None,
-                    rect: socket_picker_close_btn_rect(place),
+                    rect: socket_picker_close_btn_rect_shifted(place, x_shift),
                     tag: SocketHintTag::FullHold,
                     is_starred,
                 }
@@ -2275,7 +2325,7 @@ pub fn resolve_socket_picker_overlay_full(
                     target_slot: Some(slot_idx as u8),
                     target_socket_k: None,
                     target_item_id: Some(component_id),
-                    rect: socket_picker_cell_rect(place, slot_idx),
+                    rect: socket_picker_cell_rect_shifted(place, slot_idx, x_shift),
                     tag: SocketHintTag::InheritTo { final_item_id },
                     is_starred,
                 }
@@ -2286,7 +2336,7 @@ pub fn resolve_socket_picker_overlay_full(
                     target_slot: None,
                     target_socket_k: None,
                     target_item_id: None,
-                    rect: socket_picker_close_btn_rect(place),
+                    rect: socket_picker_close_btn_rect_shifted(place, x_shift),
                     tag: SocketHintTag::HoldFor {
                         item_id: final_item_id,
                     },
@@ -2310,7 +2360,7 @@ pub fn resolve_socket_picker_overlay_full(
                     target_slot: Some(slot_idx as u8),
                     target_socket_k: None,
                     target_item_id: Some(item_id),
-                    rect: socket_picker_cell_rect(place, slot_idx),
+                    rect: socket_picker_cell_rect_shifted(place, slot_idx, x_shift),
                     tag: SocketHintTag::TransitionSellClear,
                     is_starred,
                 }
@@ -2321,7 +2371,7 @@ pub fn resolve_socket_picker_overlay_full(
                     target_slot: None,
                     target_socket_k: None,
                     target_item_id: None,
-                    rect: socket_picker_close_btn_rect(place),
+                    rect: socket_picker_close_btn_rect_shifted(place, x_shift),
                     tag: SocketHintTag::HoldAvoidPollution,
                     is_starred,
                 }
@@ -2333,7 +2383,7 @@ pub fn resolve_socket_picker_overlay_full(
             target_slot: None,
             target_socket_k: None,
             target_item_id: None,
-            rect: socket_picker_close_btn_rect(place),
+            rect: socket_picker_close_btn_rect_shifted(place, x_shift),
             tag: SocketHintTag::HoldAvoidPollution,
             is_starred,
         },
@@ -2426,7 +2476,7 @@ pub fn resolve_socket_picker_overlay_full(
                     target_slot: Some(slot_idx as u8),
                     target_socket_k: None,
                     target_item_id: Some(item_id),
-                    rect: socket_picker_cell_rect(place, slot_idx),
+                    rect: socket_picker_cell_rect_shifted(place, slot_idx, x_shift),
                     tag,
                     is_starred,
                 }
@@ -2437,7 +2487,7 @@ pub fn resolve_socket_picker_overlay_full(
                     target_slot: None,
                     target_socket_k: None,
                     target_item_id: None,
-                    rect: socket_picker_close_btn_rect(place),
+                    rect: socket_picker_close_btn_rect_shifted(place, x_shift),
                     tag: if !starred_ids.is_empty() {
                         SocketHintTag::FullHold
                     } else {
@@ -2455,7 +2505,7 @@ pub fn resolve_socket_picker_overlay_full(
             target_slot: None,
             target_socket_k: None,
             target_item_id: None,
-            rect: socket_picker_close_btn_rect(place),
+            rect: socket_picker_close_btn_rect_shifted(place, x_shift),
             tag: SocketHintTag::HoldFor { item_id },
             is_starred,
         },
@@ -2465,7 +2515,7 @@ pub fn resolve_socket_picker_overlay_full(
             target_slot: None,
             target_socket_k: None,
             target_item_id: None,
-            rect: socket_picker_close_btn_rect(place),
+            rect: socket_picker_close_btn_rect_shifted(place, x_shift),
             tag: SocketHintTag::Unusable(reason),
             is_starred,
         },
@@ -2557,6 +2607,7 @@ pub fn resolve_socket_picker_tool_overlay(
     detailed_gears: &[Vec<ScannedSocketGear>; 9],
     owned_augs: &[crate::core::midway::OwnAug],
     starred_augments: &[String],
+    x_shift: f32,
 ) -> SocketPickerOverlay {
     let mut eff_slots: [Option<String>; 9] = item_slots.clone();
     if eff_slots.iter().all(|s| s.is_none()) {
@@ -2661,7 +2712,7 @@ pub fn resolve_socket_picker_tool_overlay(
                         target_slot: Some(slot_idx as u8),
                         target_socket_k: Some(socket_k),
                         target_item_id: Some(item_id),
-                        rect: socket_picker_gear_rect(place, slot_idx, socket_k as usize),
+                        rect: socket_picker_gear_rect_shifted(place, slot_idx, socket_k as usize, x_shift),
                         tag: SocketHintTag::CleanseSocket,
                         is_starred,
                     };
@@ -2673,7 +2724,7 @@ pub fn resolve_socket_picker_tool_overlay(
                 target_slot: None,
                 target_socket_k: None,
                 target_item_id: None,
-                rect: socket_picker_close_btn_rect(place),
+                rect: socket_picker_close_btn_rect_shifted(place, x_shift),
                 tag: SocketHintTag::NoCleanseTarget,
                 is_starred: false,
             }
@@ -2861,7 +2912,7 @@ pub fn resolve_socket_picker_tool_overlay(
                     target_slot: Some(slot_idx as u8),
                     target_socket_k: Some(socket_k),
                     target_item_id: Some(item_id),
-                    rect: socket_picker_gear_rect(place, slot_idx, socket_k as usize),
+                    rect: socket_picker_gear_rect_shifted(place, slot_idx, socket_k as usize, x_shift),
                     tag: SocketHintTag::UpgradeSocket { from_tier },
                     is_starred,
                 }
@@ -2872,7 +2923,7 @@ pub fn resolve_socket_picker_tool_overlay(
                     target_slot: None,
                     target_socket_k: None,
                     target_item_id: None,
-                    rect: socket_picker_close_btn_rect(place),
+                    rect: socket_picker_close_btn_rect_shifted(place, x_shift),
                     tag: SocketHintTag::NoUpgradeTarget,
                     is_starred: false,
                 }
@@ -3608,7 +3659,7 @@ mod tests {
 
         let hero = "npc_dota_hero_lina";
         let arch = "lina_phys_fiery";
-        let board = build_recommendation_board_for_archetype_with_kit(
+        let board = crate::core::midway::build_recommendation_board_for_archetype_with_kit(
             &db,
             hero,
             crate::core::midway::data::Archetype::Physical,
@@ -3845,6 +3896,7 @@ mod tests {
                 affix_zh: String::new(),
                 tier: 1,
                 frame_rect: PixelRect::new(0, 0, 1920, 1080),
+                x_shift: 0.0,
                 slot_gears: Some(gears_before),
                 detailed_gears: None,
             }),
@@ -3985,5 +4037,200 @@ mod tests {
         let close_r = socket_picker_close_btn_rect(&place);
         assert!((close_r.x - 0.9414).abs() < 0.002, "close_r.x={}", close_r.x);
         assert!((close_r.y - 0.5872).abs() < 0.002, "close_r.y={}", close_r.y);
+    }
+
+    #[test]
+    fn v074_fix5_socket_picker_x_shift_propagation_for_tool_and_apply_overlays() {
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json")).unwrap();
+        let place = Place::of(PixelRect::new(0, 0, 3840, 2160));
+        let hero = "npc_dota_hero_gyrocopter";
+        let arch = db
+            .default_build_archetype(hero)
+            .expect("gyro default arch")
+            .id
+            .clone();
+        let kit_idx = db
+            .arch_kits(hero, &arch)
+            .iter()
+            .position(|k| k.items.iter().any(|id| id == "item_satanic"))
+            .unwrap_or(0);
+        let board = crate::core::midway::build_recommendation_board_for_archetype_with_kit(
+            &db,
+            hero,
+            crate::core::midway::data::Archetype::Physical,
+            &arch,
+            &[],
+            &std::collections::HashSet::new(),
+            &std::collections::HashSet::new(),
+            &std::collections::HashMap::new(),
+            kit_idx,
+        );
+
+        let mut slots: [Option<String>; 9] = Default::default();
+        slots[0] = Some("item_satanic".into());
+        let bag = vec!["item_satanic".to_string()];
+        let stat_icon = db
+            .aug_icon_id("item_dark_carnival_affix_item_stat_bonus", "")
+            .expect("item_stat_bonus icon id");
+
+        // 1) Upgrade tool overlay (`选择强化来升级`): T1 green gear at (slot_idx=0, socket_k=2) on Satanic
+        let mut det_upgrade: [Vec<ScannedSocketGear>; 9] = Default::default();
+        det_upgrade[0] = vec![
+            ScannedSocketGear {
+                socket_k: 0,
+                tier: 4,
+                is_pure_eldritch: false,
+                is_cursed: false,
+                matched_icon_id: Some(stat_icon),
+            },
+            ScannedSocketGear {
+                socket_k: 1,
+                tier: 4,
+                is_pure_eldritch: false,
+                is_cursed: false,
+                matched_icon_id: Some(stat_icon),
+            },
+            ScannedSocketGear {
+                socket_k: 2,
+                tier: 1,
+                is_pure_eldritch: false,
+                is_cursed: false,
+                matched_icon_id: Some(stat_icon),
+            },
+        ];
+        let x_shift = 0.0075f32;
+        let ov_base = resolve_socket_picker_tool_overlay(
+            &place,
+            &db,
+            &board,
+            SocketPickerMode::Upgrade,
+            hero,
+            10,
+            &slots,
+            &bag,
+            false,
+            false,
+            &[],
+            &det_upgrade,
+            &[],
+            &[],
+            0.0,
+        );
+        let ov_shifted = resolve_socket_picker_tool_overlay(
+            &place,
+            &db,
+            &board,
+            SocketPickerMode::Upgrade,
+            hero,
+            10,
+            &slots,
+            &bag,
+            false,
+            false,
+            &[],
+            &det_upgrade,
+            &[],
+            &[],
+            x_shift,
+        );
+        assert_eq!(ov_shifted.kind, SocketPickerKind::UpgradeSocket);
+        assert_eq!(ov_shifted.target_slot, Some(0));
+        assert_eq!(ov_shifted.target_socket_k, Some(2));
+        assert_eq!(ov_shifted.tag, SocketHintTag::UpgradeSocket { from_tier: 1 });
+        let base_cx = ov_base.rect.x + ov_base.rect.w * 0.5;
+        let shifted_cx = ov_shifted.rect.x + ov_shifted.rect.w * 0.5;
+        let delta_norm = shifted_cx - base_cx;
+        let delta_px_4k = (delta_norm - x_shift).abs() * 3840.0;
+        assert!(
+            delta_px_4k < 1.5,
+            "Upgrade T1->T2 highlight cx must shift right by +0.0075 (+28.8px at 4K): base_cx={base_cx}, shifted_cx={shifted_cx}, delta_norm={delta_norm}"
+        );
+
+        // 2) Apply overlay (`support_adjacent`): empty socket k=2 flanked by T4 gears at k=1 & k=3
+        let mut vis_apply = [SocketSlotVisual::default(); 9];
+        vis_apply[0] = SocketSlotVisual { filled: 2, empty: 2 };
+        let mut det_apply: [Vec<ScannedSocketGear>; 9] = Default::default();
+        det_apply[0] = vec![
+            ScannedSocketGear {
+                socket_k: 1,
+                tier: 4,
+                is_pure_eldritch: false,
+                is_cursed: false,
+                matched_icon_id: Some(stat_icon),
+            },
+            ScannedSocketGear {
+                socket_k: 3,
+                tier: 4,
+                is_pure_eldritch: false,
+                is_cursed: false,
+                matched_icon_id: Some(stat_icon),
+            },
+        ];
+        let tracked = vec![
+            crate::core::midway::OwnAug {
+                id: "item_dark_carnival_affix_item_stat_bonus".into(),
+                tier: 4,
+                on: Some("item_satanic".into()),
+            },
+            crate::core::midway::OwnAug {
+                id: "item_dark_carnival_affix_item_stat_bonus".into(),
+                tier: 4,
+                on: Some("item_satanic".into()),
+            },
+        ];
+        let apply_base = resolve_socket_picker_overlay_full(
+            &place,
+            &db,
+            &board,
+            hero,
+            10,
+            &slots,
+            &bag,
+            false,
+            false,
+            &[],
+            &[],
+            Some(&vis_apply),
+            Some(&det_apply),
+            &tracked,
+            "item_dark_carnival_affix_support_adjacent",
+            4,
+            "相邻增幅",
+            &[],
+            &[],
+            0.0,
+        );
+        let apply_shifted = resolve_socket_picker_overlay_full(
+            &place,
+            &db,
+            &board,
+            hero,
+            10,
+            &slots,
+            &bag,
+            false,
+            false,
+            &[],
+            &[],
+            Some(&vis_apply),
+            Some(&det_apply),
+            &tracked,
+            "item_dark_carnival_affix_support_adjacent",
+            4,
+            "相邻增幅",
+            &[],
+            &[],
+            x_shift,
+        );
+        assert_eq!(apply_shifted.kind, SocketPickerKind::BestItem);
+        assert_eq!(apply_shifted.target_slot, Some(0));
+        assert_eq!(apply_shifted.target_socket_k, Some(2));
+        let apply_base_cx = apply_base.rect.x + apply_base.rect.w * 0.5;
+        let apply_shifted_cx = apply_shifted.rect.x + apply_shifted.rect.w * 0.5;
+        let apply_err_px = ((apply_shifted_cx - apply_base_cx) - x_shift).abs() * 3840.0;
+        assert!(
+            apply_err_px < 1.5,
+            "Apply support_adjacent highlight cx must shift right by +0.0075 (+28.8px at 4K): base_cx={apply_base_cx}, shifted_cx={apply_shifted_cx}"
+        );
     }
 }

@@ -928,6 +928,9 @@ pub struct ShopPlanInput<'a> {
     pub board: &'a RecommendationBoard,
     pub targets: &'a ActiveTargets,
     pub bag: &'a [String],
+    /// Optional authoritative 9-slot carry inventory (`slot0..slot5` main bar + `slot6..slot8` backpack).
+    /// Excludes stash (`stash0..5`) when counting carry slots; falls back to `bag.len().min(9)` when `None`.
+    pub item_slots: Option<&'a [Option<String>; 9]>,
     /// Active kit target items driving smart recommendations.
     pub starred_targets: &'a [String],
     /// Extra user-pinned items outside the active kit (pure mechanical post-pass `★自选` scan).
@@ -1504,6 +1507,7 @@ pub fn plan_shop_overlay_with_modes(
         board,
         targets,
         bag,
+        item_slots,
         starred_targets,
         pinned_extra_items,
         starred_augments,
@@ -1585,7 +1589,15 @@ pub fn plan_shop_overlay_with_modes(
     let reroll_is_free = reroll.is_some_and(|(cost, free, _)| free > 0 || cost == 0);
 
     let mut sim_gold = gold.max(0);
-    let mut sim_free_slots: i32 = (9usize.saturating_sub(bag.len())).min(9) as i32;
+    let (_main_slots_used, initial_carry_slots_used): (usize, usize) = match item_slots {
+        Some(slots) if slots.iter().any(|s| s.is_some()) || bag.is_empty() => (
+            slots[..6].iter().filter(|s| s.is_some()).count(),
+            slots.iter().filter(|s| s.is_some()).count(),
+        ),
+        _ => (bag.len().min(6), bag.len().min(9)),
+    };
+    let mut carry_slots_used: i32 = initial_carry_slots_used as i32;
+    let mut sim_free_slots: i32 = (9 - carry_slots_used).clamp(0, 9);
     let mut step_seq: u8 = 0;
     let mut boxes: Vec<OverlayBox> = Vec::new();
 
@@ -1791,6 +1803,7 @@ pub fn plan_shop_overlay_with_modes(
                         bought_items.insert(item_id.clone());
                         sim_gold = (sim_gold - offer.price.max(0)).max(0);
                         sim_free_slots -= net_delta;
+                        carry_slots_used = (carry_slots_used + net_delta).max(0);
                         apply_consumed_to_bag(&mut bag_counts, &consumed, &item_id);
                         step_seq = step_seq.saturating_add(1);
                         handled_offers.insert(oi);
@@ -1815,6 +1828,7 @@ pub fn plan_shop_overlay_with_modes(
                         bought_items.insert(item_id.clone());
                         sim_gold = (sim_gold - offer.price.max(0)).max(0);
                         sim_free_slots -= net_delta;
+                        carry_slots_used = (carry_slots_used + net_delta).max(0);
                         apply_consumed_to_bag(&mut bag_counts, &consumed, &item_id);
                         step_seq = step_seq.saturating_add(1);
                         handled_offers.insert(oi);
@@ -2097,6 +2111,7 @@ pub fn plan_shop_overlay_with_modes(
             bought_items.insert(cand.item_id.clone());
             sim_gold = (sim_gold - cand.price.max(0)).max(0);
             sim_free_slots -= net_delta;
+            carry_slots_used = (carry_slots_used + net_delta).max(0);
             apply_consumed_to_bag(&mut bag_counts, &consumed, &cand.item_id);
             step_seq = step_seq.saturating_add(1);
 
@@ -2173,6 +2188,41 @@ pub fn plan_shop_overlay_with_modes(
     // Needed active-kit components are NEVER rejected for carrying non-core or Eldritch affixes,
     // and can naturally use the last empty bag slot (`sim_free_slots - net_delta >= 0`).
     // ------------------------------------------------------------------------
+    // Precompute conservative next-round income + pinned-target next-round craft reserve BEFORE Step 3A:
+    // If a pinned target core column cannot be bought this round (`need_gold > sim_gold`) but is reachable
+    // next round (`need_gold <= sim_gold + round(next_income * 1.35)`), reserve `need_gold - next_income`
+    // so buying unrelated loose parts into backpack slots 7..9 never delays finishing the pinned core item.
+    let next_income = expected_round_income(eff_round, eff_diff, eff_factor);
+    let mut pinned_next_round_reserve: i32 = 0;
+    let mut pinned_reserve_cols: HashSet<usize> = HashSet::new();
+    let mut pinned_reserve_parents: HashSet<String> = HashSet::new();
+    if !is_final_shop {
+        let next_round_reach = sim_gold + ((next_income as f32 * 1.35).round() as i32);
+        for (ci, col) in columns.iter().enumerate() {
+            if col_bought[ci] || col.pinned != Some(true) || col_preferred_parents[ci].is_empty() {
+                continue;
+            }
+            if col_preferred_parents[ci]
+                .iter()
+                .all(|p| bought_items.contains(p))
+            {
+                continue;
+            }
+            let need_gold = col.total_price.max(0);
+            if need_gold > sim_gold && need_gold <= next_round_reach {
+                let reserve = (need_gold - next_income).clamp(0, sim_gold);
+                if reserve > 0 {
+                    pinned_next_round_reserve = pinned_next_round_reserve.max(reserve);
+                    pinned_reserve_cols.insert(ci);
+                    pinned_reserve_parents.insert(col.item_id.clone());
+                    for p in &col_preferred_parents[ci] {
+                        pinned_reserve_parents.insert(p.clone());
+                    }
+                }
+            }
+        }
+    }
+
     struct PartCand {
         item_id: String,
         parent_id: String,
@@ -2180,6 +2230,7 @@ pub fn plan_shop_overlay_with_modes(
         price: i32,
         tie_pts: f32,
         is_overpriced_offbuild: bool,
+        source_col: Option<usize>,
         rect: NormRect,
     }
 
@@ -2225,6 +2276,7 @@ pub fn plan_shop_overlay_with_modes(
                     price: part.price,
                     tie_pts,
                     is_overpriced_offbuild,
+                    source_col: Some(ci),
                     rect: part.rect,
                 });
             }
@@ -2248,6 +2300,7 @@ pub fn plan_shop_overlay_with_modes(
             price: offer.price,
             tie_pts: 0.0,
             is_overpriced_offbuild: false,
+            source_col: None,
             rect: offer.rect,
         });
     }
@@ -2264,10 +2317,12 @@ pub fn plan_shop_overlay_with_modes(
             .then_with(|| a.item_id.cmp(&b.item_id))
     });
 
-    // Single-target focus (aligned with original `plan.rs:68-85`) + 6-slot active main-bar cap:
-    // - Pure loose parts (`net_delta > 0`) strictly respect the 6 active main inventory slots
-    //   (`active_bag_used + net_delta <= 6`), NEVER spilling loose parts into inactive gray backpack slots 7..9!
-    //   Only immediate craft closures (`net_delta <= 0`) may execute when all 6 main slots are occupied.
+    // Single-target focus (aligned with original `plan.rs:68-85`) + 9-slot carry ceiling & pinned reserve:
+    // - Pure loose parts (`net_delta > 0`) may spill into backpack slots 7..9 up to the 9-slot carry cap
+    //   (`carry_slots_used + net_delta <= 9 && sim_free_slots - net_delta >= 0`), excluding stash items.
+    // - When a pinned target column is reachable next round (`pinned_next_round_reserve > 0`), unrelated
+    //   pure loose parts must leave at least `pinned_next_round_reserve` gold unspent so the pinned core
+    //   item finishes on schedule next round.
     // - Once the highest-priority target on shelf has a part bought or unaffordable, lock focus onto
     //   that single target so the engine never sprawls loose parts across 3–5 unfinished items simultaneously.
     let mut focused_part_parent: Option<String> = None;
@@ -2280,10 +2335,18 @@ pub fn plan_shop_overlay_with_modes(
         }
         let (net_delta, merge_info) =
             part_closing_merge_delta(db, &bag_counts, targets, &cand.item_id);
-        let active_bag_used: i32 = bag_counts.values().sum::<usize>() as i32;
+        let is_pinned_col_part = cand
+            .source_col
+            .is_some_and(|ci| pinned_reserve_cols.contains(&ci))
+            || pinned_reserve_parents.contains(&cand.parent_id);
         if net_delta > 0 {
-            // Strict 6-slot active main-bar ceiling for pure loose parts
-            if active_bag_used + net_delta > 6 {
+            if carry_slots_used + net_delta > 9 || sim_free_slots - net_delta < 0 {
+                continue;
+            }
+            if pinned_next_round_reserve > 0
+                && !is_pinned_col_part
+                && sim_gold - cand.price.max(0) < pinned_next_round_reserve
+            {
                 continue;
             }
         } else if sim_free_slots - net_delta < 0 {
@@ -2314,7 +2377,11 @@ pub fn plan_shop_overlay_with_modes(
             focused_part_parent = Some(cand.parent_id.clone());
         }
         sim_gold = (sim_gold - cand.price.max(0)).max(0);
+        if is_pinned_col_part && pinned_next_round_reserve > 0 {
+            pinned_next_round_reserve = (pinned_next_round_reserve - cand.price.max(0)).max(0);
+        }
         sim_free_slots -= net_delta;
+        carry_slots_used = (carry_slots_used + net_delta).max(0);
         if let Some((merged_id, consumed)) = merge_info {
             apply_consumed_to_bag(&mut bag_counts, &consumed, &merged_id);
         } else {
@@ -2342,7 +2409,6 @@ pub fn plan_shop_overlay_with_modes(
     // (pinned/on-shelf column or missing part on shelf), recomputed from post-buy `bag_counts`
     // scaled by live `eff_factor`. If target is NOT on shelf or `sim_gold >= need`, `keep_gold = 0`!
     // ------------------------------------------------------------------------
-    let next_income = expected_round_income(eff_round, eff_diff, eff_factor);
     let compute_shelf_later_and_keep =
         |kept_pins_filter: Option<&HashSet<usize>>, cur_gold: i32| -> (Option<String>, i32) {
             if is_final_shop {
@@ -2513,6 +2579,7 @@ pub fn plan_shop_overlay_with_modes(
         let socket_occ_cost = crate::core::midway::augment::permanent_socket_occ_cost(db, &aug_ctx);
         let net_ev_gold = eval.gold_value.total_gold - (price_f + socket_occ_cost);
         let souvenir_high_ev = is_souvenir_affix
+            && net_ev_gold > 0.0
             && owned_souv_aug_ev.is_some_and(|(mean_ev, max_ev, _)| {
                 eval.points >= 1.5 && (mean_ev >= 0.4 || max_ev >= 1.2)
             });
@@ -3071,6 +3138,7 @@ mod tests {
             board: &board,
             targets: &targets,
             bag: &bag,
+            item_slots: None,
             starred_targets: &starred_vec,
             pinned_extra_items: &[],
             starred_augments: &[],
@@ -3133,6 +3201,7 @@ mod tests {
             board: &board,
             targets: &targets,
             bag: &[],
+            item_slots: None,
             starred_targets: &starred_vec,
             pinned_extra_items: &[],
             starred_augments: &[],
@@ -3195,6 +3264,7 @@ mod tests {
             board: &board,
             targets: &targets,
             bag: &[],
+            item_slots: None,
             starred_targets: &starred_vec,
             pinned_extra_items: &[],
             starred_augments: &[],
@@ -3248,6 +3318,7 @@ mod tests {
             board: &board,
             targets: &targets,
             bag: &[],
+            item_slots: None,
             starred_targets: &starred_vec,
             pinned_extra_items: &[],
             starred_augments: &[],
@@ -3306,6 +3377,7 @@ mod tests {
             board: &board,
             targets: &targets,
             bag: &bag,
+            item_slots: None,
             starred_targets: &starred_vec,
             pinned_extra_items: &[],
             starred_augments: &["item_stat_bonus".to_string()],
@@ -3355,6 +3427,7 @@ mod tests {
             board: &board,
             targets: &targets,
             bag: &bag,
+            item_slots: None,
             starred_targets: &starred_vec,
             pinned_extra_items: &[],
             starred_augments: &[],
@@ -3401,6 +3474,7 @@ mod tests {
             board: &board,
             targets: &targets,
             bag: &bag,
+            item_slots: None,
             starred_targets: &starred_vec,
             pinned_extra_items: &[],
             starred_augments: &["item_extra_charge".to_string()],
@@ -3455,6 +3529,7 @@ mod tests {
             board: &board,
             targets: &targets,
             bag: &[],
+            item_slots: None,
             starred_targets: &starred_vec,
             pinned_extra_items: &[],
             starred_augments: &[],
@@ -3564,6 +3639,7 @@ mod tests {
             board: &board_r6,
             targets: &targets_r6,
             bag: &bag_r6,
+            item_slots: None,
             starred_targets: &starred_vec,
             pinned_extra_items: &[],
             starred_augments: &[],
@@ -3639,6 +3715,7 @@ mod tests {
             board: &board_r6,
             targets: &targets_echo,
             bag: &bag_r6,
+            item_slots: None,
             starred_targets: &starred_vec,
             pinned_extra_items: &[],
             starred_augments: &[],
@@ -3716,6 +3793,7 @@ mod tests {
             board: &board_r7,
             targets: &targets_r7,
             bag: &bag_r7,
+            item_slots: None,
             starred_targets: &starred_vec,
             pinned_extra_items: &[],
             starred_augments: &[],
@@ -3843,6 +3921,7 @@ mod tests {
                 affix_zh: "属性和被动加成".into(),
                 tier: 3,
                 frame_rect: PixelRect::new(0, 0, 3840, 2160),
+                x_shift: 0.0,
                 slot_gears: None,
                 detailed_gears: None,
             }),
@@ -4038,6 +4117,7 @@ mod tests {
             board: &sess.board,
             targets: &targets,
             bag: &bag,
+            item_slots: None,
             starred_targets: &kit_targets,
             pinned_extra_items: std::slice::from_ref(&extra_item),
             starred_augments: std::slice::from_ref(&extra_aug),
@@ -4170,6 +4250,7 @@ mod tests {
             board: &sess.board,
             targets: &targets,
             bag: &bag,
+            item_slots: None,
             starred_targets: &kit_targets,
             pinned_extra_items: &[],
             starred_augments: &[],
@@ -4226,6 +4307,7 @@ mod tests {
             board: &sess.board,
             targets: &targets,
             bag: &bag,
+            item_slots: None,
             starred_targets: &kit_targets,
             pinned_extra_items: &[],
             starred_augments: &[],
@@ -4321,6 +4403,7 @@ mod tests {
             board: &board_mirana,
             targets: &targets_mirana,
             bag: &bag_mirana,
+            item_slots: None,
             starred_targets: mirana_kit1,
             pinned_extra_items: &[],
             starred_augments: &[],
@@ -4433,6 +4516,7 @@ mod tests {
             board: &board_r11,
             targets: &targets_off_shelf,
             bag: &bag_r11_empty,
+            item_slots: None,
             starred_targets: mirana_kit1,
             pinned_extra_items: &[],
             starred_augments: &[],
@@ -4495,6 +4579,7 @@ mod tests {
             board: &board_r11,
             targets: &targets_pinned,
             bag: &bag_r11_empty,
+            item_slots: None,
             starred_targets: mirana_kit1,
             pinned_extra_items: &[],
             starred_augments: &[],
@@ -4533,6 +4618,7 @@ mod tests {
             board: &board_r11,
             targets: &targets_pinned,
             bag: &bag_r11_empty,
+            item_slots: None,
             starred_targets: mirana_kit1,
             pinned_extra_items: &[],
             starred_augments: &[],
@@ -4712,6 +4798,7 @@ mod tests {
                 board: &board,
                 targets: &targets,
                 bag: &[],
+                item_slots: None,
                 starred_targets: &kit_items,
                 pinned_extra_items: &[],
                 starred_augments: &[],
@@ -4791,6 +4878,7 @@ mod tests {
                 board: &board,
                 targets: &targets,
                 bag: &[],
+                item_slots: None,
                 starred_targets: &kit_items,
                 pinned_extra_items: &[],
                 starred_augments: &custom_aug_list,
@@ -4906,6 +4994,7 @@ mod tests {
                 board: &board,
                 targets: &targets,
                 bag: &[],
+                item_slots: None,
                 starred_targets: &kit_items,
                 pinned_extra_items: &[custom_item.to_string()],
                 starred_augments: &[],
@@ -5010,6 +5099,7 @@ mod tests {
             board: &board,
             targets: &targets_r12,
             bag: &bag_r12,
+            item_slots: None,
             starred_targets: &kit_items,
             pinned_extra_items: &[],
             starred_augments: &[],
@@ -5076,8 +5166,9 @@ mod tests {
             "Zero-cost free reroll with < 450g (340g) and free columns MUST prompt reroll"
         );
 
-        // 2) 6-slot active main-bar cap: when 6 main slots are full, NEVER buy a 7th pure loose part into
-        //    gray backpack slots 7..9!
+        // 2) Strategy 1 (v0.7.4): when 6 main slots are full and no pinned next-round reserve conflicts,
+        //    allow buying a core loose part into backpack slots 7..9 (still respecting single-target focus),
+        //    while 9/9 full carry slots strictly blocks a 10th pure loose part!
         let targets_r6 = derive_active_targets(&board, &db, 6);
         let mut distinct_parent_parts: Vec<(String, String, i32)> = Vec::new();
         let mut seen_parents: HashSet<String> = HashSet::new();
@@ -5118,26 +5209,8 @@ mod tests {
         ];
         let rect_p1 = NormRect { x: 0.14, y: 0.34, w: 0.136, h: 0.056 };
         let rect_p2 = NormRect { x: 0.30, y: 0.34, w: 0.136, h: 0.056 };
-        let scene_6full = plan_shop_overlay(ShopPlanInput {
-            db: &db,
-            board: &board,
-            targets: &targets_r6,
-            bag: &full_6_main_bag,
-            starred_targets: &kit_items,
-            pinned_extra_items: &[],
-            starred_augments: &[],
-            gold: 8000,
-            round: 6,
-            diff: 6,
-            shop_factor: 1.0,
-            lives: 2,
-            has_shard: false,
-            has_scepter: false,
-            souvenirs: &[],
-            used_sockets: &[],
-            owned_skill_stacks: &[],
-            owned_augs: &[],
-            columns: vec![
+        let mk_two_part_cols = || {
+            vec![
                 ShopPlanColumn {
                     item_id: "item_dummy_full1".into(),
                     total_price: 9999,
@@ -5170,7 +5243,82 @@ mod tests {
                         aug: None,
                     }],
                 },
-            ],
+            ]
+        };
+        let scene_6full = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &board,
+            targets: &targets_r6,
+            bag: &full_6_main_bag,
+            item_slots: None,
+            starred_targets: &kit_items,
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: 8000,
+            round: 6,
+            diff: 6,
+            shop_factor: 1.0,
+            lives: 2,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &[],
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            owned_augs: &[],
+            columns: mk_two_part_cols(),
+            crafts: vec![],
+            offers: vec![],
+            aug_pinned: None,
+            first_aug_rect: None,
+            life_offer: None,
+            reroll: Some((200, 0, rect_reroll)),
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+        let buys_6full: Vec<&OverlayBox> = scene_6full
+            .boxes
+            .iter()
+            .filter(|b| b.kind == HighlightKind::PrimaryBuy)
+            .collect();
+        assert_eq!(
+            buys_6full.len(),
+            1,
+            "With 6 main slots full and no pinned conflict, Strategy 1 allows 1 focused core part into slot 7: {:?}",
+            scene_6full.boxes
+        );
+
+        let full_9_carry_bag = vec![
+            "item_boots".to_string(),
+            "item_gloves".to_string(),
+            "item_belt_of_strength".to_string(),
+            "item_robe".to_string(),
+            "item_boots_of_elves".to_string(),
+            "item_circlet".to_string(),
+            "item_branches".to_string(),
+            "item_branches".to_string(),
+            "item_branches".to_string(),
+        ];
+        let scene_9full = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &board,
+            targets: &targets_r6,
+            bag: &full_9_carry_bag,
+            item_slots: None,
+            starred_targets: &kit_items,
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: 8000,
+            round: 6,
+            diff: 6,
+            shop_factor: 1.0,
+            lives: 2,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &[],
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            owned_augs: &[],
+            columns: mk_two_part_cols(),
             crafts: vec![],
             offers: vec![],
             aug_pinned: None,
@@ -5181,9 +5329,9 @@ mod tests {
             unread_elapsed_ms: 0,
         });
         assert!(
-            !scene_6full.boxes.iter().any(|b| b.kind == HighlightKind::PrimaryBuy),
-            "When 6 active main slots are full, MUST NOT buy a 7th pure loose part into gray backpack: {:?}",
-            scene_6full.boxes
+            !scene_9full.boxes.iter().any(|b| b.kind == HighlightKind::PrimaryBuy),
+            "When all 9 carry slots are full, MUST NOT buy a 10th pure loose part: {:?}",
+            scene_9full.boxes
         );
 
         // 3) Single-target focus: with open main slots and parts for 2 different unfinished items on shelf,
@@ -5194,6 +5342,7 @@ mod tests {
             board: &board,
             targets: &targets_r6,
             bag: &[],
+            item_slots: None,
             starred_targets: &kit_items,
             pinned_extra_items: &[],
             starred_augments: &[],
@@ -5319,6 +5468,7 @@ mod tests {
             archetype_id: arch,
             round: 8,
             bag: &bag_mars,
+            item_slots: None,
             starred_targets: &kit_items,
             ..Default::default()
         };
@@ -5365,6 +5515,7 @@ mod tests {
             board: &sess.board,
             targets: &targets,
             bag: &[],
+            item_slots: None,
             starred_targets: &kit_items,
             pinned_extra_items: &[],
             starred_augments: &[],
@@ -5454,6 +5605,7 @@ mod tests {
             archetype_id: "",
             round: 8,
             bag: &bag_echo,
+            item_slots: None,
             starred_targets: &bag_echo,
             ..Default::default()
         };
@@ -5503,6 +5655,7 @@ mod tests {
                 board: &sess.board,
                 targets: &targets,
                 bag,
+                item_slots: None,
                 starred_targets: &kit_items,
                 pinned_extra_items: &[],
                 starred_augments: &[],
@@ -5706,6 +5859,7 @@ mod tests {
                 board: &sess.board,
                 targets: &kit_targets,
                 bag: &["item_power_treads".into()],
+                item_slots: None,
                 starred_targets: &[],
                 pinned_extra_items: &rinko_custom,
                 starred_augments: &[],
@@ -5825,6 +5979,7 @@ mod tests {
                 board: &sess.board,
                 targets: &kit_targets,
                 bag: &[],
+                item_slots: None,
                 starred_targets: &[],
                 pinned_extra_items: &[],
                 starred_augments: &[],
@@ -5914,6 +6069,7 @@ mod tests {
             archetype_id: arch,
             round: 6,
             bag: &bag,
+            item_slots: None,
             starred_targets: &kit_items,
             ..Default::default()
         };
@@ -6018,6 +6174,7 @@ mod tests {
             board: &sess.board,
             targets: &targets,
             bag: &bag,
+            item_slots: None,
             starred_targets: &kit_items,
             pinned_extra_items: &[],
             starred_augments: &[],
@@ -6076,6 +6233,7 @@ mod tests {
             board: &sess.board,
             targets: &targets,
             bag: &bag,
+            item_slots: None,
             starred_targets: &kit_items,
             pinned_extra_items: &[],
             starred_augments: &[],
@@ -6217,6 +6375,7 @@ mod tests {
             "相邻增幅",
             &[],
             &[],
+            0.0,
         );
         assert_eq!(adj_ov.kind, SocketPickerKind::BestItem);
         assert_eq!(adj_ov.target_slot, Some(0));
@@ -6258,6 +6417,7 @@ mod tests {
                 board: &sess.board,
                 targets: &targets,
                 bag: &r2_bag,
+                item_slots: None,
                 starred_targets: &[],
                 pinned_extra_items: &[],
                 starred_augments: &[],
@@ -6353,6 +6513,7 @@ mod tests {
             board: &sess.board,
             targets: &targets,
             bag: &bag,
+            item_slots: None,
             starred_targets: &[],
             pinned_extra_items: &[],
             starred_augments: &[],
@@ -6392,6 +6553,300 @@ mod tests {
             }),
             "R3 gold=12 with Broadsword & 560g Crystalys column MUST emit Pin suggestion (p50=6, t_wait=1.0): {:?}",
             scene.boxes
+        );
+    }
+
+    #[test]
+    fn v074_fix4_r8_backpack_parts_pinned_reserve_stash_separation_and_souvenir_high_ev_guard() {
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json")).unwrap();
+        let hero = "npc_dota_hero_sniper";
+        let mut sess = crate::core::midway::MidwaySession::new_with_prefs(
+            &db,
+            crate::core::model::MidwayPrefs::default(),
+            false,
+        );
+        sess.select_hero(&db, hero);
+        sess.set_round_manual(&db, 8, 1000);
+
+        // Build custom targets containing both Hydra's Breath (pinned core) and Satanic (needs Morbid Mask 900g).
+        let starred = vec![
+            "item_hydras_breath".to_string(),
+            "item_satanic".to_string(),
+        ];
+        let main6_slots: [Option<String>; 9] = [
+            Some("item_boots".into()),
+            Some("item_gloves".into()),
+            Some("item_belt_of_strength".into()),
+            Some("item_robe".into()),
+            Some("item_boots_of_elves".into()),
+            Some("item_circlet".into()),
+            None,
+            None,
+            None,
+        ];
+        let bag6: Vec<String> = main6_slots.iter().flatten().cloned().collect();
+        let targets = derive_custom_targets_for_shop(
+            &sess.board,
+            &db,
+            &starred,
+            &bag6,
+            &HashSet::new(),
+            8,
+        );
+
+        let rect_hydra = NormRect { x: 0.14, y: 0.19, w: 0.136, h: 0.102 };
+        let rect_mask = NormRect { x: 0.46, y: 0.34, w: 0.136, h: 0.056 };
+        let mk_cols = |hydra_pinned: bool, hydra_total: i32| {
+            vec![
+                ShopPlanColumn {
+                    item_id: "item_hydras_breath".into(),
+                    total_price: hydra_total,
+                    pinned: Some(hydra_pinned),
+                    header_rect: rect_hydra,
+                    parts: vec![],
+                },
+                ShopPlanColumn {
+                    item_id: "item_dummy_col2".into(),
+                    total_price: 9999,
+                    pinned: Some(false),
+                    header_rect: NormRect { x: 0.30, y: 0.19, w: 0.136, h: 0.102 },
+                    parts: vec![],
+                },
+                ShopPlanColumn {
+                    item_id: "item_dummy_col3".into(),
+                    total_price: 9999,
+                    pinned: Some(false),
+                    header_rect: NormRect { x: 0.46, y: 0.19, w: 0.136, h: 0.102 },
+                    parts: vec![ShopPlanPart {
+                        item_id: "item_lifesteal".into(),
+                        price: 900,
+                        owned: false,
+                        cursed: false,
+                        eldritch_text: None,
+                        rect: rect_mask,
+                        aug_rect: None,
+                        aug: None,
+                    }],
+                },
+            ]
+        };
+
+        // Scenario A: R8, gold=1235, 6 main slots full, col 0 Hydra's Breath pinned at 1850g remaining
+        // (reachable next round: 1235 + round(500*1.35) = 1910 >= 1850) -> MUST reserve gold and NOT buy Morbid Mask 900g!
+        let scene_a = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &sess.board,
+            targets: &targets,
+            bag: &bag6,
+            item_slots: Some(&main6_slots),
+            starred_targets: &starred,
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: 1235,
+            round: 8,
+            diff: 6,
+            shop_factor: 1.0,
+            lives: 3,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &[],
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            owned_augs: &[],
+            columns: mk_cols(true, 1850),
+            crafts: vec![],
+            offers: vec![],
+            aug_pinned: Some(false),
+            first_aug_rect: None,
+            life_offer: None,
+            reroll: None,
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+        assert!(
+            !scene_a
+                .boxes
+                .iter()
+                .any(|b| b.kind == HighlightKind::PrimaryBuy && (b.rect.x - rect_mask.x).abs() < 1e-4),
+            "Scenario A: pinned Hydra's Breath (1850g, reachable next round at R8 gold=1235) MUST block Morbid Mask 900g: {:?}",
+            scene_a.boxes
+        );
+
+        // Scenario B1: Hydra's Breath unpinned -> MUST buy Morbid Mask 900g into slot 7!
+        let scene_b1 = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &sess.board,
+            targets: &targets,
+            bag: &bag6,
+            item_slots: Some(&main6_slots),
+            starred_targets: &starred,
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: 1235,
+            round: 8,
+            diff: 6,
+            shop_factor: 1.0,
+            lives: 3,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &[],
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            owned_augs: &[],
+            columns: mk_cols(false, 1850),
+            crafts: vec![],
+            offers: vec![],
+            aug_pinned: Some(false),
+            first_aug_rect: None,
+            life_offer: None,
+            reroll: None,
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+        assert!(
+            scene_b1
+                .boxes
+                .iter()
+                .any(|b| b.kind == HighlightKind::PrimaryBuy && (b.rect.x - rect_mask.x).abs() < 1e-4),
+            "Scenario B1: unpinned Hydra's Breath MUST allow buying Morbid Mask 900g into slot 7: {:?}",
+            scene_b1.boxes
+        );
+
+        // Scenario B2: Hydra's Breath pinned at 3950g (far beyond next-round reach) -> MUST buy Morbid Mask 900g!
+        let scene_b2 = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &sess.board,
+            targets: &targets,
+            bag: &bag6,
+            item_slots: Some(&main6_slots),
+            starred_targets: &starred,
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: 1235,
+            round: 8,
+            diff: 6,
+            shop_factor: 1.0,
+            lives: 3,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &[],
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            owned_augs: &[],
+            columns: mk_cols(true, 3950),
+            crafts: vec![],
+            offers: vec![],
+            aug_pinned: Some(false),
+            first_aug_rect: None,
+            life_offer: None,
+            reroll: None,
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+        assert!(
+            scene_b2
+                .boxes
+                .iter()
+                .any(|b| b.kind == HighlightKind::PrimaryBuy && (b.rect.x - rect_mask.x).abs() < 1e-4),
+            "Scenario B2: pinned Hydra's Breath at 3950g (unreachable next round) MUST allow buying Morbid Mask 900g: {:?}",
+            scene_b2.boxes
+        );
+
+        // Scenario B3: Stash separation — `bag` has 9 items (6 in `item_slots` + 3 in stash),
+        // carry slots used is still 6 < 9 -> MUST allow buying Morbid Mask 900g into slot 7!
+        let mut bag_with_stash = bag6.clone();
+        bag_with_stash.push("item_branches".into());
+        bag_with_stash.push("item_branches".into());
+        bag_with_stash.push("item_branches".into());
+        let scene_b3 = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &sess.board,
+            targets: &targets,
+            bag: &bag_with_stash,
+            item_slots: Some(&main6_slots),
+            starred_targets: &starred,
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: 1235,
+            round: 8,
+            diff: 6,
+            shop_factor: 1.0,
+            lives: 3,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &[],
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            owned_augs: &[],
+            columns: mk_cols(false, 1850),
+            crafts: vec![],
+            offers: vec![],
+            aug_pinned: Some(false),
+            first_aug_rect: None,
+            life_offer: None,
+            reroll: None,
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+        assert!(
+            scene_b3
+                .boxes
+                .iter()
+                .any(|b| b.kind == HighlightKind::PrimaryBuy && (b.rect.x - rect_mask.x).abs() < 1e-4),
+            "Scenario B3: 3 stash items must NOT count toward 9 carry slots: {:?}",
+            scene_b3.boxes
+        );
+
+        // Scenario C: `souvenir_high_ev` negative `net_ev_gold` guard —
+        // Legendary 2400g `item_dark_carnival_affix_relic_moon_glaive_bounces` with 5500g surplus
+        // must NOT be auto-bought when its own `net_ev_gold <= 0.0`!
+        let souv_rect = NormRect { x: 0.78, y: 0.30, w: 0.14, h: 0.12 };
+        let souvs = vec!["item_dark_carnival_relic_moon_glaive".to_string()];
+        let scene_souv = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &sess.board,
+            targets: &targets,
+            bag: &[],
+            item_slots: None,
+            starred_targets: &starred,
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: 5500,
+            round: 10,
+            diff: 6,
+            shop_factor: 1.0,
+            lives: 3,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &souvs,
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            owned_augs: &[],
+            columns: vec![],
+            crafts: vec![],
+            offers: vec![ShopPlanOffer {
+                item_id: "item_dark_carnival_affix_relic_moon_glaive_bounces".into(),
+                price: 2400,
+                was_price: 2400,
+                lto: false,
+                tier: 4,
+                has_penalty: false,
+                rect: souv_rect,
+            }],
+            aug_pinned: Some(false),
+            first_aug_rect: Some(souv_rect),
+            life_offer: None,
+            reroll: None,
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+        assert!(
+            !scene_souv
+                .boxes
+                .iter()
+                .any(|b| b.kind == HighlightKind::PrimaryBuy && (b.rect.x - souv_rect.x).abs() < 1e-4),
+            "Scenario C: negative net_ev_gold souvenir scroll (2400g) must NOT be auto-bought even with 5500g surplus: {:?}",
+            scene_souv.boxes
         );
     }
 }

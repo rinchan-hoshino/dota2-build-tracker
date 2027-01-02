@@ -371,13 +371,15 @@ pub struct RawPerkModalScan {
 }
 
 /// Raw detected 3×3 augment modal (`选择槽孔应用这个强化至` / `选择强化来升级` / `选择强化来净化`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RawSocketPickerScan {
     pub mode: pregame::SocketPickerMode,
     pub affix_id: String,
     pub affix_zh: String,
     pub tier: u8,
     pub frame_rect: PixelRect,
+    /// Horizontal normalized screen-width offset of the 3×3 modal detected on the live frame.
+    pub x_shift: f32,
     /// Visual filled/empty socket gear counts scanned from each of the 9 modal cells.
     pub slot_gears: Option<[pregame::SocketSlotVisual; 9]>,
     /// Detailed per-socket rarity/curse/icon scan across each of the 9 modal cells.
@@ -1590,6 +1592,7 @@ impl MomVisionEngine {
                 let db_opt = EMBEDDED_DB_FOR_SCAN
                     .get_or_init(|| MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json")).ok())
                     .as_ref();
+                let x_shift = pregame::detect_socket_picker_x_shift_norm(full_shot, &place);
                 match modal_mode {
                     pregame::SocketPickerMode::Apply => {
                         if let Some(aug) = read::read_socket_picker_augment(self.data, &screen, &ctx.hero) {
@@ -1612,6 +1615,7 @@ impl MomVisionEngine {
                                 affix_zh,
                                 tier: aug.tier as u8,
                                 frame_rect: PixelRect::new(0, 0, full_shot.w, full_shot.h),
+                                x_shift,
                                 slot_gears: Some(slot_gears),
                                 detailed_gears,
                             });
@@ -1636,6 +1640,7 @@ impl MomVisionEngine {
                             affix_zh: String::new(),
                             tier: 0,
                             frame_rect: PixelRect::new(0, 0, full_shot.w, full_shot.h),
+                            x_shift,
                             slot_gears: Some(slot_gears),
                             detailed_gears,
                         });
@@ -2708,6 +2713,7 @@ pub fn build_mom_overlay_scene_full_with_augs(
                             &scan.affix_zh,
                             starred_augments,
                             owned_skill_stacks,
+                            scan.x_shift,
                         )
                     }
                     pregame::SocketPickerMode::Upgrade | pregame::SocketPickerMode::Cleanse => {
@@ -2729,6 +2735,7 @@ pub fn build_mom_overlay_scene_full_with_augs(
                             detailed,
                             owned_augs,
                             starred_augments,
+                            scan.x_shift,
                         )
                     }
                 }
@@ -3060,6 +3067,7 @@ pub fn build_mom_overlay_scene_full_with_augs(
                 board,
                 targets: &targets,
                 bag,
+                item_slots: Some(&analysis.item_slots),
                 starred_targets: &starred_targets,
                 pinned_extra_items: &pinned_extra_items_vec,
                 starred_augments,
