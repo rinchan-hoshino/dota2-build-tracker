@@ -226,10 +226,7 @@ fn contains_cjk(s: &str) -> bool {
 }
 
 fn sanitize_zh(s: &str) -> String {
-    s.replace("——", "，")
-        .replace('—', "，")
-        .replace('；', "，")
-        .replace(';', "，")
+    s.replace("——", "，").replace(['—', '；', ';'], "，")
 }
 
 // ==================== Pure-Rust OpenCC `s2tw` Engine ====================
@@ -1144,8 +1141,8 @@ pub fn cmd_bake_i18n(repo_root: &Path) -> Result<(), String> {
             .map(|(ru, _)| ru.clone())
             .filter(|x| !x.is_empty() && !contains_cjk(x))
             .unwrap_or_else(|| en_clean.clone());
-        for i in 4..10 {
-            arr[i] = if i == 8 {
+        for (i, slot) in arr.iter_mut().enumerate().skip(4) {
+            *slot = if i == 8 {
                 mom_ru_es
                     .map(|(_, es)| es.clone())
                     .filter(|x| !x.is_empty() && !contains_cjk(x))

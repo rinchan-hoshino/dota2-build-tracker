@@ -974,7 +974,7 @@ pub fn cmd_verify_real_4k(repo_root: &Path, args: &[String]) -> Result<(), Strin
         sim_lit[st.row as usize] += 1;
         total_step_cost += st.cost as i32;
     }
-    if total_step_cost > 27 || total_step_cost < 25 {
+    if !(25..=27).contains(&total_step_cost) {
         return Err(format!(
             "FAIL: perk step cost {total_step_cost} out of expected 25..=27 budget"
         ));

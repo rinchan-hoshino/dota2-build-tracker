@@ -146,7 +146,7 @@ impl OffersPool {
         let Some(o) = self.raw["rate"].get(item_id) else {
             return 0.98;
         };
-        let g = (r.clamp(1, 13) as usize + 2) / 3;
+        let g = (r.clamp(1, 13) as usize).div_ceil(3);
         let v0 = o[0][g].as_f64().unwrap_or(0.0);
         let v1 = o[1][g].as_f64().unwrap_or(0.0);
         if part {
@@ -855,9 +855,7 @@ fn sanitize_zh_copy(s: &str) -> String {
     let mut out = s
         .replace("玻璃大炮", GLASS_CANNON_SENTINEL)
         .replace("——", "，")
-        .replace('—', "，")
-        .replace('；', "，")
-        .replace(';', "，");
+        .replace(['—', '；', ';'], "，");
 
     // Official Dota 2 Chinese terminology normalization (zero player slang).
     let replacements: &[(&str, &str)] = &[
@@ -2197,6 +2195,13 @@ fn update_visitor_and_lto_from_agg(
     }
 }
 
+type OpeningSouvenirsBuf<'a> = (
+    &'a mut Vec<String>,
+    &'a mut BTreeMap<String, f32>,
+    &'a mut BTreeMap<String, u32>,
+);
+
+#[allow(clippy::too_many_arguments)]
 fn populate_arch_cleared_tables(
     hero_npc: &str,
     agg: &LiveArchAgg,
@@ -2205,11 +2210,7 @@ fn populate_arch_cleared_tables(
     item_stats: &mut BTreeMap<String, ArchItemStat>,
     aug_stats: &mut BTreeMap<String, f32>,
     souv_stats: &mut BTreeMap<String, f32>,
-    opening_souvenirs: Option<(
-        &mut Vec<String>,
-        &mut BTreeMap<String, f32>,
-        &mut BTreeMap<String, u32>,
-    )>,
+    opening_souvenirs: Option<OpeningSouvenirsBuf<'_>>,
     skill_order: Option<&mut Vec<String>>,
 ) {
     let arch_w = agg.cleared_total.win_w.max(1) as f64;
@@ -4480,7 +4481,7 @@ fn process_raw_match_line(
                 continue;
             }
             let pk = d.picked.as_ref().and_then(|x| x.key());
-            for opt_key in d.offered.iter().filter_map(|o| o.key()).chain(pk.into_iter()) {
+            for opt_key in d.offered.iter().filter_map(|o| o.key()).chain(pk) {
                 // Exclude follow-up-only options that only appear for prior holders
                 if matches!(
                     opt_key.as_str(),
@@ -4793,8 +4794,8 @@ fn process_raw_match_line(
         for aid in &target_archs {
             let agg = agg_out.archs.entry(aid.clone()).or_default();
             agg.all_total.add_w(win, weight);
-            for r in 0..=max_r {
-                agg.round_reached[r].add_w(win, weight);
+            for stat in agg.round_reached.iter_mut().take(max_r + 1) {
+                stat.add_w(win, weight);
             }
             for (it, &fr) in &first_r {
                 if fr <= 7 {
@@ -5332,8 +5333,8 @@ pub fn cmd_bake_subitem_timings(repo_root: &Path, args: &[String]) -> Result<(),
         .map_err(|e| format!("open {}: {e}", lean_path.display()))?;
     let reader = BufReader::new(GzDecoder::new(file));
 
-    let mut arch_timings: HashMap<String, HashMap<String, ([u64; 16], WinStat, WinStat, WinStat)>> =
-        HashMap::new();
+    type ArchTimingMap = HashMap<String, ([u64; 16], WinStat, WinStat, WinStat)>;
+    let mut arch_timings: HashMap<String, ArchTimingMap> = HashMap::new();
     let mut matches_read = 0usize;
 
     for line_res in reader.lines() {
@@ -5416,9 +5417,7 @@ pub fn cmd_bake_subitem_timings(repo_root: &Path, args: &[String]) -> Result<(),
         }
     }
 
-    let merge_into = |dst: &mut BTreeMap<String, ArchItemTiming>,
-                      src: Option<&HashMap<String, ([u64; 16], WinStat, WinStat, WinStat)>>|
-     -> usize {
+    let merge_into = |dst: &mut BTreeMap<String, ArchItemTiming>, src: Option<&ArchTimingMap>| -> usize {
         let Some(src_map) = src else {
             return 0;
         };
@@ -5523,9 +5522,9 @@ pub fn cmd_bake_arch_aug_deltas(repo_root: &Path, args: &[String]) -> Result<(),
     // strata_total[arch_key][(diff_bin, nw_bin)] = (wins, total)
     // aug_strata[arch_key][aug_short][(diff_bin, nw_bin)] = (wins_1, total_1)
     type StratumKey = (u8, u8);
+    type ArchAugStrata = HashMap<String, HashMap<String, HashMap<StratumKey, (u32, u32)>>>;
     let mut strata_total: HashMap<String, HashMap<StratumKey, (u32, u32)>> = HashMap::new();
-    let mut aug_strata: HashMap<String, HashMap<String, HashMap<StratumKey, (u32, u32)>>> =
-        HashMap::new();
+    let mut aug_strata: ArchAugStrata = HashMap::new();
 
     let file = File::open(&lean_path)
         .map_err(|e| format!("open {}: {e}", lean_path.display()))?;
@@ -7162,7 +7161,7 @@ mod tests {
 
     #[test]
     fn test_antique_axis_cohesive_medoid_blocks_civilian_swallow_and_coalesces_family() {
-        let items_vec = vec![
+        let items_vec = [
             make_item("item_treads_of_ermacor", 5400, ItemCategory::Antique, true, vec![vec!["item_boots"]]),
             make_item("item_greater_crit", 5100, ItemCategory::Normal, false, vec![vec!["a"]]),
             make_item("item_hydras_breath", 5400, ItemCategory::Normal, false, vec![vec!["a"]]),
@@ -7261,7 +7260,7 @@ mod tests {
 
     #[test]
     fn test_true_reach_r8_zero_scroll_auto_combine_and_floor_clamp() {
-        let items_vec = vec![
+        let items_vec = [
             make_item("item_yasha", 2000, ItemCategory::Normal, false, vec![vec!["item_blade"]]),
             make_item("item_kaya", 2000, ItemCategory::Normal, false, vec![vec!["item_staff"]]),
             make_item(
@@ -7306,7 +7305,7 @@ mod tests {
 
     #[test]
     fn test_supply_calibration_exemptions_and_finalize_monotonicity() {
-        let items_vec = vec![
+        let items_vec = [
             make_item("item_treads_of_ermacor", 5400, ItemCategory::Antique, true, vec![vec!["a"]]),
             make_item("item_dc_ballista", 6500, ItemCategory::Antique, false, vec![vec!["a"]]),
             make_item("item_weak_antique", 5000, ItemCategory::Antique, false, vec![vec!["a"]]),

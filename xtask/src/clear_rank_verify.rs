@@ -276,6 +276,7 @@ impl Canvas {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_text_centered(&mut self, text: &str, x: i32, y: i32, w: i32, h: i32, px: f32, col: Rgba<u8>) {
         let tw = self.measure_text(text, px);
         let tx = x + (((w as f32) - tw) * 0.5).max(1.0).round() as i32;
@@ -289,6 +290,7 @@ impl Canvas {
         self.draw_text_clipped(text, tx, y, tw.ceil() as i32 + 4, px, col);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_wrapped(&mut self, text: &str, x: i32, y: i32, max_w: i32, px: f32, line_h: i32, max_lines: usize, col: Rgba<u8>) {
         let mut line = String::new();
         let mut cur_y = y;
@@ -432,6 +434,7 @@ fn build_focus_snapshot(db: &MidwayDb, hero_npc: &str, arch_id: &str) -> Archety
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_kit_card(
     cv: &mut Canvas,
     item_atlas: &PortraitAtlas,

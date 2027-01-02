@@ -212,7 +212,7 @@ fn cmd_build_icon(args: &[String]) -> Result<(), String> {
             resvg::render(&tree, transform, &mut pixmap.as_mut());
             // Un-premultiply tiny_skia RGBA into straight RGBA8
             let mut out = RgbaImage::new(sz, sz);
-            for (idx, chunk) in pixmap.data().chunks_exact(4).enumerate() {
+            for (idx, chunk) in pixmap.data().as_chunks::<4>().0.iter().enumerate() {
                 let a = chunk[3];
                 let (r, g, b) = if a == 0 {
                     (0, 0, 0)

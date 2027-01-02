@@ -638,7 +638,7 @@ fn fallback_placeholder_jpg(icon_id: u16, category: ItemCategory) -> Vec<u8> {
     let hash = (icon_id.wrapping_mul(73) % 40) as u8;
     for y in 0..64 {
         for x in 0..88 {
-            let border = x < 3 || x >= 85 || y < 3 || y >= 61;
+            let border = !(3..85).contains(&x) || !(3..61).contains(&y);
             let px = if border {
                 Rgba([184, 151, 88, 255])
             } else {
@@ -828,8 +828,7 @@ pub fn cmd_build_midway(repo_root: &Path, args: &[String]) -> Result<(), String>
                 raw["cooldown"].as_str().and_then(|s| {
                     s.split_whitespace()
                         .filter_map(|t| t.parse::<f64>().ok())
-                        .filter(|v| *v > 0.0)
-                        .last()
+                        .rfind(|v| *v > 0.0)
                 })
             })
             .unwrap_or(0.0) as f32;
@@ -1300,7 +1299,7 @@ fn fetch_or_cache_square_icon(
                                 .post_translate(tx, ty);
                             resvg::render(&tree, xf, &mut pixmap.as_mut());
                             let mut rgba = image::RgbaImage::new(64, 64);
-                            for (i, chunk) in pixmap.data().chunks_exact(4).enumerate() {
+                            for (i, chunk) in pixmap.data().as_chunks::<4>().0.iter().enumerate() {
                                 let a = chunk[3];
                                 let (r, g, b) = if a == 0 {
                                     (0, 0, 0)
@@ -1551,8 +1550,7 @@ struct OfficialItemMeta {
 fn parse_last_num_str(s: &str) -> Option<f32> {
     s.split_whitespace()
         .filter_map(|t| t.trim_end_matches('%').parse::<f32>().ok())
-        .filter(|v| v.is_finite())
-        .last()
+        .rfind(|v| v.is_finite())
 }
 
 fn parse_kv_f32(vals: &serde_json::Map<String, Value>, keys: &[&str]) -> f32 {
@@ -1581,8 +1579,7 @@ fn extract_item_official_meta(id: &str, raw: &Value) -> OfficialItemMeta {
             raw["cooldown"].as_str().and_then(|s| {
                 s.split_whitespace()
                     .filter_map(|t| t.parse::<f64>().ok())
-                    .filter(|v| *v > 0.0)
-                    .last()
+                    .rfind(|v| *v > 0.0)
             })
         })
         .unwrap_or(0.0) as f32;
@@ -1592,8 +1589,7 @@ fn extract_item_official_meta(id: &str, raw: &Value) -> OfficialItemMeta {
             raw["mana_cost"].as_str().and_then(|s| {
                 s.split_whitespace()
                     .filter_map(|t| t.parse::<f64>().ok())
-                    .filter(|v| *v > 0.0)
-                    .last()
+                    .rfind(|v| *v > 0.0)
             })
         })
         .unwrap_or(0.0) as f32;

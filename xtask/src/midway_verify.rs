@@ -131,6 +131,7 @@ impl Canvas {
     }
 
     /// Wrap text by character width and draw lines; returns number of lines drawn.
+    #[allow(clippy::too_many_arguments)]
     fn draw_wrapped_text(
         &mut self,
         text: &str,
@@ -239,6 +240,7 @@ impl Canvas {
         lines.len()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn stroke_dashed_rect(
         &mut self,
         x: i32,
@@ -326,6 +328,7 @@ impl Canvas {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_text_centered(&mut self, text: &str, x: i32, y: i32, w: i32, h: i32, px: f32, col: Rgba<u8>) {
         let tw = self.measure_text(text, px);
         let tx = x + ((w as f32 - tw) * 0.5).round().max(2.0) as i32;
@@ -721,6 +724,7 @@ pub fn cmd_render_midway_verify(repo_root: &Path, args: &[String]) -> Result<(),
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_segmented_bar(
     c: &mut Canvas,
     x: i32,
@@ -749,6 +753,7 @@ fn draw_segmented_bar(
     c.stroke_rect(x, y, w, h, 1, C_BRONZE);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_unified_top_bar(
     c: &mut Canvas,
     ox: i32,
@@ -812,6 +817,7 @@ fn draw_unified_top_bar(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_hero_portrait_or_monogram(
     c: &mut Canvas,
     hero_db: &HeroDb,
@@ -933,11 +939,9 @@ fn draw_mode2_panel(
             }
             cy += 46;
 
-            for opt in [left, right] {
-                if let Some(rec) = opt {
-                    if sess.expanded_items.contains(&rec.item_id) && cy + 70 < vp_bot {
-                        cy = draw_drawer(c, ox + 12, cy, 432, rec, item_atlas);
-                    }
+            for rec in [left, right].into_iter().flatten() {
+                if sess.expanded_items.contains(&rec.item_id) && cy + 70 < vp_bot {
+                    cy = draw_drawer(c, ox + 12, cy, 432, rec, item_atlas);
                 }
             }
         }
@@ -2712,11 +2716,9 @@ fn draw_v028_window2_panel(
         }
         cy += 46;
 
-        for opt in [left, right] {
-            if let Some(rec) = opt {
-                if sess.expanded_items.contains(&rec.item_id) && cy + 60 < vp_bot {
-                    cy = draw_drawer(c, ox + 12, cy, 432, rec, item_atlas);
-                }
+        for rec in [left, right].into_iter().flatten() {
+            if sess.expanded_items.contains(&rec.item_id) && cy + 60 < vp_bot {
+                cy = draw_drawer(c, ox + 12, cy, 432, rec, item_atlas);
             }
         }
     }
@@ -7491,10 +7493,12 @@ mod tests {
         if dbt::core::midway::ocr_nn::has_all_models(&models_dir) {
             let engine = dbt::core::midway::mom_engine::MomVisionEngine::load_from_dir(&models_dir)
                 .expect("load local OCR models");
-            let mut ctx = dbt::core::midway::mom::build::Ctx::default();
-            ctx.hero = "npc_dota_hero_kez".into();
-            ctx.round = 12;
-            ctx.bag = bag.clone();
+            let ctx = dbt::core::midway::mom::build::Ctx {
+                hero: "npc_dota_hero_kez".into(),
+                round: 12,
+                bag: bag.clone(),
+                ..Default::default()
+            };
             let analysis = engine
                 .analyze_shot(&shot, &ctx, 1.0)
                 .expect("analyze R12 Kez Recycleseus 4K frame");
@@ -7528,10 +7532,12 @@ mod tests {
                 icons: vec![],
                 pins: vec![],
             };
-            let mut ctx = dbt::core::midway::mom::build::Ctx::default();
-            ctx.hero = "npc_dota_hero_kez".into();
-            ctx.round = 12;
-            ctx.bag = bag.clone();
+            let ctx = dbt::core::midway::mom::build::Ctx {
+                hero: "npc_dota_hero_kez".into(),
+                round: 12,
+                bag: bag.clone(),
+                ..Default::default()
+            };
             let raw_rew = dbt::core::midway::mom::advise::reward(mom, &sc, &ctx)
                 .expect("Recycleseus 2-card dialog must parse");
             let rew_ov = dbt::core::midway::mom_engine::reward_to_overlay(&raw_rew, &place);
@@ -7635,10 +7641,12 @@ mod tests {
         if dbt::core::midway::ocr_nn::has_all_models(&models_dir) {
             let engine = dbt::core::midway::mom_engine::MomVisionEngine::load_from_dir(&models_dir)
                 .expect("load local OCR models");
-            let mut ctx = dbt::core::midway::mom::build::Ctx::default();
-            ctx.hero = "npc_dota_hero_mars".into();
-            ctx.round = 3;
-            ctx.bag = bag.clone();
+            let ctx = dbt::core::midway::mom::build::Ctx {
+                hero: "npc_dota_hero_mars".into(),
+                round: 3,
+                bag: bag.clone(),
+                ..Default::default()
+            };
             let analysis = engine
                 .analyze_shot(&shot, &ctx, 1.0)
                 .expect("analyze R3 Mars Pogo 4K frame");
@@ -7680,10 +7688,12 @@ mod tests {
                 icons: vec![],
                 pins: vec![],
             };
-            let mut ctx = dbt::core::midway::mom::build::Ctx::default();
-            ctx.hero = "npc_dota_hero_mars".into();
-            ctx.round = 3;
-            ctx.bag = bag.clone();
+            let ctx = dbt::core::midway::mom::build::Ctx {
+                hero: "npc_dota_hero_mars".into(),
+                round: 3,
+                bag: bag.clone(),
+                ..Default::default()
+            };
             let raw_rew = dbt::core::midway::mom::advise::reward(mom, &sc, &ctx)
                 .expect("Pogo 3-card dialog must parse");
             let rew_ov = dbt::core::midway::mom_engine::reward_to_overlay(&raw_rew, &place);
@@ -7808,10 +7818,12 @@ mod tests {
         let analysis = if dbt::core::midway::ocr_nn::has_all_models(&models_dir) {
             let engine = dbt::core::midway::mom_engine::MomVisionEngine::load_from_dir(&models_dir)
                 .expect("load local OCR models");
-            let mut ctx = dbt::core::midway::mom::build::Ctx::default();
-            ctx.hero = "npc_dota_hero_mars".into();
-            ctx.round = 4;
-            ctx.bag = bag.clone();
+            let ctx = dbt::core::midway::mom::build::Ctx {
+                hero: "npc_dota_hero_mars".into(),
+                round: 4,
+                bag: bag.clone(),
+                ..Default::default()
+            };
             let a = engine
                 .analyze_shot(&shot, &ctx, 1.0)
                 .expect("analyze R4 Mars AugmentUpgrade 4K frame");
@@ -7838,6 +7850,7 @@ mod tests {
                     affix_zh: String::new(),
                     tier: 0,
                     frame_rect: dbt::core::midway::mom_place::PixelRect::new(0, 0, shot.w, shot.h),
+                    x_shift: 0.0,
                     slot_gears: Some(summary),
                     detailed_gears: Some(detailed.clone()),
                 }),
@@ -7846,6 +7859,7 @@ mod tests {
                 has_scepter: false,
                 has_live_frame: true,
                 souvenirs: Vec::new(),
+                souvenirs_high_conf: Vec::new(),
                 mates: Vec::new(),
                 lives: Some(3),
                 teammate_inv: Vec::new(),
@@ -7910,6 +7924,7 @@ mod tests {
             &detailed,
             &[],
             &[],
+            0.0,
         );
         assert_eq!(
             cleanse_ov.kind,
@@ -8050,6 +8065,7 @@ mod tests {
                     affix_zh: "强化增幅".into(),
                     tier: 3,
                     frame_rect: dbt::core::midway::mom_place::PixelRect::new(0, 0, shot.w, shot.h),
+                    x_shift: 0.0,
                     slot_gears: Some(summary),
                     detailed_gears: Some(detailed.clone()),
                 }),
@@ -8058,6 +8074,7 @@ mod tests {
                 has_scepter: true,
                 has_live_frame: true,
                 souvenirs: Vec::new(),
+                souvenirs_high_conf: Vec::new(),
                 mates: Vec::new(),
                 lives: Some(3),
                 teammate_inv: Vec::new(),
