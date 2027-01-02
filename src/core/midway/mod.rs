@@ -131,6 +131,13 @@ pub struct MidwaySession {
     pub has_scepter: bool,
     pub teammates: Vec<String>,
     pub souvenirs: Vec<String>,
+    /// Previous unobstructed shop frame's canonical souvenir list for 2-frame authoritative confirmation.
+    last_visual_souvenirs: Option<Vec<String>>,
+    /// Round in which shop souvenir slots completed 2-frame authoritative visual reconciliation.
+    souvenirs_visual_synced_round: Option<i32>,
+    /// Ghost souvenir IDs pruned by authoritative 2-frame shop visual reconciliation (blocked from GSI re-injection
+    /// until observed in visual slots or match reset).
+    visual_excluded_souvenirs: HashSet<String>,
     /// Unique team aura keys owned by teammates (confirmed by vision or toggled manually).
     pub teammate_auras: HashSet<String>,
     /// Aura keys explicitly unchecked by the player so the scanner never re-adds them during this match.
@@ -279,6 +286,9 @@ impl MidwaySession {
             has_scepter: false,
             teammates: Vec::new(),
             souvenirs: Vec::new(),
+            last_visual_souvenirs: None,
+            souvenirs_visual_synced_round: None,
+            visual_excluded_souvenirs: HashSet::new(),
             teammate_auras: HashSet::new(),
             manually_excluded_auras: HashSet::new(),
             estimated_used_sockets: Vec::new(),
@@ -1042,6 +1052,9 @@ impl MidwaySession {
         self.tracked_augs.clear();
         self.pending_socket_picker_aug = None;
         self.souvenirs.clear();
+        self.last_visual_souvenirs = None;
+        self.souvenirs_visual_synced_round = None;
+        self.visual_excluded_souvenirs.clear();
         self.expanded_items.clear();
         self.forced_variants.clear();
         let (init_arch_id, starred_locked) =
@@ -1475,13 +1488,22 @@ impl MidwaySession {
                 self.rubick_dialog_seen_round = None;
                 self.rubick_tome_seen_in_bag = false;
                 self.rubick_scroll_seen_in_bag = false;
+                self.last_visual_souvenirs = None;
+                self.souvenirs_visual_synced_round = None;
+                self.visual_excluded_souvenirs.clear();
             }
         }
         self.has_shard = snap.has_shard;
         self.has_scepter = snap.has_scepter;
 
-        // Merge any souvenirs reported in GSI permanent_buffs
+        // Merge any souvenirs reported in GSI permanent_buffs, respecting authoritative shop visual reconciliation.
         for s in &snap.mom_game.souvs {
+            if self.visual_excluded_souvenirs.contains(s) {
+                continue;
+            }
+            if self.souvenirs_visual_synced_round == Some(self.round) {
+                continue;
+            }
             if !self.souvenirs.contains(s) {
                 self.souvenirs.push(s.clone());
             }
@@ -1910,9 +1932,52 @@ impl MidwaySession {
         if let Some(lv) = analysis.lives {
             self.lives = Some(lv);
         }
-        if !analysis.souvenirs.is_empty() {
-            for s in &analysis.souvenirs {
+        let shop_souv_observable = analysis.shop.open
+            && analysis.shop.unread == 0
+            && analysis.reward.is_none()
+            && analysis.socket_picker_scan.is_none();
+
+        if shop_souv_observable {
+            let mut cur_canon: Vec<String> = analysis.souvenirs.clone();
+            cur_canon.sort();
+            cur_canon.dedup();
+            let two_frame_consistent = self
+                .last_visual_souvenirs
+                .as_ref()
+                .is_some_and(|prev| prev == &cur_canon);
+            self.last_visual_souvenirs = Some(cur_canon.clone());
+
+            if two_frame_consistent {
+                let cur_set: HashSet<&str> = cur_canon.iter().map(|s| s.as_str()).collect();
+                for prev_id in &self.souvenirs {
+                    if !cur_set.contains(prev_id.as_str()) {
+                        self.visual_excluded_souvenirs.insert(prev_id.clone());
+                    }
+                }
+                for id in &cur_canon {
+                    self.visual_excluded_souvenirs.remove(id);
+                }
+                let mut deduped = Vec::with_capacity(analysis.souvenirs.len());
+                for s in &analysis.souvenirs {
+                    if !deduped.contains(s) {
+                        deduped.push(s.clone());
+                    }
+                }
+                self.souvenirs = deduped;
+                self.souvenirs_visual_synced_round = Some(self.round);
+            } else {
+                for s in &analysis.souvenirs_high_conf {
+                    if !self.souvenirs.contains(s) {
+                        self.visual_excluded_souvenirs.remove(s);
+                        self.souvenirs.push(s.clone());
+                    }
+                }
+            }
+        } else {
+            self.last_visual_souvenirs = None;
+            for s in &analysis.souvenirs_high_conf {
                 if !self.souvenirs.contains(s) {
+                    self.visual_excluded_souvenirs.remove(s);
                     self.souvenirs.push(s.clone());
                 }
             }
@@ -2437,12 +2502,24 @@ pub fn win_model_aug_eb(hero_npc: &str, affix_short: &str) -> Option<f32> {
     eb.is_finite().then_some(eb as f32)
 }
 
+fn win_model_aug_has_hero_sample(hero_npc: &str, affix_short: &str) -> bool {
+    let short = affix_short
+        .trim()
+        .trim_start_matches("item_dark_carnival_affix_");
+    let mom = embedded_mom_data_zh();
+    let entry = &mom.model["h"][hero_npc]["aug"][short];
+    entry[0].as_f64().is_some() && entry[1].as_f64().unwrap_or(0.0) > 0.0
+}
+
 /// Archetype-conditioned baseline-centered excess equal-wealth (`diff x net_worth`)
 /// causal win-rate lift for an augment (in percentage points).
 ///
 /// Uses `db.arch_aug_excess_utility` (`raw_delta - arch_aug_baseline`) so survivorship drift
 /// from holding more augments in cleared runs is subtracted out. Falls back to hero-level
 /// `win_model.json` `eb_lift_hero` only when an archetype has zero observed strata for this affix.
+/// For cross-archetype zero-sample `Souvenir` augments where the hero is outside the souvenir's
+/// `core_heroes`/`flex_heroes` pool (and not viewing `neutral:<slug>`), applies conservative `0.25x`
+/// shrinkage to prevent off-class global means from outranking hero-observed augments.
 pub fn compute_augment_causal_score(
     db: &MidwayDb,
     hero_npc: &str,
@@ -2454,8 +2531,24 @@ pub fn compute_augment_causal_score(
         let excess = db.arch_aug_excess_utility(hero_npc, arch_id, &af.short);
         return (excess, excess);
     }
-    let lift_f32 = win_model_aug_eb(hero_npc, &af.short)
+    let mut lift_f32 = win_model_aug_eb(hero_npc, &af.short)
         .unwrap_or(if af.global_delta.is_finite() { af.global_delta } else { 0.0 });
+    if af.pool == "Souvenir" && !win_model_aug_has_hero_sample(hero_npc, &af.short) {
+        let souv_slug = af
+            .target
+            .trim()
+            .trim_start_matches("item_dark_carnival_relic_");
+        let is_own_neutral_arch = arch_id.strip_prefix("neutral:") == Some(souv_slug);
+        if !is_own_neutral_arch {
+            let hero_in_souv_pool = db.souvenir(&af.target).is_some_and(|sv| {
+                sv.core_heroes.iter().any(|h| h == hero_npc)
+                    || sv.flex_heroes.iter().any(|h| h == hero_npc)
+            });
+            if !hero_in_souv_pool {
+                lift_f32 *= 0.25;
+            }
+        }
+    }
     (lift_f32, lift_f32)
 }
 
@@ -4013,6 +4106,7 @@ mod tests {
             has_scepter: false,
             has_live_frame: true,
             souvenirs: vec![],
+            souvenirs_high_conf: vec![],
             mates: vec![],
             lives: Some(3),
             teammate_inv: vec![],
@@ -4633,6 +4727,7 @@ mod tests {
             has_scepter: false,
             has_live_frame: false,
             souvenirs: Vec::new(),
+            souvenirs_high_conf: Vec::new(),
             mates: Vec::new(),
             lives: None,
             teammate_inv: Vec::new(),
@@ -4791,6 +4886,7 @@ mod tests {
             has_scepter: false,
             has_live_frame: false,
             souvenirs: Vec::new(),
+            souvenirs_high_conf: Vec::new(),
             mates: Vec::new(),
             lives: None,
             teammate_inv: Vec::new(),
@@ -5258,6 +5354,7 @@ mod tests {
             has_scepter: false,
             has_live_frame: true,
             souvenirs: Vec::new(),
+            souvenirs_high_conf: Vec::new(),
             mates: Vec::new(),
             lives: Some(3),
             teammate_inv: Vec::new(),
@@ -5395,6 +5492,7 @@ mod tests {
             has_scepter: false,
             has_live_frame: true,
             souvenirs: Vec::new(),
+            souvenirs_high_conf: Vec::new(),
             mates: Vec::new(),
             lives: Some(3),
             teammate_inv: Vec::new(),
@@ -5563,6 +5661,7 @@ mod tests {
             has_scepter: false,
             has_live_frame: true,
             souvenirs: Vec::new(),
+            souvenirs_high_conf: Vec::new(),
             mates: Vec::new(),
             lives: Some(3),
             teammate_inv: Vec::new(),
@@ -5926,5 +6025,199 @@ mod tests {
                 "{hero}: item_stat_bonus win_lift_pp must differ across {a1} ({stat1}) vs {a2} ({stat2})"
             );
         }
+    }
+
+    #[test]
+    fn v074_fix3_shop_souvenir_two_frame_reconcile_and_cross_arch_zero_sample_decay() {
+        use crate::core::midway::mom_engine::CombatSignal;
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json")).unwrap();
+        let hero = "npc_dota_hero_sniper";
+        let mut s = MidwaySession::new_with_prefs(&db, MidwayPrefs::default(), false);
+        s.select_hero(&db, hero);
+        s.select_archetype_id(&db, "sniper_sniper_headshot_damage");
+        s.set_round_manual(&db, 2, 1000);
+
+        // Part A: GSI initially injects ghost `deploy_turrets` alongside real `moon_glaive`.
+        let gsi_snap = crate::core::gsi::GsiSnapshot {
+            phase: GamePhase::InGame,
+            my_side: None,
+            my_hero_id: None,
+            my_hero_npc: Some(hero.to_string()),
+            custom_game_name: Some("dark_carnival".to_string()),
+            match_id: Some("match_v074".to_string()),
+            gold: Some(500),
+            items: vec![],
+            has_shard: false,
+            has_scepter: false,
+            is_spectator: false,
+            draft: None,
+            spectator_radiant_heroes: [None; 5],
+            spectator_dire_heroes: [None; 5],
+            mom_game: crate::core::midway::mom::game::Game {
+                event: true,
+                id: "match_v074".to_string(),
+                state: "game_in_progress".to_string(),
+                hero: hero.to_string(),
+                souvs: vec![
+                    "item_dark_carnival_relic_moon_glaive".to_string(),
+                    "item_dark_carnival_relic_deploy_turrets".to_string(),
+                ],
+                ..Default::default()
+            },
+            raw_state: "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string(),
+        };
+        s.apply_gsi(&db, &gsi_snap, 1000);
+        assert!(s.souvenirs.contains(&"item_dark_carnival_relic_deploy_turrets".to_string()));
+
+        let mk_shop_frame = |round: i32, souvs: Vec<&str>, high_conf: Vec<&str>| MomFrameAnalysis {
+            shop: crate::core::midway::mom::read::ShopRead {
+                open: true,
+                unread: 0,
+                ..Default::default()
+            },
+            raw_reward: None,
+            reward: None,
+            hero_pick_scan: None,
+            perk_modal_scan: None,
+            socket_picker_scan: None,
+            item_slots: Default::default(),
+            has_shard: false,
+            has_scepter: false,
+            has_live_frame: true,
+            souvenirs: souvs.into_iter().map(String::from).collect(),
+            souvenirs_high_conf: high_conf.into_iter().map(String::from).collect(),
+            mates: vec![],
+            lives: Some(3),
+            teammate_inv: vec![],
+            bar_item_sockets: vec![],
+            bar_slot_dots: [(0, 0); 6],
+            round: Some((round, false)),
+            in_combat: false,
+            combat_signal: CombatSignal::ExplicitSafe,
+            hero_from_screen: Some(hero.to_string()),
+            screen_lines: vec![],
+            hud_plus_buttons: vec![],
+        };
+
+        // Frame 1: low-confidence false hit (`eldwurms_heart`) MUST NOT be added on a single frame.
+        s.apply_mom_analysis(
+            &db,
+            mk_shop_frame(
+                2,
+                vec![
+                    "item_dark_carnival_relic_moon_glaive",
+                    "item_dark_carnival_relic_eldwurms_heart",
+                ],
+                vec!["item_dark_carnival_relic_moon_glaive"],
+            ),
+            1100,
+        );
+        assert!(
+            !s.souvenirs
+                .contains(&"item_dark_carnival_relic_eldwurms_heart".to_string()),
+            "Low-confidence single-frame souvenir read must NOT be added"
+        );
+
+        // Frame 2 + Frame 3: 2 consecutive consistent unobstructed shop frames seeing ONLY `moon_glaive`
+        // authoritatively overwrite `self.souvenirs` and prune ghost `deploy_turrets`!
+        s.apply_mom_analysis(
+            &db,
+            mk_shop_frame(
+                2,
+                vec!["item_dark_carnival_relic_moon_glaive"],
+                vec!["item_dark_carnival_relic_moon_glaive"],
+            ),
+            1200,
+        );
+        s.apply_mom_analysis(
+            &db,
+            mk_shop_frame(
+                2,
+                vec!["item_dark_carnival_relic_moon_glaive"],
+                vec!["item_dark_carnival_relic_moon_glaive"],
+            ),
+            1300,
+        );
+        assert_eq!(
+            s.souvenirs,
+            vec!["item_dark_carnival_relic_moon_glaive".to_string()],
+            "2 consecutive consistent shop frames must authoritatively prune ghost deploy_turrets"
+        );
+
+        // Subsequent GSI ticks (same round AND next round R3) MUST NOT re-inject excluded `deploy_turrets`!
+        s.apply_gsi(&db, &gsi_snap, 1400);
+        assert_eq!(s.souvenirs, vec!["item_dark_carnival_relic_moon_glaive".to_string()]);
+        s.set_round_manual(&db, 3, 1450);
+        s.apply_gsi(&db, &gsi_snap, 1500);
+        assert_eq!(
+            s.souvenirs,
+            vec!["item_dark_carnival_relic_moon_glaive".to_string()],
+            "Visually excluded ghost souvenir must remain blocked from GSI re-injection across rounds"
+        );
+
+        // If player genuinely acquires `deploy_turrets` in R3 and shop visual slots show both for 2 frames,
+        // authoritative reconciliation restores it!
+        s.apply_mom_analysis(
+            &db,
+            mk_shop_frame(
+                3,
+                vec![
+                    "item_dark_carnival_relic_moon_glaive",
+                    "item_dark_carnival_relic_deploy_turrets",
+                ],
+                vec![
+                    "item_dark_carnival_relic_moon_glaive",
+                    "item_dark_carnival_relic_deploy_turrets",
+                ],
+            ),
+            1600,
+        );
+        s.apply_mom_analysis(
+            &db,
+            mk_shop_frame(
+                3,
+                vec![
+                    "item_dark_carnival_relic_moon_glaive",
+                    "item_dark_carnival_relic_deploy_turrets",
+                ],
+                vec![
+                    "item_dark_carnival_relic_moon_glaive",
+                    "item_dark_carnival_relic_deploy_turrets",
+                ],
+            ),
+            1700,
+        );
+        assert_eq!(s.souvenirs.len(), 2);
+        assert!(s.souvenirs.contains(&"item_dark_carnival_relic_deploy_turrets".to_string()));
+
+        // Part B: Cross-archetype zero-sample souvenir augment conservative 0.25x shrinkage.
+        let turret_dmg = db.affix("relic_deploy_turrets_damage").unwrap();
+        let glaive_falloff = db.affix("relic_moon_glaive_falloff").unwrap();
+        let (turret_hs, _) = compute_augment_causal_score(
+            &db,
+            hero,
+            "sniper_sniper_headshot_damage",
+            turret_dmg,
+            0.0,
+        );
+        let (glaive_hs, _) = compute_augment_causal_score(
+            &db,
+            hero,
+            "sniper_sniper_headshot_damage",
+            glaive_falloff,
+            0.0,
+        );
+        assert!(
+            turret_hs < 2.5 && turret_hs < glaive_hs,
+            "Off-class zero-sample deploy_turrets_damage ({turret_hs:.2}) must decay (0.25x) below Sniper's observed moon_glaive_falloff ({glaive_hs:.2})"
+        );
+
+        // When user explicitly switches to `neutral:deploy_turrets`, keep full un-decayed score!
+        let (turret_neutral, _) =
+            compute_augment_causal_score(&db, hero, "neutral:deploy_turrets", turret_dmg, 0.0);
+        assert!(
+            turret_neutral > turret_hs * 2.0,
+            "Switching to neutral:deploy_turrets must preserve full score ({turret_neutral:.2} vs decayed {turret_hs:.2})"
+        );
     }
 }

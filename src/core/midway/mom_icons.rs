@@ -21,6 +21,14 @@ use zune_jpeg::JpegDecoder;
 const SOUV_N: usize = 6;
 const SOUV_LEN: usize = SOUV_N * SOUV_N * 3;
 const SOUV_KNOWN_DIST: f32 = 0.38;
+pub const SOUV_HIGH_CONF_DIST: f32 = 0.28;
+pub const SOUV_HIGH_CONF_LEAD: f32 = 0.15;
+
+/// True when a single-frame souvenir icon match is confident enough to accept immediately
+/// without waiting for a 2-frame consistency confirmation.
+pub fn is_high_confidence_souvenir_hit(dist: f32, lead: f32) -> bool {
+    dist <= SOUV_HIGH_CONF_DIST && lead >= SOUV_HIGH_CONF_LEAD
+}
 
 static SOUV_FPS_BYTES: &[u8] = include_bytes!("../../../assets/midway_souv_fps.bin");
 static SOUV_REFS: OnceLock<Vec<(String, [f32; SOUV_LEN])>> = OnceLock::new();
@@ -153,14 +161,24 @@ pub fn read_souvenir_row_raw(s: &Shot) -> Vec<(String, f32, String, f32)> {
 
 /// Read owned souvenir IDs from the cropped `Place::souvenirs()` shot.
 pub fn read_souvenir_row(s: &Shot) -> Vec<String> {
+    read_souvenir_row_with_confidence(s)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// Read owned souvenir IDs along with whether each slot passed single-frame high-confidence
+/// gating (`dist <= 0.28 && lead >= 0.15`).
+pub fn read_souvenir_row_with_confidence(s: &Shot) -> Vec<(String, bool)> {
     read_souvenir_row_raw(s)
         .into_iter()
         .map(|c| {
-            if c.3 <= 0.005 {
+            let id = if c.3 <= 0.005 {
                 format!("{}|{}", c.0, c.2)
             } else {
                 c.0
-            }
+            };
+            (id, is_high_confidence_souvenir_hit(c.1, c.3))
         })
         .collect()
 }

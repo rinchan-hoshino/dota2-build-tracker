@@ -582,12 +582,16 @@ fn derive_targets_from_raw_ids(
         for (item_id, cat, base_u, _) in order_entries {
             let cur_bag = ledger.to_bag_vec();
             let resolved = if let Some(shop_avail) = shop_available {
-                crate::core::midway::recipe::resolve_craft_tree_for_shop(
+                crate::core::midway::recipe::resolve_craft_tree_for_shop_with_pref(
                     db,
                     &item_id,
                     &cur_bag,
                     None,
                     shop_avail,
+                    crate::core::midway::recipe::BranchPreference {
+                        hero_npc: &board.hero_npc,
+                        arch_id: &board.archetype_id,
+                    },
                 )
             } else {
                 crate::core::midway::recipe::resolve_craft_tree(db, &item_id, &cur_bag, None)
@@ -685,12 +689,16 @@ fn derive_targets_from_raw_ids(
                         continue;
                     }
                 }
-                let Some(craft) = crate::core::midway::recipe::resolve_craft_tree_for_shop(
+                let Some(craft) = crate::core::midway::recipe::resolve_craft_tree_for_shop_with_pref(
                     db,
                     cand_id,
                     &free_bag,
                     None,
                     shop_avail,
+                    crate::core::midway::recipe::BranchPreference {
+                        hero_npc: &board.hero_npc,
+                        arch_id: &board.archetype_id,
+                    },
                 ) else {
                     continue;
                 };
@@ -2615,13 +2623,25 @@ pub fn plan_shop_overlay_with_modes(
                 continue;
             }
             let has_part_after = has_any_part_of_item(db, &bag_counts, &col.item_id);
-            let p50 = targets
-                .item_p50_round
-                .get(&target_id)
-                .copied()
-                .unwrap_or_else(|| {
-                    item_p50_round(db, &board.hero_npc, &board.archetype_id, &target_id)
-                });
+            let p50 = if let Some(sub_t) = db
+                .arch_item_timing(&board.hero_npc, &board.archetype_id, &col.item_id)
+                .filter(|t| t.p50_round > 0)
+            {
+                sub_t.p50_round as i32
+            } else {
+                let parent_p50 = targets
+                    .item_p50_round
+                    .get(&target_id)
+                    .copied()
+                    .unwrap_or_else(|| {
+                        item_p50_round(db, &board.hero_npc, &board.archetype_id, &target_id)
+                    });
+                if col.item_id != target_id {
+                    (parent_p50 - 3).max(2)
+                } else {
+                    parent_p50
+                }
+            };
             let is_sunk_closure = targets.sunk_closure_ids.contains(&target_id);
             let prio = targets
                 .goal_priority
@@ -3759,9 +3779,18 @@ mod tests {
             "R7 2-2 MUST buy affordable 450g Blades of Attack: {:?}",
             scene_r7.boxes
         );
+        // Note: `item_desolator` is NOT injected as a top-level finished/sunk target (checked above),
+        // but it IS a direct intermediate component of in-kit `item_watchers_gaze` (Antique, own p50=8).
+        // With Fix 2 (intermediate own p50_round in Step 3D), R7 with Mithril Hammer + Blight Stone in bag
+        // legitimately pins `item_desolator` (1600g remaining) as an intermediate of `item_watchers_gaze`.
         assert!(
-            !scene_r7.boxes.iter().any(|b| b.rect == deso_rect),
-            "R7 2-2 MUST NOT highlight or pin out-of-kit Desolator: {:?}",
+            scene_r7.boxes.iter().any(|b| {
+                b.rect == deso_rect
+                    && b.kind == HighlightKind::SuggestPin
+                    && b.is_antique
+                    && b.tag == OverlayTag::Pin
+            }),
+            "R7 2-2 should pin in-kit Watcher's Gaze intermediate Desolator (p50=8): {:?}",
             scene_r7.boxes
         );
         assert!(scene_r7.save_for_item_id.is_none());
@@ -3822,6 +3851,7 @@ mod tests {
             has_scepter: false,
             has_live_frame: false,
             souvenirs: Vec::new(),
+            souvenirs_high_conf: Vec::new(),
             mates: Vec::new(),
             lives: Some(3),
             teammate_inv: Vec::new(),
@@ -6201,6 +6231,167 @@ mod tests {
             "support_adjacent rect must match exact single-socket gear rect k=1: got {:?}, exp {:?}",
             adj_ov.rect,
             exp_k1
+        );
+    }
+
+    #[test]
+    fn v074_fix1_sniper_headshot_vs_grenade_lto_null_talisman_shop_plan() {
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json")).unwrap();
+        let hero = "npc_dota_hero_sniper";
+        let r2_bag = vec!["item_boots".to_string(), "item_blight_stone".to_string()];
+        let lto_rect = NormRect { x: 0.76, y: 0.20, w: 0.08, h: 0.08 };
+
+        let run_lto = |arch_id: &str, lto_item_id: &str| -> OverlayScene {
+            let mut sess = crate::core::midway::MidwaySession::new_with_prefs(
+                &db,
+                crate::core::model::MidwayPrefs::default(),
+                false,
+            );
+            sess.select_hero(&db, hero);
+            sess.select_archetype_id(&db, arch_id);
+            sess.set_round_manual(&db, 2, 1000);
+            let mut shop_avail = HashSet::new();
+            shop_avail.insert(lto_item_id.to_string());
+            let targets = derive_active_targets_for_shop(&sess.board, &db, &r2_bag, &shop_avail, 2);
+            plan_shop_overlay(ShopPlanInput {
+                db: &db,
+                board: &sess.board,
+                targets: &targets,
+                bag: &r2_bag,
+                starred_targets: &[],
+                pinned_extra_items: &[],
+                starred_augments: &[],
+                gold: 600,
+                round: 2,
+                diff: 5,
+                shop_factor: 1.0,
+                lives: 3,
+                has_shard: false,
+                has_scepter: false,
+                souvenirs: &[],
+                used_sockets: &[],
+                owned_skill_stacks: &[],
+                owned_augs: &[],
+                columns: vec![],
+                crafts: vec![],
+                offers: vec![ShopPlanOffer {
+                    item_id: lto_item_id.to_string(),
+                    price: 404,
+                    was_price: 505,
+                    lto: true,
+                    tier: 0,
+                    has_penalty: false,
+                    rect: lto_rect,
+                }],
+                aug_pinned: Some(false),
+                first_aug_rect: None,
+                life_offer: None,
+                reroll: None,
+                unread: 0,
+                unread_elapsed_ms: 0,
+            })
+        };
+
+        // 1. Sniper Headshot R2 + LTO Null Talisman 404g -> MUST NOT highlight Buy 1!
+        let sc_hs_null = run_lto("sniper_sniper_headshot_damage", "item_null_talisman");
+        assert!(
+            !sc_hs_null.boxes.iter().any(|b| b.kind == HighlightKind::PrimaryBuy),
+            "Sniper Headshot R2 must NOT buy off-build LTO Null Talisman 404g: {:?}",
+            sc_hs_null.boxes
+        );
+
+        // 2. Sniper Headshot R2 + LTO Wraith Band 404g -> MUST highlight Buy 1!
+        let sc_hs_wb = run_lto("sniper_sniper_headshot_damage", "item_wraith_band");
+        assert!(
+            sc_hs_wb
+                .boxes
+                .iter()
+                .any(|b| b.kind == HighlightKind::PrimaryBuy && b.tag == OverlayTag::Buy(1)),
+            "Sniper Headshot R2 MUST buy LTO Wraith Band 404g: {:?}",
+            sc_hs_wb.boxes
+        );
+
+        // 3. Sniper Concussive Grenade R2 + LTO Null Talisman 404g -> MUST highlight Buy 1!
+        let sc_gr_null = run_lto("sniper_sniper_concussive_grenade", "item_null_talisman");
+        assert!(
+            sc_gr_null
+                .boxes
+                .iter()
+                .any(|b| b.kind == HighlightKind::PrimaryBuy && b.tag == OverlayTag::Buy(1)),
+            "Sniper Concussive Grenade R2 (+12.0 null_talisman) MUST buy LTO Null Talisman 404g: {:?}",
+            sc_gr_null.boxes
+        );
+    }
+
+    #[test]
+    fn v074_fix2_step3d_pin_uses_intermediate_own_p50_for_lesser_crit() {
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json")).unwrap();
+        let hero = "npc_dota_hero_sniper";
+        let mut sess = crate::core::midway::MidwaySession::new_with_prefs(
+            &db,
+            crate::core::model::MidwayPrefs::default(),
+            false,
+        );
+        sess.select_hero(&db, hero);
+        sess.select_archetype_id(&db, "sniper_sniper_headshot_damage");
+        sess.set_round_manual(&db, 3, 1000);
+
+        // Reproduce screenshot 2: R3, gold=12, holding boots + blight_stone + broadsword,
+        // shop column offers item_lesser_crit (560g remaining, unpinned, 0 pinned slots).
+        let bag = vec![
+            "item_boots".to_string(),
+            "item_blight_stone".to_string(),
+            "item_broadsword".to_string(),
+        ];
+        let mut shop_avail = HashSet::new();
+        shop_avail.insert("item_lesser_crit".to_string());
+        let targets = derive_active_targets_for_shop(&sess.board, &db, &bag, &shop_avail, 3);
+        let col_rect = NormRect { x: 0.24, y: 0.22, w: 0.14, h: 0.08 };
+
+        let scene = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &sess.board,
+            targets: &targets,
+            bag: &bag,
+            starred_targets: &[],
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: 12,
+            round: 3,
+            diff: 5,
+            shop_factor: 1.0,
+            lives: 3,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &[],
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            owned_augs: &[],
+            columns: vec![ShopPlanColumn {
+                item_id: "item_lesser_crit".to_string(),
+                total_price: 560,
+                pinned: Some(false),
+                header_rect: col_rect,
+                parts: vec![],
+            }],
+            crafts: vec![],
+            offers: vec![],
+            aug_pinned: Some(false),
+            first_aug_rect: None,
+            life_offer: None,
+            reroll: None,
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+
+        assert!(
+            scene.boxes.iter().any(|b| {
+                b.kind == HighlightKind::SuggestPin
+                    && b.tag == OverlayTag::Pin
+                    && (b.rect.x - col_rect.x).abs() < 1e-4
+            }),
+            "R3 gold=12 with Broadsword & 560g Crystalys column MUST emit Pin suggestion (p50=6, t_wait=1.0): {:?}",
+            scene.boxes
         );
     }
 }

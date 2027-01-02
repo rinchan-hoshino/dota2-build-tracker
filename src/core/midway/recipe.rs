@@ -39,6 +39,13 @@ pub struct CraftTree {
     pub root: CraftNode,
 }
 
+/// Archetype & hero context for multi-branch craft tree disambiguation (Fix 1).
+#[derive(Debug, Clone, Copy)]
+pub struct BranchPreference<'a> {
+    pub hero_npc: &'a str,
+    pub arch_id: &'a str,
+}
+
 /// Compute remaining gold & missing leaf components for `item_id` using a mutable bag snapshot.
 /// For multi-recipe items, selects the variant with the lowest remaining gold cost unless `forced_variant` is provided.
 pub fn resolve_craft_tree(
@@ -47,7 +54,7 @@ pub fn resolve_craft_tree(
     bag: &[String],
     forced_variant: Option<usize>,
 ) -> Option<CraftTree> {
-    resolve_craft_tree_inner(db, item_id, bag, forced_variant, None)
+    resolve_craft_tree_inner(db, item_id, bag, forced_variant, None, None)
 }
 
 /// Shop-aware craft tree resolver (Fix 11): when `shop_available` is provided, every multi-recipe
@@ -64,7 +71,115 @@ pub fn resolve_craft_tree_for_shop(
     forced_variant: Option<usize>,
     shop_available: &HashSet<String>,
 ) -> Option<CraftTree> {
-    resolve_craft_tree_inner(db, item_id, bag, forced_variant, Some(shop_available))
+    resolve_craft_tree_inner(db, item_id, bag, forced_variant, Some(shop_available), None)
+}
+
+/// Shop- and archetype-aware craft tree resolver:
+/// 1. Owned exclusive components ALWAYS win via strictly lower `rem_cost` (never wastes bag items).
+/// 2. When equal-tier branches tie on `rem_cost` (no exclusive branch part owned), ranks branches
+///    by `effective_cost = rem_cost - archetype_affinity_gold_bonus` (derived from `lto_stats` /
+///    `item_stats` win-rate delta at `25g/pp` clamped to `±350g`, falling back to hero `primary_attr`
+///    `+200g / -200g / 0g` for universal heroes) so off-build LTO discounts never hijack branch choice.
+/// 3. Ties on `effective_cost` break by `shop_branch_match_score`, then deterministic variant index.
+pub fn resolve_craft_tree_for_shop_with_pref(
+    db: &MidwayDb,
+    item_id: &str,
+    bag: &[String],
+    forced_variant: Option<usize>,
+    shop_available: &HashSet<String>,
+    branch_pref: BranchPreference<'_>,
+) -> Option<CraftTree> {
+    resolve_craft_tree_inner(
+        db,
+        item_id,
+        bag,
+        forced_variant,
+        Some(shop_available),
+        Some(branch_pref),
+    )
+}
+
+fn item_attr_tag(item_id: &str) -> Option<&'static str> {
+    match item_id {
+        "item_wraith_band"
+        | "item_slippers"
+        | "item_boots_of_elves"
+        | "item_band_of_elvenskin"
+        | "item_blade_of_alacrity"
+        | "item_eagle"
+        | "item_yasha" => Some("agi"),
+        "item_bracer"
+        | "item_gauntlets"
+        | "item_belt_of_strength"
+        | "item_ogre_axe"
+        | "item_reaver"
+        | "item_sange" => Some("str"),
+        "item_null_talisman"
+        | "item_mantle"
+        | "item_robe"
+        | "item_staff_of_wizardry"
+        | "item_mystic_staff"
+        | "item_kaya" => Some("int"),
+        _ => None,
+    }
+}
+
+/// Equivalent gold affinity bonus (`±350g`) for one candidate recipe branch of a multi-recipe item.
+/// Evaluates only parts that distinguish this branch from sibling recipes (not shared by all recipes).
+fn branch_affinity_gold_bonus(
+    db: &MidwayDb,
+    pref: BranchPreference<'_>,
+    all_recipes: &[Vec<String>],
+    recipe: &[String],
+) -> i32 {
+    if all_recipes.len() <= 1 {
+        return 0;
+    }
+    let primary_attr = crate::core::midway::data::hero_primary_attr(pref.hero_npc);
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut bonus_sum = 0i32;
+    let mut counted = 0i32;
+
+    for part_id in recipe {
+        if !seen.insert(part_id.as_str()) {
+            continue;
+        }
+        // Skip parts shared across every sibling recipe (e.g. boots/gloves in Power Treads, vambrace in Apex).
+        let in_all = all_recipes
+            .iter()
+            .all(|r| r.iter().any(|x| x == part_id));
+        if in_all {
+            continue;
+        }
+        let stat_delta_pp = db
+            .arch_lto_delta(pref.hero_npc, pref.arch_id, part_id)
+            .or_else(|| {
+                db.arch_item_stat(pref.hero_npc, pref.arch_id, part_id)
+                    .filter(|st| st.miss_eff_n > 0 && st.miss_drop.is_finite())
+                    .map(|st| st.miss_drop * 100.0)
+            });
+        let part_bonus = if let Some(delta_pp) = stat_delta_pp {
+            (delta_pp * 25.0).round().clamp(-350.0, 350.0) as i32
+        } else if let Some(it_attr) = item_attr_tag(part_id) {
+            if primary_attr == "uni" {
+                0
+            } else if it_attr == primary_attr {
+                200
+            } else {
+                -200
+            }
+        } else {
+            0
+        };
+        bonus_sum += part_bonus;
+        counted += 1;
+    }
+
+    if counted > 1 {
+        (bonus_sum / counted).clamp(-350, 350)
+    } else {
+        bonus_sum.clamp(-350, 350)
+    }
 }
 
 fn shop_branch_match_score(
@@ -111,6 +226,7 @@ fn resolve_craft_tree_inner(
     bag: &[String],
     forced_variant: Option<usize>,
     shop_available: Option<&HashSet<String>>,
+    branch_pref: Option<BranchPreference<'_>>,
 ) -> Option<CraftTree> {
     let it = db.item(item_id)?;
     let variant_count = it.recipes.len().max(1);
@@ -177,8 +293,9 @@ fn resolve_craft_tree_inner(
 
     #[allow(clippy::type_complexity)]
     let mut best: Option<(
-        i32,
-        i32,
+        i32, // rem_cost (owned exclusive parts strictly win first)
+        i32, // effective_cost = rem_cost - affinity_bonus
+        i32, // shop_branch_match_score
         usize,
         CraftNode,
         BTreeMap<String, usize>,
@@ -203,6 +320,7 @@ fn resolve_craft_tree_inner(
                 &mut missing_any,
                 &mut inter_ids,
                 shop_available,
+                branch_pref,
             );
             rem_cost += c;
             children.push(node);
@@ -229,6 +347,10 @@ fn resolve_craft_tree_inner(
             is_recipe_scroll: false,
             children,
         };
+        let affinity_bonus = branch_pref
+            .map(|pref| branch_affinity_gold_bonus(db, pref, &it.recipes, &it.recipes[v_idx]))
+            .unwrap_or(0);
+        let eff_cost = rem_cost - affinity_bonus;
         let match_score = shop_available
             .map(|av| shop_branch_match_score(av, &inter_ids, &missing_any))
             .unwrap_or(0);
@@ -237,6 +359,7 @@ fn resolve_craft_tree_inner(
             None => {
                 best = Some((
                     rem_cost,
+                    eff_cost,
                     match_score,
                     v_idx,
                     root,
@@ -245,9 +368,10 @@ fn resolve_craft_tree_inner(
                     inter_ids,
                 ));
             }
-            Some(b) if rem_cost < b.0 => {
+            Some(b) if rem_cost < b.0 || (rem_cost == b.0 && eff_cost < b.1) => {
                 *b = (
                     rem_cost,
+                    eff_cost,
                     match_score,
                     v_idx,
                     root,
@@ -256,11 +380,12 @@ fn resolve_craft_tree_inner(
                     inter_ids,
                 );
             }
-            Some(b) if rem_cost == b.0 => {
+            Some(b) if rem_cost == b.0 && eff_cost == b.1 => {
                 if shop_available.is_some() {
-                    if match_score > b.1 {
+                    if match_score > b.2 {
                         *b = (
                             rem_cost,
+                            eff_cost,
                             match_score,
                             v_idx,
                             root,
@@ -270,15 +395,15 @@ fn resolve_craft_tree_inner(
                         );
                     }
                 } else {
-                    b.5.extend(missing_any);
-                    b.6.extend(inter_ids);
+                    b.6.extend(missing_any);
+                    b.7.extend(inter_ids);
                 }
             }
             _ => {}
         }
     }
 
-    let (rem_cost, _score, v_idx, root, missing_parts, missing_any_ids, intermediate_ids) = best?;
+    let (rem_cost, _eff, _score, v_idx, root, missing_parts, missing_any_ids, intermediate_ids) = best?;
     let components_ready = missing_parts.is_empty();
     let antique_wait_shop_roll =
         components_ready && it.category == ItemCategory::Antique;
@@ -299,6 +424,7 @@ fn resolve_craft_tree_inner(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_node_inner(
     db: &MidwayDb,
     item_id: &str,
@@ -307,6 +433,7 @@ fn build_node_inner(
     missing_any: &mut HashSet<String>,
     intermediate_ids: &mut HashSet<String>,
     shop_available: Option<&HashSet<String>>,
+    branch_pref: Option<BranchPreference<'_>>,
 ) -> (i32, CraftNode) {
     let it = db.item(item_id);
     let zh = it.map(|i| i.zh.clone()).unwrap_or_else(|| item_id.to_string());
@@ -367,13 +494,15 @@ fn build_node_inner(
     // Unowned composite component -> record as an active intermediate recipe item.
     intermediate_ids.insert(item.id.clone());
 
-    // Choose cheapest sub-variant against current bag; when `shop_available` is provided, pick
-    // ONE single winning branch (by lowest remaining cost, then highest shop match score) so
-    // mutually exclusive branches are never highlighted simultaneously in the same shop.
+    // Choose cheapest sub-variant against current bag; when `branch_pref` / `shop_available` is
+    // provided, rank equal-cost branches by archetype affinity (`effective_cost`) then shop match
+    // score so mutually exclusive branches are never highlighted simultaneously and off-build LTOs
+    // never hijack branch selection.
     #[allow(clippy::type_complexity)]
     let mut best: Option<(
-        i32,
-        i32,
+        i32, // sub_cost
+        i32, // eff_cost = sub_cost - affinity_bonus
+        i32, // match_score
         Vec<String>,
         Vec<CraftNode>,
         BTreeMap<String, usize>,
@@ -398,6 +527,7 @@ fn build_node_inner(
                 &mut sub_any,
                 &mut sub_inter,
                 shop_available,
+                branch_pref,
             );
             sub_cost += c;
             children.push(node);
@@ -414,6 +544,10 @@ fn build_node_inner(
                 children: Vec::new(),
             });
         }
+        let affinity_bonus = branch_pref
+            .map(|pref| branch_affinity_gold_bonus(db, pref, &item.recipes, recipe))
+            .unwrap_or(0);
+        let eff_cost = sub_cost - affinity_bonus;
         let match_score = shop_available
             .map(|av| shop_branch_match_score(av, &sub_inter, &sub_any))
             .unwrap_or(0);
@@ -422,6 +556,7 @@ fn build_node_inner(
             None => {
                 best = Some((
                     sub_cost,
+                    eff_cost,
                     match_score,
                     sub_bag,
                     children,
@@ -430,9 +565,10 @@ fn build_node_inner(
                     sub_inter,
                 ));
             }
-            Some(b) if sub_cost < b.0 => {
+            Some(b) if sub_cost < b.0 || (sub_cost == b.0 && eff_cost < b.1) => {
                 *b = (
                     sub_cost,
+                    eff_cost,
                     match_score,
                     sub_bag,
                     children,
@@ -441,11 +577,12 @@ fn build_node_inner(
                     sub_inter,
                 );
             }
-            Some(b) if sub_cost == b.0 => {
+            Some(b) if sub_cost == b.0 && eff_cost == b.1 => {
                 if shop_available.is_some() {
-                    if match_score > b.1 {
+                    if match_score > b.2 {
                         *b = (
                             sub_cost,
+                            eff_cost,
                             match_score,
                             sub_bag,
                             children,
@@ -455,15 +592,15 @@ fn build_node_inner(
                         );
                     }
                 } else {
-                    b.5.extend(sub_any);
-                    b.6.extend(sub_inter);
+                    b.6.extend(sub_any);
+                    b.7.extend(sub_inter);
                 }
             }
             _ => {}
         }
     }
 
-    let (sub_cost, _score, sub_bag, children, sub_leaves, sub_any, sub_inter) = best.unwrap();
+    let (sub_cost, _eff, _score, sub_bag, children, sub_leaves, sub_any, sub_inter) = best.unwrap();
     *bag = sub_bag;
     for (k, v) in sub_leaves {
         *missing_leaves.entry(k).or_insert(0) += v;
@@ -788,6 +925,123 @@ mod tests {
             db.raw.affixes.len(),
             missing_augs.len(),
             &missing_augs[..missing_augs.len().min(10)]
+        );
+    }
+
+    #[test]
+    fn v074_fix1_archetype_affinity_blocks_offbuild_lto_hijack_and_preserves_owned_parts() {
+        let db = db();
+        let mk_set = |ids: &[&str]| -> HashSet<String> {
+            ids.iter().map(|s| (*s).to_string()).collect()
+        };
+        let headshot = BranchPreference {
+            hero_npc: "npc_dota_hero_sniper",
+            arch_id: "sniper_sniper_headshot_damage",
+        };
+        let grenade = BranchPreference {
+            hero_npc: "npc_dota_hero_sniper",
+            arch_id: "sniper_sniper_concussive_grenade",
+        };
+        let r2_bag = vec!["item_boots".to_string(), "item_blight_stone".to_string()];
+
+        // 1. Sniper Headshot + LTO Null Talisman -> MUST keep Wraith Band branch (never hijack to Null!)
+        let shop_null = mk_set(&["item_null_talisman"]);
+        for target in ["item_dc_vambrace", "item_treads_of_ermacor"] {
+            let tree = resolve_craft_tree_for_shop_with_pref(
+                &db, target, &r2_bag, None, &shop_null, headshot,
+            )
+            .unwrap();
+            assert!(
+                tree.intermediate_ids.contains("item_wraith_band"),
+                "{target}: Sniper Headshot must lock Wraith Band despite LTO Null Talisman"
+            );
+            assert!(
+                !tree.intermediate_ids.contains("item_null_talisman")
+                    && !tree.missing_any_ids.contains("item_null_talisman"),
+                "{target}: Sniper Headshot must NOT pick Null Talisman branch"
+            );
+        }
+
+        // 2. Sniper Headshot + LTO Wraith Band -> selects Wraith Band normally
+        let shop_wb = mk_set(&["item_wraith_band"]);
+        let tree_wb = resolve_craft_tree_for_shop_with_pref(
+            &db,
+            "item_treads_of_ermacor",
+            &r2_bag,
+            None,
+            &shop_wb,
+            headshot,
+        )
+        .unwrap();
+        assert!(tree_wb.intermediate_ids.contains("item_wraith_band"));
+
+        // 3. Sniper Concussive Grenade (wraith_band +12.0, null_talisman +12.0) + LTO Null Talisman -> picks Null!
+        let tree_grenade = resolve_craft_tree_for_shop_with_pref(
+            &db,
+            "item_treads_of_ermacor",
+            &r2_bag,
+            None,
+            &shop_null,
+            grenade,
+        )
+        .unwrap();
+        assert!(
+            tree_grenade.intermediate_ids.contains("item_null_talisman"),
+            "Sniper Concussive Grenade (+12.0 null_talisman) should select Null Talisman when on LTO"
+        );
+
+        // 4. Owning exclusive part (Null Talisman or Mantle) ALWAYS preserves owned branch (no waste)
+        for owned_part in ["item_null_talisman", "item_mantle"] {
+            let bag_owned = vec![owned_part.to_string()];
+            let tree_owned = resolve_craft_tree_for_shop_with_pref(
+                &db,
+                "item_dc_vambrace",
+                &bag_owned,
+                None,
+                &shop_wb,
+                headshot,
+            )
+            .unwrap();
+            assert!(
+                tree_owned.intermediate_ids.contains("item_null_talisman"),
+                "Owning {owned_part} must stay on Null Talisman branch instead of wasting it"
+            );
+        }
+
+        // 5. Primary-attribute fallback when no lto_stats (Power Treads: Agi hero prefers Boots of Elves over Robe)
+        let shop_robe = mk_set(&["item_robe"]);
+        let pt_sniper = resolve_craft_tree_for_shop_with_pref(
+            &db,
+            "item_power_treads",
+            &r2_bag,
+            None,
+            &shop_robe,
+            headshot,
+        )
+        .unwrap();
+        assert!(
+            pt_sniper.missing_any_ids.contains("item_boots_of_elves")
+                && !pt_sniper.missing_any_ids.contains("item_robe"),
+            "Agi hero Sniper should prefer Boots of Elves over shop Robe for Power Treads"
+        );
+
+        // Universal hero (Windrunner) is neutral (0 bonus) -> breaks tie via shop availability (Robe)
+        let wr_pref = BranchPreference {
+            hero_npc: "npc_dota_hero_windrunner",
+            arch_id: "windrunner_phys_focusfire",
+        };
+        let pt_wr = resolve_craft_tree_for_shop_with_pref(
+            &db,
+            "item_power_treads",
+            &r2_bag,
+            None,
+            &shop_robe,
+            wr_pref,
+        )
+        .unwrap();
+        assert!(
+            pt_wr.missing_any_ids.contains("item_robe"),
+            "Universal hero should break Power Treads tie via shop availability"
         );
     }
 }

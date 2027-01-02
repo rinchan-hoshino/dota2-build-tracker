@@ -14,7 +14,8 @@ use crate::core::midway::mom::{
     tongue::Tongue,
 };
 use crate::core::midway::mom_icons::{
-    read_souvenir_row, scan_bar_inventory_and_sockets, scan_craft_icons, scan_inventory,
+    read_souvenir_row, read_souvenir_row_with_confidence, scan_bar_inventory_and_sockets,
+    scan_craft_icons, scan_inventory,
     scan_lives, scan_mates, scan_shop_icons, scan_shop_life_hearts, scan_shop_pins,
 };
 use crate::core::midway::mom_place::{Part, PixelRect, Place, Shot};
@@ -400,6 +401,8 @@ pub struct MomFrameAnalysis {
     /// for `OverlayScene.skill_hint`); false for synthetic unit-test structs without a screenshot.
     pub has_live_frame: bool,
     pub souvenirs: Vec<String>,
+    /// Subset of `souvenirs` passing single-frame high-confidence gating (`dist <= 0.28 && lead >= 0.15`).
+    pub souvenirs_high_conf: Vec<String>,
     pub mates: Vec<String>,
     pub lives: Option<i32>,
     pub teammate_inv: Vec<String>,
@@ -1536,10 +1539,15 @@ impl MomVisionEngine {
         // Bottom-right owned souvenirs row MUST be read BEFORE `advise::reward` so Crumpy's
         // "Souvenir Augment" card immediately sees owned souvenirs even on the very first frame.
         let souv_shot = full_shot.crop_rect(place.souvenirs());
-        let souvenirs = read_souvenir_row(&souv_shot);
+        let souv_hits = read_souvenir_row_with_confidence(&souv_shot);
+        let souvenirs: Vec<String> = souv_hits.iter().map(|(id, _)| id.clone()).collect();
+        let souvenirs_high_conf: Vec<String> = souv_hits
+            .into_iter()
+            .filter_map(|(id, hc)| hc.then_some(id))
+            .collect();
 
         let mut eff_ctx = ctx.clone();
-        for s in &souvenirs {
+        for s in &souvenirs_high_conf {
             if !eff_ctx.souvs.contains(s) {
                 eff_ctx.souvs.push(s.clone());
             }
@@ -1711,6 +1719,7 @@ impl MomVisionEngine {
             has_scepter: eff_ctx.scepter,
             has_live_frame: true,
             souvenirs,
+            souvenirs_high_conf,
             mates,
             lives,
             teammate_inv,
@@ -3271,6 +3280,7 @@ mod tests {
             has_scepter: false,
             has_live_frame: false,
             souvenirs: vec![],
+            souvenirs_high_conf: vec![],
             mates: vec![],
             lives: None,
             teammate_inv: vec![],
@@ -3483,6 +3493,7 @@ mod tests {
             has_scepter: false,
             has_live_frame: false,
             souvenirs: vec![],
+            souvenirs_high_conf: vec![],
             mates: vec![],
             lives: None,
             teammate_inv: vec![],
@@ -3797,6 +3808,7 @@ mod tests {
             has_scepter: false,
             has_live_frame: false,
             souvenirs: vec![],
+            souvenirs_high_conf: vec![],
             mates: vec![],
             lives: Some(2),
             teammate_inv: vec![],
@@ -3922,6 +3934,7 @@ mod tests {
             has_scepter: false,
             has_live_frame: false,
             souvenirs: vec![],
+            souvenirs_high_conf: vec![],
             mates: vec![],
             lives: Some(2),
             teammate_inv: vec![],
@@ -4152,6 +4165,7 @@ mod tests {
             has_scepter: false,
             has_live_frame: false,
             souvenirs: vec![],
+            souvenirs_high_conf: vec![],
             mates: vec![],
             lives: Some(2),
             teammate_inv: vec![],
@@ -4258,6 +4272,7 @@ mod tests {
             has_scepter: false,
             has_live_frame: false,
             souvenirs: vec![],
+            souvenirs_high_conf: vec![],
             mates: vec![],
             lives: Some(2),
             teammate_inv: vec![],
@@ -4364,6 +4379,7 @@ mod tests {
             has_scepter: false,
             has_live_frame: false,
             souvenirs: vec![],
+            souvenirs_high_conf: vec![],
             mates: vec![],
             lives: Some(2),
             teammate_inv: vec![],
@@ -4466,6 +4482,7 @@ mod tests {
             has_scepter: false,
             has_live_frame: false,
             souvenirs: vec![],
+            souvenirs_high_conf: vec![],
             mates: vec![],
             lives: Some(2),
             teammate_inv: vec![],
@@ -4709,6 +4726,7 @@ mod tests {
             has_scepter: false,
             has_live_frame: false,
             souvenirs: vec![],
+            souvenirs_high_conf: vec![],
             mates: vec![],
             lives: Some(3),
             teammate_inv: vec![],
@@ -4800,6 +4818,7 @@ mod tests {
             has_scepter: false,
             has_live_frame: false,
             souvenirs: vec![],
+            souvenirs_high_conf: vec![],
             mates: vec![],
             lives: Some(3),
             teammate_inv: vec![],
@@ -4910,6 +4929,7 @@ mod tests {
             has_scepter: false,
             has_live_frame: false,
             souvenirs: vec![],
+            souvenirs_high_conf: vec![],
             mates: vec![],
             lives: Some(3),
             teammate_inv: vec![],
@@ -4994,6 +5014,7 @@ mod tests {
                 has_scepter: false,
                 has_live_frame: false,
                 souvenirs: vec![],
+                souvenirs_high_conf: vec![],
                 mates: vec![],
                 lives: Some(3),
                 teammate_inv: vec![],
@@ -5086,6 +5107,7 @@ mod tests {
             has_scepter: false,
             has_live_frame: false,
             souvenirs: vec![],
+            souvenirs_high_conf: vec![],
             mates: vec![],
             lives: Some(3),
             teammate_inv: vec![],
@@ -5818,6 +5840,7 @@ mod tests {
             has_scepter: false,
             has_live_frame: false,
             souvenirs: vec![],
+            souvenirs_high_conf: vec![],
             mates: vec![],
             lives: Some(3),
             teammate_inv: vec![],
@@ -5974,6 +5997,7 @@ mod tests {
             has_scepter: false,
             has_live_frame: false,
             souvenirs: vec![],
+            souvenirs_high_conf: vec![],
             mates: vec![],
             lives: Some(3),
             teammate_inv: vec![],

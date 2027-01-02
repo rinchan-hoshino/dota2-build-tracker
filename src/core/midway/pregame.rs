@@ -3824,6 +3824,7 @@ mod tests {
             has_scepter: false,
             has_live_frame: false,
             souvenirs: Vec::new(),
+            souvenirs_high_conf: Vec::new(),
             mates: Vec::new(),
             lives: Some(2),
             teammate_inv: Vec::new(),
