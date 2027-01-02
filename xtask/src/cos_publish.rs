@@ -124,13 +124,44 @@ pub fn cmd_init_signing_key() -> Result<(), String> {
     Ok(())
 }
 
+/// Read an existing Ed25519 key JSON file without creating one on disk.
+fn read_ed25519_keyfile(path: &Path) -> Result<Ed25519KeyFile, String> {
+    if !path.is_file() {
+        return Err(format!(
+            "Signing key file missing at {} (set DBT_SIGNING_KEY to the release signing key JSON path)",
+            path.display()
+        ));
+    }
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+    serde_json::from_str(&raw).map_err(|e| format!("Invalid key JSON at {}: {e}", path.display()))
+}
+
+/// Load an existing Ed25519 signing key and verify its derived public key matches `RELEASE_PUBKEY`.
+/// Never generates a new key file if missing.
+fn load_verified_signing_key(path: &Path) -> Result<SigningKey, String> {
+    let key_file = read_ed25519_keyfile(path)?;
+    let seed_vec = hex_decode(&key_file.seed_hex)?;
+    let seed_arr: [u8; 32] = seed_vec
+        .try_into()
+        .map_err(|_| "Invalid 32-byte Ed25519 seed_hex")?;
+    let signing_key = SigningKey::from_bytes(&seed_arr);
+    let derived_pub = signing_key.verifying_key().to_bytes();
+
+    if derived_pub != RELEASE_PUBKEY {
+        return Err(format!(
+            "Signing key public key mismatch at {}: derived pubkey_hex={} does not match embedded RELEASE_PUBKEY ({})",
+            path.display(),
+            hex_encode(&derived_pub),
+            hex_encode(&RELEASE_PUBKEY),
+        ));
+    }
+    Ok(signing_key)
+}
+
 fn ensure_ed25519_keypair(path: &Path) -> Result<Ed25519KeyFile, String> {
     if path.is_file() {
-        let raw = fs::read_to_string(path)
-            .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
-        let parsed: Ed25519KeyFile = serde_json::from_str(&raw)
-            .map_err(|e| format!("Invalid key JSON at {}: {e}", path.display()))?;
-        return Ok(parsed);
+        return read_ed25519_keyfile(path);
     }
 
     let mut seed = [0u8; 32];
@@ -428,23 +459,9 @@ pub fn cmd_publish_cos(
         return Err(format!("Expected portable ZIP missing at {}", zip_path.display()));
     }
 
-    // Step 2: Load Ed25519 signing key
+    // Step 2: Load and verify Ed25519 signing key (never auto-generate during release)
     let key_path = ed25519_key_path();
-    let key_file = ensure_ed25519_keypair(&key_path)?;
-    let seed_vec = hex_decode(&key_file.seed_hex)?;
-    let seed_arr: [u8; 32] = seed_vec
-        .try_into()
-        .map_err(|_| "Invalid 32-byte Ed25519 seed_hex")?;
-    let signing_key = SigningKey::from_bytes(&seed_arr);
-    let derived_pub = signing_key.verifying_key().to_bytes();
-
-    if derived_pub != RELEASE_PUBKEY {
-        return Err(format!(
-            "Embedded RELEASE_PUBKEY in src/core/updater.rs does not match {}! Update RELEASE_PUBKEY to match pubkey_hex={}",
-            key_path.display(),
-            key_file.pubkey_hex
-        ));
-    }
+    let signing_key = load_verified_signing_key(&key_path)?;
 
     // Step 3: Read artifacts & compute SHA-256
     let exe_bytes = raw_exe_preview;
@@ -900,18 +917,7 @@ pub fn cmd_sign_github_manifest(
     let exe_size = exe_bytes.len() as u64;
 
     let key_path = ed25519_key_path();
-    let key_file = ensure_ed25519_keypair(&key_path)?;
-    let seed_vec = hex_decode(&key_file.seed_hex)?;
-    let seed_arr: [u8; 32] = seed_vec
-        .try_into()
-        .map_err(|_| "Invalid 32-byte Ed25519 seed_hex")?;
-    let signing_key = SigningKey::from_bytes(&seed_arr);
-    if signing_key.verifying_key().to_bytes() != RELEASE_PUBKEY {
-        return Err(format!(
-            "Embedded RELEASE_PUBKEY does not match {}",
-            key_path.display()
-        ));
-    }
+    let signing_key = load_verified_signing_key(&key_path)?;
 
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1047,6 +1053,53 @@ mod tests {
         assert_eq!(
             verify_manifest(&m_gh_new, "0.5.0", &pk),
             Ok(ManifestCheckOutcome::UpdateAvailable)
+        );
+    }
+
+    #[test]
+    fn load_verified_signing_key_rejects_missing_file_without_creating_it() {
+        let missing = std::env::temp_dir().join(format!(
+            "dbt_missing_key_{}_{}.json",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = fs::remove_file(&missing);
+        let err = load_verified_signing_key(&missing).expect_err("missing key must fail");
+        assert!(
+            err.contains("DBT_SIGNING_KEY"),
+            "error should prompt setting DBT_SIGNING_KEY, got: {err}"
+        );
+        assert!(
+            !missing.exists(),
+            "release key loader must never auto-generate a key file at {}",
+            missing.display()
+        );
+    }
+
+    #[test]
+    fn load_verified_signing_key_rejects_mismatched_pubkey() {
+        let tmp_path = std::env::temp_dir().join(format!(
+            "dbt_mismatch_key_{}_{}.json",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let key_file = ensure_ed25519_keypair(&tmp_path).expect("test keygen should succeed");
+        assert_ne!(
+            hex_decode(&key_file.pubkey_hex).unwrap().as_slice(),
+            RELEASE_PUBKEY.as_slice()
+        );
+        let err = load_verified_signing_key(&tmp_path)
+            .expect_err("mismatched signing key must fail fast");
+        let _ = fs::remove_file(&tmp_path);
+        assert!(
+            err.contains("mismatch") && err.contains(&hex_encode(&RELEASE_PUBKEY)),
+            "error should report public key mismatch, got: {err}"
         );
     }
 }
