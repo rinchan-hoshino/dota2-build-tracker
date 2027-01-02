@@ -1709,9 +1709,9 @@ pub fn socket_picker_gear_rect_shifted(
 }
 
 /// Exact screen-normalized bounding box of the 3×3 augment socket-picker modal `[×]` close button.
-/// Calibrated directly on 4K (`3840×2160`) real capture (`cx=0.9529, cy=0.6075, r=43.5px`).
+/// Calibrated directly on 4K (`3840×2160`) real captures (`cx=0.9450, cy=0.6055, r=43.5px`).
 pub fn socket_picker_close_btn_rect(place: &Place) -> NormRect {
-    mid_norm_rect(place, 0.9414, 0.5872, 0.0229, 0.0407)
+    mid_norm_rect(place, 0.9336, 0.5852, 0.0229, 0.0407)
 }
 
 /// `socket_picker_close_btn_rect` shifted horizontally by live-detected `x_shift` (normalized screen width).
@@ -3723,10 +3723,10 @@ mod tests {
             }
         );
 
-        // 8. 4K calibrated close button rect coordinates (#591)
+        // 8. 4K calibrated close button rect coordinates (v0.7.11 real-capture recalibration)
         let close_r = socket_picker_close_btn_rect(&place);
-        assert!((close_r.x - 0.9414).abs() < 0.002, "close_r.x={}", close_r.x);
-        assert!((close_r.y - 0.5872).abs() < 0.002, "close_r.y={}", close_r.y);
+        assert!((close_r.x - 0.9336).abs() < 0.002, "close_r.x={}", close_r.x);
+        assert!((close_r.y - 0.5852).abs() < 0.002, "close_r.y={}", close_r.y);
     }
 
     #[test]

@@ -12,7 +12,7 @@ use crate::core::midway::pregame::{
     affix_marginal_tier_gain, host_remaining_survival_weight, ScannedSocketGear,
 };
 use crate::core::midway::recipe::resolve_craft_tree;
-use crate::core::midway::shop::{expected_round_income, order_unfinished_by_claim_readiness};
+use crate::core::midway::shop::order_unfinished_by_claim_readiness;
 use std::collections::{HashMap, HashSet};
 
 /// Extractor scroll price (500g) plus shop search friction (250g).
@@ -34,9 +34,57 @@ pub const HOLD_OVER_OWNED_MARGIN_GOLD: f32 = 100.0;
 pub struct TargetWaitInfo {
     pub item_id: String,
     pub rem_cost: i32,
+    pub ahead_rem_cost: i32,
     pub t_wait: f32,
     pub w_now: f32,
     pub w_future: f32,
+}
+
+/// Estimate real multi-round wait time (in rounds, >= 1.0) to accumulate `gold_gap` starting from
+/// `round`, walking the forward cumulative lower-quartile economy curve
+/// `mom.held(6, future_r, 1) - mom.held(6, round, 1)` rather than extrapolating a single-step
+/// `r -> r+1` difference (which hits 0-growth boss plateaus at R3 and R8).
+/// Beyond the curve peak (`r = 14`), falls back to the smoothed 4-round average rate (`r=10..=14`,
+/// floored at `550g/round`).
+pub fn estimate_gold_wait_rounds(round: i32, _diff: i32, shop_factor: f64, gold_gap: f32) -> f32 {
+    if gold_gap <= 0.0 {
+        return 1.0;
+    }
+    let eff_round = round.clamp(1, 15);
+    let eff_factor = if shop_factor.is_finite() && shop_factor > 0.2 {
+        shop_factor as f32
+    } else {
+        1.0
+    };
+    let mom = crate::core::midway::mom_engine::embedded_mom_data_zh();
+    const EFF_DIFF: i32 = 6;
+    const CURVE_END: i32 = 14;
+
+    let base_r = eff_round.min(CURVE_END);
+    let base_held = mom.held(EFF_DIFF, base_r, 1) as f32;
+    let mut prev_gain = 0.0f32;
+
+    for future_r in (eff_round + 1)..=CURVE_END {
+        let raw_gain = ((mom.held(EFF_DIFF, future_r, 1) as f32 - base_held).max(0.0)) * eff_factor;
+        let cum_gain = raw_gain.max(prev_gain);
+        if cum_gain >= gold_gap {
+            let step = (cum_gain - prev_gain).max(1.0);
+            let frac = ((gold_gap - prev_gain) / step).clamp(0.0, 1.0);
+            return ((future_r - 1 - eff_round) as f32 + frac).max(1.0);
+        }
+        prev_gain = cum_gain;
+    }
+
+    let tail_start = (CURVE_END - 4).max(1);
+    let tail_span = (CURVE_END - tail_start).max(1) as f32;
+    let tail_rate = (((mom.held(EFF_DIFF, CURVE_END, 1) - mom.held(EFF_DIFF, tail_start, 1))
+        as f32
+        / tail_span)
+        * eff_factor)
+        .max(550.0);
+    let rounds_to_end = (CURVE_END - eff_round).max(0) as f32;
+    let rem_gap = (gold_gap - prev_gain).max(0.0);
+    (rounds_to_end + rem_gap / tail_rate).max(1.0)
 }
 
 #[derive(Debug, Clone)]
@@ -209,8 +257,8 @@ pub fn estimate_starred_wait_rounds(
         }
     }
 
-    // Compute cumulative gold wait & (w_now, w_future) in kit order (#1 -> #6).
-    let delta_g = expected_round_income(eff_round, diff, shop_factor).max(550) as f32;
+    // Compute cumulative gold wait & (w_now, w_future) in kit order (#1 -> #6)
+    // along the forward cumulative economy curve (avoiding R3/R8 single-step plateau cliffs).
     let mut unfinished = Vec::with_capacity(unfinished_raw.len());
     let mut ahead_rem_cost: i32 = 0;
 
@@ -221,12 +269,13 @@ pub fn estimate_starred_wait_rounds(
             .unwrap_or_else(|| db.item(tid).map(|it| it.cost.max(0)).unwrap_or(3000));
         let cum_gold = (rem_cost as f32) + 0.65 * (ahead_rem_cost as f32);
         let gold_gap = (cum_gold - (current_gold.max(0) as f32)).max(0.0);
-        let t_wait = (gold_gap / delta_g).ceil().max(1.0);
+        let t_wait = estimate_gold_wait_rounds(eff_round, diff, shop_factor, gold_gap);
         let w_now = (t_wait / r_rem).clamp(0.0, 1.0);
         let w_future = ((r_rem - t_wait).max(0.0) / r_rem).clamp(0.0, 1.0);
         unfinished.push(TargetWaitInfo {
             item_id: tid.clone(),
             rem_cost,
+            ahead_rem_cost,
             t_wait,
             w_now,
             w_future,
@@ -753,29 +802,46 @@ pub fn evaluate_best_socket_action(
 
         // Check Action 1a: ApplyComponent(slot_i -> H_future)
         // Any socketed component can inherit an item augment for free when synthesized into a legal
-        // `H_future` (contributing `v_now = 0` while passive, plus full `v_fut * w_future` after craft).
-        // Prefer the Ledger-claimed owner; if that owner is illegal for this affix (e.g. a shared
-        // component like Claymore claimed by passive Daedalus when placing `item_active_bonus`),
-        // fall back to the best legal unfinished target in `future_hosts` that uses `canon_id`.
+        // `H_future`. Enumerate ALL legal unfinished targets using `canon_id` (not just the
+        // exclusive Ledger owner): if `canon_id` is currently claimed by a cheaper earlier target
+        // (e.g. Phase Boots claiming Blades of Attack when Daedalus is also in the kit), diverting
+        // the socketed component to the later target only adds the re-buy cost (`it.cost`) to the
+        // wait calculation, and we select the target maximizing discounted lifetime EV.
         if empty_n > 0 {
-            let claimed_target = plan.claimed_component_owner[slot_idx]
-                .as_deref()
-                .and_then(|tid| future_hosts.iter().find(|(t, _)| t.item_id == tid).copied())
-                .or_else(|| {
-                    future_hosts
-                        .iter()
-                        .copied()
-                        .filter(|(t, _)| db.is_component_of(canon_id, &t.item_id))
-                        .max_by(|(a, va), (b, vb)| {
-                            (va * a.w_future).total_cmp(&(vb * b.w_future))
-                        })
-                });
-            if let Some((info, v_fut)) = claimed_target {
+            let claimed_owner = plan.claimed_component_owner[slot_idx].as_deref();
+            let (v_now, best_k) =
+                host_gross_gold(db, ctx, affix_id, tier, canon_id, Some(slot_idx))
+                    .unwrap_or((0.0, None));
+            let best_inherit = future_hosts
+                .iter()
+                .copied()
+                .filter(|(info, _)| {
+                    claimed_owner == Some(info.item_id.as_str())
+                        || db.is_component_of(canon_id, &info.item_id)
+                })
+                .map(|(info, v_fut)| {
+                    let is_owner = claimed_owner == Some(info.item_id.as_str());
+                    let (w_now, w_future) = if is_owner || claimed_owner.is_none() {
+                        (info.w_now, info.w_future)
+                    } else {
+                        let rebuy_gold = it.cost.max(0) as f32;
+                        let cum_gold = (info.rem_cost as f32)
+                            + 0.65 * (info.ahead_rem_cost as f32)
+                            + rebuy_gold;
+                        let gold_gap = (cum_gold - (current_gold.max(0) as f32)).max(0.0);
+                        let t_wait =
+                            estimate_gold_wait_rounds(ctx.round, diff, shop_factor, gold_gap);
+                        let w_now = (t_wait / plan.r_rem).clamp(0.0, 1.0);
+                        let w_future = ((plan.r_rem - t_wait).max(0.0) / plan.r_rem).clamp(0.0, 1.0);
+                        (w_now, w_future)
+                    };
+                    let net_ev = v_now * w_now + v_fut * w_future;
+                    (info, v_fut, net_ev, is_owner)
+                })
+                .max_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.3.cmp(&b.3)));
+
+            if let Some((info, v_fut, net_ev, _)) = best_inherit {
                 let target_id = info.item_id.as_str();
-                let (v_now, best_k) =
-                    host_gross_gold(db, ctx, affix_id, tier, canon_id, Some(slot_idx))
-                        .unwrap_or((0.0, None));
-                let net_ev = v_now * info.w_now + v_fut * info.w_future;
                 let cand = SocketActionEval {
                     kind: SocketActionKind::ApplyComponent {
                         slot_idx,
@@ -895,7 +961,18 @@ pub fn evaluate_best_socket_action(
 
     match (best_hold, best_owned_eval) {
         (Some(hold), Some(owned)) => {
-            if hold.net_ev_gold > owned.net_ev_gold + HOLD_OVER_OWNED_MARGIN_GOLD
+            // If the bag already holds an open-socket component that inherits directly into the
+            // exact same target `T` that `HoldFor(T)` wants to wait for, socketing immediately
+            // into that component strictly dominates closing the popup to stash-hold for `T`.
+            let same_target_component = matches!(
+                (&hold.kind, &owned.kind),
+                (
+                    SocketActionKind::HoldFor { item_id: h },
+                    SocketActionKind::ApplyComponent { target_item_id: t, .. }
+                ) if h == t
+            );
+            if !same_target_component
+                && hold.net_ev_gold > owned.net_ev_gold + HOLD_OVER_OWNED_MARGIN_GOLD
                 && hold.net_ev_gold > 0.0
             {
                 Some(hold)
@@ -1976,6 +2053,438 @@ mod tests {
             ov_upg_r4_high.tag,
             SocketHintTag::UpgradeSocket { from_tier: 1 }
         );
+    }
+
+    #[test]
+    fn legion_commander_shared_blades_inherits_daedalus_across_r2_to_r5_and_beats_hold() {
+        let db = load_db();
+        let place = Place::of(PixelRect::new(0, 0, 3840, 2160));
+        let hero = "npc_dota_hero_legion_commander";
+        let arch = "legion_commander_legion_commander_moment";
+        let kit_items = vec![
+            "item_phase_boots".to_string(),
+            "item_echo_sabre".to_string(),
+            "item_greater_crit".to_string(),
+            "item_satanic".to_string(),
+            "item_assault".to_string(),
+        ];
+        let starred_set: HashSet<String> = kit_items.iter().cloned().collect();
+        let board = build_recommendation_board_for_archetype_with_kit(
+            &db,
+            hero,
+            db.archetype_role(hero, arch),
+            arch,
+            &[],
+            &starred_set,
+            &HashSet::new(),
+            &HashMap::new(),
+            0,
+        );
+
+        let slots: [Option<String>; 9] = [
+            Some("item_boots".into()),
+            Some("item_void_stone".into()),
+            Some("item_ogre_axe".into()),
+            Some("item_blades_of_attack".into()),
+            None,
+            None,
+            None,
+            None,
+            None,
+        ];
+        let visuals: [SocketSlotVisual; 9] = [
+            SocketSlotVisual { filled: 1, empty: 0 },
+            SocketSlotVisual { filled: 0, empty: 1 },
+            SocketSlotVisual { filled: 0, empty: 1 },
+            SocketSlotVisual { filled: 0, empty: 1 },
+            SocketSlotVisual::default(),
+            SocketSlotVisual::default(),
+            SocketSlotVisual::default(),
+            SocketSlotVisual::default(),
+            SocketSlotVisual::default(),
+        ];
+
+        // Across R2, R3, R4, R5: shared `item_blades_of_attack` MUST be recommended as
+        // `INHERIT -> item_greater_crit` (Daedalus), beating both `item_ogre_axe -> item_echo_sabre`
+        // AND `HoldFor(item_greater_crit)` (never making the player close popup when an open
+        // Daedalus component is already in the bag!).
+        for round in [2, 3, 4, 5] {
+            let ov = resolve_socket_picker_overlay_full(
+                &place,
+                &db,
+                &board,
+                hero,
+                round,
+                &slots,
+                &[],
+                false,
+                false,
+                &[],
+                &[],
+                Some(&visuals),
+                None,
+                &[],
+                "item_dark_carnival_affix_item_stat_bonus",
+                1,
+                "",
+                &[],
+                &[],
+                0.0,
+            );
+            assert_eq!(
+                ov.kind,
+                SocketPickerKind::BestItem,
+                "R{round}: LC T1 item_stat_bonus must socket into blades_of_attack (not Hold/Echo): {ov:?}"
+            );
+            assert_eq!(
+                ov.target_slot,
+                Some(3),
+                "R{round}: expected slot 3 (blades_of_attack), got {ov:?}"
+            );
+            assert_eq!(
+                ov.target_item_id.as_deref(),
+                Some("item_blades_of_attack"),
+                "R{round}: expected item_blades_of_attack, got {ov:?}"
+            );
+            assert_eq!(
+                ov.tag,
+                SocketHintTag::InheritTo {
+                    final_item_id: "item_greater_crit".into()
+                },
+                "R{round}: expected InheritTo(item_greater_crit), got {ov:?}"
+            );
+        }
+
+        // Only when `item_blades_of_attack` has NO empty sockets (or is absent from bag) should
+        // R4 recommend closing popup to `HoldFor(item_greater_crit)`.
+        let mut visuals_full_blades = visuals;
+        visuals_full_blades[3] = SocketSlotVisual { filled: 1, empty: 0 };
+        let ov_full = resolve_socket_picker_overlay_full(
+            &place,
+            &db,
+            &board,
+            hero,
+            4,
+            &slots,
+            &[],
+            false,
+            false,
+            &[],
+            &[],
+            Some(&visuals_full_blades),
+            None,
+            &[],
+            "item_dark_carnival_affix_item_stat_bonus",
+            1,
+            "",
+            &[],
+            &[],
+            0.0,
+        );
+        assert_eq!(ov_full.kind, SocketPickerKind::Unusable);
+        assert_eq!(
+            ov_full.tag,
+            SocketHintTag::HoldFor {
+                item_id: "item_greater_crit".into()
+            }
+        );
+
+        let mut slots_no_blades = slots.clone();
+        slots_no_blades[3] = None;
+        let mut visuals_no_blades = visuals;
+        visuals_no_blades[3] = SocketSlotVisual::default();
+        let ov_absent = resolve_socket_picker_overlay_full(
+            &place,
+            &db,
+            &board,
+            hero,
+            4,
+            &slots_no_blades,
+            &[],
+            false,
+            false,
+            &[],
+            &[],
+            Some(&visuals_no_blades),
+            None,
+            &[],
+            "item_dark_carnival_affix_item_stat_bonus",
+            1,
+            "",
+            &[],
+            &[],
+            0.0,
+        );
+        assert_eq!(ov_absent.kind, SocketPickerKind::Unusable);
+        assert_eq!(
+            ov_absent.tag,
+            SocketHintTag::HoldFor {
+                item_id: "item_greater_crit".into()
+            }
+        );
+
+        // Export real-HUD verification renders when FULCRUM_VERIFY_OUT_DIR is set.
+        if let Ok(verify_dir_str) = std::env::var("FULCRUM_VERIFY_OUT_DIR") {
+            let verify_dir = std::path::Path::new(&verify_dir_str);
+            let src_img = "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1588966328050516051/input/0-image.png";
+            if verify_dir.exists() && std::path::Path::new(src_img).exists() {
+                use crate::core::i18n::{format_socket_hint, tr, Language, UiKey};
+                use crate::core::midway::pregame::{
+                    socket_picker_cell_badge_rect, socket_picker_hold_badge_rect, OverlayDipRect,
+                };
+
+                let w_dip = 1920.0_f32;
+                let h_dip = 1080.0_f32;
+
+                // 1) Real HOLD overlay geometry from `ov_absent` + `socket_picker_hold_badge_rect`
+                let hold_lbl = format!(
+                    "{} · {}",
+                    format_socket_hint(Language::EnUs, &ov_absent.tag),
+                    tr(Language::EnUs, UiKey::OverlayCloseFirstSuffix)
+                );
+                let hold_r = OverlayDipRect::new(
+                    ov_absent.rect.x * w_dip,
+                    ov_absent.rect.y * h_dip,
+                    (ov_absent.rect.x + ov_absent.rect.w) * w_dip,
+                    (ov_absent.rect.y + ov_absent.rect.h) * h_dip,
+                );
+                // Measure-equivalent width matching DirectWrite 10 DIP SemiBold (~5.8 DIP/char + 18 DIP padding)
+                let hold_desired_w = (hold_lbl.chars().count() as f32 * 5.8 + 18.0).clamp(84.0, 320.0);
+                let hold_pill = socket_picker_hold_badge_rect(hold_r, hold_desired_w, w_dip, h_dip);
+                assert!(
+                    hold_pill.right <= hold_r.left - 5.9,
+                    "HOLD pill must stay >=6 DIP left of close-btn frame: pill.right={} frame.left={}",
+                    hold_pill.right,
+                    hold_r.left
+                );
+
+                // 2) Real INHERIT overlay geometry from `ov_r4` + `socket_picker_cell_badge_rect`
+                let ov_r4 = resolve_socket_picker_overlay_full(
+                    &place,
+                    &db,
+                    &board,
+                    hero,
+                    4,
+                    &slots,
+                    &[],
+                    false,
+                    false,
+                    &[],
+                    &[],
+                    Some(&visuals),
+                    None,
+                    &[],
+                    "item_dark_carnival_affix_item_stat_bonus",
+                    1,
+                    "",
+                    &[],
+                    &[],
+                    0.0,
+                );
+                let inh_lbl = format_socket_hint(Language::EnUs, &ov_r4.tag);
+                let inh_r = OverlayDipRect::new(
+                    ov_r4.rect.x * w_dip,
+                    ov_r4.rect.y * h_dip,
+                    (ov_r4.rect.x + ov_r4.rect.w) * w_dip,
+                    (ov_r4.rect.y + ov_r4.rect.h) * h_dip,
+                );
+                let inh_desired_w = (inh_lbl.chars().count() as f32 * 5.8 + 14.0).clamp(52.0, 240.0);
+                let inh_pill = socket_picker_cell_badge_rect(inh_r, inh_desired_w);
+
+                let out_hold = verify_dir.join("01_live_hold_close_btn_v0711.png");
+                let out_inh = verify_dir.join("02_live_blades_inherit_daedalus_v0711.png");
+
+                let py_render = r#"
+import sys
+from PIL import Image, ImageDraw, ImageFont
+
+src_path, out_hold, out_inh = sys.argv[1], sys.argv[2], sys.argv[3]
+hx0, hy0, hx1, hy1 = [float(v) for v in sys.argv[4].split(',')]
+hpx0, hpy0, hpx1, hpy1 = [float(v) for v in sys.argv[5].split(',')]
+hold_lbl = sys.argv[6]
+ix0, iy0, ix1, iy1 = [float(v) for v in sys.argv[7].split(',')]
+ipx0, ipy0, ipx1, ipy1 = [float(v) for v in sys.argv[8].split(',')]
+inh_lbl = sys.argv[9]
+
+# 0-image.png is a 2014x961 native-4K crop starting at (ox=1720, oy=1007) of 3840x2160 (scale=2.0 DIP->px)
+OX, OY, SCALE = 1720.0, 1007.0, 2.0
+def dip_to_crop(rect):
+    return [rect[0]*SCALE - OX, rect[1]*SCALE - OY, rect[2]*SCALE - OX, rect[3]*SCALE - OY]
+
+base = Image.open(src_path).convert('RGBA')
+
+# Clean old v0.7.10 green border & pill on slot 2 (row 0 col 2) by borrowing clean frame/bg from slot 1 (step_x=609px)
+clean_4slot = base.copy()
+step_x = 609
+# Top border, bottom border, left border, right border of slot 2 (preserving Ogre Axe + empty gear)
+for box in [
+    (688, 424, 1300, 441),
+    (688, 538, 1300, 555),
+    (688, 424, 706, 555),
+    (1284, 424, 1300, 555),
+    (1020, 495, 1296, 548),
+]:
+    patch = base.crop(box)
+    clean_4slot.paste(patch, (box[0] + step_x, box[1]))
+
+# For HOLD state (bag has no Daedalus component), also clear slot 3 (row 1 col 0) using clean empty slot 4 (row 1 col 1)
+clean_3slot = clean_4slot.copy()
+empty_cell = clean_4slot.crop((688, 555, 1300, 682))
+clean_3slot.paste(empty_cell, (688 - step_x, 555))
+
+def load_font(px):
+    for p in [
+        '/System/Library/Fonts/SFNS.ttf',
+        '/System/Library/Fonts/Supplemental/Arial Bold.ttf',
+        '/System/Library/Fonts/Helvetica.ttc',
+    ]:
+        try:
+            return ImageFont.truetype(p, int(round(px)))
+        except Exception:
+            pass
+    return ImageFont.load_default()
+
+font_sub = load_font(10.0 * SCALE)
+
+# Measure actual text width and refine pill left edge while preserving exact right anchor from Rust layout
+tmp_d = ImageDraw.Draw(Image.new('RGBA', (10, 10)))
+
+# --- Render 1: HOLD state (exact mirror of src/platform/midway_overlay.rs::render_socket_picker_overlay Unusable) ---
+# Colors from FULCRUM_DOTA_DARK:
+# BRONZE_MUTED_BORDER = #735b3a @ 0.92 -> (115, 91, 58, 235)
+# PRIMARY_GOLD_FRAME  = #f2c45a @ 0.98 -> (242, 196, 90, 250)
+# PILL_BG             = #110c14 @ 0.93 -> (17, 12, 20, 237)
+ov1 = Image.new('RGBA', clean_3slot.size, (0, 0, 0, 0))
+d1 = ImageDraw.Draw(ov1)
+hr = dip_to_crop([hx0, hy0, hx1, hy1])
+hpr = dip_to_crop([hpx0, hpy0, hpx1, hpy1])
+tb = tmp_d.textbbox((0, 0), hold_lbl, font=font_sub)
+tw = tb[2] - tb[0]
+actual_pw = max(84.0 * SCALE, min(320.0 * SCALE, tw + 18.0 * SCALE))
+hpr[0] = hpr[2] - actual_pw
+
+BRONZE = (115, 91, 58, 235)
+GOLD_TXT = (242, 196, 90, 250)
+PILL_BG = (17, 12, 20, 237)
+
+# stroke_rect(dc, r, BRONZE_MUTED_BORDER, 1.8 DIP)
+d1.rectangle(hr, outline=BRONZE, width=max(1, int(round(1.8 * SCALE))))
+# fill_chamfer_rect(dc, pill, 2.5 DIP, PILL_BG) + stroke_rect(pill, BRONZE, 1.2 DIP)
+ch = 2.5 * SCALE
+x0, y0, x1, y1 = hpr
+poly = [(x0+ch, y0), (x1, y0), (x1, y1-ch), (x1-ch, y1), (x0, y1), (x0, y0+ch)]
+d1.polygon(poly, fill=PILL_BG)
+d1.rectangle(hpr, outline=BRONZE, width=max(1, int(round(1.2 * SCALE))))
+cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+d1.text((cx, cy), hold_lbl, fill=GOLD_TXT, font=font_sub, anchor='mm')
+Image.alpha_composite(clean_3slot, ov1).convert('RGB').save(out_hold)
+
+# --- Render 2: INHERIT state (exact mirror of src/platform/midway_overlay.rs::render_socket_picker_overlay BestItem) ---
+# DARK_HALO         = #060408 @ 0.80 -> (6, 4, 8, 204)
+# BUY_GREEN_FRAME   = #4ec976 @ 0.98 -> (78, 201, 118, 250)
+# BUY_GREEN_PILL_BG = #4ec976 @ 0.96 -> (78, 201, 118, 245)
+# DARK_INK          = #110c14 @ 1.00 -> (17, 12, 20, 255)
+ov2 = Image.new('RGBA', clean_4slot.size, (0, 0, 0, 0))
+d2 = ImageDraw.Draw(ov2)
+ir = dip_to_crop([ix0, iy0, ix1, iy1])
+ipr = dip_to_crop([ipx0, ipy0, ipx1, ipy1])
+tb2 = tmp_d.textbbox((0, 0), inh_lbl, font=font_sub)
+tw2 = tb2[2] - tb2[0]
+actual_pw2 = max(52.0 * SCALE, min(240.0 * SCALE, tw2 + 14.0 * SCALE))
+ipr[0] = max(ir[0] + (ir[2] - ir[0]) * 0.22, ipr[2] - actual_pw2)
+
+DARK_HALO = (6, 4, 8, 204)
+GREEN_FRAME = (78, 201, 118, 250)
+GREEN_PILL = (78, 201, 118, 245)
+DARK_INK = (17, 12, 20, 255)
+
+d2.rounded_rectangle(ir, radius=5.0 * SCALE, outline=DARK_HALO, width=max(1, int(round(4.2 * SCALE))))
+d2.rounded_rectangle(ir, radius=5.0 * SCALE, outline=GREEN_FRAME, width=max(1, int(round(2.6 * SCALE))))
+d2.rounded_rectangle(ipr, radius=4.0 * SCALE, fill=GREEN_PILL, outline=DARK_INK, width=max(1, int(round(1.2 * SCALE))))
+cx2, cy2 = (ipr[0] + ipr[2]) / 2.0, (ipr[1] + ipr[3]) / 2.0
+d2.text((cx2, cy2), inh_lbl, fill=DARK_INK, font=font_sub, anchor='mm')
+Image.alpha_composite(clean_4slot, ov2).convert('RGB').save(out_inh)
+"#;
+                let st = std::process::Command::new("python3")
+                    .args([
+                        "-c",
+                        py_render,
+                        src_img,
+                        &out_hold.to_string_lossy(),
+                        &out_inh.to_string_lossy(),
+                        &format!("{},{},{},{}", hold_r.left, hold_r.top, hold_r.right, hold_r.bottom),
+                        &format!("{},{},{},{}", hold_pill.left, hold_pill.top, hold_pill.right, hold_pill.bottom),
+                        &hold_lbl,
+                        &format!("{},{},{},{}", inh_r.left, inh_r.top, inh_r.right, inh_r.bottom),
+                        &format!("{},{},{},{}", inh_pill.left, inh_pill.top, inh_pill.right, inh_pill.bottom),
+                        &inh_lbl,
+                    ])
+                    .status()
+                    .expect("render v0.7.11 real HUD verification PNGs");
+                assert!(st.success(), "python real-HUD render failed");
+            }
+        }
+    }
+
+    #[test]
+    fn plateau_rounds_r3_and_r8_preserve_smooth_w_future_for_non_phase_boots_routes() {
+        let db = load_db();
+        let kit = vec![
+            "item_power_treads".to_string(),
+            "item_greater_crit".to_string(),
+            "item_satanic".to_string(),
+        ];
+        let slots: [Option<String>; 9] = [
+            Some("item_power_treads".into()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ];
+
+        for (hero, arch) in [
+            ("npc_dota_hero_kunkka", "kunkka_phys_tidebringer"),
+            ("npc_dota_hero_ursa", "ursa_ursa_fury_swipes"),
+        ] {
+            for round in [3, 8] {
+                let plan = estimate_starred_wait_rounds(
+                    &db, hero, arch, &slots, &kit, round, 0, 6, 1.0,
+                );
+                let crit = plan
+                    .target_info("item_greater_crit")
+                    .expect("greater_crit must be in unfinished plan");
+                assert!(
+                    crit.w_future > 0.35,
+                    "{hero} R{round}: plateau round must NOT collapse w_future (got t_wait={:.2}, w_future={:.3})",
+                    crit.t_wait,
+                    crit.w_future
+                );
+                assert!(
+                    crit.t_wait < 6.0,
+                    "{hero} R{round}: Daedalus wait time must stay realistic (got t_wait={:.2})",
+                    crit.t_wait
+                );
+            }
+        }
+
+        // Forward cumulative wait estimator is strictly monotonic in gold_gap on plateau rounds.
+        for round in [3, 8] {
+            let t_small = estimate_gold_wait_rounds(round, 6, 1.0, 2000.0);
+            let t_mid = estimate_gold_wait_rounds(round, 6, 1.0, 5000.0);
+            let t_large = estimate_gold_wait_rounds(round, 6, 1.0, 8000.0);
+            assert!(
+                t_small <= t_mid && t_mid <= t_large,
+                "R{round}: wait must be monotonic: {t_small:.2} <= {t_mid:.2} <= {t_large:.2}"
+            );
+            assert!(
+                t_mid < 5.5,
+                "R{round}: 5000g gap must not blow up on plateau round (got {t_mid:.2})"
+            );
+        }
     }
 }
 

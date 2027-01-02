@@ -1313,8 +1313,6 @@ fn render_midway_overlay_exact(
 
     let gold_frame = Rgba([216, 183, 114, 245]);
     let gold_fill = Rgba([216, 183, 114, 28]);
-    let teal_frame = Rgba([56, 178, 172, 245]);
-    let teal_fill = Rgba([56, 178, 172, 26]);
     let pin_dash_frame = Rgba([196, 162, 98, 220]);
     let reroll_halo = Rgba([184, 151, 88, 235]);
     let reroll_wash = Rgba([184, 151, 88, 41]);
@@ -1574,46 +1572,59 @@ fn render_midway_overlay_exact(
             return;
         }
         if let Some(ref picker) = scene.socket_picker {
-            use dbt::core::midway::pregame::SocketPickerKind;
+            use dbt::core::midway::pregame::{
+                socket_picker_cell_badge_rect, socket_picker_hold_badge_rect, OverlayDipRect,
+                SocketHintTag, SocketPickerKind,
+            };
             let rl = (picker.rect.x * w_dip).round() as i32;
             let rt = (picker.rect.y * h_dip).round() as i32;
             let rw = (picker.rect.w * w_dip).round().max(16.0) as i32;
             let rh = (picker.rect.h * h_dip).round().max(14.0) as i32;
-            let picker_lbl = dbt::core::i18n::format_socket_hint(Language::ZhCn, &picker.tag);
-            let pill_w =
-                ((picker_lbl.chars().count() as f32 * 10.2 + 16.0).clamp(86.0, 210.0)).round()
-                    as i32;
-            let pill_h = 19i32;
+            let r_dip = OverlayDipRect::new(
+                picker.rect.x * w_dip,
+                picker.rect.y * h_dip,
+                (picker.rect.x + picker.rect.w) * w_dip,
+                (picker.rect.y + picker.rect.h) * h_dip,
+            );
+            let mut picker_lbl = dbt::core::i18n::format_socket_hint(Language::ZhCn, &picker.tag);
+            let buy_green_frame = Rgba([78, 201, 118, 250]);
+            let buy_green_pill = Rgba([78, 201, 118, 245]);
+            let dark_ink = Rgba([17, 12, 20, 255]);
+            let risk_amber_frame = Rgba([251, 146, 60, 250]);
+            let unpin_amber_pill = Rgba([242, 196, 90, 245]);
 
             match picker.kind {
-                SocketPickerKind::BestItem => {
-                    c.fill_rect(rl, rt, rw, rh, gold_fill);
-                    c.stroke_rect(rl, rt, rw, rh, 2, bright_gold);
-                    let pl = rl.clamp(4, (w_dip as i32 - pill_w - 4).max(4));
-                    let pt = (rt - pill_h - 2).max(4);
-                    c.fill_rect(pl, pt, pill_w, pill_h, reward_card_bg);
-                    c.stroke_rect(pl, pt, pill_w, pill_h, 1, bright_gold);
-                    c.draw_text_centered(&picker_lbl, pl, pt, pill_w, pill_h, 10.2, bright_gold);
-                }
-                SocketPickerKind::AnySocket => {
-                    c.fill_rect(rl, rt, rw, rh, teal_fill);
-                    c.stroke_rect(rl, rt, rw, rh, 2, teal_frame);
-                    let pl = rl.clamp(4, (w_dip as i32 - pill_w - 4).max(4));
-                    let pt = (rt - pill_h - 2).max(4);
-                    c.fill_rect(pl, pt, pill_w, pill_h, reward_card_bg);
-                    c.stroke_rect(pl, pt, pill_w, pill_h, 1, teal_frame);
-                    c.draw_text_centered(&picker_lbl, pl, pt, pill_w, pill_h, 10.2, teal_frame);
+                SocketPickerKind::BestItem | SocketPickerKind::AnySocket => {
+                    c.stroke_rect(rl - 1, rt - 1, rw + 2, rh + 2, 4, dark_halo);
+                    c.stroke_rect(rl, rt, rw, rh, 3, buy_green_frame);
+                    let desired_w =
+                        (picker_lbl.chars().count() as f32 * 10.2 + 14.0).clamp(52.0, 240.0);
+                    let pill = socket_picker_cell_badge_rect(r_dip, desired_w);
+                    let (pl, pt, pw, ph) = (
+                        pill.left.round() as i32,
+                        pill.top.round() as i32,
+                        pill.width().round() as i32,
+                        pill.height().round() as i32,
+                    );
+                    c.fill_rect(pl, pt, pw, ph, buy_green_pill);
+                    c.stroke_rect(pl, pt, pw, ph, 1, dark_ink);
+                    c.draw_text_centered(&picker_lbl, pl, pt, pw, ph, 10.0, dark_ink);
                 }
                 SocketPickerKind::TransitionCarrier => {
-                    let amber_frame = Rgba([251, 146, 60, 255]);
-                    let amber_fill = Rgba([251, 146, 60, 34]);
-                    c.fill_rect(rl, rt, rw, rh, amber_fill);
-                    c.stroke_rect(rl, rt, rw, rh, 2, amber_frame);
-                    let pl = rl.clamp(4, (w_dip as i32 - pill_w - 4).max(4));
-                    let pt = (rt - pill_h - 2).max(4);
-                    c.fill_rect(pl, pt, pill_w, pill_h, reward_card_bg);
-                    c.stroke_rect(pl, pt, pill_w, pill_h, 1, amber_frame);
-                    c.draw_text_centered(&picker_lbl, pl, pt, pill_w, pill_h, 10.2, amber_frame);
+                    c.stroke_rect(rl - 1, rt - 1, rw + 2, rh + 2, 4, dark_halo);
+                    c.stroke_rect(rl, rt, rw, rh, 2, risk_amber_frame);
+                    let desired_w =
+                        (picker_lbl.chars().count() as f32 * 10.2 + 14.0).clamp(72.0, 240.0);
+                    let pill = socket_picker_cell_badge_rect(r_dip, desired_w);
+                    let (pl, pt, pw, ph) = (
+                        pill.left.round() as i32,
+                        pill.top.round() as i32,
+                        pill.width().round() as i32,
+                        pill.height().round() as i32,
+                    );
+                    c.fill_rect(pl, pt, pw, ph, unpin_amber_pill);
+                    c.stroke_rect(pl, pt, pw, ph, 1, dark_ink);
+                    c.draw_text_centered(&picker_lbl, pl, pt, pw, ph, 10.0, dark_ink);
                 }
                 SocketPickerKind::UpgradeSocket
                 | SocketPickerKind::CleanseSocket
@@ -1621,21 +1632,57 @@ fn render_midway_overlay_exact(
                     let frame = if picker.kind == SocketPickerKind::UpgradeSocket {
                         bright_gold
                     } else {
-                        teal_frame
+                        buy_green_frame
                     };
+                    let pill_w =
+                        ((picker_lbl.chars().count() as f32 * 10.2 + 14.0).clamp(52.0, 220.0))
+                            .round() as i32;
+                    let pill_h = 18i32;
                     c.stroke_rect(rl, rt, rw, rh, 2, frame);
                     let pl = (rl + (rw - pill_w) / 2).clamp(4, (w_dip as i32 - pill_w - 4).max(4));
                     let pt = (rt - pill_h - 3).max(4);
-                    c.fill_rect(pl, pt, pill_w, pill_h, reward_card_bg);
-                    c.stroke_rect(pl, pt, pill_w, pill_h, 1, frame);
-                    c.draw_text_centered(&picker_lbl, pl, pt, pill_w, pill_h, 10.2, frame);
+                    c.fill_rect(pl, pt, pill_w, pill_h, frame);
+                    c.stroke_rect(pl, pt, pill_w, pill_h, 1, dark_ink);
+                    c.draw_text_centered(&picker_lbl, pl, pt, pill_w, pill_h, 10.0, dark_ink);
                 }
                 SocketPickerKind::Unusable => {
-                    let pl = rl.clamp(4, (w_dip as i32 - pill_w - 4).max(4));
-                    let pt = (rt + (rh - pill_h) / 2).clamp(4, (h_dip as i32 - pill_h - 4).max(4));
-                    c.fill_rect(pl, pt, pill_w, pill_h, pill_bg);
-                    c.stroke_rect(pl, pt, pill_w, pill_h, 1, bronze_muted_border);
-                    c.draw_text_centered(&picker_lbl, pl, pt, pill_w, pill_h, 10.0, text_muted);
+                    let is_pollution_hold =
+                        matches!(picker.tag, SocketHintTag::HoldAvoidPollution);
+                    if matches!(
+                        picker.tag,
+                        SocketHintTag::HoldFor { .. } | SocketHintTag::FullHold
+                    ) {
+                        picker_lbl = format!(
+                            "{picker_lbl} · {}",
+                            dbt::core::i18n::tr(
+                                Language::ZhCn,
+                                dbt::core::i18n::UiKey::OverlayCloseFirstSuffix
+                            )
+                        );
+                    }
+                    let frame_col = if is_pollution_hold {
+                        risk_amber_frame
+                    } else {
+                        bronze_muted_border
+                    };
+                    let text_col = if is_pollution_hold {
+                        risk_amber_frame
+                    } else {
+                        bright_gold
+                    };
+                    c.stroke_rect(rl, rt, rw, rh, 2, frame_col);
+                    let desired_w =
+                        (picker_lbl.chars().count() as f32 * 10.2 + 18.0).clamp(84.0, 320.0);
+                    let pill = socket_picker_hold_badge_rect(r_dip, desired_w, w_dip, h_dip);
+                    let (pl, pt, pw, ph) = (
+                        pill.left.round() as i32,
+                        pill.top.round() as i32,
+                        pill.width().round() as i32,
+                        pill.height().round() as i32,
+                    );
+                    c.fill_rect(pl, pt, pw, ph, pill_bg);
+                    c.stroke_rect(pl, pt, pw, ph, 1, frame_col);
+                    c.draw_text_centered(&picker_lbl, pl, pt, pw, ph, 10.0, text_col);
                 }
             }
             return;
