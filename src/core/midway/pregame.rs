@@ -105,6 +105,7 @@ pub fn is_hero_pick_screen_en(lines: &[Line]) -> bool {
                     || up.contains("UNIVERSAL")
                     || up.contains("SELECT HERO")
                     || up.contains("CHOOSE HERO")
+                    || up.contains("CHOOSE YOUR HERO")
                     || (l.x >= 0.90 && up.contains("RANDOM"))
             }
         })
@@ -1274,15 +1275,15 @@ fn detect_socket_picker_x_shift(shot: &Shot, place: &Place) -> i32 {
     if shot.w > 200 && shot.h > 200 && search_lo < search_hi {
         let is_black = |x: i32| {
             let (r, g, b) = shot.px(x, probe_y);
-            r < 10.0 && g < 10.0 && b < 10.0
+            r < 12.0 && g < 12.0 && b < 18.0
         };
         let is_cell_bg = |x: i32| {
             let (r, g, b) = shot.px(x, probe_y);
             let sat = r.max(g).max(b) - r.min(g).min(b);
-            (18.0..=36.0).contains(&r)
-                && (18.0..=36.0).contains(&g)
-                && (18.0..=38.0).contains(&b)
-                && sat <= 8.0
+            (16.0..=38.0).contains(&r)
+                && (16.0..=38.0).contains(&g)
+                && (16.0..=42.0).contains(&b)
+                && sat <= 14.0
         };
         for x in search_lo..search_hi {
             if is_black(x - 1) && is_cell_bg(x) && is_cell_bg(x + 2) && is_cell_bg(x + 5) {
@@ -1299,6 +1300,47 @@ pub fn detect_socket_picker_x_shift_norm(shot: &Shot, place: &Place) -> f32 {
         return 0.0;
     }
     detect_socket_picker_x_shift(shot, place) as f32 / shot.w as f32
+}
+
+/// Detect the exact socket indices `k` (`0..7`) that contain a visually **filled** augment gear
+/// in each of the 9 cells of Dota 2's 3×3 socket-picker / augment-upgrader modal.
+/// Never hallucinates sockets in empty cells or past an item's real socket count.
+pub fn detect_socket_picker_filled_slots(shot: &Shot, place: &Place) -> [Vec<usize>; 9] {
+    let mut out: [Vec<usize>; 9] = Default::default();
+    if shot.w <= 200 || shot.h <= 200 {
+        return out;
+    }
+    let x_shift = detect_socket_picker_x_shift(shot, place);
+    let x_shift_norm = x_shift as f32 / shot.w as f32;
+    for (idx, slot_out) in out.iter_mut().enumerate() {
+        let nr = socket_picker_cell_rect_shifted(place, idx, x_shift_norm);
+        if crate::core::midway::shop_card_snap::detect_tooltip_occlusion_in_rect(shot, nr) {
+            continue;
+        }
+        let x = ((nr.x as f64 * shot.w as f64).round() as i32).clamp(0, shot.w - 1);
+        let y = (nr.y as f64 * shot.h as f64).round() as i32;
+        let w = (nr.w as f64 * shot.w as f64).round().max(0.0) as i32;
+        let h = (nr.h as f64 * shot.h as f64).round().max(0.0) as i32;
+        let cell_rect = PixelRect::new(x, y, (x + w).min(shot.w), (y + h).min(shot.h));
+        // Skip empty backpack cells (`L ~ 17..20`) and cells occluded by a lighter hover tooltip
+        // (`L > 33`, e.g. `AUGMENT UPGRADER` header); occupied modal item cells sit at `L ~ 25..29`.
+        let bg_x = (cell_rect.left as f64 + 0.94 * (cell_rect.right - cell_rect.left) as f64)
+            .round()
+            .clamp(0.0, (shot.w - 1) as f64) as i32;
+        let bg_y = ((cell_rect.top + cell_rect.bottom) / 2).clamp(0, shot.h - 1);
+        let (bgr, bgg, bgb) = shot.px(bg_x, bg_y);
+        let bg_lum = 0.299 * bgr as f64 + 0.587 * bgg as f64 + 0.114 * bgb as f64;
+        if !(22.0..=33.0).contains(&bg_lum) {
+            continue;
+        }
+        let states = classify_socket_picker_cell_slots(shot, cell_rect);
+        for (k, &st) in states.iter().enumerate() {
+            if st == RawSocketSlotState::Filled {
+                slot_out.push(k);
+            }
+        }
+    }
+    out
 }
 
 /// Scan all 9 cells of Dota 2's full-screen 3×3 socket-picker modal using `socket_picker_cell_rect`.
@@ -1732,23 +1774,26 @@ pub fn shop_card_straddle_badge_rect(
     let badge_h = 18.0_f32;
     let card_w = card.width();
     let max_w = (card_w * 0.70).max(24.0);
-    let (right, min_left) = if has_top_right_ribbon {
-        let ribbon_pad = (card_w * 0.29).max(48.0);
-        let ml = card.left + 4.0;
-        let r = (card.right - ribbon_pad).clamp(ml + 24.0, (screen_w - 4.0).max(ml + 24.0));
-        (r, ml)
-    } else {
-        let r = (card.right - 2.0).clamp(4.0 + 24.0, (screen_w - 4.0).max(28.0));
-        let ml = card.left + card_w * 0.30;
-        (r, ml)
-    };
+    if has_top_right_ribbon {
+        // Native `-20% OFF` discount ribbon occupies the top-right corner (`y = card.top..card.top+20`).
+        // Anchor our action badge cleanly at the **bottom-right interior** of the card so it has
+        // 0.0 px² overlap with `-20% OFF`, the left 30% item icon, and the centered item title.
+        let right = (card.right - 4.0).clamp(28.0, (screen_w - 4.0).max(28.0));
+        let min_left = card.left + card_w * 0.30;
+        let w = desired_w.min(max_w).min((right - min_left).max(0.0));
+        let left = (right - w).max(min_left);
+        let bottom = (card.bottom - 3.0).max(card.top + badge_h);
+        let top = (bottom - badge_h).max(card.top + 22.0).min(bottom);
+        return OverlayDipRect::new(left, top, right, top + badge_h);
+    }
+    let right = (card.right - 2.0).clamp(4.0 + 24.0, (screen_w - 4.0).max(28.0));
+    let min_left = card.left + card_w * 0.30;
     let w = desired_w.min(max_w).min((right - min_left).max(0.0));
     let left = (right - w).max(min_left);
-    // For cards with a top-right discount ribbon (`-20% OFF`) or narrow component rows
-    // (`height < width * 0.50`), inset the badge inside the card top (`card.top + 3.0`)
-    // so it never straddles upward into the `TOTAL` row or overlaps the discount ribbon.
+    // For narrow component rows (`height < width * 0.50`), inset inside the card top (`card.top + 3.0`)
+    // so it never straddles upward into the `TOTAL` row.
     let is_narrow_part = card.height() < card_w * 0.50;
-    let top = if has_top_right_ribbon || is_narrow_part {
+    let top = if is_narrow_part {
         (card.top + 3.0).max(4.0)
     } else {
         (card.top - badge_h * 0.5).max(4.0)

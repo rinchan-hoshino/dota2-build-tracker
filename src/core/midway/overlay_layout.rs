@@ -24,8 +24,9 @@ pub fn hero_pick_badge_rect(
     screen_w: f32,
 ) -> OverlayDipRect {
     let pill_h = 16.0_f32.min((slot.height() - 4.0).max(12.0));
-    let max_w = (slot.width() + 4.0).clamp(36.0, 52.0);
-    let pill_w = desired_w.clamp(36.0, max_w);
+    let max_w = (slot.width() - 2.0).max(28.0);
+    let min_w = 28.0_f32.min(max_w);
+    let pill_w = desired_w.clamp(min_w, max_w);
     let cx = (slot.left + slot.right) * 0.5;
     let left = (cx - pill_w * 0.5).clamp(4.0, (screen_w - pill_w - 4.0).max(4.0));
     let bottom = (slot.bottom - 2.0).max(slot.top + pill_h);
@@ -120,11 +121,12 @@ mod tests {
     fn hero_pick_badge_stays_inside_portrait_and_clears_attr_header() {
         // EN 1080p slot: x = 19.5, y = 865.0, w = 48.0, h = 80.0
         let slot = OverlayDipRect::new(19.5, 865.0, 67.5, 945.0);
-        let badge = hero_pick_badge_rect(slot, 48.0, 1920.0);
+        let badge = hero_pick_badge_rect(slot, 64.0, 1920.0);
         // Header row is y = [835..854]
         assert!(badge.top >= slot.top, "badge must be inside portrait, not above header");
         assert!(badge.bottom <= slot.bottom);
-        assert!(badge.width() <= 52.0 + 0.01);
+        assert!(badge.left >= slot.left && badge.right <= slot.right, "badge must never overhang adjacent portraits");
+        assert!(badge.width() <= slot.width() - 2.0 + 0.01);
     }
 
     #[test]

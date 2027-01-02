@@ -2521,7 +2521,11 @@ pub fn plan_shop_overlay_with_modes(
     // `sunk_ratio < 0.25`, not completing the parent now) incurs continuous slot-drag proportional
     // to `rank_gap` and `premature_rounds`. Ordinary late parts have negative net value and are
     // naturally skipped, while genuine god-roll affixes (`+2200g`) naturally overcome the drag!
-    let early_thread_drag_gold = |parent_id: &str, completes_parent_now: bool| -> f64 {
+    let early_thread_drag_gold = |parent_id: &str,
+                                  col_parent_id: Option<&str>,
+                                  bag_vec: &[String],
+                                  completes_parent_now: bool|
+     -> f64 {
         if items_mode.is_custom() || completes_parent_now {
             return 0.0;
         }
@@ -2531,6 +2535,39 @@ pub fn plan_shop_overlay_with_modes(
         let sunk = targets.sunk_ratio.get(parent_id).copied().unwrap_or(0.0);
         if rank < 2 || sunk >= 0.25 {
             return 0.0;
+        }
+        // Early/mid-game craftable transition intermediate (e.g. `Boots -> Phase Boots -> Sabatons`):
+        // if the shop column itself is a real craftable intermediate (has components, not a raw
+        // late basic component like Reaver) whose own natural timing is `<= eff_round + 1`,
+        // evaluate early-thread readiness against the intermediate rather than locking it behind
+        // its late endgame parent (`Sabatons`, p25=R7).
+        if let Some(col_p) = col_parent_id.filter(|&cp| cp != parent_id) {
+            if let Some(inter_item) = db.item(col_p) {
+                if !inter_item.recipes.is_empty() && inter_item.cost > 0 {
+                    let inter_p25 = db
+                        .arch_item_timing(&board.hero_npc, &board.archetype_id, col_p)
+                        .and_then(|t| (t.p25_round > 0).then_some(t.p25_round as i32))
+                        .unwrap_or_else(|| {
+                            item_p50_round(db, &board.hero_npc, &board.archetype_id, col_p)
+                                .saturating_sub(1)
+                                .max(2)
+                        });
+                    if inter_p25 <= eff_round + 1 && eff_round <= inter_p25 + 1 {
+                        let inter_sunk = crate::core::midway::recipe::resolve_craft_tree(
+                            db, col_p, bag_vec, None,
+                        )
+                        .map(|c| {
+                            let owned_cost =
+                                (inter_item.cost - c.remaining_gold_needed).max(0) as f32;
+                            owned_cost / inter_item.cost.max(1) as f32
+                        })
+                        .unwrap_or(0.0);
+                        if inter_sunk >= 0.25 {
+                            return 0.0;
+                        }
+                    }
+                }
+            }
         }
         let rank_gap = (rank - 1) as f64;
         let p25 = targets
@@ -2640,7 +2677,7 @@ pub fn plan_shop_overlay_with_modes(
                     .copied()
                     .unwrap_or(1000.0);
                 let completes_parent = targets.can_complete_on_shelf.contains(&parent_id);
-                let drag = early_thread_drag_gold(&parent_id, completes_parent);
+                let drag = early_thread_drag_gold(&parent_id, None, &[], completes_parent);
                 let base_progress = target_progress_gold(&parent_id);
                 if drag > base_progress {
                     continue;
@@ -3099,6 +3136,9 @@ pub fn plan_shop_overlay_with_modes(
         net_ev_gold: f32,
         wasted_surcharge_gold: f64,
         early_thread_blocked: bool,
+        /// True when even a clean (zero-affix) part for this parent is blocked by `early_thread_drag_gold`
+        /// (suppresses spurious `PART · OFF-BUILD` warnings on columns too early to open at all).
+        early_thread_base_blocked: bool,
         is_god_roll_part: bool,
         is_split_override: bool,
         has_top_right_ribbon: bool,
@@ -3175,11 +3215,19 @@ pub fn plan_shop_overlay_with_modes(
                         )
                         .is_some_and(|c| c.completed || c.missing_parts.is_empty())
                 };
-                let drag_gold = early_thread_drag_gold(&parent_id, completes_parent_now);
+                let drag_gold = early_thread_drag_gold(
+                    &parent_id,
+                    Some(col.item_id.as_str()),
+                    &bag_vec_pre_3a,
+                    completes_parent_now,
+                );
                 let base_part_progress_gold = target_progress_gold(&parent_id);
                 let affix_net_ev_gold = affix_eval.positive_affix_gold
                     - affix_eval.surcharge_gold
                     - affix_eval.dead_socket_drag;
+                let early_thread_base_blocked = override_parent.is_none()
+                    && drag_gold > 0.0
+                    && base_part_progress_gold - drag_gold <= 0.0;
                 let early_thread_blocked = override_parent.is_none()
                     && drag_gold > 0.0
                     && base_part_progress_gold + affix_net_ev_gold - drag_gold <= 0.0;
@@ -3194,6 +3242,7 @@ pub fn plan_shop_overlay_with_modes(
                     net_ev_gold: affix_eval.net_ev_gold,
                     wasted_surcharge_gold: affix_eval.wasted_surcharge_gold,
                     early_thread_blocked,
+                    early_thread_base_blocked,
                     is_god_roll_part: affix_eval.is_god_roll_part,
                     is_split_override: override_parent.is_some(),
                     has_top_right_ribbon: part.was_price > part.price,
@@ -3227,7 +3276,7 @@ pub fn plan_shop_overlay_with_modes(
                 && c.missing_parts.len() == 1
                 && c.missing_parts.get(&offer.item_id) == Some(&1)
         });
-        let drag_gold = early_thread_drag_gold(&parent_id, completes_parent_now);
+        let drag_gold = early_thread_drag_gold(&parent_id, None, &[], completes_parent_now);
         let base_part_progress_gold = target_progress_gold(&parent_id);
         if base_part_progress_gold - drag_gold <= 0.0 {
             continue;
@@ -3241,6 +3290,7 @@ pub fn plan_shop_overlay_with_modes(
             net_ev_gold: 0.0,
             wasted_surcharge_gold: 0.0,
             early_thread_blocked: false,
+            early_thread_base_blocked: false,
             is_god_roll_part: false,
             is_split_override: false,
             has_top_right_ribbon: offer.lto || offer.was_price > offer.price,
@@ -3340,6 +3390,11 @@ pub fn plan_shop_overlay_with_modes(
                 _ => 50.0,
             }
         };
+        // If even a clean part for this thread is too early (`early_thread_base_blocked`),
+        // skip silently without popping a misleading `PART · OFF-BUILD` warning.
+        if cand.early_thread_base_blocked && cand.early_thread_blocked {
+            continue;
+        }
         let overpriced_skip = augments_mode.is_kit()
             && !cand.is_split_override
             && cand.wasted_surcharge_gold > search_cost_gold + completion_delay_gold;
@@ -3812,7 +3867,7 @@ pub fn plan_shop_overlay_with_modes(
                             let completes_parent = col.item_id == target_id
                                 || targets.can_complete_on_shelf.contains(&target_id);
                             let drag_pts =
-                                (early_thread_drag_gold(&target_id, completes_parent) * 0.55 / 500.0)
+                                (early_thread_drag_gold(&target_id, None, &[], completes_parent) * 0.55 / 500.0)
                                     as f32;
                             let target_sunk =
                                 targets.sunk_ratio.get(&target_id).copied().unwrap_or(0.0);
@@ -3924,7 +3979,7 @@ pub fn plan_shop_overlay_with_modes(
                     ((750.0 + 0.15 * prio as f64) / 500.0) as f32
                 } else {
                     let drag_pts =
-                        (early_thread_drag_gold(&parent_id, false) * 0.55 / 500.0) as f32;
+                        (early_thread_drag_gold(&parent_id, None, &[], false) * 0.55 / 500.0) as f32;
                     (affix_eval.net_ev_gold / 500.0) * 0.85 - drag_pts
                 };
                 if best_part_pin.as_ref().is_none_or(|cur| b_pin > cur.b_pin) {
@@ -6926,7 +6981,8 @@ mod tests {
         //    buy `+1200g` charge-attached `item_cyclone` (emits OverpricedPartWarn instead of PrimaryBuy).
         let rect_scroll = NormRect { x: 0.72, y: 0.30, w: 0.142, h: 0.124 };
         let rect_cyclone = NormRect { x: 0.14, y: 0.36, w: 0.136, h: 0.056 };
-        let targets = derive_active_targets(&sess.board, &db, 8);
+        let mut targets = derive_active_targets(&sess.board, &db, 8);
+        targets.unfinished_rank.insert("item_wind_waker".into(), 0);
         let scene_mars = plan_shop_overlay(ShopPlanInput {
             db: &db,
             board: &sess.board,
@@ -9412,13 +9468,18 @@ mod tests {
             bottom: 270.0,
         };
         let badge_ribbon = crate::core::midway::pregame::shop_card_straddle_badge_rect(
-            card, 60.0, 22.0, true,
+            card, 60.0, 1920.0, true,
         );
-        let ribbon_left = card.right - (card.right - card.left) * 0.28;
-        assert!(
-            badge_ribbon.right <= ribbon_left + 1.0,
-            "Badge right ({}) must sit left of the top-right 28% discount ribbon ({ribbon_left})",
-            badge_ribbon.right
+        let top_right_ribbon = crate::core::midway::pregame::OverlayDipRect {
+            left: card.right - (card.right - card.left) * 0.30,
+            top: card.top,
+            right: card.right,
+            bottom: card.top + 20.0,
+        };
+        assert_eq!(
+            badge_ribbon.intersection_area(top_right_ribbon),
+            0.0,
+            "Ribbon-aware badge ({badge_ribbon:?}) must have 0.0 px² overlap with top-right `-20% OFF` ribbon ({top_right_ribbon:?})"
         );
     }
 
@@ -10643,6 +10704,161 @@ mod tests {
         assert!(
             ev_cheap > 0.0 && ev_expensive < 0.0,
             "offers.json reroll EV must be positive on cheap roll ({ev_cheap:.1}) and negative on expensive roll ({ev_expensive:.1})"
+        );
+    }
+
+    #[test]
+    fn v079_early_intermediate_phase_boots_unblocked_and_early_thread_suppresses_offbuild_warn() {
+        const DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
+        let db = MidwayDb::from_json(DATA_BYTES).expect("midway_data.json");
+        let hero = "npc_dota_hero_legion_commander";
+        let arch = db
+            .hero_build_archetypes(hero)
+            .first()
+            .expect("LC archetype")
+            .id
+            .clone();
+        let board = build_recommendation_board_for_archetype(
+            &db,
+            hero,
+            Archetype::Physical,
+            &arch,
+            &[],
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashMap::new(),
+        );
+        let bag = vec!["item_boots".to_string()];
+        let mut targets = derive_active_targets(&board, &db, 2);
+        // Set up exact R2 scenario: `#1` kit has `item_berserkers_sabatons` at unfinished rank 3
+        // (`p25=7`, low sunk ratio `500/5950 = 8.4%`) and `item_satanic` at rank 4 (`p25=9`, 0% sunk).
+        targets.goal_order = vec![
+            "item_blade_mail".into(),
+            "item_desolator".into(),
+            "item_black_king_bar".into(),
+            "item_berserkers_sabatons".into(),
+            "item_satanic".into(),
+        ];
+        targets.unfinished_rank.clear();
+        for (idx, id) in targets.goal_order.iter().enumerate() {
+            targets.unfinished_rank.insert(id.clone(), idx);
+            targets.finished.insert(id.clone(), false);
+            targets.goal_priority.insert(id.clone(), 4000.0 - idx as f32 * 400.0);
+        }
+        targets.sunk_ratio.insert("item_berserkers_sabatons".into(), 500.0 / 5950.0);
+        targets.item_p25_round.insert("item_berserkers_sabatons".into(), 7);
+        targets.sunk_ratio.insert("item_satanic".into(), 0.0);
+        targets.item_p25_round.insert("item_satanic".into(), 9);
+
+        let offbuild_aug = ShopPlanAug {
+            affix_id: "affix_mana_regen".into(),
+            tier: 1,
+            has_penalty: false,
+        };
+        let cols = vec![
+            // Column 0: `PHASE BOOTS` (early transition intermediate for `item_berserkers_sabatons`)
+            // with clean Chainmail 500g + overpriced off-build Blades of Attack 700g (+250g surcharge).
+            ShopPlanColumn {
+                item_id: "item_phase_boots".into(),
+                total_price: 950,
+                pinned: Some(false),
+                header_rect: NormRect { x: 0.12, y: 0.25, w: 0.14, h: 0.10 },
+                parts: vec![
+                    ShopPlanPart {
+                        item_id: "item_chainmail".into(),
+                        price: 500,
+                        was_price: 500,
+                        owned: false,
+                        cursed: false,
+                        eldritch_text: None,
+                        rect: NormRect { x: 0.12, y: 0.40, w: 0.14, h: 0.06 },
+                        aug_rect: None,
+                        aug: None,
+                    },
+                    ShopPlanPart {
+                        item_id: "item_blades_of_attack".into(),
+                        price: 700,
+                        was_price: 700,
+                        owned: false,
+                        cursed: false,
+                        eldritch_text: None,
+                        rect: NormRect { x: 0.12, y: 0.47, w: 0.14, h: 0.06 },
+                        aug_rect: None,
+                        aug: Some(offbuild_aug.clone()),
+                    },
+                ],
+            },
+            // Column 1: `SATANIC` (late endgame item, rank 4, 0% sunk) with overpriced off-build
+            // Reaver 3150g (+350g surcharge) — MUST be silently `early_thread_blocked`, NEVER pop `PartOverpricedOffbuild`!
+            ShopPlanColumn {
+                item_id: "item_satanic".into(),
+                total_price: 5050,
+                pinned: Some(false),
+                header_rect: NormRect { x: 0.30, y: 0.25, w: 0.14, h: 0.10 },
+                parts: vec![ShopPlanPart {
+                    item_id: "item_reaver".into(),
+                    price: 3150,
+                    was_price: 3150,
+                    owned: false,
+                    cursed: false,
+                    eldritch_text: None,
+                    rect: NormRect { x: 0.30, y: 0.40, w: 0.14, h: 0.06 },
+                    aug_rect: None,
+                    aug: Some(offbuild_aug),
+                }],
+            },
+        ];
+
+        let plan = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &board,
+            targets: &targets,
+            bag: &bag,
+            item_slots: None,
+            starred_targets: &[],
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: 3500,
+            round: 2,
+            diff: 6,
+            shop_factor: 1.0,
+            lives: 3,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &[],
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            owned_augs: &[],
+            teammate_auras: None,
+            columns: cols,
+            crafts: vec![],
+            offers: vec![],
+            aug_pinned: Some(false),
+            first_aug_rect: None,
+            life_offer: None,
+            reroll: None,
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+
+        let chainmail_bought = plan.boxes.iter().any(|b| {
+            (b.rect.y - 0.40).abs() < 1e-4
+                && (b.rect.x - 0.12).abs() < 1e-4
+                && b.kind == HighlightKind::PrimaryBuy
+        });
+        assert!(
+            chainmail_bought,
+            "R2 clean Chainmail (500g) for Phase Boots intermediate must be recommended; boxes={:?}",
+            plan.boxes
+        );
+
+        let reaver_offbuild_warn = plan.boxes.iter().any(|b| {
+            (b.rect.x - 0.30).abs() < 1e-4
+                && b.kind == HighlightKind::OverpricedPartWarn
+        });
+        assert!(
+            !reaver_offbuild_warn,
+            "Early-thread-blocked late Satanic Reaver must NEVER emit PartOverpricedOffbuild"
         );
     }
 }

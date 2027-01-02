@@ -3773,8 +3773,8 @@ pub fn build_mom_overlay_scene_full_with_augs(
             let (rx0, rx1) = shop.reroll_bounds.unwrap_or((0.480, 0.590));
             let r_cx = (rx0 + rx1) * 0.5;
             let r_w = (rx1 - rx0).clamp(0.085, 0.145);
-            // Exact full-language vertical bounds: cy = 0.8185, h = 0.026 (1080p y=[870..898]).
-            (cost, free, norm_rect_from_center(r_cx, 0.8185, r_w, 0.026))
+            // Exact full-language vertical bounds: cy = 0.8235, h = 0.032 (1080p y=[872..907]).
+            (cost, free, norm_rect_from_center(r_cx, 0.8235, r_w, 0.032))
         });
 
         crate::core::midway::shop::plan_shop_overlay_with_modes(

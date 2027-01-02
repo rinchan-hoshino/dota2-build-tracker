@@ -980,9 +980,10 @@ where
             .into_any_element()
     };
 
+    let well_h = if children_nodes.is_empty() { 56.0 } else { 98.0 };
     div()
         .mx(px(6.0))
-        .h(px(98.0))
+        .h(px(well_h))
         .bg(t.well_obsidian)
         .border_l_1()
         .border_r_1()
@@ -1518,7 +1519,7 @@ where
         session.bag.iter().map(|s| s.as_str()).collect();
     let stars = session.current_stars();
 
-    let (well_el, active_slot_opt) = if let Some(ref drill_id) = props.transient.recipe_drill_item_id {
+    let (well_el, active_slot_opt, well_is_compact) = if let Some(ref drill_id) = props.transient.recipe_drill_item_id {
         if let (Some(it), Some(craft)) = (
             db.item(drill_id),
             resolve_craft_tree(
@@ -1547,6 +1548,7 @@ where
                     dispatch.clone(),
                 ),
                 Some(slot_idx),
+                craft.root.children.is_empty(),
             )
         } else {
             (
@@ -1568,6 +1570,7 @@ where
                     dispatch.clone(),
                 ),
                 Some(slot_idx),
+                focused_slot.craft.root.children.is_empty(),
             )
         }
     } else if let Some(ref flex_id) = props.transient.preview_flex_item_id {
@@ -1599,6 +1602,7 @@ where
                     dispatch.clone(),
                 ),
                 None,
+                craft.root.children.is_empty(),
             )
         } else {
             (
@@ -1620,6 +1624,7 @@ where
                     dispatch.clone(),
                 ),
                 Some(slot_idx),
+                focused_slot.craft.root.children.is_empty(),
             )
         }
     } else {
@@ -1642,6 +1647,7 @@ where
                 dispatch.clone(),
             ),
             Some(slot_idx),
+            focused_slot.craft.root.children.is_empty(),
         )
     };
 
@@ -1749,7 +1755,11 @@ where
         )
         .child(flex_capsules);
 
-    let bay_h = KIT_EXPANDED_H_DIP;
+    let bay_h = if well_is_compact {
+        KIT_EXPANDED_H_DIP - 42.0
+    } else {
+        KIT_EXPANDED_H_DIP
+    };
     div()
         .w_full()
         .min_h(px(bay_h))

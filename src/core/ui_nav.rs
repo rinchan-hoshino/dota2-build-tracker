@@ -2673,11 +2673,23 @@ mod tests {
                 assert!(badge.width() <= card.width() * 0.70 + 0.01);
                 assert!(badge.right <= card.right - 1.9);
             }
-            // Discounted / LTO card shifts straddle badge left of top-right `-20%` ribbon (~28% width)
+            // Discounted / LTO card anchors badge at bottom-right interior, 0.0 px² overlap with top-right `-20% OFF` ribbon
             let ribbon_badge = shop_card_straddle_badge_rect(card, 56.0, w, true);
-            assert!(
-                ribbon_badge.right <= card.right - card.width() * 0.28 + 0.5,
-                "Ribbon-aware badge must stay left of top-right 28% discount ribbon at {w}x{h}: {ribbon_badge:?}"
+            let top_right_ribbon = OverlayDipRect::new(
+                card.right - card.width() * 0.30,
+                card.top,
+                card.right,
+                card.top + 20.0,
+            );
+            assert_eq!(
+                ribbon_badge.intersection_area(top_right_ribbon),
+                0.0,
+                "Ribbon-aware badge must have 0.0 px² overlap with top-right discount ribbon at {w}x{h}: {ribbon_badge:?}"
+            );
+            assert_eq!(
+                ribbon_badge.intersection_area(left_icon_zone),
+                0.0,
+                "Ribbon-aware badge must have 0.0 px² overlap with left 30% icon zone at {w}x{h}"
             );
 
             // Pin badge anchored flush right (+4.0 DIP) of column `📌` pin button

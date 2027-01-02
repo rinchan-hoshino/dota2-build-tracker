@@ -1558,9 +1558,15 @@ pub fn item_name(lang: Language, item_id: &str, fallback_zh: &str, fallback_en: 
             return s.clone();
         }
     }
-    match lang {
-        Language::ZhCn | Language::ZhTw => fallback_zh.to_string(),
-        _ => fallback_en.to_string(),
+    let fb = match lang {
+        Language::ZhCn | Language::ZhTw => fallback_zh,
+        _ => fallback_en,
+    };
+    let fb_trim = fb.trim();
+    if fb_trim.is_empty() || fb_trim.starts_with("item_") {
+        humanize_item_id_fallback(item_id)
+    } else {
+        fb_trim.to_string()
     }
 }
 
@@ -1581,9 +1587,15 @@ pub fn souvenir_name(
             return s.clone();
         }
     }
-    match lang {
-        Language::ZhCn | Language::ZhTw => fallback_zh.to_string(),
-        _ => fallback_en.to_string(),
+    let fb = match lang {
+        Language::ZhCn | Language::ZhTw => fallback_zh,
+        _ => fallback_en,
+    };
+    let fb_trim = fb.trim();
+    if fb_trim.is_empty() || fb_trim.starts_with("item_") {
+        humanize_item_id_fallback(id_or_short)
+    } else {
+        fb_trim.to_string()
     }
 }
 

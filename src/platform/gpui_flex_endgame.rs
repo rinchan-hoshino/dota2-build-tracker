@@ -46,13 +46,13 @@ pub fn render_dynamic_flex_slots_panel(
     let mut panel = div()
         .w_full()
         .px(px(8.0))
-        .py(px(6.0))
+        .py(px(4.5))
         .bg(rgba_scaled(0x161220D4, t.alphas.card_alpha))
         .border_t_1()
         .border_color(rgba_scaled(0x6E563478, t.alphas.border_alpha))
         .flex()
         .flex_col()
-        .gap(px(5.0));
+        .gap(px(3.5));
 
     if dyn_slots.triggered_survival_flex && !dyn_slots.survival_flex_slots.is_empty() {
         let low_life = lives <= 1;
@@ -359,13 +359,13 @@ pub fn render_endgame_six_slotted_panel(
         div()
             .w_full()
             .px(px(8.0))
-            .py(px(6.0))
+            .py(px(4.5))
             .bg(rgba_scaled(0x14171FD8, t.alphas.card_alpha))
             .border_t_1()
             .border_color(hex_alpha(0x5A7860, t.alphas.border_alpha))
             .flex()
             .flex_col()
-            .gap(px(4.5))
+            .gap(px(3.5))
             .child(
                 div()
                     .w_full()

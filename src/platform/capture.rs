@@ -540,7 +540,7 @@ impl WindowCaptureSurface {
                 h_total += 1;
             }
         }
-        if h_total == 0 || (bright_title as f32 / h_total as f32) < 0.012 {
+        if h_total == 0 || (bright_title as f32 / h_total as f32) < 0.010 {
             return false;
         }
         let Some(body) = slice_roi(0.49, 0.670, 0.94, 0.830) else {
@@ -548,18 +548,20 @@ impl WindowCaptureSurface {
         };
         let b_sx = (body.w / 36).max(1) as usize;
         let b_sy = (body.h / 14).max(1) as usize;
-        let mut slate = 0u32;
+        let mut dark_panel = 0u32;
         let mut b_total = 0u32;
         for yy in (0..body.h).step_by(b_sy) {
             for xx in (0..body.w).step_by(b_sx) {
                 let (r, g, b) = body.px(xx, yy);
-                if r < 45.0 && g < 48.0 && b < 65.0 && b >= r {
-                    slate += 1;
+                // Count both the native 3×3 dark-slate body AND any dark Dota 2 hover tooltip
+                // covering cells/gears so hovering an augment NEVER triggers a false modal-close!
+                if r < 55.0 && g < 58.0 && b < 72.0 {
+                    dark_panel += 1;
                 }
                 b_total += 1;
             }
         }
-        b_total > 0 && (slate as f32 / b_total as f32) >= 0.55
+        b_total > 0 && (dark_panel as f32 / b_total as f32) >= 0.28
     }
 
     /// Lightweight `<0.3ms` liveness check for the central Visitor / Boss reward card modal directly
@@ -588,7 +590,8 @@ impl WindowCaptureSurface {
                 total += 1;
             }
         }
-        total > 0 && (green_wood as f32 / total as f32) >= 0.24
+        // Tolerate up to ~45% hover-tooltip / golden-glow occlusion over the 3-card region.
+        total > 0 && (green_wood as f32 / total as f32) >= 0.14
     }
 
     /// Lightweight `<0.3ms` bottom-HUD gold `+` button scan directly on the latest WGC buffer
@@ -1280,7 +1283,9 @@ pub fn spawn_midway_vision_scanner(
                     };
                     if !modal_alive {
                         modal_close_streak = modal_close_streak.saturating_add(1);
-                        if modal_close_streak >= 2 {
+                        // Require 5 consecutive ticks (~80ms) before shuttering a modal so
+                        // 1–2 frame hover animations or tooltip popups never cause overlay flicker.
+                        if modal_close_streak >= 5 {
                             last_reward_open = false;
                             last_socket_modal_open = false;
                             modal_close_streak = 0;

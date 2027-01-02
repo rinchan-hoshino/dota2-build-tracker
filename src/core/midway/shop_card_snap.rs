@@ -247,18 +247,23 @@ pub fn snap_reroll_button_horizontal_bounds(
         col_l[idx] = sum / cnt.max(1) as f32;
     }
 
-    // Search near prior_x0 and prior_x1 (±0.018) for sharp vertical bevel transitions.
-    let (sx_p0, _) = place.shop_norm_to_screen(prior_x0, 0.8185);
-    let (sx_p1, _) = place.shop_norm_to_screen(prior_x1, 0.8185);
-    let p0_i = ((sx_p0 * shot.w as f32).round() as i32 - px_lo).clamp(2, (n_cols - 3) as i32) as usize;
-    let p1_i = ((sx_p1 * shot.w as f32).round() as i32 - px_lo).clamp(2, (n_cols - 3) as i32) as usize;
+    // Search near prior_x0 and prior_x1 (±0.018) for signed button bevel transitions:
+    // - Left bevel: dark outer gap (mean luma < 38) rising into mid-bright button interior (> 45)
+    //   so bright gold digits (`2,101`) to the left of the button can NEVER hijack the left edge!
+    // - Right bevel: mid-bright button interior (> 45) falling into dark outer gap (< 38).
+    let (sx_p0, _) = place.shop_norm_to_screen(prior_x0, 0.8235);
+    let (sx_p1, _) = place.shop_norm_to_screen(prior_x1, 0.8235);
+    let p0_i = ((sx_p0 * shot.w as f32).round() as i32 - px_lo).clamp(5, (n_cols - 6) as i32) as usize;
+    let p1_i = ((sx_p1 * shot.w as f32).round() as i32 - px_lo).clamp(5, (n_cols - 6) as i32) as usize;
     let win = ((0.018 * shot.w as f32).round() as usize).max(6);
 
     let mut best_l = None;
     let mut best_l_g = 14.0f32;
-    for i in p0_i.saturating_sub(win).max(2)..=(p0_i + win).min(n_cols - 3) {
-        let g = (col_l[i + 1] - col_l[i - 1]).abs();
-        if g > best_l_g {
+    for i in p0_i.saturating_sub(win).max(5)..=(p0_i + win).min(n_cols - 6) {
+        let g = col_l[i + 1] - col_l[i - 1];
+        let out_mean = (col_l[i - 4] + col_l[i - 3] + col_l[i - 2] + col_l[i - 1]) * 0.25;
+        let in_mean = (col_l[i + 1] + col_l[i + 2] + col_l[i + 3] + col_l[i + 4]) * 0.25;
+        if g > best_l_g && out_mean < 38.0 && in_mean > 45.0 {
             best_l_g = g;
             best_l = Some(i);
         }
@@ -266,9 +271,11 @@ pub fn snap_reroll_button_horizontal_bounds(
 
     let mut best_r = None;
     let mut best_r_g = 14.0f32;
-    for i in p1_i.saturating_sub(win).max(2)..=(p1_i + win).min(n_cols - 3) {
-        let g = (col_l[i - 1] - col_l[i + 1]).abs();
-        if g > best_r_g {
+    for i in p1_i.saturating_sub(win).max(5)..=(p1_i + win).min(n_cols - 6) {
+        let g = col_l[i - 1] - col_l[i + 1];
+        let in_mean = (col_l[i - 4] + col_l[i - 3] + col_l[i - 2] + col_l[i - 1]) * 0.25;
+        let out_mean = (col_l[i + 1] + col_l[i + 2] + col_l[i + 3] + col_l[i + 4]) * 0.25;
+        if g > best_r_g && in_mean > 45.0 && out_mean < 38.0 {
             best_r_g = g;
             best_r = Some(i);
         }
@@ -595,6 +602,7 @@ sys.stdout.buffer.write(bgra)
         let cases: Vec<(&str, &str, &str, i32)> = vec![
             ("en_heropick_segA03", "/Users/rin/.rin/work/dbt-v077-match-review/keyframes_native/segA_03_07m05_hero_pick.png", "npc_dota_hero_legion_commander", 1),
             ("en_heropick_segA05", "/Users/rin/.rin/work/dbt-v077-match-review/keyframes_native/segA_05_07m12_hero_final.png", "npc_dota_hero_legion_commander", 1),
+            ("live_owner_heropick_v079_aligned", "/Users/rin/.rin/app-support/chat-media/discord/1576922429681307658/1588940345826091153/input/0-image.png", "npc_dota_hero_legion_commander", 1),
             ("zh_heropick_4k", "/Users/rin/.rin/work/fulcrum/pregame-heropick-ref.png", "npc_dota_hero_hoodwink", 1),
             ("en_shop_1005", "/Users/rin/.rin/work/dbt-v077-match-review/keyframes_native/segB/segB_1005_shop1_init.png", "npc_dota_hero_legion_commander", 2),
             ("en_shop_1212", "/Users/rin/.rin/work/dbt-v077-match-review/keyframes_native/segB/segB_1212_shop2_init.png", "npc_dota_hero_legion_commander", 3),
@@ -676,18 +684,37 @@ sys.stdout.buffer.write(bgra)
                         let (x0, y0) = place.shop_norm_to_screen(right_cx - right_w * 0.5, ct as f64);
                         let (x1, y1) = place.shop_norm_to_screen(right_cx + right_w * 0.5, (ct + ch) as f64);
                         let card = OverlayDipRect::new(x0 * w_f, y0 * h_f, x1 * w_f, y1 * h_f);
-                        let pill = shop_card_straddle_badge_rect(card, 72.0, w_f, off.lto || off.was > 0);
+                        let disp_name = if let Some(it) = db.item(&off.id) {
+                            crate::core::i18n::item_name(
+                                crate::core::i18n::Language::EnUs,
+                                &it.id,
+                                &it.zh,
+                                &it.en,
+                            )
+                        } else {
+                            crate::core::i18n::item_name_by_id(
+                                crate::core::i18n::Language::EnUs,
+                                &off.id,
+                            )
+                        };
+                        let lbl = if off.price > 0 {
+                            format!("{disp_name} · {}g", off.price)
+                        } else {
+                            disp_name
+                        };
+                        let desired_w = (lbl.chars().count() as f32 * 6.4 + 14.0).clamp(64.0, card.width() * 0.68);
+                        let pill = shop_card_straddle_badge_rect(card, desired_w, w_f, off.lto || off.was > 0);
                         items.push(serde_json::json!({
                             "kind": if off.lto { "col4_lto" } else { "col4_aug" },
-                            "label": format!("{} ({}g)", off.id, off.price),
+                            "label": lbl,
                             "rect": [card.left, card.top, card.right, card.bottom],
                             "pill": [pill.left, pill.top, pill.right, pill.bottom],
                         }));
                     }
                 }
                 if let Some((rx0, rx1)) = analysis.shop.reroll_bounds {
-                    let (sx0, sy0) = place.shop_norm_to_screen(rx0, 0.8185 - 0.013);
-                    let (sx1, sy1) = place.shop_norm_to_screen(rx1, 0.8185 + 0.013);
+                    let (sx0, sy0) = place.shop_norm_to_screen(rx0, 0.8235 - 0.016);
+                    let (sx1, sy1) = place.shop_norm_to_screen(rx1, 0.8235 + 0.016);
                     let outer = OverlayDipRect::new(sx0 * w_f - 2.0, sy0 * h_f - 2.0, sx1 * w_f + 2.0, sy1 * h_f + 2.0);
                     let pill = reroll_badge_rect(outer, 96.0, w_f);
                     items.push(serde_json::json!({

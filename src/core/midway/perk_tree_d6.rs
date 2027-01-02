@@ -1016,9 +1016,11 @@ mod tests {
         };
         let place = Place::of(PixelRect::new(0, 0, shot.w, shot.h));
         let x_shift = crate::core::midway::pregame::detect_socket_picker_x_shift_norm(&shot, &place);
+        let filled_per_slot =
+            crate::core::midway::pregame::detect_socket_picker_filled_slots(&shot, &place);
         let mut rings = Vec::new();
-        for slot_i in 0..6 {
-            for k in 0..4 {
+        for (slot_i, filled_ks) in filled_per_slot.iter().enumerate() {
+            for &k in filled_ks {
                 let nom = crate::core::midway::pregame::socket_picker_gear_rect_shifted(
                     &place, slot_i, k, x_shift,
                 );
@@ -1035,6 +1037,11 @@ mod tests {
                 rings.push(format!("{cx:.2},{cy:.2},{rad:.2}"));
             }
         }
+        assert!(
+            !rings.is_empty() && rings.len() <= 8,
+            "expected only real filled gears in m1_18 (got {}: {filled_per_slot:?})",
+            rings.len()
+        );
         let out_dir = std::path::Path::new("/Users/rin/.rin/work/dbt-v079-align-verify");
         if out_dir.exists() {
             let py_draw = "import sys; from PIL import Image, ImageDraw; im=Image.open(sys.argv[1]).convert('RGB'); d=ImageDraw.Draw(im)\nfor item in sys.argv[3].split(';'):\n cx,cy,r=map(float,item.split(',')); d.ellipse([cx-r,cy-r,cx+r,cy+r], outline=(244,196,72), width=2)\nim.crop((860,640,1850,940)).save(sys.argv[2])";

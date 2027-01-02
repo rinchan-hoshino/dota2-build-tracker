@@ -104,6 +104,26 @@ pub struct SwitchHint {
 
 /// Unified runtime session for Mode 2 (Midway of Madness).
 /// Drives both the unified side panel (DBT main window) and the full-screen transparent overlay.
+/// Hard steady-state latch for an open 3×3 Augment Socket-Picker / Upgrader modal.
+/// Once locked, hover-zoom animations or Dota 2 tooltip occlusion over individual cells/gears
+/// NEVER jump the recommended highlight ring/frame to a different slot or flicker the overlay off.
+#[derive(Debug, Clone)]
+struct LatchedSocketPicker {
+    mode: pregame::SocketPickerMode,
+    affix_id: String,
+    overlay: pregame::SocketPickerOverlay,
+    miss_streak: u8,
+}
+
+/// Hard steady-state latch for an open 3-pick-1 Visitor / Augment Reward modal.
+/// Prevents hover-glow / tooltip OCR dropout from flipping `pick_idx` or flickering cards off.
+#[derive(Debug, Clone)]
+struct LatchedReward {
+    npc_en: String,
+    overlay: RewardOverlayState,
+    miss_streak: u8,
+}
+
 #[derive(Debug, Clone)]
 pub struct MidwaySession {
     pub hero_npc: String,
@@ -154,6 +174,12 @@ pub struct MidwaySession {
     pending_socket_picker_baseline: HashMap<String, u8>,
     /// Observed host item whose filled socket count increased while the 3×3 socket picker was open.
     pending_socket_picker_host: Option<String>,
+    /// Hard steady-state latch for an active 3×3 augment modal (prevents hover/tooltip jumping).
+    latched_socket_picker: Option<LatchedSocketPicker>,
+    /// Hard steady-state latch for an active 3-pick-1 visitor/augment reward modal.
+    latched_reward: Option<LatchedReward>,
+    /// Set by `apply_mom_analysis` right before `recompute` so latch miss counters only tick on fresh OCR frames.
+    pending_ocr_latch_tick: bool,
     /// Equal 5-dimension cross-match favorites (`§2.1`: items, augments, skill_prio, souvenirs, heroes/archetypes).
     pub midway_prefs: MidwayPrefs,
     /// Active selected archetype (auto-selected from opening recommendation unless manually switched).
@@ -306,6 +332,9 @@ impl MidwaySession {
             pending_socket_picker_aug: None,
             pending_socket_picker_baseline: HashMap::new(),
             pending_socket_picker_host: None,
+            latched_socket_picker: None,
+            latched_reward: None,
+            pending_ocr_latch_tick: false,
             midway_prefs,
             selected_archetype: arch,
             archetype_manually_pinned: starred_locked,
@@ -755,6 +784,8 @@ impl MidwaySession {
             self.selected_archetype = cap.role_archetype;
             self.archetype_manually_pinned = true;
             self.manual_archetype_locked = true;
+            self.latched_socket_picker = None;
+            self.latched_reward = None;
             if self
                 .switch_hint
                 .as_ref()
@@ -882,6 +913,8 @@ impl MidwaySession {
     pub fn clear_modals_fast(&mut self) {
         self.overlay.reward = None;
         self.overlay.socket_picker = None;
+        self.latched_socket_picker = None;
+        self.latched_reward = None;
         if let Some(ref mut a) = self.last_mom_analysis {
             a.reward = None;
             a.raw_reward = None;
@@ -930,6 +963,8 @@ impl MidwaySession {
                 self.shifty_armed_round = None;
                 self.tracked_augs.clear();
                 self.pending_socket_picker_aug = None;
+                self.latched_socket_picker = None;
+                self.latched_reward = None;
                 self.estimated_used_sockets.clear();
                 self.prev_gsi_bag.clear();
                 self.temp_shard_until_round = None;
@@ -1114,6 +1149,8 @@ impl MidwaySession {
         self.estimated_used_sockets.clear();
         self.tracked_augs.clear();
         self.pending_socket_picker_aug = None;
+        self.latched_socket_picker = None;
+        self.latched_reward = None;
         self.souvenirs.clear();
         self.last_visual_souvenirs = None;
         self.last_hud_visual_souvenirs = None;
@@ -1586,6 +1623,8 @@ impl MidwaySession {
                 self.shifty_armed_round = None;
                 self.tracked_augs.clear();
                 self.pending_socket_picker_aug = None;
+                self.latched_socket_picker = None;
+                self.latched_reward = None;
                 self.estimated_used_sockets.clear();
                 self.prev_gsi_bag.clear();
                 self.temp_shard_until_round = None;
@@ -1976,47 +2015,53 @@ impl MidwaySession {
                 self.pending_socket_picker_baseline.clear();
                 self.pending_socket_picker_host = None;
             }
-        } else if let Some((affix_id, tier)) = self.pending_socket_picker_aug.take() {
-            if affix_id == "__cleanse_tool__" {
-                // Cleanse modal closed: remove one tracked Eldritch curse entry (further calibrated on next scan).
-                if let Some(pos) = self
-                    .tracked_augs
-                    .iter()
-                    .position(|a| crate::core::midway::data::is_eldritch_curse_affix_id(&a.id))
-                {
-                    self.tracked_augs.remove(pos);
-                }
-                self.pending_socket_picker_baseline.clear();
-                self.pending_socket_picker_host = None;
-            } else {
-                // Modal just closed: bind `OwnAug.on` to the real host item whose filled socket count
-                // increased (comparing post-close `bar_item_sockets` or in-modal `slot_gears` delta
-                // against `pending_socket_picker_baseline`) so selling a transition item clears `owned_skill_stacks`!
-                let mut detected_host = self.pending_socket_picker_host.take();
-                if detected_host.is_none() && !self.bar_item_sockets.is_empty() {
-                    let mut bar_counts: HashMap<&str, u8> = HashMap::new();
-                    for (iid, used, _empty) in &self.bar_item_sockets {
-                        let entry = bar_counts.entry(iid.as_str()).or_insert(0);
-                        *entry = entry.saturating_add(*used);
+        } else if self
+            .latched_socket_picker
+            .as_ref()
+            .is_none_or(|l| l.miss_streak >= 2)
+        {
+            if let Some((affix_id, tier)) = self.pending_socket_picker_aug.take() {
+                if affix_id == "__cleanse_tool__" {
+                    // Cleanse modal closed: remove one tracked Eldritch curse entry (further calibrated on next scan).
+                    if let Some(pos) = self
+                        .tracked_augs
+                        .iter()
+                        .position(|a| crate::core::midway::data::is_eldritch_curse_affix_id(&a.id))
+                    {
+                        self.tracked_augs.remove(pos);
                     }
-                    for (iid, used) in bar_counts {
-                        let base = self
-                            .pending_socket_picker_baseline
-                            .get(iid)
-                            .copied()
-                            .unwrap_or(0);
-                        if used > base {
-                            detected_host = Some(iid.to_string());
-                            break;
+                    self.pending_socket_picker_baseline.clear();
+                    self.pending_socket_picker_host = None;
+                } else {
+                    // Modal just closed: bind `OwnAug.on` to the real host item whose filled socket count
+                    // increased (comparing post-close `bar_item_sockets` or in-modal `slot_gears` delta
+                    // against `pending_socket_picker_baseline`) so selling a transition item clears `owned_skill_stacks`!
+                    let mut detected_host = self.pending_socket_picker_host.take();
+                    if detected_host.is_none() && !self.bar_item_sockets.is_empty() {
+                        let mut bar_counts: HashMap<&str, u8> = HashMap::new();
+                        for (iid, used, _empty) in &self.bar_item_sockets {
+                            let entry = bar_counts.entry(iid.as_str()).or_insert(0);
+                            *entry = entry.saturating_add(*used);
+                        }
+                        for (iid, used) in bar_counts {
+                            let base = self
+                                .pending_socket_picker_baseline
+                                .get(iid)
+                                .copied()
+                                .unwrap_or(0);
+                            if used > base {
+                                detected_host = Some(iid.to_string());
+                                break;
+                            }
                         }
                     }
+                    self.pending_socket_picker_baseline.clear();
+                    self.tracked_augs.push(OwnAug {
+                        id: affix_id,
+                        tier,
+                        on: detected_host,
+                    });
                 }
-                self.pending_socket_picker_baseline.clear();
-                self.tracked_augs.push(OwnAug {
-                    id: affix_id,
-                    tier,
-                    on: detected_host,
-                });
             }
         }
 
@@ -2240,6 +2285,7 @@ impl MidwaySession {
         };
 
         self.last_mom_analysis = Some(analysis);
+        self.pending_ocr_latch_tick = true;
         self.recompute(db, now_ms);
     }
 
@@ -2644,6 +2690,87 @@ impl MidwaySession {
                 &self.tracked_augs,
                 &self.teammate_auras,
             );
+            let scan_key = analysis
+                .socket_picker_scan
+                .as_ref()
+                .map(|s| (s.mode, s.affix_id.clone()));
+            let from_ocr = std::mem::take(&mut self.pending_ocr_latch_tick);
+            if self.augments_mode().is_kit() {
+                if let (Some(sp), Some((mode, affix_id))) =
+                    (self.overlay.socket_picker.clone(), scan_key)
+                {
+                    let same_session = self.latched_socket_picker.as_ref().is_some_and(|l| {
+                        l.mode == mode
+                            && (mode != pregame::SocketPickerMode::Apply || l.affix_id == affix_id)
+                    });
+                    if same_session {
+                        if let Some(ref mut l) = self.latched_socket_picker {
+                            // Keep target rect, cell_rect, kind & tag 100% locked against hover/tooltip jumping;
+                            // only refresh non-positional `tooltip_occluded` fade state.
+                            l.overlay.tooltip_occluded = sp.tooltip_occluded;
+                            l.miss_streak = 0;
+                            self.overlay.socket_picker = Some(l.overlay.clone());
+                        }
+                    } else {
+                        self.latched_socket_picker = Some(LatchedSocketPicker {
+                            mode,
+                            affix_id,
+                            overlay: sp,
+                            miss_streak: 0,
+                        });
+                    }
+                    self.latched_reward = None;
+                } else if let Some(ref mut l) = self.latched_socket_picker {
+                    if from_ocr {
+                        l.miss_streak = l.miss_streak.saturating_add(1);
+                    }
+                    if l.miss_streak <= 2 {
+                        self.overlay.socket_picker = Some(l.overlay.clone());
+                        self.overlay.reward = None;
+                        self.overlay.shop_open = false;
+                    } else {
+                        self.latched_socket_picker = None;
+                    }
+                }
+            } else {
+                self.latched_socket_picker = None;
+            }
+
+            if self.overlay.socket_picker.is_none() {
+                if let Some(rew) = self.overlay.reward.clone() {
+                    let same_modal = self.latched_reward.as_ref().is_some_and(|l| {
+                        l.npc_en == rew.npc_en
+                            && l.overlay.cards.len() >= rew.cards.len()
+                            && rew
+                                .cards
+                                .iter()
+                                .any(|c| l.overlay.cards.iter().any(|lc| lc.id == c.id))
+                    });
+                    if same_modal {
+                        if let Some(ref mut l) = self.latched_reward {
+                            l.miss_streak = 0;
+                            self.overlay.reward = Some(l.overlay.clone());
+                        }
+                    } else {
+                        self.latched_reward = Some(LatchedReward {
+                            npc_en: rew.npc_en.clone(),
+                            overlay: rew,
+                            miss_streak: 0,
+                        });
+                    }
+                } else if let Some(ref mut l) = self.latched_reward {
+                    if from_ocr {
+                        l.miss_streak = l.miss_streak.saturating_add(1);
+                    }
+                    if l.miss_streak <= 2 {
+                        self.overlay.reward = Some(l.overlay.clone());
+                        self.overlay.shop_open = false;
+                    } else {
+                        self.latched_reward = None;
+                    }
+                }
+            }
+
             if self.overlay.shop_open {
                 self.overlay.held_visitor_item_id = held_item_id;
             }
@@ -6970,5 +7097,172 @@ mod tests {
             sess.held_visitor_items.is_empty(),
             "Ditto must never record a 2-round held_visitor_item"
         );
+    }
+
+    #[test]
+    fn modal_latch_holds_socket_picker_and_reward_steady_under_hover_and_tooltip_dropout() {
+        use crate::core::midway::mom_engine::{
+            CombatSignal, MomFrameAnalysis, RawSocketPickerScan, RewardCardOverlay,
+            RewardReasonTag,
+        };
+        use crate::core::midway::mom_place::PixelRect;
+        use crate::core::midway::pregame::{ScannedSocketGear, SocketPickerMode};
+
+        const DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
+        let db = MidwayDb::from_json(DATA_BYTES).unwrap();
+        let mut sess = MidwaySession::new(&db, Default::default(), false);
+        sess.select_hero(&db, "npc_dota_hero_legion_commander");
+        sess.item_slots[0] = Some("item_desolator".to_string());
+        sess.item_slots[1] = Some("item_satanic".to_string());
+        sess.bag = vec!["item_desolator".to_string(), "item_satanic".to_string()];
+        let base_slots = sess.item_slots.clone();
+
+        let mk_upgrade_frame = |slot0_tier: u8, slot1_tier: u8, occluded0: bool| -> MomFrameAnalysis {
+            let mut detailed: [Vec<ScannedSocketGear>; 9] = Default::default();
+            if slot0_tier > 0 {
+                detailed[0].push(ScannedSocketGear {
+                    socket_k: 0,
+                    tier: slot0_tier,
+                    is_pure_eldritch: false,
+                    is_cursed: false,
+                    matched_icon_id: None,
+                });
+            }
+            if slot1_tier > 0 {
+                detailed[1].push(ScannedSocketGear {
+                    socket_k: 0,
+                    tier: slot1_tier,
+                    is_pure_eldritch: false,
+                    is_cursed: false,
+                    matched_icon_id: None,
+                });
+            }
+            let mut occ = [false; 9];
+            occ[0] = occluded0;
+            MomFrameAnalysis {
+                shop: Default::default(),
+                reward: None,
+                raw_reward: None,
+                hero_pick_scan: None,
+                perk_modal_scan: None,
+                socket_picker_scan: Some(RawSocketPickerScan {
+                    mode: SocketPickerMode::Upgrade,
+                    affix_id: String::new(),
+                    affix_zh: String::new(),
+                    tier: 0,
+                    frame_rect: PixelRect::new(0, 0, 1920, 1080),
+                    x_shift: 0.00781,
+                    slot_gears: None,
+                    detailed_gears: Some(detailed),
+                    tooltip_occluded_slots: occ,
+                    snapped_gear_rects: None,
+                }),
+                item_slots: base_slots.clone(),
+                has_shard: false,
+                has_scepter: false,
+                has_live_frame: true,
+                souvenirs: Vec::new(),
+                souvenirs_high_conf: Vec::new(),
+                mates: Vec::new(),
+                lives: Some(3),
+                teammate_inv: Vec::new(),
+                bar_item_sockets: Vec::new(),
+                bar_slot_dots: [(0, 0); 6],
+                round: Some((6, false)),
+                in_combat: false,
+                combat_signal: CombatSignal::ExplicitSafe,
+                hero_from_screen: None,
+                screen_lines: Vec::new(),
+                hud_plus_buttons: Vec::new(),
+            }
+        };
+
+        // Frame 1: Upgrade modal opens; slot 0 gear is locked as target.
+        sess.apply_mom_analysis(&db, mk_upgrade_frame(2, 1, false), 1000);
+        let locked = sess
+            .overlay
+            .socket_picker
+            .clone()
+            .expect("upgrade socket picker must be open");
+        assert!(!locked.tooltip_occluded);
+
+        // Frame 2: Mouse hovers slot 0 -> Dota 2 tooltip covers slot 0's gear so scanner drops slot 0
+        // and only sees slot 1. Latch MUST keep target rect 100% locked on slot 0 (zero jump!).
+        sess.apply_mom_analysis(&db, mk_upgrade_frame(0, 1, true), 1100);
+        let after_hover = sess
+            .overlay
+            .socket_picker
+            .clone()
+            .expect("latched socket picker must stay visible on hover");
+        assert_eq!(after_hover.rect, locked.rect, "target rect must NEVER jump under hover tooltip");
+        assert_eq!(after_hover.cell_rect, locked.cell_rect);
+
+        // Frame 3: Single-frame OCR dropout (`socket_picker_scan = None`): latch holds steady.
+        let mut drop_frame = mk_upgrade_frame(0, 0, false);
+        drop_frame.socket_picker_scan = None;
+        sess.apply_mom_analysis(&db, drop_frame.clone(), 1200);
+        assert_eq!(
+            sess.overlay.socket_picker.as_ref().map(|s| s.rect),
+            Some(locked.rect),
+            "1-frame OCR dropout must not flicker modal off"
+        );
+
+        // Explicit fast close clears latch immediately.
+        sess.clear_modals_fast();
+        assert!(sess.overlay.socket_picker.is_none());
+
+        // Also verify 3-pick-1 reward latch holds `pick_idx` steady under partial card dropout.
+        let mk_reward_frame = |cards: Vec<RewardCardOverlay>, pick_idx: Option<usize>| -> MomFrameAnalysis {
+            let mut f = drop_frame.clone();
+            f.reward = Some(RewardOverlayState {
+                npc_zh: "嘟奇".to_string(),
+                npc_en: "Doozy".to_string(),
+                cards,
+                pick_idx,
+                skip: false,
+                banner: None,
+            });
+            f
+        };
+        let c0 = RewardCardOverlay {
+            id: "card_a".to_string(),
+            name_zh: "A".to_string(),
+            x: 0.30,
+            y: 0.45,
+            card_w: 0.14,
+            raw_win_delta: 5.0,
+            win_delta: 5.0,
+            reason: RewardReasonTag::None,
+        };
+        let c1 = RewardCardOverlay {
+            id: "card_b".to_string(),
+            name_zh: "B".to_string(),
+            x: 0.50,
+            y: 0.45,
+            card_w: 0.14,
+            raw_win_delta: 1.0,
+            win_delta: 1.0,
+            reason: RewardReasonTag::None,
+        };
+        let c2 = RewardCardOverlay {
+            id: "card_c".to_string(),
+            name_zh: "C".to_string(),
+            x: 0.70,
+            y: 0.45,
+            card_w: 0.14,
+            raw_win_delta: -2.0,
+            win_delta: -2.0,
+            reason: RewardReasonTag::None,
+        };
+        sess.apply_mom_analysis(&db, mk_reward_frame(vec![c0, c1.clone(), c2.clone()], Some(0)), 1300);
+        assert_eq!(sess.overlay.reward.as_ref().unwrap().pick_idx, Some(0));
+
+        // Hover obscures card_a so OCR only reads 2 cards and tries to flip pick to card_b:
+        // Latch MUST hold all 3 cards and pick_idx == Some(0)!
+        sess.apply_mom_analysis(&db, mk_reward_frame(vec![c1, c2], Some(0)), 1400);
+        let rew_after = sess.overlay.reward.as_ref().unwrap();
+        assert_eq!(rew_after.cards.len(), 3);
+        assert_eq!(rew_after.pick_idx, Some(0));
+        assert_eq!(rew_after.cards[0].id, "card_a");
     }
 }
