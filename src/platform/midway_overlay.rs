@@ -967,7 +967,7 @@ pub fn render_midway_overlay(
         draw_text_simple(dc, gfx, &note, &f_sub, pill, TEXT_MUTED);
     }
 
-    // 5. 2-round visitor-custody reminder banner (Ditto / Shifty) above shop frame
+    // 5. 2-round visitor-custody reminder banner (Shifty) above shop frame
     if let Some(ref held_item_id) = scene.held_visitor_item_id {
         let held_lbl = format_held_visitor_note(lang, held_item_id);
         let frame_top_anchor = shop_norm_to_dip_rect(

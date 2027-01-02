@@ -368,7 +368,7 @@ pub struct RecommendedKit {
     pub selected: bool,
 }
 
-/// An item temporarily held by a 2-round item-custody visitor (e.g. Ditto).
+/// An item temporarily held by a 2-round item-custody visitor (Shifty / AugmentSmith).
 /// Treated as temporarily owned for shop recommendations so neither the item nor its parts are re-bought.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldVisitorItem {

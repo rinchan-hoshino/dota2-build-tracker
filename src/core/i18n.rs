@@ -1929,7 +1929,7 @@ pub fn format_save_gold_note(lang: Language, item_id: &str) -> String {
     }
 }
 
-/// Format 2-round visitor-custody reminder banner (Ditto / Shifty) in shop overlay.
+/// Format 2-round visitor-custody reminder banner (Shifty) in shop overlay.
 pub fn format_held_visitor_note(lang: Language, item_id: &str) -> String {
     let item = item_name_by_id(lang, item_id);
     match lang {
@@ -2417,6 +2417,10 @@ pub fn format_reward_reason(
         RewardReasonTag::CustodyGoodAugments => pick([
             "需带强力强化 · 暂存2回合", "需帶強力強化 · 暫存2回合", "Good Aug Item (2 Rds)", "Сильное усил. (2 раунда)", "良強化装備(2R預け)",
             "좋은 강화 장비(2R 보관)", "Gutes Aug-Item (2 Rd.)", "Bon objet (garde 2 tr.)", "Objeto fuerte (2 rondas)", "Item forte (guarda 2 rd.)",
+        ]),
+        RewardReasonTag::InstantDuplicateAugment => pick([
+            "当场复制强力强化", "當場複製強力強化", "Instant Aug Copy", "Мгновенная копия усил.", "強化を即時複製",
+            "강화 즉시 복제", "Sofort-Verst.-Kopie", "Copie d'amél. immédiate", "Copia instant. de mejora", "Cópia instant. de melhora",
         ]),
         RewardReasonTag::CustodyEmptySockets => pick([
             "需多孔空槽 · 暂存2回合", "需多孔空槽 · 暫存2回合", "Empty-Socket Item (2 Rds)", "Пустые слоты (2 раунда)", "空き孔装備(2R預け)",
@@ -3863,6 +3867,7 @@ mod tests {
             RewardReasonTag::CostsOneMaxLife,
             RewardReasonTag::DiscountCostsLife,
             RewardReasonTag::CustodyGoodAugments,
+            RewardReasonTag::InstantDuplicateAugment,
             RewardReasonTag::CustodyEmptySockets,
             RewardReasonTag::LowLivesCustodyRisk,
             RewardReasonTag::RerollWeakAugments,

@@ -71,19 +71,6 @@ fn has_scroll_of_aghanim_in_bag(bag: &[String], slots: &[Option<String>; 9]) -> 
     bag.iter().any(|id| id == SCROLL) || slots.iter().any(|s| s.as_deref() == Some(SCROLL))
 }
 
-/// Check whether an OCR/localized visitor name refers to Ditto (2-round item-custody visitor).
-pub fn is_ditto_visitor_name(name: &str) -> bool {
-    let lower = name.trim().to_lowercase();
-    if lower.is_empty() {
-        return false;
-    }
-    lower == "ditto"
-        || lower.contains("ditto")
-        || lower.contains("复印哥")
-        || lower.contains("複印哥")
-        || lower.contains("迪托")
-}
-
 /// Check whether an OCR/localized visitor name refers to Shifty (`老滑头` / `AugmentSmith`,
 /// 2-round item-custody visitor that fills empty augment slots).
 pub fn is_shifty_visitor_name(name: &str) -> bool {
@@ -180,12 +167,12 @@ pub struct MidwaySession {
     /// True once Stage 1 Rubick is detected (or Tome of Aghanim is held in bag),
     /// surfacing the optional manual-click Aghanim archetype capsule without auto-switching.
     pub rubick_stage1_seen: bool,
-    /// Items temporarily held by a 2-round custody visitor (e.g. Ditto).
+    /// Items temporarily held by a 2-round custody visitor (Shifty / AugmentSmith).
     /// Treated as temporarily owned for shop recommendations; auto-cleared on return, expiry, or new match.
     pub held_visitor_items: Vec<HeldVisitorItem>,
-    /// Round when a Ditto visitor popup was observed (arms automatic GSI bag-removal capture).
-    ditto_armed_round: Option<i32>,
-    /// Previous live GSI bag & gold for detecting Ditto custody handover & Rubick Tome/Scroll consumption.
+    /// Round when a Shifty visitor popup was observed (arms automatic GSI bag-removal capture).
+    shifty_armed_round: Option<i32>,
+    /// Previous live GSI bag & gold for detecting Shifty custody handover & Rubick Tome/Scroll consumption.
     prev_gsi_bag: Vec<String>,
     prev_gsi_gold: i32,
     prev_gsi_has_shard: bool,
@@ -316,7 +303,7 @@ impl MidwaySession {
             visible_archetypes: Vec::new(),
             rubick_stage1_seen: false,
             held_visitor_items: Vec::new(),
-            ditto_armed_round: None,
+            shifty_armed_round: None,
             prev_gsi_bag: Vec::new(),
             prev_gsi_gold: 600,
             prev_gsi_has_shard: false,
@@ -894,7 +881,7 @@ impl MidwaySession {
                 self.round_confirmed = false;
                 self.rubick_stage1_seen = false;
                 self.held_visitor_items.clear();
-                self.ditto_armed_round = None;
+                self.shifty_armed_round = None;
                 self.tracked_augs.clear();
                 self.pending_socket_picker_aug = None;
                 self.estimated_used_sockets.clear();
@@ -1096,7 +1083,7 @@ impl MidwaySession {
         self.opening_auto_switched = false;
         self.rubick_stage1_seen = false;
         self.held_visitor_items.clear();
-        self.ditto_armed_round = None;
+        self.shifty_armed_round = None;
         self.prev_gsi_bag.clear();
         self.prev_gsi_gold = 600;
         self.prev_gsi_has_shard = false;
@@ -1126,7 +1113,7 @@ impl MidwaySession {
         self.recompute(db, now_ms);
     }
 
-    /// Record an item temporarily held by a 2-round custody visitor (e.g. Ditto).
+    /// Record an item temporarily held by a 2-round custody visitor (Shifty / AugmentSmith).
     /// Auto-expires after `taken_round + 2` or as soon as the item returns to the player's bag.
     pub fn record_visitor_held_item(&mut self, db: &MidwayDb, item_id: &str, taken_round: i32) {
         let canonical = db.item(item_id).map(|i| i.id.as_str()).unwrap_or(item_id);
@@ -1178,7 +1165,7 @@ impl MidwaySession {
 
     /// Combined bag for shop recommendation / craft-tree ownership checks:
     /// includes real GSI bag plus temporarily visitor-held items so the shop never re-recommends
-    /// buying a held item or its components while Ditto is holding it.
+    /// buying a held item or its components while Shifty is holding it.
     pub fn effective_bag_with_held(&self) -> Vec<String> {
         let mut out = self.bag.clone();
         for h in &self.held_visitor_items {
@@ -1421,7 +1408,7 @@ impl MidwaySession {
 
             // Synchronize `tracked_augs` on bag removals/upgrades:
             // - If a removed component was upgraded into a newly added higher-tier item, migrate its `on` host.
-            // - If a removed item was genuinely sold/scrapped (not held by Ditto/Shifty and not upgraded),
+            // - If a removed item was genuinely sold/scrapped (not held by Shifty and not upgraded),
             //   prune its attached augments so `owned_skill_stacks` reflects the real live inventory!
             if !prev_bag.is_empty() && self.bag != prev_bag {
                 let held_ids: HashSet<&str> = self
@@ -1457,10 +1444,10 @@ impl MidwaySession {
                 }
             }
 
-            // Detect 2-round item-custody handover (Ditto & Shifty): while armed in the same round,
+            // Detect 2-round item-custody handover (Shifty / AugmentSmith): while armed in the same round,
             // a socketed finished item disappears from bag without a gold gain (not scrapped/sold)
             // and without crafting a new finished item.
-            if let Some(armed_r) = self.ditto_armed_round {
+            if let Some(armed_r) = self.shifty_armed_round {
                 if !shop_open && (self.round - armed_r).abs() <= 1 && self.gold <= prev_gold {
                     let removed: Vec<&String> = prev_bag
                         .iter()
@@ -1477,10 +1464,10 @@ impl MidwaySession {
                         let taken_id = removed[0].clone();
                         let r = self.round;
                         self.record_visitor_held_item(db, &taken_id, r);
-                        self.ditto_armed_round = None;
+                        self.shifty_armed_round = None;
                     }
                 } else if self.round > armed_r + 1 {
-                    self.ditto_armed_round = None;
+                    self.shifty_armed_round = None;
                 }
             }
 
@@ -1545,7 +1532,7 @@ impl MidwaySession {
                 self.round_confirmed = false;
                 self.rubick_stage1_seen = false;
                 self.held_visitor_items.clear();
-                self.ditto_armed_round = None;
+                self.shifty_armed_round = None;
                 self.tracked_augs.clear();
                 self.pending_socket_picker_aug = None;
                 self.estimated_used_sockets.clear();
@@ -1959,17 +1946,15 @@ impl MidwaySession {
             }
         }
 
-        // Detect 2-round item-custody visitors (Ditto & Shifty) & Rubick dialog sightings
+        // Detect 2-round item-custody visitor (Shifty / AugmentSmith) & Rubick dialog sightings
         let saw_custody_visitor = analysis.reward.as_ref().is_some_and(|r| {
-            is_ditto_visitor_name(&r.npc_en)
-                || is_ditto_visitor_name(&r.npc_zh)
-                || is_shifty_visitor_name(&r.npc_en)
-                || is_shifty_visitor_name(&r.npc_zh)
-        }) || analysis.raw_reward.as_ref().is_some_and(|r| {
-            is_ditto_visitor_name(&r.npc) || is_shifty_visitor_name(&r.npc)
-        });
+            is_shifty_visitor_name(&r.npc_en) || is_shifty_visitor_name(&r.npc_zh)
+        }) || analysis
+            .raw_reward
+            .as_ref()
+            .is_some_and(|r| is_shifty_visitor_name(&r.npc));
         if saw_custody_visitor {
-            self.ditto_armed_round = Some(self.round);
+            self.shifty_armed_round = Some(self.round);
         }
         let saw_any_rubick = analysis.reward.as_ref().is_some_and(|r| {
             is_rubick_visitor_name(&r.npc_en)
@@ -2456,6 +2441,29 @@ impl MidwaySession {
                 .map(|k| k.slots.iter().map(|s| s.item_id.clone()).collect())
                 .unwrap_or_default()
         };
+        let remaining_kit_gold: i32 = if self.items_mode().is_custom() {
+            let all_items = self.board.all_optional_items();
+            active_kit_items
+                .iter()
+                .filter_map(|item_id| {
+                    all_items
+                        .iter()
+                        .find(|it| &it.item_id == item_id && !it.craft.completed)
+                        .map(|it| it.craft.remaining_gold_needed.max(0))
+                })
+                .sum()
+        } else {
+            self.board
+                .active_kit()
+                .map(|k| {
+                    k.slots
+                        .iter()
+                        .filter(|s| !s.owned)
+                        .map(|s| s.craft.remaining_gold_needed.max(0))
+                        .sum()
+                })
+                .unwrap_or(0)
+        };
         let rew_ctx = RewardDecisionCtx {
             bag: &self.bag,
             bag_known: self.live_match_active || !self.bag.is_empty() || !self.bar_item_sockets.is_empty(),
@@ -2472,6 +2480,9 @@ impl MidwaySession {
             owned_skill_stacks: &owned_stacks,
             starred_augments: &active_starred_augs,
             augments_mode: self.augments_mode(),
+            gold_known: self.live_match_active,
+            current_gold: self.gold,
+            remaining_kit_gold,
         };
 
         if let Some(ref mut rew) = self.reward {
@@ -5602,7 +5613,7 @@ mod tests {
             raw_state: "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string(),
         };
 
-        // 1. Ditto 2-round item custody
+        // 1. Shifty (AugmentSmith) 2-round item custody
         let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
         sess.round = 5;
         sess.apply_gsi(
@@ -5612,16 +5623,16 @@ mod tests {
         );
         sess.toggle_star(&db, "item_satanic");
 
-        // Observe Ditto visitor popup
-        let ditto_analysis = MomFrameAnalysis {
+        // Observe Shifty visitor popup
+        let shifty_analysis = MomFrameAnalysis {
             shop: ShopRead::default(),
             raw_reward: None,
             reward: Some(RewardOverlayState {
-                npc_en: "Ditto".to_string(),
-                npc_zh: "迪托".to_string(),
+                npc_en: "AugmentSmith".to_string(),
+                npc_zh: "Shifty".to_string(),
                 cards: vec![RewardCardOverlay {
-                    id: "give".to_string(),
-                    name_zh: "寄存物品".to_string(),
+                    id: "fill".to_string(),
+                    name_zh: "Fill Augment Slots".to_string(),
                     x: 0.5,
                     y: 0.5,
                     card_w: 0.145,
@@ -5654,9 +5665,9 @@ mod tests {
             screen_lines: Vec::new(),
             hud_plus_buttons: Vec::new(),
         };
-        sess.apply_mom_analysis(&db, ditto_analysis, 1100);
+        sess.apply_mom_analysis(&db, shifty_analysis, 1100);
 
-        // Next GSI tick: Satanic disappears from bag with unchanged gold (handed to Ditto, not sold)
+        // Next GSI tick: Satanic disappears from bag with unchanged gold (handed to Shifty, not sold)
         sess.apply_gsi(
             &db,
             &mk_gsi(vec!["item_boots".to_string()], 800, false, false, "m1"),
@@ -5668,10 +5679,10 @@ mod tests {
             sess.held_visitor_notice_zh().as_deref(),
             Some("访客寄存 · 撒旦之邪力")
         );
-        // ActiveTargets must NOT recommend re-buying Satanic while held by Ditto!
+        // ActiveTargets must NOT recommend re-buying Satanic while held by Shifty!
         assert!(
             sess.effective_bag_with_held().iter().any(|id| id == "item_satanic"),
-            "effective_bag_with_held must include Ditto-held item"
+            "effective_bag_with_held must include Shifty-held item"
         );
         let active = crate::core::midway::shop::derive_active_targets(&sess.board, &db, 0);
         assert!(
@@ -6725,5 +6736,108 @@ mod tests {
         assert_eq!(sess.item_slots[2].as_deref(), Some("item_dc_ballista"));
         assert_eq!(sess.item_slots[3].as_deref(), Some("item_dc_spell_prism"));
         assert_eq!(sess.item_slots[4].as_deref(), Some("item_power_treads"));
+    }
+
+    #[test]
+    fn v077_ditto_does_not_arm_two_round_item_custody() {
+        use crate::core::midway::mom::read::ShopRead;
+        use crate::core::midway::mom_engine::{CombatSignal, RewardCardOverlay, RewardOverlayState};
+
+        const DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
+        let db = MidwayDb::from_json(DATA_BYTES).expect("baked midway_data.json must parse");
+
+        let mk_gsi = |items: Vec<String>, gold: i32| GsiSnapshot {
+            phase: GamePhase::InGame,
+            my_side: None,
+            my_hero_id: None,
+            my_hero_npc: Some("npc_dota_hero_ursa".to_string()),
+            custom_game_name: Some("dark_carnival".to_string()),
+            match_id: Some("v077_ditto_no_custody".to_string()),
+            gold: Some(gold),
+            items,
+            has_shard: false,
+            has_scepter: false,
+            is_spectator: false,
+            draft: None,
+            spectator_radiant_heroes: [None; 5],
+            spectator_dire_heroes: [None; 5],
+            mom_game: crate::core::midway::mom::game::Game::default(),
+            raw_state: "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string(),
+        };
+
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
+        sess.round = 14;
+        sess.round_confirmed = true;
+        sess.apply_gsi(
+            &db,
+            &mk_gsi(vec!["item_satanic".to_string(), "item_boots".to_string()], 5831),
+            1000,
+        );
+
+        let ditto_analysis = MomFrameAnalysis {
+            shop: ShopRead::default(),
+            raw_reward: None,
+            reward: Some(RewardOverlayState {
+                npc_en: "Ditto".to_string(),
+                npc_zh: "Ditto".to_string(),
+                cards: vec![
+                    RewardCardOverlay {
+                        id: "duplicate".to_string(),
+                        name_zh: "Duplicate Augment".to_string(),
+                        x: 0.35,
+                        y: 0.5,
+                        card_w: 0.145,
+                        raw_win_delta: 0.0,
+                        win_delta: 0.0,
+                        reason: crate::core::midway::mom_engine::RewardReasonTag::None,
+                    },
+                    RewardCardOverlay {
+                        id: "leave".to_string(),
+                        name_zh: "Leave".to_string(),
+                        x: 0.65,
+                        y: 0.5,
+                        card_w: 0.145,
+                        raw_win_delta: 0.0,
+                        win_delta: 0.0,
+                        reason: crate::core::midway::mom_engine::RewardReasonTag::None,
+                    },
+                ],
+                pick_idx: None,
+                skip: false,
+                banner: None,
+            }),
+            hero_pick_scan: None,
+            perk_modal_scan: None,
+            socket_picker_scan: None,
+            item_slots: Default::default(),
+            has_shard: false,
+            has_scepter: false,
+            has_live_frame: true,
+            souvenirs: Vec::new(),
+            souvenirs_high_conf: Vec::new(),
+            mates: Vec::new(),
+            lives: Some(3),
+            teammate_inv: Vec::new(),
+            bar_item_sockets: vec![("item_satanic".to_string(), 2, 0)],
+            bar_slot_dots: [(0, 0); 6],
+            round: Some((14, false)),
+            in_combat: false,
+            combat_signal: CombatSignal::ExplicitSafe,
+            hero_from_screen: None,
+            screen_lines: Vec::new(),
+            hud_plus_buttons: Vec::new(),
+        };
+        sess.apply_mom_analysis(&db, ditto_analysis, 1100);
+        assert!(
+            sess.shifty_armed_round.is_none(),
+            "Ditto must never arm 2-round item custody"
+        );
+
+        // Even if an item leaves the bag after seeing Ditto, it must NOT be recorded as visitor-held
+        sess.apply_gsi(&db, &mk_gsi(vec!["item_boots".to_string()], 4231), 1200);
+        assert!(
+            sess.held_visitor_items.is_empty(),
+            "Ditto must never record a 2-round held_visitor_item"
+        );
     }
 }

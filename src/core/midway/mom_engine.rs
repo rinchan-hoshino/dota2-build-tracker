@@ -89,6 +89,7 @@ pub enum RewardReasonTag {
     CostsOneMaxLife,
     DiscountCostsLife,
     CustodyGoodAugments,
+    InstantDuplicateAugment,
     CustodyEmptySockets,
     LowLivesCustodyRisk,
     RerollWeakAugments,
@@ -707,7 +708,7 @@ fn default_reason_for_card(dialog_npc: &str, opt_id: &str) -> RewardReasonTag {
             RewardReasonTag::CostsOneMaxLife
         }
         ("LifeBroker", s) if s != "leave" => RewardReasonTag::CostsOneMaxLife,
-        ("Ditto", "duplicate") => RewardReasonTag::CustodyGoodAugments,
+        ("Ditto", "duplicate") => RewardReasonTag::InstantDuplicateAugment,
         ("AugmentSmith", "fill") => RewardReasonTag::CustodyEmptySockets,
         ("AugmentSmith", "collect") => RewardReasonTag::CollectCustodyItem,
         ("AugmentTuner", "reroll") => RewardReasonTag::RerollWeakAugments,
@@ -874,6 +875,11 @@ pub struct RewardDecisionCtx<'a> {
     pub starred_augments: &'a [String],
     /// Active augment section mode (`Kit` = smart souvenir augment EV; `Custom` = pure custom pins).
     pub augments_mode: crate::core::model::MidwaySectionMode,
+    /// True when `current_gold` reflects real live GSI gold (enables affordability & R14 surplus checks).
+    pub gold_known: bool,
+    pub current_gold: i32,
+    /// Remaining gold required to finish the active 6-slot target kit (0 when full-kit complete).
+    pub remaining_kit_gold: i32,
 }
 
 impl Default for RewardDecisionCtx<'_> {
@@ -895,7 +901,40 @@ impl Default for RewardDecisionCtx<'_> {
             owned_skill_stacks: &[],
             starred_augments: &[],
             augments_mode: crate::core::model::MidwaySectionMode::Kit,
+            gold_known: false,
+            current_gold: 0,
+            remaining_kit_gold: 0,
         }
+    }
+}
+
+/// First-principles opportunity-cost multiplier for spending `spend_cost` gold on the terminal
+/// pre-finale round (`round >= 14`).
+///
+/// Unspent gold after remaining core kit items (`remaining_kit_gold`) are covered has zero
+/// post-match residual value. Rounds 1–13 (or unknown round/gold) always return `1.0`.
+pub fn terminal_opportunity_scale(
+    round_known: bool,
+    round: u8,
+    gold_known: bool,
+    current_gold: i32,
+    remaining_kit_gold: i32,
+    spend_cost: i32,
+) -> f32 {
+    if !round_known || round < 14 || !gold_known {
+        return 1.0;
+    }
+    let surplus = current_gold - remaining_kit_gold;
+    if remaining_kit_gold <= 0 && surplus >= spend_cost {
+        0.0
+    } else if surplus >= spend_cost + 600 {
+        0.15
+    } else if surplus <= 0 {
+        1.0
+    } else {
+        let span = (spend_cost + 600).max(1) as f32;
+        let t = (surplus as f32 / span).clamp(0.0, 1.0);
+        1.0 - t * 0.85
     }
 }
 
@@ -1382,9 +1421,7 @@ pub fn apply_archetype_reward_deltas_full(
                 }
             }
         }
-        if (dialog_npc == "Ditto" && card.id == "duplicate")
-            || (dialog_npc == "AugmentSmith" && card.id == "fill")
-        {
+        if dialog_npc == "AugmentSmith" && card.id == "fill" {
             if ctx.round_known && ctx.round >= 13 {
                 card.reason = RewardReasonTag::TooLateForCustody;
                 card.win_delta = -8.0;
@@ -1396,16 +1433,23 @@ pub fn apply_archetype_reward_deltas_full(
                     card.win_delta = -8.0;
                     continue;
                 }
-                if dialog_npc == "Ditto" && !has_any_socketed_aug {
-                    card.reason = RewardReasonTag::EmptyBag;
-                    card.win_delta = -8.0;
-                    continue;
-                }
-                if dialog_npc == "AugmentSmith" && !has_multi_socket_open {
+                if !has_multi_socket_open {
                     card.reason = RewardReasonTag::NoOpenSockets;
                     card.win_delta = -8.0;
                     continue;
                 }
+            }
+        }
+        if dialog_npc == "Ditto" && card.id == "duplicate" {
+            if ctx.gold_known && ctx.current_gold < 1600 {
+                card.reason = RewardReasonTag::InsufficientGold;
+                card.win_delta = -8.0;
+                continue;
+            }
+            if eff_bag_known && (socketed_items.is_empty() || !has_any_socketed_aug) {
+                card.reason = RewardReasonTag::EmptyBag;
+                card.win_delta = -8.0;
+                continue;
             }
         }
         if dialog_npc == "AugmentTuner"
@@ -1543,21 +1587,52 @@ pub fn apply_archetype_reward_deltas_full(
                 card.win_delta = delta.unwrap_or(1.0);
                 card.reason = RewardReasonTag::CollectCustodyItem;
             }
+            "Ditto" if card.id == "duplicate" => {
+                if let Some(d) = delta {
+                    card.win_delta = d;
+                }
+                if ctx.round_known
+                    && ctx.round >= 14
+                    && ctx.gold_known
+                    && ctx.current_gold >= 1600
+                    && has_any_socketed_aug
+                {
+                    let opp_scale = terminal_opportunity_scale(
+                        ctx.round_known,
+                        ctx.round.clamp(0, 255) as u8,
+                        ctx.gold_known,
+                        ctx.current_gold,
+                        ctx.remaining_kit_gold,
+                        1600,
+                    );
+                    let terminal_bonus = (1.0 - opp_scale) * 1.5;
+                    card.win_delta = ((card.win_delta + terminal_bonus) * 10.0).round() / 10.0;
+                }
+            }
             "Doozy" if card.id == "charge" || card.id == "item_extra_charge" => {
                 if let Some(d) = delta {
                     card.win_delta = d;
                 }
                 if eff_bag_known || !ctx.starred_items.is_empty() {
+                    let live_gold = if ctx.gold_known { ctx.current_gold } else { 0 };
                     let best_ev = crate::core::midway::socket_ev::best_lifetime_placement_ev_gold(
                         db,
                         &live_aug_ctx,
                         "item_dark_carnival_affix_item_extra_charge",
                         2,
-                        0,
+                        live_gold,
                         6,
                         1.0,
                     );
-                    let adj = ((best_ev - 900.0) / 500.0).clamp(-1.2, 2.5);
+                    let opp_scale = terminal_opportunity_scale(
+                        ctx.round_known,
+                        ctx.round.clamp(0, 255) as u8,
+                        ctx.gold_known,
+                        ctx.current_gold,
+                        ctx.remaining_kit_gold,
+                        1000,
+                    );
+                    let adj = ((best_ev - 900.0 * opp_scale) / 500.0).clamp(-1.2, 2.5);
                     card.win_delta = ((card.win_delta + adj) * 10.0).round() / 10.0;
                 }
                 if let Some(owned_id) = ctx
@@ -1583,12 +1658,13 @@ pub fn apply_archetype_reward_deltas_full(
                     card.win_delta = d;
                 }
                 if eff_bag_known || !ctx.starred_items.is_empty() {
+                    let live_gold = if ctx.gold_known { ctx.current_gold } else { 0 };
                     let ev_all = crate::core::midway::socket_ev::best_lifetime_placement_ev_gold(
                         db,
                         &live_aug_ctx,
                         "item_dark_carnival_affix_support_all",
                         2,
-                        0,
+                        live_gold,
                         6,
                         1.0,
                     );
@@ -1597,12 +1673,20 @@ pub fn apply_archetype_reward_deltas_full(
                         &live_aug_ctx,
                         "item_dark_carnival_affix_support_adjacent",
                         2,
-                        0,
+                        live_gold,
                         6,
                         1.0,
                     );
                     let best_ev = ev_all.max(ev_adj);
-                    let adj = ((best_ev - 900.0) / 500.0).clamp(-1.2, 2.5);
+                    let opp_scale = terminal_opportunity_scale(
+                        ctx.round_known,
+                        ctx.round.clamp(0, 255) as u8,
+                        ctx.gold_known,
+                        ctx.current_gold,
+                        ctx.remaining_kit_gold,
+                        1000,
+                    );
+                    let adj = ((best_ev - 900.0 * opp_scale) / 500.0).clamp(-1.2, 2.5);
                     card.win_delta = ((card.win_delta + adj) * 10.0).round() / 10.0;
                 }
             }
@@ -6990,8 +7074,35 @@ mod tests {
         assert!(!ditto.skip && ditto.banner.is_none() && ditto.pick_idx == Some(1));
         assert_eq!(ditto.cards[0].reason, RewardReasonTag::EmptyBag);
 
-        // Round 13 -> TooLateForCustody hard block -> boxes Leave directly
+        // Round 13 -> Shifty (AugmentSmith) keeps TooLateForCustody hard block -> boxes Leave directly
         let sniper_bag = vec!["item_greater_crit".to_string(), "item_dc_ballista".to_string()];
+        let mut shifty = reward_to_overlay(
+            &advise::Reward {
+                npc: "Shifty".into(),
+                close: false,
+                opts: vec![
+                    advise::Opt {
+                        id: "fill".into(),
+                        name: "填满强化槽".into(),
+                        score: 0.0,
+                        why: String::new(),
+                        x: 0.35,
+                        y: 0.42,
+                        icon: String::new(),
+                    },
+                    advise::Opt {
+                        id: "leave".into(),
+                        name: "离开".into(),
+                        score: 0.0,
+                        why: String::new(),
+                        x: 0.60,
+                        y: 0.42,
+                        icon: String::new(),
+                    },
+                ],
+            },
+            &place,
+        );
         apply_archetype_reward_deltas_full(
             &db,
             "npc_dota_hero_sniper",
@@ -7004,10 +7115,10 @@ mod tests {
                 lives: Some(3),
                 ..RewardDecisionCtx::default()
             },
-            &mut ditto,
+            &mut shifty,
         );
-        assert!(!ditto.skip && ditto.banner.is_none() && ditto.pick_idx == Some(1));
-        assert_eq!(ditto.cards[0].reason, RewardReasonTag::TooLateForCustody);
+        assert!(!shifty.skip && shifty.banner.is_none() && shifty.pick_idx == Some(1));
+        assert_eq!(shifty.cards[0].reason, RewardReasonTag::TooLateForCustody);
 
         // Ditto at R7 with socketed gear uses real `visitor_stats` directly (zero hand-coded +1.2 / 3.0 override)
         let owned_sniper_augs = vec![OwnAug {
@@ -7260,6 +7371,129 @@ mod tests {
         assert_eq!(cap.augs.len(), 1);
         assert!(cap.augs[0].id.contains("eldritch"));
         assert!(crate::core::midway::is_shifty_visitor_name("老滑头"));
-        assert!(crate::core::midway::is_ditto_visitor_name("复印哥"));
+    }
+
+    #[test]
+    fn v077_ditto_instant_copy_not_blocked_at_r14_while_shifty_keeps_custody_block() {
+        const DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
+        let db = MidwayDb::from_json(DATA_BYTES).expect("baked midway_data.json must parse");
+
+        let mk_rew = |npc: &str, cards: &[(&str, &str)]| RewardOverlayState {
+            npc_en: npc.to_string(),
+            npc_zh: npc.to_string(),
+            cards: cards
+                .iter()
+                .enumerate()
+                .map(|(i, (id, name))| RewardCardOverlay {
+                    id: (*id).to_string(),
+                    name_zh: (*name).to_string(),
+                    x: 0.35 + i as f32 * 0.25,
+                    y: 0.5,
+                    card_w: 0.145,
+                    raw_win_delta: 0.0,
+                    win_delta: 0.0,
+                    reason: RewardReasonTag::None,
+                })
+                .collect(),
+            pick_idx: None,
+            skip: false,
+            banner: None,
+        };
+
+        let ursa_bag = vec![
+            "item_dc_power_treads".to_string(),
+            "item_bfury".to_string(),
+            "item_abyssal_blade".to_string(),
+            "item_satanic".to_string(),
+            "item_black_king_bar".to_string(),
+            "item_greater_crit".to_string(),
+        ];
+        let bar_sockets = vec![
+            ("item_bfury".to_string(), 2u8, 0u8),
+            ("item_abyssal_blade".to_string(), 2u8, 1u8),
+            ("item_satanic".to_string(), 2u8, 0u8),
+        ];
+
+        // 1. Ditto at R14 with 5,831g surplus and full 6-item kit -> picks duplicate with InstantDuplicateAugment
+        let mut ditto_r14 = mk_rew("Ditto", &[("duplicate", "Duplicate Augment"), ("leave", "Leave")]);
+        apply_archetype_reward_deltas_full(
+            &db,
+            "npc_dota_hero_ursa",
+            "ursa_ursa_fury_swipes_damage_per_stack",
+            &RewardDecisionCtx {
+                bag: &ursa_bag,
+                bag_known: true,
+                round: 14,
+                round_known: true,
+                lives: Some(3),
+                bar_item_sockets: &bar_sockets,
+                gold_known: true,
+                current_gold: 5831,
+                remaining_kit_gold: 0,
+                ..RewardDecisionCtx::default()
+            },
+            &mut ditto_r14,
+        );
+        assert_eq!(ditto_r14.pick_idx, Some(0), "Ditto at R14 with surplus gold must pick duplicate: {ditto_r14:?}");
+        assert_eq!(ditto_r14.cards[0].reason, RewardReasonTag::InstantDuplicateAugment);
+        assert!(ditto_r14.cards[0].win_delta > 0.0);
+
+        // 2. Ditto at R14 when broke (< 1600g) -> hard-blocked with InsufficientGold -> picks Leave
+        let mut ditto_broke = mk_rew("Ditto", &[("duplicate", "Duplicate Augment"), ("leave", "Leave")]);
+        apply_archetype_reward_deltas_full(
+            &db,
+            "npc_dota_hero_ursa",
+            "ursa_ursa_fury_swipes_damage_per_stack",
+            &RewardDecisionCtx {
+                bag: &ursa_bag,
+                bag_known: true,
+                round: 14,
+                round_known: true,
+                lives: Some(3),
+                bar_item_sockets: &bar_sockets,
+                gold_known: true,
+                current_gold: 1200,
+                remaining_kit_gold: 0,
+                ..RewardDecisionCtx::default()
+            },
+            &mut ditto_broke,
+        );
+        assert_eq!(ditto_broke.pick_idx, Some(1));
+        assert_eq!(ditto_broke.cards[0].reason, RewardReasonTag::InsufficientGold);
+
+        // 3. Shifty (AugmentSmith) at R13 & R14 still hard-blocks with TooLateForCustody
+        for r in [13, 14] {
+            let mut shifty = mk_rew("AugmentSmith", &[("fill", "Fill Augment Slots"), ("leave", "Leave")]);
+            apply_archetype_reward_deltas_full(
+                &db,
+                "npc_dota_hero_ursa",
+                "ursa_ursa_fury_swipes_damage_per_stack",
+                &RewardDecisionCtx {
+                    bag: &ursa_bag,
+                    bag_known: true,
+                    round: r,
+                    round_known: true,
+                    lives: Some(3),
+                    bar_item_sockets: &bar_sockets,
+                    gold_known: true,
+                    current_gold: 5831,
+                    remaining_kit_gold: 0,
+                    ..RewardDecisionCtx::default()
+                },
+                &mut shifty,
+            );
+            assert_eq!(shifty.pick_idx, Some(1), "Shifty at R{r} must still block custody");
+            assert_eq!(shifty.cards[0].reason, RewardReasonTag::TooLateForCustody);
+        }
+
+        // 4. Pure terminal_opportunity_scale invariants
+        assert_eq!(terminal_opportunity_scale(false, 14, true, 5000, 0, 1600), 1.0);
+        assert_eq!(terminal_opportunity_scale(true, 13, true, 5000, 0, 1600), 1.0);
+        assert_eq!(terminal_opportunity_scale(true, 14, false, 5000, 0, 1600), 1.0);
+        assert_eq!(terminal_opportunity_scale(true, 14, true, 5831, 0, 1600), 0.0);
+        assert_eq!(terminal_opportunity_scale(true, 14, true, 3000, 500, 1600), 0.15);
+        assert_eq!(terminal_opportunity_scale(true, 14, true, 1000, 1500, 1600), 1.0);
+        let mid = terminal_opportunity_scale(true, 14, true, 2100, 1000, 1600);
+        assert!((mid - 0.575).abs() < 1e-4, "expected linear interpolation 0.575, got {mid}");
     }
 }

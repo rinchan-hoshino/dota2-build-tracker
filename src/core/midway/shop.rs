@@ -308,7 +308,7 @@ pub struct OverlayScene {
     /// Quiet single-line save-gold target (`攒钱合 <目标名>`) shown left of gold readout ONLY when
     /// whole shop has 0 buy & 0 pin actions, `keep_gold > 0`, and no top-level modal is active.
     pub save_for_item_id: Option<String>,
-    /// Active 2-round visitor-custody item (Ditto / Shifty) shown as a quiet shop reminder banner.
+    /// Active 2-round visitor-custody item (Shifty) shown as a quiet shop reminder banner.
     pub held_visitor_item_id: Option<String>,
     pub boxes: Vec<OverlayBox>,
     /// Direct 31-hero pick grid overlay.
@@ -1560,8 +1560,11 @@ fn evaluate_lto_socket_tool_ev_gold(
                             .or_else(|| sd["v"].as_f64())
                             .unwrap_or(0.0) as f32;
                         if wr_delta > 0.0 {
-                            let stage_scale =
-                                ((16 - eff_round).clamp(2, 14) as f32 / 14.0).clamp(0.45, 1.0);
+                            let stage_scale = if eff_round >= 14 {
+                                0.85
+                            } else {
+                                ((16 - eff_round).clamp(2, 14) as f32 / 14.0).clamp(0.45, 1.0)
+                            };
                             best_ev_gold = wr_delta * 500.0 * stage_scale;
                         }
                     }
@@ -1916,6 +1919,61 @@ pub fn plan_shop_overlay_with_modes(
     let n_open_targets = targets.finished.len().saturating_sub(1);
     let one_round_pin_cost = compute_slot_cost(1.0, initial_pinned_cols, total_cols, n_open_targets);
 
+    let lto_total_rem_kit_gold: i32 = if is_final_shop {
+        let mut shelf_avail_init: HashSet<String> = HashSet::new();
+        for col in &columns {
+            shelf_avail_init.insert(col.item_id.clone());
+            for part in &col.parts {
+                if !part.owned {
+                    shelf_avail_init.insert(part.item_id.clone());
+                }
+            }
+        }
+        let active_unfinished: Vec<(usize, String)> = targets
+            .goal_order
+            .iter()
+            .filter(|id| targets.finished.contains_key(*id))
+            .map(|id| {
+                let sel_idx = targets.unfinished_rank.get(id).copied().unwrap_or(5);
+                (sel_idx, id.clone())
+            })
+            .collect();
+        let mut lto_ledger = SharedBagLedger::from_counts(&bag_counts);
+        let pre_bag_vec = lto_ledger.to_bag_vec();
+        let claim_order = order_unfinished_by_claim_readiness(
+            db,
+            &board.hero_npc,
+            &board.archetype_id,
+            &pre_bag_vec,
+            Some(&shelf_avail_init),
+            &active_unfinished,
+        );
+        let mut rem_sum = 0i32;
+        for pos in claim_order {
+            let id = &active_unfinished[pos].1;
+            let cur_bag = lto_ledger.to_bag_vec();
+            if let Some(craft) = crate::core::midway::recipe::resolve_craft_tree_for_shop_with_pref(
+                db,
+                id,
+                &cur_bag,
+                None,
+                &shelf_avail_init,
+                crate::core::midway::recipe::BranchPreference {
+                    hero_npc: &board.hero_npc,
+                    arch_id: &board.archetype_id,
+                },
+            ) {
+                if !craft.completed {
+                    rem_sum += (craft.remaining_gold_needed.max(0) as f64 * eff_factor).round() as i32;
+                }
+            }
+            lto_ledger.claim_for_item(db, id);
+        }
+        rem_sum
+    } else {
+        0
+    };
+
     for (oi, offer) in offers.iter().enumerate() {
         if !offer.lto {
             continue;
@@ -1944,7 +2002,15 @@ pub fn plan_shop_overlay_with_modes(
                 eff_round,
             );
             let price_f = offer.price.max(0) as f32;
-            let positive_ev = if offer.item_id == SOCKET_TOOL_CLEANSE {
+            let lto_spendable_extra = (sim_gold - lto_total_rem_kit_gold).max(0);
+            let positive_ev = if is_final_shop && lto_spendable_extra >= offer.price.max(0) {
+                let hurdle = if lto_total_rem_kit_gold == 0 {
+                    price_f * 0.25
+                } else {
+                    price_f * 0.50
+                };
+                ev_gold > hurdle.max(1.0)
+            } else if offer.item_id == SOCKET_TOOL_CLEANSE {
                 ev_gold > 0.0 && ev_gold >= price_f
             } else {
                 ev_gold > price_f
@@ -3234,10 +3300,15 @@ pub fn plan_shop_overlay_with_modes(
         let auto_high_value = eval.placement.is_passive_charge()
             || souvenir_high_ev
             || (net_ev_gold > 0.0 && eval.gold_value.direct_gold > 0.0);
+        let endgame_reserve = if is_final_shop {
+            if pre_total_rem_kit_gold == 0 { 0 } else { 600 }
+        } else {
+            800
+        };
         let endgame_surplus_fallback = eff_round >= 13
             && eval.gold_value.direct_gold > 0.0
             && offer.price > 0
-            && spendable_extra >= offer.price + 800;
+            && spendable_extra >= offer.price + endgame_reserve;
 
         if !(auto_high_value || endgame_surplus_fallback) {
             continue;
@@ -4917,6 +4988,7 @@ mod tests {
             owned_skill_stacks: &[],
             starred_augments: &starred_off_meta,
             augments_mode: MidwaySectionMode::Kit,
+            ..RewardDecisionCtx::default()
         };
         apply_archetype_reward_deltas_full(&db, hero, arch, &rew_ctx, &mut ditto_rew);
         let exp_ditto = db
@@ -9482,6 +9554,143 @@ mod tests {
             kit_items,
             targets.remaining_gold,
             scene.boxes
+        );
+    }
+
+    #[test]
+    fn v077_r14_terminal_surplus_gold_relaxes_dead_gold_hurdle_without_buying_zero_ev() {
+        use crate::core::midway::MidwaySession;
+        use std::collections::BTreeMap;
+
+        const DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
+        let db = MidwayDb::from_json(DATA_BYTES).expect("baked midway_data.json must parse");
+
+        let mut sess = MidwaySession::new(&db, BTreeMap::new(), false);
+        sess.select_hero(&db, "npc_dota_hero_ursa");
+        sess.recompute(&db, 0);
+
+        let kit_items: Vec<String> = sess
+            .board
+            .active_kit()
+            .expect("ursa active kit")
+            .slots
+            .iter()
+            .map(|s| s.item_id.clone())
+            .collect();
+        // Full 6-item kit already completed (`total_rem_kit_gold == 0`)
+        sess.bag = kit_items.clone();
+        sess.recompute(&db, 0);
+        let targets = derive_active_targets(&sess.board, &db, 0);
+
+        // Find a socketed host item in the completed kit
+        let host_item = kit_items
+            .iter()
+            .find(|id| db.item(id).is_some_and(|it| it.sockets > 0))
+            .cloned()
+            .expect("completed kit must include a socketed item");
+        let used_sockets = vec![(host_item.clone(), 3)];
+        let owned_augs = vec![crate::core::midway::mom::build::OwnAug {
+            id: "item_dark_carnival_affix_item_stat_bonus".to_string(),
+            tier: 1,
+            on: Some(host_item),
+        }];
+
+        // Verify upgrade EV is positive but below a steep normal-round price hurdle
+        let upgrade_ev_r14 = evaluate_lto_socket_tool_ev_gold(
+            SOCKET_TOOL_UPGRADE,
+            &db,
+            &sess.board,
+            &targets,
+            &kit_items,
+            &[],
+            &used_sockets,
+            &owned_augs,
+            14,
+        );
+        assert!(
+            upgrade_ev_r14 > 0.0,
+            "expected positive upgrade tool EV on tier-1 stat bonus, got {upgrade_ev_r14}"
+        );
+        // Set LTO price strictly above `upgrade_ev_r14` (rejected at R12) yet below `upgrade_ev_r14 / 0.25` (accepted at R14)
+        let lto_price = ((upgrade_ev_r14 * 1.6).round() as i32).max(200);
+        assert!(
+            upgrade_ev_r14 < lto_price as f32 && upgrade_ev_r14 > (lto_price as f32 * 0.25).max(1.0),
+            "price {lto_price} should sit between R14 hurdle and full price for ev={upgrade_ev_r14}"
+        );
+
+        let upgrade_rect = NormRect { x: 0.72, y: 0.20, w: 0.14, h: 0.09 };
+        let cleanse_rect = NormRect { x: 0.72, y: 0.32, w: 0.14, h: 0.09 };
+        let mk_scene = |round: i32| {
+            plan_shop_overlay(ShopPlanInput {
+                db: &db,
+                board: &sess.board,
+                targets: &targets,
+                bag: &kit_items,
+                item_slots: None,
+                starred_targets: &[],
+                pinned_extra_items: &[],
+                starred_augments: &[],
+                gold: 5000,
+                round,
+                diff: 6,
+                shop_factor: 1.0,
+                lives: 3,
+                has_shard: true,
+                has_scepter: true,
+                souvenirs: &[],
+                used_sockets: &used_sockets,
+                owned_skill_stacks: &[],
+                owned_augs: &owned_augs,
+                columns: vec![],
+                crafts: vec![],
+                offers: vec![
+                    ShopPlanOffer {
+                        item_id: SOCKET_TOOL_UPGRADE.to_string(),
+                        price: lto_price,
+                        was_price: lto_price + 200,
+                        lto: true,
+                        tier: 1,
+                        has_penalty: false,
+                        rect: upgrade_rect,
+                    },
+                    // Zero-EV cleanse tool (0 curses owned): must NEVER be bought even at R14 with 5000g!
+                    ShopPlanOffer {
+                        item_id: SOCKET_TOOL_CLEANSE.to_string(),
+                        price: 400,
+                        was_price: 600,
+                        lto: true,
+                        tier: 1,
+                        has_penalty: false,
+                        rect: cleanse_rect,
+                    },
+                ],
+                aug_pinned: Some(false),
+                first_aug_rect: None,
+                life_offer: None,
+                reroll: None,
+                unread: 0,
+                unread_elapsed_ms: 0,
+            })
+        };
+
+        let scene_r12 = mk_scene(12);
+        assert!(
+            !scene_r12.boxes.iter().any(|b| b.rect == upgrade_rect),
+            "R12 must keep strict price hurdle for LTO upgrade tool"
+        );
+        assert!(
+            !scene_r12.boxes.iter().any(|b| b.rect == cleanse_rect),
+            "R12 must reject zero-EV cleanse tool"
+        );
+
+        let scene_r14 = mk_scene(14);
+        assert!(
+            scene_r14.boxes.iter().any(|b| b.rect == upgrade_rect),
+            "R14 terminal surplus gold must relax hurdle for positive-EV LTO upgrade tool (ev={upgrade_ev_r14}, price={lto_price})"
+        );
+        assert!(
+            !scene_r14.boxes.iter().any(|b| b.rect == cleanse_rect),
+            "R14 must STILL strictly reject zero-EV cleanse tool even with 5000g surplus"
         );
     }
 }
