@@ -19,16 +19,111 @@ use std::collections::HashSet;
 // ============================================================================
 
 /// Vertical bounds of the bottom hero selection portrait row in 16:9 normalized coords
-/// (calibrated on 3836×2156 real 4K capture `pregame-heropick-ref.png`).
+/// (calibrated on 3836×2156 real 4K ZH capture `pregame-heropick-ref.png`).
 pub const HERO_PICK_ROW_Y: f64 = 0.7968;
 pub const HERO_PICK_ROW_H: f64 = 0.0737;
-pub const HERO_PICK_SLOT_W: f64 = 0.02607;
-pub const HERO_PICK_SLOT_PITCH: f64 = 0.029197;
+/// Exact portrait slot width across all client languages (`48.04px` at 1080p).
+pub const HERO_PICK_SLOT_W: f64 = 0.02502;
+pub const HERO_PICK_SLOT_PITCH: f64 = 0.02918;
 
 const GROUP_X0_STR: f64 = 0.01825;
 const GROUP_X0_AGI: f64 = 0.26069;
 const GROUP_X0_INT: f64 = 0.47341;
 const GROUP_X0_UNI: f64 = 0.71533;
+
+/// English client hero selection bottom row geometry:
+/// Panorama centers the bottom strip; wider English `RANDOM` button shifts all 31 portraits left
+/// by `-16.5..-17.4px` at 1080p (`x = 19.5, 483.5, 891.5, 1355.5`) and Latin header line height
+/// shifts `ROW_Y` down by `+4.4px`.
+pub const HERO_PICK_ROW_Y_EN: f64 = 0.8009;
+pub const HERO_PICK_ROW_H_EN: f64 = 0.0741;
+
+const GROUP_X0_STR_EN: f64 = 0.01016;
+const GROUP_X0_AGI_EN: f64 = 0.25182;
+const GROUP_X0_INT_EN: f64 = 0.46432;
+const GROUP_X0_UNI_EN: f64 = 0.70600;
+
+/// Fixed 31-hero order in the Midway of Madness bottom selection grid (English client X origins).
+pub const HERO_PICK_SLOTS_EN: [(&str, f64); 31] = [
+    // STRENGTH (8)
+    ("npc_dota_hero_axe", GROUP_X0_STR_EN + 0.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_dawnbreaker", GROUP_X0_STR_EN + 1.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_kunkka", GROUP_X0_STR_EN + 2.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_largo", GROUP_X0_STR_EN + 3.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_legion_commander", GROUP_X0_STR_EN + 4.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_mars", GROUP_X0_STR_EN + 5.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_shredder", GROUP_X0_STR_EN + 6.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_spirit_breaker", GROUP_X0_STR_EN + 7.0 * HERO_PICK_SLOT_PITCH),
+    // AGILITY (7)
+    ("npc_dota_hero_gyrocopter", GROUP_X0_AGI_EN + 0.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_hoodwink", GROUP_X0_AGI_EN + 1.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_kez", GROUP_X0_AGI_EN + 2.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_mirana", GROUP_X0_AGI_EN + 3.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_sniper", GROUP_X0_AGI_EN + 4.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_troll_warlord", GROUP_X0_AGI_EN + 5.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_ursa", GROUP_X0_AGI_EN + 6.0 * HERO_PICK_SLOT_PITCH),
+    // INTELLIGENCE (8)
+    ("npc_dota_hero_bex", GROUP_X0_INT_EN + 0.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_crystal_maiden", GROUP_X0_INT_EN + 1.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_dark_seer", GROUP_X0_INT_EN + 2.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_invoker", GROUP_X0_INT_EN + 3.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_keeper_of_the_light", GROUP_X0_INT_EN + 4.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_lina", GROUP_X0_INT_EN + 5.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_muerta", GROUP_X0_INT_EN + 6.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_oracle", GROUP_X0_INT_EN + 7.0 * HERO_PICK_SLOT_PITCH),
+    // UNIVERSAL (8)
+    ("npc_dota_hero_arc_warden", GROUP_X0_UNI_EN + 0.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_dazzle", GROUP_X0_UNI_EN + 1.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_marci", GROUP_X0_UNI_EN + 2.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_snapfire", GROUP_X0_UNI_EN + 3.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_techies", GROUP_X0_UNI_EN + 4.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_venomancer", GROUP_X0_UNI_EN + 5.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_void_spirit", GROUP_X0_UNI_EN + 6.0 * HERO_PICK_SLOT_PITCH),
+    ("npc_dota_hero_windrunner", GROUP_X0_UNI_EN + 7.0 * HERO_PICK_SLOT_PITCH),
+];
+
+/// Return `(row_y, row_h, slots)` for the detected client language (`is_en`).
+#[inline]
+pub fn hero_pick_grid_geometry(is_en: bool) -> (f64, f64, &'static [(&'static str, f64); 31]) {
+    if is_en {
+        (HERO_PICK_ROW_Y_EN, HERO_PICK_ROW_H_EN, &HERO_PICK_SLOTS_EN)
+    } else {
+        (HERO_PICK_ROW_Y, HERO_PICK_ROW_H, &HERO_PICK_SLOTS)
+    }
+}
+
+/// True when OCR lines on the hero selection screen contain English headers or hero-pick UI labels.
+pub fn is_hero_pick_screen_en(lines: &[Line]) -> bool {
+    let en_hits = lines
+        .iter()
+        .filter(|l| {
+            l.y >= 0.68 && l.y <= 0.90 && {
+                let up = l.s.to_uppercase();
+                up.contains("STRENGTH")
+                    || up.contains("AGILITY")
+                    || up.contains("INTELLIGENCE")
+                    || up.contains("UNIVERSAL")
+                    || up.contains("SELECT HERO")
+                    || up.contains("CHOOSE HERO")
+                    || (l.x >= 0.90 && up.contains("RANDOM"))
+            }
+        })
+        .count();
+    let zh_hits = lines
+        .iter()
+        .filter(|l| {
+            l.y >= 0.68 && l.y <= 0.90 && {
+                l.raw.contains("力量")
+                    || l.raw.contains("敏捷")
+                    || l.raw.contains("智力")
+                    || l.raw.contains("全才")
+                    || l.raw.contains("选择英雄")
+                    || (l.x >= 0.90 && l.raw.contains("随机"))
+            }
+        })
+        .count();
+    en_hits > 0 && en_hits >= zh_hits
+}
 
 /// Fixed 31-hero order in the Midway of Madness bottom selection grid
 /// (strict alphabetical order by internal NPC name inside each attribute group).
@@ -226,6 +321,8 @@ pub fn classify_hero_pick_slot(shot: &Shot, rect: NormRect) -> (HeroSlotAvailabi
 
 /// Scan the 31-hero pick grid on `shot`, filter out locked & already-picked heroes,
 /// and return Top `max_badges` (default 5) directly mapped to their portrait rectangles.
+/// Automatically selects EN vs ZH portrait row geometry via vertical-edge contrast when `is_en`
+/// is not explicitly supplied.
 pub fn scan_hero_pick_grid(
     shot: &Shot,
     place: &Place,
@@ -233,14 +330,68 @@ pub fn scan_hero_pick_grid(
     teammates: &[String],
     max_badges: usize,
 ) -> HeroPickGridOverlay {
+    // Compare portrait vertical edge contrast between ZH and EN baselines so standalone callers
+    // without OCR lines still lock onto the exact client language layout.
+    let edge_score = |slots: &[(&str, f64); 31], row_y: f64, row_h: f64| -> f64 {
+        let eff_w = place.full.min(place.w()).max(1.0);
+        let y0 = ((row_y + row_h * 0.2) * shot.h as f64).round() as i32;
+        let y1 = ((row_y + row_h * 0.8) * shot.h as f64).round() as i32;
+        let step_y = ((y1 - y0) / 12).max(1) as usize;
+        let mut s = 0.0f64;
+        for idx in [0, 7, 8, 14, 15, 22, 23, 30] {
+            let x_norm = slots[idx].1;
+            let mid_x = shot.w as f64 * 0.5;
+            let lx = (mid_x + (x_norm - 0.5) * eff_w).round() as i32;
+            let rx = (mid_x + (x_norm + HERO_PICK_SLOT_W - 0.5) * eff_w).round() as i32;
+            if lx < 3 || rx >= shot.w - 3 {
+                continue;
+            }
+            for yy in (y0..y1).step_by(step_y) {
+                let (r0, g0, b0) = shot.px(lx - 2, yy);
+                let (r1, g1, b1) = shot.px(lx + 2, yy);
+                let (r2, g2, b2) = shot.px(rx - 2, yy);
+                let (r3, g3, b3) = shot.px(rx + 2, yy);
+                let l0 = 0.299 * r0 + 0.587 * g0 + 0.114 * b0;
+                let l1 = 0.299 * r1 + 0.587 * g1 + 0.114 * b1;
+                let l2 = 0.299 * r2 + 0.587 * g2 + 0.114 * b2;
+                let l3 = 0.299 * r3 + 0.587 * g3 + 0.114 * b3;
+                s += (l1 - l0) as f64 + (l2 - l3) as f64;
+            }
+        }
+        s
+    };
+    let is_en = edge_score(&HERO_PICK_SLOTS_EN, HERO_PICK_ROW_Y_EN, HERO_PICK_ROW_H_EN)
+        > edge_score(&HERO_PICK_SLOTS, HERO_PICK_ROW_Y, HERO_PICK_ROW_H);
+    scan_hero_pick_grid_for_lang(shot, place, db, teammates, max_badges, is_en)
+}
+
+/// Scan the 31-hero pick grid on `shot` using explicit client language (`is_en`)
+/// plus `[-6..+6px]` local portrait vertical-edge micro-snap.
+pub fn scan_hero_pick_grid_for_lang(
+    shot: &Shot,
+    place: &Place,
+    db: &MidwayDb,
+    teammates: &[String],
+    max_badges: usize,
+    is_en: bool,
+) -> HeroPickGridOverlay {
+    let (row_y, row_h, slots) = hero_pick_grid_geometry(is_en);
+    let dx_snap = crate::core::midway::shop_card_snap::snap_hero_pick_x_offset(
+        shot,
+        place,
+        slots,
+        row_y,
+        HERO_PICK_SLOT_W,
+        row_h,
+    );
     let teammate_set: HashSet<&str> = teammates.iter().map(|s| s.as_str()).collect();
     let mut available_npcs = HashSet::new();
     let mut slot_rects = std::collections::HashMap::with_capacity(31);
     let mut locked_count = 0usize;
     let mut picked_count = 0usize;
 
-    for &(npc, x_norm) in &HERO_PICK_SLOTS {
-        let r = pick_row_norm_rect(place, x_norm, HERO_PICK_ROW_Y, HERO_PICK_SLOT_W, HERO_PICK_ROW_H);
+    for &(npc, x_norm) in slots {
+        let r = pick_row_norm_rect(place, x_norm + dx_snap, row_y, HERO_PICK_SLOT_W, row_h);
         let (status, _sat, _white) = classify_hero_pick_slot(shot, r);
         match status {
             HeroSlotAvailability::Locked => locked_count += 1,
@@ -1303,6 +1454,10 @@ pub struct SocketPickerOverlay {
     pub target_item_id: Option<String>,
     /// Screen-normalized `[0, 1]` rect of the highlighted 3×3 cell, single socket gear, or `[×]` button.
     pub rect: NormRect,
+    /// Screen-normalized `[0, 1]` rect of the enclosing 3×3 cell when `target_slot` is `Some`.
+    pub cell_rect: Option<NormRect>,
+    /// True when a native Dota 2 hover Tooltip panel currently occludes the target cell/badge area.
+    pub tooltip_occluded: bool,
     /// Strongly typed overlay corner tag formatted by `i18n::format_socket_hint_tag`.
     pub tag: SocketHintTag,
     /// True when the offered augment matches a user-starred augment or `"skill:<id>"`.
@@ -1957,7 +2112,15 @@ pub fn shop_card_straddle_badge_rect(
     };
     let w = desired_w.min(max_w).min((right - min_left).max(0.0));
     let left = (right - w).max(min_left);
-    let top = (card.top - badge_h * 0.5).max(4.0);
+    // For cards with a top-right discount ribbon (`-20% OFF`) or narrow component rows
+    // (`height < width * 0.50`), inset the badge inside the card top (`card.top + 3.0`)
+    // so it never straddles upward into the `TOTAL` row or overlaps the discount ribbon.
+    let is_narrow_part = card.height() < card_w * 0.50;
+    let top = if has_top_right_ribbon || is_narrow_part {
+        (card.top + 3.0).max(4.0)
+    } else {
+        (card.top - badge_h * 0.5).max(4.0)
+    };
     OverlayDipRect::new(left, top, right, top + badge_h)
 }
 
@@ -1995,13 +2158,14 @@ pub fn shop_empty_star_banner_rect(
 }
 
 /// 3×3 socket-picker cell action badge (`DIVERGE_DESIGN.md` §4.5):
-/// strictly inside the target cell's bottom-right dark blank region
+/// strictly inside the target cell's bottom-right region
 /// (`right = cell.right - 4.0, bottom = cell.bottom - 3.0, h = 18.0`),
-/// guaranteeing `0.0 px²` cross-row overlap with all other 8 cells and left-side icons/sockets.
+/// allowing up to 78% of cell width (clearing the left 22% item icon) so English phrases
+/// like `"TEMP · SELL CLEAR"` fit without ellipsis truncation.
 pub fn socket_picker_cell_badge_rect(cell: OverlayDipRect, desired_w: f32) -> OverlayDipRect {
     let badge_h = 18.0_f32.min((cell.height() - 4.0).max(12.0));
     let right = (cell.right - 4.0).max(cell.left + 4.0);
-    let min_left = (cell.left + cell.width() * 0.42).min(right);
+    let min_left = (cell.left + cell.width() * 0.22).min(right);
     let max_w = (right - min_left).max(0.0);
     let w = desired_w.min(max_w);
     let bottom = (cell.bottom - 3.0).max(cell.top + badge_h);
@@ -2296,6 +2460,8 @@ pub fn resolve_socket_picker_overlay_full(
                 target_socket_k: None,
                 target_item_id: None,
                 rect: socket_picker_close_btn_rect_shifted(place, x_shift),
+                cell_rect: None,
+                tooltip_occluded: false,
                 tag: SocketHintTag::Unusable(*reason),
                 is_starred,
             };
@@ -2310,13 +2476,16 @@ pub fn resolve_socket_picker_overlay_full(
                 .max_by_key(|&(i, _)| (i >= 6, std::cmp::Reverse(i)))
                 .map(|(i, _)| i);
             return if let Some(slot_idx) = slot_idx {
+                let cell_r = socket_picker_cell_rect_shifted(place, slot_idx, x_shift);
                 SocketPickerOverlay {
                     affix_id: affix_id.to_string(),
                     kind: SocketPickerKind::TransitionCarrier,
                     target_slot: Some(slot_idx as u8),
                     target_socket_k: None,
                     target_item_id: Some(item_id.clone()),
-                    rect: socket_picker_cell_rect_shifted(place, slot_idx, x_shift),
+                    rect: cell_r,
+                    cell_rect: Some(cell_r),
+                    tooltip_occluded: false,
                     tag: SocketHintTag::TransitionSellClear,
                     is_starred,
                 }
@@ -2328,6 +2497,8 @@ pub fn resolve_socket_picker_overlay_full(
                     target_socket_k: None,
                     target_item_id: None,
                     rect: socket_picker_close_btn_rect_shifted(place, x_shift),
+                    cell_rect: None,
+                    tooltip_occluded: false,
                     tag: SocketHintTag::HoldAvoidPollution,
                     is_starred,
                 }
@@ -2341,6 +2512,8 @@ pub fn resolve_socket_picker_overlay_full(
                 target_socket_k: None,
                 target_item_id: None,
                 rect: socket_picker_close_btn_rect_shifted(place, x_shift),
+                cell_rect: None,
+                tooltip_occluded: false,
                 tag: SocketHintTag::HoldAvoidPollution,
                 is_starred,
             };
@@ -2394,10 +2567,11 @@ pub fn resolve_socket_picker_overlay_full(
                 target_item_id,
                 target_socket_k,
             } => {
+                let cell_r = socket_picker_cell_rect_shifted(place, slot_idx, x_shift);
                 let rect = if let Some(k) = target_socket_k {
                     socket_picker_gear_rect_shifted(place, slot_idx, k as usize, x_shift)
                 } else {
-                    socket_picker_cell_rect_shifted(place, slot_idx, x_shift)
+                    cell_r
                 };
                 if is_item_pool {
                     SocketPickerOverlay {
@@ -2407,6 +2581,8 @@ pub fn resolve_socket_picker_overlay_full(
                         target_socket_k,
                         target_item_id: Some(item_id),
                         rect,
+                        cell_rect: Some(cell_r),
+                        tooltip_occluded: false,
                         tag: SocketHintTag::InheritTo {
                             final_item_id: target_item_id,
                         },
@@ -2425,6 +2601,8 @@ pub fn resolve_socket_picker_overlay_full(
                         target_socket_k,
                         target_item_id: Some(item_id),
                         rect,
+                        cell_rect: Some(cell_r),
+                        tooltip_occluded: false,
                         tag,
                         is_starred,
                     }
@@ -2436,10 +2614,11 @@ pub fn resolve_socket_picker_overlay_full(
                 target_socket_k,
                 is_permanent,
             } => {
+                let cell_r = socket_picker_cell_rect_shifted(place, slot_idx, x_shift);
                 let rect = if let Some(k) = target_socket_k {
                     socket_picker_gear_rect_shifted(place, slot_idx, k as usize, x_shift)
                 } else {
-                    socket_picker_cell_rect_shifted(place, slot_idx, x_shift)
+                    cell_r
                 };
                 if is_item_pool {
                     let reason = item_reason_for(&item_id);
@@ -2450,6 +2629,8 @@ pub fn resolve_socket_picker_overlay_full(
                         target_socket_k,
                         target_item_id: Some(item_id),
                         rect,
+                        cell_rect: Some(cell_r),
+                        tooltip_occluded: false,
                         tag: SocketHintTag::Socket { reason },
                         is_starred,
                     }
@@ -2468,6 +2649,8 @@ pub fn resolve_socket_picker_overlay_full(
                         target_socket_k,
                         target_item_id: Some(item_id),
                         rect,
+                        cell_rect: Some(cell_r),
+                        tooltip_occluded: false,
                         tag,
                         is_starred,
                     }
@@ -2485,6 +2668,8 @@ pub fn resolve_socket_picker_overlay_full(
                 target_socket_k: Some(socket_k),
                 target_item_id: Some(item_id),
                 rect: socket_picker_gear_rect_shifted(place, slot_idx, socket_k as usize, x_shift),
+                cell_rect: Some(socket_picker_cell_rect_shifted(place, slot_idx, x_shift)),
+                tooltip_occluded: false,
                 tag: SocketHintTag::ReplaceSocket,
                 is_starred,
             },
@@ -2496,6 +2681,8 @@ pub fn resolve_socket_picker_overlay_full(
                     target_socket_k: None,
                     target_item_id: None,
                     rect: socket_picker_close_btn_rect_shifted(place, x_shift),
+                    cell_rect: None,
+                    tooltip_occluded: false,
                     tag: SocketHintTag::HoldFor { item_id },
                     is_starred,
                 }
@@ -2517,6 +2704,8 @@ pub fn resolve_socket_picker_overlay_full(
         target_socket_k: None,
         target_item_id: None,
         rect: socket_picker_close_btn_rect_shifted(place, x_shift),
+        cell_rect: None,
+        tooltip_occluded: false,
         tag: fallback_tag,
         is_starred,
     }
@@ -2680,6 +2869,8 @@ pub fn resolve_socket_picker_tool_overlay(
                         ev.socket_k as usize,
                         x_shift,
                     ),
+                    cell_rect: Some(socket_picker_cell_rect_shifted(place, ev.slot_idx, x_shift)),
+                    tooltip_occluded: false,
                     tag: SocketHintTag::CleanseSocket,
                     is_starred: false,
                 };
@@ -2691,6 +2882,8 @@ pub fn resolve_socket_picker_tool_overlay(
                 target_socket_k: None,
                 target_item_id: None,
                 rect: socket_picker_close_btn_rect_shifted(place, x_shift),
+                cell_rect: None,
+                tooltip_occluded: false,
                 tag: SocketHintTag::NoCleanseTarget,
                 is_starred: false,
             }
@@ -2724,6 +2917,8 @@ pub fn resolve_socket_picker_tool_overlay(
                         ev.socket_k as usize,
                         x_shift,
                     ),
+                    cell_rect: Some(socket_picker_cell_rect_shifted(place, ev.slot_idx, x_shift)),
+                    tooltip_occluded: false,
                     tag: SocketHintTag::UpgradeSocket {
                         from_tier: ev.from_tier,
                     },
@@ -2737,6 +2932,8 @@ pub fn resolve_socket_picker_tool_overlay(
                     target_socket_k: None,
                     target_item_id: None,
                     rect: socket_picker_close_btn_rect_shifted(place, x_shift),
+                    cell_rect: None,
+                    tooltip_occluded: false,
                     tag: SocketHintTag::NoUpgradeTarget,
                     is_starred: false,
                 }
@@ -3711,6 +3908,7 @@ mod tests {
                 x_shift: 0.0,
                 slot_gears: Some(gears_before),
                 detailed_gears: None,
+                tooltip_occluded_slots: [false; 9],
             }),
             Vec::new(),
         );

@@ -53,9 +53,9 @@ pub struct Column { pub id: String, pub total: i32, pub parts: Vec<Part>, pub re
     pub x: f64, /// the numbers add up
     pub sure: bool }
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Offer { pub id: String, pub price: i32, pub was: i32, pub tier: usize, pub pen: Option<String>, pub x: f64, pub y: f64, pub lto: bool, pub sure: bool }
+pub struct Offer { pub id: String, pub price: i32, pub was: i32, pub tier: usize, pub pen: Option<String>, pub x: f64, pub y: f64, pub lto: bool, pub sure: bool, #[serde(default)] pub card_top: Option<f32>, #[serde(default)] pub card_h: Option<f32> }
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct ShopRead { pub open: bool, pub factor: f64, pub cols: Vec<Column>, pub offers: Vec<Offer>, pub life: Option<i32>, pub life_max: bool, pub reroll: Option<(i32, i32)>, pub gold: Option<i32>,
+pub struct ShopRead { pub open: bool, pub factor: f64, pub cols: Vec<Column>, pub offers: Vec<Offer>, pub life: Option<i32>, pub life_max: bool, pub reroll: Option<(i32, i32)>, #[serde(default)] pub reroll_bounds: Option<(f64, f64)>, pub gold: Option<i32>,
     pub aug_pin: Option<bool>, /// a column title was there but could not be read
     pub unread: usize, /// price of the item in the "craftable from inventory" strip
     pub craft: Vec<i32>, /// where the cards of that strip are (middle), in the same order
@@ -457,7 +457,10 @@ pub fn read(d: &Data, sc: &Screen, hero: &str, have: &[String], last_factor: f64
     if !r.open { return r; }
     if let Some(l) = rr {
         let t = l.s.to_lowercase(); let after = t.rsplit("shop").next().unwrap_or("").to_string();
-        let near = ls.iter().find(|x| (x.y - l.y).abs() < 0.015 && x.x > l.x + l.w * 0.6 && x.x < l.x + l.w + 0.06 && price_like(x.s)).map(|x| x.s).unwrap_or("");
+        let near_line = ls.iter().find(|x| (x.y - l.y).abs() < 0.015 && x.x > l.x + l.w * 0.6 && x.x < l.x + l.w + 0.06 && price_like(x.s));
+        let near = near_line.map(|x| x.s).unwrap_or("");
+        let rr_right = near_line.map(|x| (x.x + x.w).max(l.x + l.w)).unwrap_or(l.x + l.w);
+        r.reroll_bounds = Some((l.x, rr_right));
         if after.contains("free") { r.reroll = Some((0, numbers(&after).first().copied().unwrap_or(1).clamp(1, 9))); }
         else if let Some(c) = numbers(&after).into_iter().chain(numbers(near)).find(|c| (10..3000).contains(c)) { r.reroll = Some((c, 0)); }
         let shop_gold_line = ls.iter().filter(|x| (x.y - l.y).abs() < 0.02 && x.x < l.x && price_like(x.s)).next_back();
@@ -609,7 +612,7 @@ pub fn read(d: &Data, sc: &Screen, hero: &str, have: &[String], last_factor: f64
             let p = ls.iter().filter(|p| p.y > y + 0.008 && p.y < y + 0.07 && p.x > h.x - 0.05 && p.x < h.x + 0.07 && price_like(p.s)).min_by(|a, b| a.y.total_cmp(&b.y)).and_then(|p| numbers(p.s).last().copied()).unwrap_or(0);
             // augments alone cost twice what they add to an item; with a weakness less
             let list = 2 * tune::AUG_PREMIUM[a.tier]; if r.offers.iter().any(|o| o.id == a.id) { continue; }
-            r.offers.push(Offer { id: a.id, price: p, was: 0, tier: a.tier, pen: a.pen, x: h.cx(), y: l.y, lto: false, sure: p > 0 && near(p, list, 0.45) });
+            r.offers.push(Offer { id: a.id, price: p, was: 0, tier: a.tier, pen: a.pen, x: h.cx(), y: l.y, lto: false, sure: p > 0 && near(p, list, 0.45), ..Default::default() });
         }
     }
     if let Some(h) = lto_h {
@@ -618,7 +621,7 @@ pub fn read(d: &Data, sc: &Screen, hero: &str, have: &[String], last_factor: f64
             let id = find(&l.n, d.souvs.values().map(|v| (v.key.as_str(), v.id.as_str())).chain(d.names.iter().map(|(a, b)| (a.as_str(), b.as_str())))).or(l.icon);
             let Some(id) = id else { continue }; let list = d.cost(id); if list == 0 || r.offers.iter().any(|o| o.id == id) { continue; }
             let (p, was) = price(&ls, h.x - 0.02, l.y + 0.012, l.y + 0.055, 0.13).unwrap_or((0, 0));
-            r.offers.push(Offer { id: id.to_string(), price: p, was, tier: 0, pen: None, x: h.cx(), y: l.y, lto: true, sure: p > 0 && near(p, list, 0.4) });
+            r.offers.push(Offer { id: id.to_string(), price: p, was, tier: 0, pen: None, x: h.cx(), y: l.y, lto: true, sure: p > 0 && near(p, list, 0.4), ..Default::default() });
         }
     }
     // Aghanim's Shard has a column of its own: title, one card, no TOTAL

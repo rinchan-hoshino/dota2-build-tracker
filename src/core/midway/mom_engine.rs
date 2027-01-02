@@ -385,6 +385,8 @@ pub struct RawSocketPickerScan {
     pub slot_gears: Option<[pregame::SocketSlotVisual; 9]>,
     /// Detailed per-socket rarity/curse/icon scan across each of the 9 modal cells.
     pub detailed_gears: Option<[Vec<pregame::ScannedSocketGear>; 9]>,
+    /// Per-cell flag (`0..9`) indicating whether a native Dota 2 dark hover Tooltip currently occludes that cell.
+    pub tooltip_occluded_slots: [bool; 9],
 }
 
 /// Full structured output from analyzing a single Dota 2 Midway frame.
@@ -2067,6 +2069,48 @@ impl MomVisionEngine {
                     offer.lto,
                 )
             });
+
+            // Deterministic Col 4 vertical border snap (`AUGMENTS` / `LIMITED TIME OFFER 1..3`)
+            // and bottom `Re-roll Shop` button horizontal border snap on the live screenshot.
+            let wide_shop = shop_is_wide(&shop);
+            let col4_cx = if wide_shop {
+                SHOP_RIGHT_CX_WIDE
+            } else {
+                SHOP_RIGHT_CX_NARROW
+            };
+            let col4_w = 0.142;
+            for offer in &mut shop.offers {
+                if offer.id == "item_aghanims_shard" && !offer.lto {
+                    continue;
+                }
+                let is_lto_or_souv = offer.lto || self.data_zh.souvs.values().any(|s| s.id == offer.id);
+                let (fb_top, fb_h) = crate::core::midway::shop_card_snap::col4_card_fallback_bounds(
+                    offer.y,
+                    is_lto_or_souv,
+                    prefers_en,
+                );
+                let (snapped_top, snapped_h) =
+                    crate::core::midway::shop_card_snap::snap_col4_card_vertical_bounds(
+                        full_shot,
+                        &place,
+                        col4_cx,
+                        col4_w,
+                        offer.y,
+                        fb_top,
+                        fb_h,
+                    );
+                offer.card_top = Some(snapped_top);
+                offer.card_h = Some(snapped_h);
+            }
+            if shop.reroll.is_some() {
+                let (rx0, rx1) =
+                    crate::core::midway::shop_card_snap::snap_reroll_button_horizontal_bounds(
+                        Some(full_shot),
+                        &place,
+                        shop.reroll_bounds,
+                    );
+                shop.reroll_bounds = Some((rx0, rx1));
+            }
         }
 
         // Bottom-right owned souvenirs row MUST be read BEFORE `advise::reward` so Crumpy's
@@ -2086,12 +2130,20 @@ impl MomVisionEngine {
             }
         }
 
-        // Top-level modals (3×3 socket picker, visitor/chest reward) ALWAYS outrank underlying shop!
-        // `advise::reward` already self-guards against normal shop screens (`rerollshop`/`limitedtimeoffer`).
-        let raw_reward = advise::reward(primary_data, &primary_screen, &eff_ctx).or_else(|| {
-            let fb_screen = fallback_screen_cache.get_or_insert_with(build_fallback_screen);
-            advise::reward(fallback_data, fb_screen, &eff_ctx)
-        });
+        // Priority 1: detect 3×3 Augment Modal FIRST (`选择槽孔应用这个强化至` / `选择强化来升级` / `选择强化来净化`).
+        // Whenever the 3×3 modal title is on screen, force `reward = None` so a fading visitor
+        // exit frame (e.g. Doozy -> 3×3 transition) can NEVER suppress 3×3 detection or hang a ghost `BEST Leave`!
+        let detected_socket_modal = pregame::detect_socket_picker_modal(&primary_screen.lines)
+            .or_else(|| pregame::detect_socket_picker_modal(&fallback_lines));
+
+        let raw_reward = if detected_socket_modal.is_some() {
+            None
+        } else {
+            advise::reward(primary_data, &primary_screen, &eff_ctx).or_else(|| {
+                let fb_screen = fallback_screen_cache.get_or_insert_with(build_fallback_screen);
+                advise::reward(fallback_data, fb_screen, &eff_ctx)
+            })
+        };
         let reward = raw_reward.as_ref().map(|r| reward_to_overlay(r, &place));
 
         let mates = scan_mates(&norm_shot);
@@ -2120,55 +2172,31 @@ impl MomVisionEngine {
         // Detect UNCONDITIONALLY regardless of `shop.open`. `Upgrade` and `Cleanse` modals have
         // NO preview card above the 3×3 grid, so decouple preview-card parsing from modal detection.
         let mut socket_picker_scan = None;
-        if reward.is_none() {
-            if let Some((modal_mode, _title_y)) =
-                pregame::detect_socket_picker_modal(&primary_screen.lines)
-                    .or_else(|| pregame::detect_socket_picker_modal(&fallback_lines))
-            {
-                static EMBEDDED_DB_FOR_SCAN: OnceLock<Option<MidwayDb>> = OnceLock::new();
-                let db_opt = EMBEDDED_DB_FOR_SCAN
-                    .get_or_init(|| MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json")).ok())
-                    .as_ref();
-                let x_shift = pregame::detect_socket_picker_x_shift_norm(full_shot, &place);
-                match modal_mode {
-                    pregame::SocketPickerMode::Apply => {
-                        let aug_opt = read::read_socket_picker_augment(
-                            primary_data,
-                            &primary_screen,
-                            &ctx.hero,
-                        )
-                        .or_else(|| {
-                            let fb_screen =
-                                fallback_screen_cache.get_or_insert_with(build_fallback_screen);
-                            read::read_socket_picker_augment(fallback_data, fb_screen, &ctx.hero)
-                        });
-                        if let Some(aug) = aug_opt {
-                            let (slot_gears, detailed_gears) = if let Some(db) = db_opt {
-                                let (sg, dg) = pregame::scan_socket_picker_detailed(
-                                    full_shot,
-                                    &place,
-                                    db,
-                                    &ctx.hero,
-                                    &eff_ctx.souvs,
-                                );
-                                (sg, Some(dg))
-                            } else {
-                                (pregame::scan_socket_picker_gears(full_shot, &place), None)
-                            };
-                            let affix_zh = self.data_zh.name(&aug.id);
-                            socket_picker_scan = Some(RawSocketPickerScan {
-                                mode: pregame::SocketPickerMode::Apply,
-                                affix_id: aug.id,
-                                affix_zh,
-                                tier: aug.tier as u8,
-                                frame_rect: PixelRect::new(0, 0, full_shot.w, full_shot.h),
-                                x_shift,
-                                slot_gears: Some(slot_gears),
-                                detailed_gears,
-                            });
-                        }
-                    }
-                    pregame::SocketPickerMode::Upgrade | pregame::SocketPickerMode::Cleanse => {
+        if let Some((modal_mode, _title_y)) = detected_socket_modal {
+            static EMBEDDED_DB_FOR_SCAN: OnceLock<Option<MidwayDb>> = OnceLock::new();
+            let db_opt = EMBEDDED_DB_FOR_SCAN
+                .get_or_init(|| MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json")).ok())
+                .as_ref();
+            let x_shift = pregame::detect_socket_picker_x_shift_norm(full_shot, &place);
+            let tooltip_occluded_slots: [bool; 9] = std::array::from_fn(|slot_i| {
+                let cell_r = pregame::socket_picker_cell_rect_shifted(&place, slot_i, x_shift);
+                crate::core::midway::shop_card_snap::detect_tooltip_occlusion_in_rect(
+                    full_shot, cell_r,
+                )
+            });
+            match modal_mode {
+                pregame::SocketPickerMode::Apply => {
+                    let aug_opt = read::read_socket_picker_augment(
+                        primary_data,
+                        &primary_screen,
+                        &ctx.hero,
+                    )
+                    .or_else(|| {
+                        let fb_screen =
+                            fallback_screen_cache.get_or_insert_with(build_fallback_screen);
+                        read::read_socket_picker_augment(fallback_data, fb_screen, &ctx.hero)
+                    });
+                    if let Some(aug) = aug_opt {
                         let (slot_gears, detailed_gears) = if let Some(db) = db_opt {
                             let (sg, dg) = pregame::scan_socket_picker_detailed(
                                 full_shot,
@@ -2181,17 +2209,44 @@ impl MomVisionEngine {
                         } else {
                             (pregame::scan_socket_picker_gears(full_shot, &place), None)
                         };
+                        let affix_zh = self.data_zh.name(&aug.id);
                         socket_picker_scan = Some(RawSocketPickerScan {
-                            mode: modal_mode,
-                            affix_id: String::new(),
-                            affix_zh: String::new(),
-                            tier: 0,
+                            mode: pregame::SocketPickerMode::Apply,
+                            affix_id: aug.id,
+                            affix_zh,
+                            tier: aug.tier as u8,
                             frame_rect: PixelRect::new(0, 0, full_shot.w, full_shot.h),
                             x_shift,
                             slot_gears: Some(slot_gears),
                             detailed_gears,
+                            tooltip_occluded_slots,
                         });
                     }
+                }
+                pregame::SocketPickerMode::Upgrade | pregame::SocketPickerMode::Cleanse => {
+                    let (slot_gears, detailed_gears) = if let Some(db) = db_opt {
+                        let (sg, dg) = pregame::scan_socket_picker_detailed(
+                            full_shot,
+                            &place,
+                            db,
+                            &ctx.hero,
+                            &eff_ctx.souvs,
+                        );
+                        (sg, Some(dg))
+                    } else {
+                        (pregame::scan_socket_picker_gears(full_shot, &place), None)
+                    };
+                    socket_picker_scan = Some(RawSocketPickerScan {
+                        mode: modal_mode,
+                        affix_id: String::new(),
+                        affix_zh: String::new(),
+                        tier: 0,
+                        frame_rect: PixelRect::new(0, 0, full_shot.w, full_shot.h),
+                        x_shift,
+                        slot_gears: Some(slot_gears),
+                        detailed_gears,
+                        tooltip_occluded_slots,
+                    });
                 }
             }
         }
@@ -2214,16 +2269,28 @@ impl MomVisionEngine {
             if pregame::is_hero_pick_screen_by_lines(&primary_screen.lines)
                 || pregame::is_hero_pick_screen_by_lines(&fallback_lines)
             {
+                let is_en_pick = prefers_en
+                    || pregame::is_hero_pick_screen_en(&primary_screen.lines)
+                    || pregame::is_hero_pick_screen_en(&fallback_lines);
+                let (row_y, row_h, slots) = pregame::hero_pick_grid_geometry(is_en_pick);
+                let dx_snap = crate::core::midway::shop_card_snap::snap_hero_pick_x_offset(
+                    full_shot,
+                    &place,
+                    slots,
+                    row_y,
+                    pregame::HERO_PICK_SLOT_W,
+                    row_h,
+                );
                 let mut available_slots = Vec::new();
                 let mut locked_count = 0usize;
                 let mut picked_count = 0usize;
-                for &(npc, x_norm) in &pregame::HERO_PICK_SLOTS {
+                for &(npc, x_norm) in slots {
                     let r = pregame::pick_row_norm_rect(
                         &place,
-                        x_norm,
-                        pregame::HERO_PICK_ROW_Y,
+                        x_norm + dx_snap,
+                        row_y,
                         pregame::HERO_PICK_SLOT_W,
-                        pregame::HERO_PICK_ROW_H,
+                        row_h,
                     );
                     let (status, _, _) = pregame::classify_hero_pick_slot(full_shot, r);
                     match status {
@@ -3245,7 +3312,7 @@ pub fn build_mom_overlay_scene_full_with_augs(
             analysis.socket_picker_scan.as_ref().map(|scan| {
                 let place = Place::of(scan.frame_rect);
                 let eff_round = analysis.round.map(|(r, _)| r).unwrap_or(session_round);
-                match scan.mode {
+                let mut ov = match scan.mode {
                     pregame::SocketPickerMode::Apply => {
                         pregame::resolve_socket_picker_overlay_full(
                             &place,
@@ -3292,7 +3359,13 @@ pub fn build_mom_overlay_scene_full_with_augs(
                             scan.x_shift,
                         )
                     }
+                };
+                if let Some(slot_idx) = ov.target_slot {
+                    if (slot_idx as usize) < 9 {
+                        ov.tooltip_occluded = scan.tooltip_occluded_slots[slot_idx as usize];
+                    }
                 }
+                ov
             })
         } else {
             None
@@ -3566,6 +3639,8 @@ pub fn build_mom_overlay_scene_full_with_augs(
             });
         }
 
+        let is_en_client =
+            !analysis.screen_lines.is_empty() && raw_lines_prefer_en(&analysis.screen_lines);
         let mut first_aug_rect: Option<NormRect> = None;
         let offers: Vec<ShopPlanOffer> = shop
             .offers
@@ -3576,25 +3651,26 @@ pub fn build_mom_overlay_scene_full_with_augs(
                 let rect = if is_shard && !offer.lto {
                     let shard_cx = snap_shop_column_x(offer.x).unwrap_or(offer.x);
                     norm_rect_from_center(shard_cx, offer.y + 0.014, col_w, 0.056)
-                } else if offer.lto || souv_opt.is_some() {
-                    let oh = 0.093f32;
-                    let ow = right_w as f32;
-                    NormRect {
-                        x: ((right_cx - right_w * 0.5) as f32).clamp(0.0, 1.0 - ow),
-                        y: (offer.y as f32 - 0.032).clamp(0.0, 1.0 - oh),
-                        w: ow,
-                        h: oh,
-                    }
                 } else {
-                    let oh = 0.124f32;
+                    let is_lto_or_souv = offer.lto || souv_opt.is_some();
+                    let (oy, oh) = match (offer.card_top, offer.card_h) {
+                        (Some(t), Some(h)) => (t, h),
+                        _ => crate::core::midway::shop_card_snap::col4_card_fallback_bounds(
+                            offer.y,
+                            is_lto_or_souv,
+                            is_en_client,
+                        ),
+                    };
                     let ow = right_w as f32;
                     let r = NormRect {
                         x: ((right_cx - right_w * 0.5) as f32).clamp(0.0, 1.0 - ow),
-                        y: (offer.y as f32 - 0.012).clamp(0.0, 1.0 - oh),
+                        y: oy.clamp(0.0, 1.0 - oh),
                         w: ow,
                         h: oh,
                     };
-                    first_aug_rect.get_or_insert(r);
+                    if !is_lto_or_souv {
+                        first_aug_rect.get_or_insert(r);
+                    }
                     r
                 };
                 ShopPlanOffer {
@@ -3612,9 +3688,13 @@ pub fn build_mom_overlay_scene_full_with_augs(
         let life_offer = shop
             .life
             .map(|p| (p, shop.life_max, norm_rect_from_center(right_cx, 0.738, right_w, 0.100)));
-        let reroll = shop
-            .reroll
-            .map(|(cost, free)| (cost, free, norm_rect_from_center(0.535, 0.824, 0.102, 0.040)));
+        let reroll = shop.reroll.map(|(cost, free)| {
+            let (rx0, rx1) = shop.reroll_bounds.unwrap_or((0.480, 0.590));
+            let r_cx = (rx0 + rx1) * 0.5;
+            let r_w = (rx1 - rx0).clamp(0.085, 0.145);
+            // Exact full-language vertical bounds: cy = 0.8185, h = 0.026 (1080p y=[870..898]).
+            (cost, free, norm_rect_from_center(r_cx, 0.8185, r_w, 0.026))
+        });
 
         crate::core::midway::shop::plan_shop_overlay_with_modes(
             ShopPlanInput {
@@ -5484,6 +5564,7 @@ mod tests {
             x: 0.74,
             y: 0.20,
             sure: true,
+            ..Default::default()
         };
 
         let analysis = MomFrameAnalysis {
@@ -5572,6 +5653,7 @@ mod tests {
                 x: if lto { 0.74 } else { 0.30 },
                 y: 0.30,
                 sure: true,
+                ..Default::default()
             };
             let analysis = MomFrameAnalysis {
                 shop: ShopRead {

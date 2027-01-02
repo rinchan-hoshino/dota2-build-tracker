@@ -15,6 +15,10 @@ use crate::core::i18n::{
 };
 use crate::core::midway::mom_engine::{RewardOverlayState, SkillUpHint};
 use crate::core::midway::mom_place::{PixelRect, Place};
+use crate::core::midway::overlay_layout::{
+    compact_hero_pick_badge_text, hero_pick_badge_rect, reroll_badge_rect, reward_loser_pill_rect,
+    reward_winner_card_rect, socket_picker_gear_badge_rect,
+};
 use crate::core::midway::pregame::{
     resolve_hud_skill_rects, shop_card_straddle_badge_rect, shop_empty_star_banner_rect,
     shop_pin_badge_rect, socket_picker_cell_badge_rect, socket_picker_hold_badge_rect,
@@ -298,18 +302,17 @@ fn draw_outer_glow(
     }
 }
 
-fn estimate_label_width(text: &str, font_px: f32) -> f32 {
-    let units: f32 = text
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii() {
-                0.62
-            } else {
-                1.05
-            }
-        })
-        .sum();
-    units * font_px
+fn measure_label_width(
+    gfx: &GraphicsEngine,
+    text: &str,
+    format: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+) -> f32 {
+    let (w, _) = gfx.measure_text(text, format, 1024.0);
+    if w > 0.5 {
+        w.ceil()
+    } else {
+        text.chars().count() as f32 * 8.0
+    }
 }
 
 fn render_reward_overlay(
@@ -346,9 +349,9 @@ fn render_reward_overlay(
             .banner
             .map(|b| format_reward_banner(lang, b))
             .unwrap_or_else(|| tr(lang, UiKey::OverlaySkipReward).to_string());
-        let cw = (estimate_label_width(&skip_lbl, 11.5) + 34.0).clamp(180.0, 360.0);
+        let cw = (measure_label_width(gfx, &skip_lbl, f_bold) + 30.0).clamp(180.0, 380.0);
         let ch = 34.0f32;
-        let top_y = (min_y - 96.0 - ch).max(12.0);
+        let top_y = (min_y - 168.0 - ch).max(12.0);
         let left = (cx - cw * 0.5).clamp(8.0, (w_dip - cw - 8.0).max(8.0));
         let card_r = D2D_RECT_F {
             left,
@@ -404,8 +407,6 @@ fn render_reward_overlay(
                     crate::core::midway::mom_engine::ClownEffectKind::SplashySwap { .. }
                 )
             ) {
-                // `opt_name` already carries tier prefix ("深潜 +敏捷 / -智力") while `reason_txt` carries exact signed numbers ("+30敏捷 / -20智力"):
-                // combine cleanly as "<tier> · +30敏捷 / -20智力" with zero attribute-name repetition.
                 let prefix = opt_name.split_whitespace().next().unwrap_or(&opt_name);
                 format!("{prefix} · {reason_txt}")
             } else if reason_txt.starts_with('→') {
@@ -414,19 +415,14 @@ fn render_reward_overlay(
                 format!("{opt_name} · {reason_txt}")
             };
             let max_win_w = col_cap.clamp(140.0, 320.0);
-            let est_w = estimate_label_width(&line1_txt, 11.5)
-                .max(estimate_label_width(&line2_txt, 10.0))
-                .add_pad(26.0)
+            let est_w = measure_label_width(gfx, &line1_txt, f_bold)
+                .max(measure_label_width(gfx, &line2_txt, f_sub))
+                .add_pad(24.0)
                 .clamp(132.0, max_win_w);
-            let ch = 46.0f32;
-            let left = (cx - est_w * 0.5).clamp(8.0, (w_dip - est_w - 8.0).max(8.0));
-            let top = (anchor_y - 22.0 - ch).max(8.0);
-            let card_r = D2D_RECT_F {
-                left,
-                top,
-                right: left + est_w,
-                bottom: top + ch,
-            };
+            let ch = 44.0f32;
+            let card_r = from_dip_rect(reward_winner_card_rect(
+                cx, anchor_y, est_w, ch, w_dip, h_dip,
+            ));
 
             draw_outer_glow(dc, card_r, glow_rgb.0, glow_rgb.1, glow_rgb.2, 0.30, 8.0);
             fill_chamfer_rect(dc, gfx, card_r, 4.0, REWARD_CARD_BG);
@@ -434,32 +430,27 @@ fn render_reward_overlay(
 
             let l1 = D2D_RECT_F {
                 left: card_r.left + 8.0,
-                top: card_r.top + 4.0,
+                top: card_r.top + 3.0,
                 right: card_r.right - 8.0,
-                bottom: card_r.top + 23.0,
+                bottom: card_r.top + 22.0,
             };
             draw_text_simple(dc, gfx, &line1_txt, f_bold, l1, frame_col);
 
             let l2 = D2D_RECT_F {
                 left: card_r.left + 8.0,
-                top: card_r.top + 23.0,
+                top: card_r.top + 22.0,
                 right: card_r.right - 8.0,
-                bottom: card_r.bottom - 4.0,
+                bottom: card_r.bottom - 3.0,
             };
             draw_text_simple(dc, gfx, &line2_txt, f_sub, l2, TEXT_MUTED);
         } else if !reason_txt.is_empty() {
             let pill_txt = reason_txt;
             let max_pill_w = col_cap.clamp(84.0, 240.0);
-            let pw = (estimate_label_width(&pill_txt, 10.0) + 18.0).clamp(84.0, max_pill_w);
+            let pw = (measure_label_width(gfx, &pill_txt, f_sub) + 18.0).clamp(84.0, max_pill_w);
             let ph = 24.0f32;
-            let left = (cx - pw * 0.5).clamp(8.0, (w_dip - pw - 8.0).max(8.0));
-            let top = (anchor_y - 12.0 - ph).max(8.0);
-            let pill_r = D2D_RECT_F {
-                left,
-                top,
-                right: left + pw,
-                bottom: top + ph,
-            };
+            let pill_r = from_dip_rect(reward_loser_pill_rect(
+                cx, anchor_y, pw, ph, w_dip, h_dip,
+            ));
             fill_chamfer_rect(dc, gfx, pill_r, 3.0, REWARD_PILL_BG);
             stroke_rect(dc, pill_r, BRONZE_MUTED_BORDER, 1.0);
             draw_text_simple(dc, gfx, &pill_txt, f_sub, pill_r, TEXT_MUTED);
@@ -482,7 +473,7 @@ fn render_hero_pick_grid_overlay(
     grid: &HeroPickGridOverlay,
     w_dip: f32,
     h_dip: f32,
-    f_bold: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    f_hero: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
 ) {
     for badge in &grid.badges {
         let r = D2D_RECT_F {
@@ -499,25 +490,16 @@ fn render_hero_pick_grid_overlay(
         };
         let wash_col = PRIMARY_GOLD_FILL;
 
-        let outer = inflate_rect(r, 1.5);
+        let outer = inflate_rect(r, 1.0);
         fill_rect(dc, r, wash_col);
-        stroke_rect(dc, outer, frame_col, if is_top1 { 2.4 } else { 2.0 });
+        stroke_rect(dc, outer, frame_col, if is_top1 { 2.2 } else { 1.8 });
 
-        let disp_badge = badge.badge_text.clone();
-        let pill_w = (estimate_label_width(&disp_badge, 11.0) + 14.0).clamp(52.0, 112.0);
-        let pill_h = 18.0f32;
-        let cx = (r.left + r.right) * 0.5;
-        let left = (cx - pill_w * 0.5).clamp(4.0, (w_dip - pill_w - 4.0).max(4.0));
-        let top = (outer.top - pill_h - 3.0).max(4.0);
-        let pill = D2D_RECT_F {
-            left,
-            top,
-            right: left + pill_w,
-            bottom: top + pill_h,
-        };
-        fill_chamfer_rect(dc, gfx, pill, 2.5, REWARD_CARD_BG);
-        stroke_rect(dc, pill, frame_col, 1.1);
-        draw_text_simple(dc, gfx, &disp_badge, f_bold, pill, frame_col);
+        let disp_badge = compact_hero_pick_badge_text(badge.rank, badge.score_delta);
+        let desired_w = measure_label_width(gfx, &disp_badge, f_hero) + 8.0;
+        let pill = from_dip_rect(hero_pick_badge_rect(to_dip_rect(r), desired_w, w_dip));
+        fill_chamfer_rect(dc, gfx, pill, 2.0, REWARD_CARD_BG);
+        stroke_rect(dc, pill, frame_col, 1.0);
+        draw_text_simple(dc, gfx, &disp_badge, f_hero, pill, frame_col);
     }
 }
 
@@ -616,19 +598,31 @@ fn render_socket_picker_overlay(
 
     match picker.kind {
         SocketPickerKind::BestItem | SocketPickerKind::AnySocket => {
+            if picker.tooltip_occluded {
+                // Native Dota 2 hover tooltip is currently covering this cell: soften frame and skip badge
+                // so stat text like `+20% Status Resistance` remains 100% readable.
+                let faded = D2D1_COLOR_F { a: 0.25, ..BUY_GREEN_FRAME };
+                stroke_round_rect(dc, r, 5.0, faded, 1.8);
+                return;
+            }
             stroke_round_rect(dc, r, 5.0, DARK_HALO, 4.2);
             stroke_round_rect(dc, r, 5.0, BUY_GREEN_FRAME, 2.6);
-            let desired_w = (estimate_label_width(&disp_picker_label, 10.0) + 14.0).clamp(52.0, 220.0);
+            let desired_w = (measure_label_width(gfx, &disp_picker_label, f_sub) + 14.0).clamp(52.0, 240.0);
             let pill = from_dip_rect(socket_picker_cell_badge_rect(to_dip_rect(r), desired_w));
             fill_round_rect(dc, pill, 4.0, BUY_GREEN_PILL_BG);
             stroke_round_rect(dc, pill, 4.0, DARK_INK, 1.2);
             draw_text_simple(dc, gfx, &disp_picker_label, f_sub, pill, DARK_INK);
         }
         SocketPickerKind::TransitionCarrier => {
+            if picker.tooltip_occluded {
+                let faded = D2D1_COLOR_F { a: 0.25, ..RISK_AMBER_FRAME };
+                stroke_round_rect(dc, r, 5.0, faded, 1.8);
+                return;
+            }
             // Distinct amber/neutral frame for disposable non-core transition item (`过渡装·可卖清池`)
             stroke_round_rect(dc, r, 5.0, DARK_HALO, 4.2);
             stroke_round_rect(dc, r, 5.0, RISK_AMBER_FRAME, 2.5);
-            let desired_w = (estimate_label_width(&disp_picker_label, 10.0) + 16.0).clamp(72.0, 240.0);
+            let desired_w = (measure_label_width(gfx, &disp_picker_label, f_sub) + 14.0).clamp(72.0, 240.0);
             let pill = from_dip_rect(socket_picker_cell_badge_rect(to_dip_rect(r), desired_w));
             fill_round_rect(dc, pill, 4.0, UNPIN_AMBER_PILL_BG);
             stroke_round_rect(dc, pill, 4.0, DARK_INK, 1.2);
@@ -648,6 +642,11 @@ fn render_socket_picker_overlay(
             } else {
                 BUY_GREEN_PILL_BG
             };
+            if picker.tooltip_occluded {
+                let faded = D2D1_COLOR_F { a: 0.25, ..frame_col };
+                stroke_round_rect(dc, r, 6.0, faded, 1.8);
+                return;
+            }
             draw_outer_glow(
                 dc,
                 r,
@@ -660,17 +659,31 @@ fn render_socket_picker_overlay(
             stroke_round_rect(dc, r, 6.0, DARK_HALO, 4.0);
             stroke_round_rect(dc, r, 6.0, frame_col, 2.4);
             let desired_w =
-                (estimate_label_width(&disp_picker_label, 10.0) + 14.0).clamp(52.0, 160.0);
-            let pill_h = 18.0_f32;
-            let cx = (r.left + r.right) * 0.5;
-            let left = (cx - desired_w * 0.5).clamp(4.0, (w_dip - desired_w - 4.0).max(4.0));
-            let top = (r.top - pill_h - 4.0).max(4.0);
-            let pill = D2D_RECT_F {
-                left,
-                top,
-                right: left + desired_w,
-                bottom: top + pill_h,
-            };
+                (measure_label_width(gfx, &disp_picker_label, f_sub) + 14.0).clamp(52.0, 220.0);
+            let cell_dip = picker
+                .cell_rect
+                .map(|cr| {
+                    OverlayDipRect::new(
+                        cr.x * w_dip,
+                        cr.y * h_dip,
+                        (cr.x + cr.w) * w_dip,
+                        (cr.y + cr.h) * h_dip,
+                    )
+                })
+                .unwrap_or_else(|| {
+                    OverlayDipRect::new(
+                        (r.left - 36.0).max(4.0),
+                        (r.top - 10.0).max(4.0),
+                        (r.right + 120.0).min(w_dip - 4.0),
+                        (r.bottom + 24.0).min(h_dip - 4.0),
+                    )
+                });
+            let pill = from_dip_rect(socket_picker_gear_badge_rect(
+                to_dip_rect(r),
+                cell_dip,
+                desired_w,
+                w_dip,
+            ));
             fill_round_rect(dc, pill, 4.0, pill_bg);
             stroke_round_rect(dc, pill, 4.0, DARK_INK, 1.2);
             draw_text_simple(dc, gfx, &disp_picker_label, f_sub, pill, DARK_INK);
@@ -697,7 +710,7 @@ fn render_socket_picker_overlay(
                 PRIMARY_GOLD_FRAME
             };
             stroke_rect(dc, r, frame_col, if is_pollution_hold { 2.0 } else { 1.8 });
-            let desired_w = (estimate_label_width(&disp_picker_label, 10.0) + 18.0).clamp(84.0, 300.0);
+            let desired_w = (measure_label_width(gfx, &disp_picker_label, f_sub) + 18.0).clamp(84.0, 320.0);
             let pill = from_dip_rect(socket_picker_hold_badge_rect(
                 to_dip_rect(r),
                 desired_w,
@@ -753,7 +766,7 @@ fn render_skill_up_direct(
     stroke_rect(dc, pr, frame_col, if hint.is_starred_prio { 2.6 } else { 2.2 });
 
     let skill_lbl = format_skill_up_label(lang, hint);
-    let pill_w = (estimate_label_width(&skill_lbl, 10.0) + 16.0).clamp(50.0, 148.0);
+    let pill_w = (measure_label_width(gfx, &skill_lbl, f_sub) + 16.0).clamp(50.0, 156.0);
     let pill_h = 18.0f32;
     let cx = (pr.left + pr.right) * 0.5;
     let left = (cx - pill_w * 0.5).clamp(4.0, (w_dip - pill_w - 4.0).max(4.0));
@@ -784,7 +797,8 @@ pub fn render_midway_overlay(
     let w_dip = client_w as f32 / scale;
     let h_dip = client_h as f32 / scale;
 
-    let Ok(f_bold) = gfx.create_text_format(
+    let Ok(f_bold) = gfx.create_text_format_for_lang(
+        lang,
         11.5,
         DWRITE_FONT_WEIGHT_BOLD,
         DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -793,9 +807,20 @@ pub fn render_midway_overlay(
     ) else {
         return;
     };
-    let Ok(f_sub) = gfx.create_text_format(
+    let Ok(f_sub) = gfx.create_text_format_for_lang(
+        lang,
         10.0,
         DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        DWRITE_TEXT_ALIGNMENT_CENTER,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    ) else {
+        return;
+    };
+    let Ok(f_hero) = gfx.create_text_format_for_lang(
+        lang,
+        9.5,
+        DWRITE_FONT_WEIGHT_BOLD,
         DWRITE_TEXT_ALIGNMENT_CENTER,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
         false,
@@ -814,7 +839,7 @@ pub fn render_midway_overlay(
         return;
     }
     if let Some(ref grid) = scene.hero_pick_grid {
-        render_hero_pick_grid_overlay(dc, gfx, grid, w_dip, h_dip, &f_bold);
+        render_hero_pick_grid_overlay(dc, gfx, grid, w_dip, h_dip, &f_hero);
         return;
     }
     if let Some(ref tree) = scene.perk_tree {
@@ -846,7 +871,7 @@ pub fn render_midway_overlay(
     for b in &scene.boxes {
         let r = shop_norm_to_dip_rect(&place, b.rect, w_dip, h_dip);
         let disp_label = format_overlay_tag(lang, &b.tag);
-        let desired_w = (estimate_label_width(&disp_label, 10.5) + 16.0).clamp(44.0, 185.0);
+        let desired_w = (measure_label_width(gfx, &disp_label, &f_bold) + 16.0).clamp(44.0, 200.0);
         let is_pin_kind = matches!(
             b.kind,
             HighlightKind::SuggestPin | HighlightKind::SuggestUnpin
@@ -933,13 +958,8 @@ pub fn render_midway_overlay(
             } else {
                 formatted.as_str()
             };
-            let badge_w = (estimate_label_width(lbl, 11.0) + 18.0).clamp(64.0, 150.0);
-            let badge = D2D_RECT_F {
-                left: outer.right + 6.0,
-                top: outer.top + 2.0,
-                right: outer.right + 6.0 + badge_w,
-                bottom: outer.bottom - 2.0,
-            };
+            let badge_w = (measure_label_width(gfx, lbl, &f_bold) + 18.0).clamp(64.0, 160.0);
+            let badge = from_dip_rect(reroll_badge_rect(to_dip_rect(outer), badge_w, w_dip));
             fill_round_rect(dc, badge, 4.0, BUY_GREEN_PILL_BG);
             stroke_round_rect(dc, badge, 4.0, DARK_INK, 1.2);
             draw_text_simple(dc, gfx, lbl, &f_bold, badge, DARK_INK);
@@ -949,7 +969,7 @@ pub fn render_midway_overlay(
     // 4. Optional quiet single-line save-gold note left of gold readout when 0 buys & 0 pins apply
     if let Some(ref save_item_id) = scene.save_for_item_id {
         let note = format_save_gold_note(lang, save_item_id);
-        let note_w = (estimate_label_width(&note, 10.5) + 20.0).clamp(96.0, 240.0);
+        let note_w = (measure_label_width(gfx, &note, &f_sub) + 20.0).clamp(96.0, 260.0);
         let anchor = shop_norm_to_dip_rect(
             &place,
             NormRect { x: 0.405, y: 0.812, w: 0.01, h: 0.032 },
@@ -981,7 +1001,7 @@ pub fn render_midway_overlay(
             w_dip,
             h_dip,
         );
-        let pill_w = (estimate_label_width(&held_lbl, 11.0) + 28.0).clamp(180.0, 420.0);
+        let pill_w = (measure_label_width(gfx, &held_lbl, &f_sub) + 28.0).clamp(180.0, 440.0);
         let pill_h = 26.0f32;
         let shop_cx = (frame_top_anchor.left + frame_top_anchor.right) * 0.5;
         let y_top = if scene.no_starred_targets {
@@ -1011,7 +1031,7 @@ pub fn render_midway_overlay(
             h_dip,
         );
         let empty_lbl = tr(lang, UiKey::OverlayEmptyStar);
-        let pill_w = (estimate_label_width(empty_lbl, 11.5) + 32.0).clamp(240.0, 440.0);
+        let pill_w = (measure_label_width(gfx, empty_lbl, &f_bold) + 32.0).clamp(240.0, 460.0);
         let pill_h = 28.0f32;
         let shop_cx = (frame_top_anchor.left + frame_top_anchor.right) * 0.5;
         let tip = from_dip_rect(shop_empty_star_banner_rect(

@@ -5208,6 +5208,7 @@ mod tests {
                 x_shift: 0.0,
                 slot_gears: None,
                 detailed_gears: None,
+                tooltip_occluded_slots: [false; 9],
             }),
             item_slots: item_slots_r8,
             has_shard: false,

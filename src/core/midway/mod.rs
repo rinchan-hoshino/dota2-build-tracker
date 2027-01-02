@@ -7,10 +7,12 @@ pub mod mom_engine;
 pub mod mom_icons;
 pub mod mom_place;
 pub mod ocr_nn;
+pub mod overlay_layout;
 pub mod pregame;
 pub mod recipe;
 pub mod recommend;
 pub mod shop;
+pub mod shop_card_snap;
 pub mod socket_ev;
 
 use crate::core::gsi::{GamePhase, GsiSnapshot};
@@ -847,6 +849,18 @@ impl MidwaySession {
         self.shop_stability = StabilityState::Idle;
         if let Some(ref mut a) = self.last_mom_analysis {
             a.shop.open = false;
+        }
+    }
+
+    /// Fast shutter exit (`<=66ms`): immediately clear visitor reward & 3×3 socket-picker overlays
+    /// when the high-frequency shutter detects the modal closed without waiting for full OCR.
+    pub fn clear_modals_fast(&mut self) {
+        self.overlay.reward = None;
+        self.overlay.socket_picker = None;
+        if let Some(ref mut a) = self.last_mom_analysis {
+            a.reward = None;
+            a.raw_reward = None;
+            a.socket_picker_scan = None;
         }
     }
 
@@ -5569,6 +5583,7 @@ mod tests {
             y: 0.20,
             lto: false,
             sure: true,
+            ..Default::default()
         });
         let analysis = MomFrameAnalysis {
             shop,

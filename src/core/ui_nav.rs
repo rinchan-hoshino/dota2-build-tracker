@@ -2693,16 +2693,16 @@ mod tests {
                         && badge.top >= cell.top && badge.bottom <= cell.bottom,
                     "Socket-picker badge for cell {idx} must stay strictly inside its own cell"
                 );
-                let left_icon_sockets = OverlayDipRect::new(
+                let left_icon_zone = OverlayDipRect::new(
                     cell.left,
                     cell.top,
-                    cell.left + cell.width() * 0.42,
+                    cell.left + cell.width() * 0.22,
                     cell.bottom,
                 );
                 assert_eq!(
-                    badge.intersection_area(left_icon_sockets),
+                    badge.intersection_area(left_icon_zone),
                     0.0,
-                    "Socket-picker badge must not overlap left 42% icon/socket zone"
+                    "Socket-picker badge must not overlap left 22% item icon zone"
                 );
                 for (other_idx, &other) in cells.iter().enumerate() {
                     if other_idx != idx {

@@ -1914,6 +1914,10 @@ impl DbtView {
                 self.midway_session.clear_shop_fast();
                 dirty = true;
             }
+            if upd.modal_closed_fast {
+                self.midway_session.clear_modals_fast();
+                dirty = true;
+            }
             if let Some(btns) = upd.fast_hud_plus {
                 if self.midway_session.apply_fast_hud_plus(&self.midway_db, btns) {
                     dirty = true;

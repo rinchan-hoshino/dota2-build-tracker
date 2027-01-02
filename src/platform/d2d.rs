@@ -182,8 +182,36 @@ impl GraphicsEngine {
         valign: DWRITE_PARAGRAPH_ALIGNMENT,
         wrap: bool,
     ) -> Result<IDWriteTextFormat, String> {
-        self.create_text_format_with_family(
+        self.create_text_format_with_family_and_locale(
             "Microsoft YaHei UI",
+            "zh-CN",
+            size,
+            weight,
+            align,
+            valign,
+            wrap,
+            !wrap,
+        )
+    }
+
+    pub fn create_text_format_for_lang(
+        &self,
+        lang: crate::core::i18n::Language,
+        size: f32,
+        weight: DWRITE_FONT_WEIGHT,
+        align: DWRITE_TEXT_ALIGNMENT,
+        valign: DWRITE_PARAGRAPH_ALIGNMENT,
+        wrap: bool,
+    ) -> Result<IDWriteTextFormat, String> {
+        let (family, locale) = match lang {
+            crate::core::i18n::Language::ZhCn | crate::core::i18n::Language::ZhTw => {
+                ("Microsoft YaHei UI", "zh-CN")
+            }
+            _ => ("Segoe UI", "en-US"),
+        };
+        self.create_text_format_with_family_and_locale(
+            family,
+            locale,
             size,
             weight,
             align,
@@ -204,8 +232,32 @@ impl GraphicsEngine {
         wrap: bool,
         ellipsis_trim: bool,
     ) -> Result<IDWriteTextFormat, String> {
+        self.create_text_format_with_family_and_locale(
+            family_name,
+            "zh-CN",
+            size,
+            weight,
+            align,
+            valign,
+            wrap,
+            ellipsis_trim,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_text_format_with_family_and_locale(
+        &self,
+        family_name: &str,
+        locale_name: &str,
+        size: f32,
+        weight: DWRITE_FONT_WEIGHT,
+        align: DWRITE_TEXT_ALIGNMENT,
+        valign: DWRITE_PARAGRAPH_ALIGNMENT,
+        wrap: bool,
+        ellipsis_trim: bool,
+    ) -> Result<IDWriteTextFormat, String> {
         let family = to_wide_null(family_name);
-        let locale = to_wide_null("zh-CN");
+        let locale = to_wide_null(locale_name);
         unsafe {
             let fmt = self
                 .dwrite

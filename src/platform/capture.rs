@@ -65,6 +65,8 @@ pub struct MidwayVisionUpdate {
     pub mom_analysis: Option<MomFrameAnalysis>,
     /// True when the 40Hz lightweight sign shutter detected shop exit (`<=33ms`, skipping OCR).
     pub shop_closed_fast: bool,
+    /// True when the 60Hz lightweight modal shutter detected visitor or 3×3 modal exit (`<=66ms`).
+    pub modal_closed_fast: bool,
     /// Optional `<0.3ms` bottom-HUD gold `+` button anchor update (zero OCR delay on level-up).
     pub fast_hud_plus: Option<Vec<crate::core::midway::shop::NormRect>>,
     pub model_sync_status: Option<ModelSyncStatus>,
@@ -510,6 +512,85 @@ impl WindowCaptureSurface {
         Some((sign::is(&n_sig) || sign::is(&w_sig), d_min))
     }
 
+    /// Lightweight `<0.3ms` liveness check for the 3×3 augment socket-picker modal directly on the
+    /// latest WGC buffer (crops only the small header & body strips instead of copying the full frame).
+    pub fn detect_socket_modal_alive_fast(&self, place: &Place, cw: u32, ch: u32) -> bool {
+        let slice_roi = |nx0: f64, ny0: f64, nx1: f64, ny1: f64| -> Option<Shot> {
+            let (fx0, fy0) = place.mid_norm_to_screen(nx0, ny0);
+            let (fx1, fy1) = place.mid_norm_to_screen(nx1, ny1);
+            let rx0 = (fx0 * cw as f32).round() as i32;
+            let ry0 = (fy0 * ch as f32).round() as i32;
+            let rx1 = (fx1 * cw as f32).round() as i32;
+            let ry1 = (fy1 * ch as f32).round() as i32;
+            self.slice_client_bgra_rect(PixelRect::new(rx0, ry0, rx1, ry1), cw, ch)
+        };
+        let Some(hdr) = slice_roi(0.55, 0.625, 0.92, 0.665) else {
+            return false;
+        };
+        let h_sx = (hdr.w / 48).max(1) as usize;
+        let h_sy = (hdr.h / 10).max(1) as usize;
+        let mut bright_title = 0u32;
+        let mut h_total = 0u32;
+        for yy in (0..hdr.h).step_by(h_sy) {
+            for xx in (0..hdr.w).step_by(h_sx) {
+                let (r, g, b) = hdr.px(xx, yy);
+                if 0.299 * r + 0.587 * g + 0.114 * b > 140.0 {
+                    bright_title += 1;
+                }
+                h_total += 1;
+            }
+        }
+        if h_total == 0 || (bright_title as f32 / h_total as f32) < 0.012 {
+            return false;
+        }
+        let Some(body) = slice_roi(0.49, 0.670, 0.94, 0.830) else {
+            return false;
+        };
+        let b_sx = (body.w / 36).max(1) as usize;
+        let b_sy = (body.h / 14).max(1) as usize;
+        let mut slate = 0u32;
+        let mut b_total = 0u32;
+        for yy in (0..body.h).step_by(b_sy) {
+            for xx in (0..body.w).step_by(b_sx) {
+                let (r, g, b) = body.px(xx, yy);
+                if r < 45.0 && g < 48.0 && b < 65.0 && b >= r {
+                    slate += 1;
+                }
+                b_total += 1;
+            }
+        }
+        b_total > 0 && (slate as f32 / b_total as f32) >= 0.55
+    }
+
+    /// Lightweight `<0.3ms` liveness check for the central Visitor / Boss reward card modal directly
+    /// on the latest WGC buffer (detects the signature dark-green wood card panels).
+    pub fn detect_visitor_modal_alive_fast(&self, place: &Place, cw: u32, ch: u32) -> bool {
+        let (fx0, fy0) = place.mid_norm_to_screen(0.39, 0.32);
+        let (fx1, fy1) = place.mid_norm_to_screen(0.75, 0.64);
+        let rx0 = (fx0 * cw as f32).round() as i32;
+        let ry0 = (fy0 * ch as f32).round() as i32;
+        let rx1 = (fx1 * cw as f32).round() as i32;
+        let ry1 = (fy1 * ch as f32).round() as i32;
+        let Some(sub) = self.slice_client_bgra_rect(PixelRect::new(rx0, ry0, rx1, ry1), cw, ch)
+        else {
+            return false;
+        };
+        let sx = (sub.w / 36).max(1) as usize;
+        let sy = (sub.h / 24).max(1) as usize;
+        let mut green_wood = 0u32;
+        let mut total = 0u32;
+        for yy in (0..sub.h).step_by(sy) {
+            for xx in (0..sub.w).step_by(sx) {
+                let (r, g, b) = sub.px(xx, yy);
+                if g > r + 6.0 && g > b + 3.0 && g > 28.0 && g < 115.0 {
+                    green_wood += 1;
+                }
+                total += 1;
+            }
+        }
+        total > 0 && (green_wood as f32 / total as f32) >= 0.24
+    }
+
     /// Lightweight `<0.3ms` bottom-HUD gold `+` button scan directly on the latest WGC buffer
     /// (crops only the ~1.6% bottom skill-bar ROI instead of copying 4K or running PP-OCRv6).
     pub fn scan_hud_plus_buttons_fast(
@@ -646,10 +727,14 @@ fn shot_sample_hash_bgra(shot: &Shot) -> u64 {
     // High-density local bands:
     // 1) Shop reroll button & shop gold strip (x: 0.05..0.55, y: 0.78..0.90)
     // 2) Bottom-right HUD gold box (x: 0.86..0.99, y: 0.91..0.99)
+    // 3) Central visitor/boss reward card band (x: 0.24..0.76, y: 0.28..0.56)
+    // 4) Bottom-right 3×3 socket-picker modal band (x: 0.46..0.96, y: 0.58..0.86)
     let dense_step = (h / 270).max(2);
     for (fx0, fx1, fy0, fy1) in [
         (0.05_f64, 0.55_f64, 0.78_f64, 0.90_f64),
         (0.86_f64, 0.99_f64, 0.91_f64, 0.99_f64),
+        (0.24_f64, 0.76_f64, 0.28_f64, 0.56_f64),
+        (0.46_f64, 0.96_f64, 0.58_f64, 0.86_f64),
     ] {
         let x0 = ((fx0 * w as f64) as usize).min(w.saturating_sub(1));
         let x1 = ((fx1 * w as f64) as usize).min(w);
@@ -859,6 +944,9 @@ pub fn spawn_midway_vision_scanner(
         let mut last_rect: Option<(i32, i32, u32, u32)> = None;
         let mut last_fg = false;
         let mut last_shop_open = false;
+        let mut last_reward_open = false;
+        let mut last_socket_modal_open = false;
+        let mut modal_close_streak: u8 = 0;
         let mut last_scan_skill_points = false;
         let mut last_probe_hud_plus_at = std::time::Instant::now() - Duration::from_secs(2);
         let mut last_factor: f64 = 1.0;
@@ -895,6 +983,7 @@ pub fn spawn_midway_vision_scanner(
                         dota_client_rect: rect,
                         mom_analysis: None,
                         shop_closed_fast: false,
+                        modal_closed_fast: false,
                         fast_hud_plus: None,
                         model_sync_status: Some(status),
                         teammates: None,
@@ -953,6 +1042,9 @@ pub fn spawn_midway_vision_scanner(
                 if last_fg || last_shop_open {
                     last_fg = false;
                     last_shop_open = false;
+                    last_reward_open = false;
+                    last_socket_modal_open = false;
+                    modal_close_streak = 0;
                     sign_close_streak = 0;
                     last_frame_hash = 0;
                     steady_hits = 0;
@@ -964,6 +1056,7 @@ pub fn spawn_midway_vision_scanner(
                             dota_client_rect: None,
                             mom_analysis: None,
                             shop_closed_fast: false,
+                            modal_closed_fast: false,
                             fast_hud_plus: None,
                             model_sync_status: None,
                             teammates: None,
@@ -1020,6 +1113,9 @@ pub fn spawn_midway_vision_scanner(
                 if last_fg || last_shop_open || last_rect.is_some() {
                     last_fg = false;
                     last_shop_open = false;
+                    last_reward_open = false;
+                    last_socket_modal_open = false;
+                    modal_close_streak = 0;
                     sign_close_streak = 0;
                     last_rect = None;
                     last_frame_hash = 0;
@@ -1032,6 +1128,7 @@ pub fn spawn_midway_vision_scanner(
                             dota_client_rect: None,
                             mom_analysis: None,
                             shop_closed_fast: false,
+                            modal_closed_fast: false,
                             fast_hud_plus: None,
                             model_sync_status: None,
                             teammates: None,
@@ -1052,6 +1149,9 @@ pub fn spawn_midway_vision_scanner(
                 if last_fg || last_shop_open {
                     last_fg = false;
                     last_shop_open = false;
+                    last_reward_open = false;
+                    last_socket_modal_open = false;
+                    modal_close_streak = 0;
                     sign_close_streak = 0;
                     last_frame_hash = 0;
                     steady_hits = 0;
@@ -1063,6 +1163,7 @@ pub fn spawn_midway_vision_scanner(
                             dota_client_rect: last_rect,
                             mom_analysis: None,
                             shop_closed_fast: false,
+                            modal_closed_fast: false,
                             fast_hud_plus: None,
                             model_sync_status: None,
                             teammates: None,
@@ -1106,6 +1207,7 @@ pub fn spawn_midway_vision_scanner(
                             dota_client_rect: Some(cur_rect),
                             mom_analysis: None,
                             shop_closed_fast: false,
+                            modal_closed_fast: false,
                             fast_hud_plus: None,
                             model_sync_status: None,
                             teammates: None,
@@ -1146,6 +1248,7 @@ pub fn spawn_midway_vision_scanner(
                                     dota_client_rect: Some(cur_rect),
                                     mom_analysis: None,
                                     shop_closed_fast: true,
+                                    modal_closed_fast: false,
                                     fast_hud_plus: None,
                                     model_sync_status: None,
                                     teammates: None,
@@ -1163,6 +1266,49 @@ pub fn spawn_midway_vision_scanner(
                     } else {
                         sign_close_streak = 0;
                     }
+                }
+
+                // 60Hz lightweight `<0.3ms` Visitor / 3×3 Socket-Picker modal close shutter:
+                // when either modal is open and its signature pixels disappear for 2 consecutive ticks
+                // (`<=66ms`), immediately emit `modal_closed_fast` to clear ghost overlays without waiting
+                // for the 240ms OCR cadence.
+                if last_reward_open || last_socket_modal_open {
+                    let modal_alive = if last_socket_modal_open {
+                        surface.detect_socket_modal_alive_fast(&place, cw, ch)
+                    } else {
+                        surface.detect_visitor_modal_alive_fast(&place, cw, ch)
+                    };
+                    if !modal_alive {
+                        modal_close_streak = modal_close_streak.saturating_add(1);
+                        if modal_close_streak >= 2 {
+                            last_reward_open = false;
+                            last_socket_modal_open = false;
+                            modal_close_streak = 0;
+                            last_frame_hash = 0;
+                            steady_hits = 0;
+                            notify(
+                                &tx,
+                                MidwayVisionUpdate {
+                                    dota_window_found: true,
+                                    dota_foreground: true,
+                                    dota_client_rect: Some(cur_rect),
+                                    mom_analysis: None,
+                                    shop_closed_fast: false,
+                                    modal_closed_fast: true,
+                                    fast_hud_plus: None,
+                                    model_sync_status: None,
+                                    teammates: None,
+                                    teammate_auras: None,
+                                },
+                            );
+                            std::thread::sleep(Duration::from_millis(16));
+                            continue;
+                        }
+                    } else {
+                        modal_close_streak = 0;
+                    }
+                } else {
+                    modal_close_streak = 0;
                 }
 
                 // Fast-path `<0.3ms` level-up `+` button scan at 40Hz (zero 240ms wait & zero OCR!):
@@ -1199,6 +1345,7 @@ pub fn spawn_midway_vision_scanner(
                                 dota_client_rect: Some(cur_rect),
                                 mom_analysis: None,
                                 shop_closed_fast: false,
+                                modal_closed_fast: false,
                                 fast_hud_plus: Some(fast_btns),
                                 model_sync_status: None,
                                 teammates: None,
@@ -1268,8 +1415,13 @@ pub fn spawn_midway_vision_scanner(
                                 last_scan_skill_points = want_skill_plus;
                                 analysis.item_slots = snap_ctx.item_slots.clone();
                                 last_shop_open = analysis.shop.open;
+                                last_reward_open = analysis.reward.is_some();
+                                last_socket_modal_open = analysis.socket_picker_scan.is_some();
                                 if last_shop_open {
                                     sign_close_streak = 0;
+                                }
+                                if last_reward_open || last_socket_modal_open {
+                                    modal_close_streak = 0;
                                 }
                                 if analysis.shop.factor > 0.5 {
                                     last_factor = analysis.shop.factor;
@@ -1342,6 +1494,7 @@ pub fn spawn_midway_vision_scanner(
                         dota_client_rect: Some(cur_rect),
                         mom_analysis: emitted_analysis,
                         shop_closed_fast: false,
+                        modal_closed_fast: false,
                         fast_hud_plus: None,
                         model_sync_status: None,
                         teammates: None,
@@ -1350,8 +1503,12 @@ pub fn spawn_midway_vision_scanner(
                 );
             }
 
-            // 60Hz (16ms) shutter while shop is open for <=33ms instant close; 40Hz (25ms) otherwise in fg.
-            let sleep_ms = if last_shop_open { 16 } else { 25 };
+            // 60Hz (16ms) shutter while shop or any modal is open for <=33-66ms instant close; 40Hz (25ms) otherwise in fg.
+            let sleep_ms = if last_shop_open || last_reward_open || last_socket_modal_open {
+                16
+            } else {
+                25
+            };
             std::thread::sleep(Duration::from_millis(sleep_ms));
         }
     });
