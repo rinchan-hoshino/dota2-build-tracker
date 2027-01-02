@@ -1486,15 +1486,49 @@ fn catalog() -> &'static DotaI18nCatalog {
 }
 
 fn canonical_item_key(id: &str) -> &str {
-    match id {
-        "item_boots_of_bearing" => "item_dc_boots_of_bearing",
-        "item_tranquil_boots" => "item_dc_tranquil_boots",
-        "item_vambrace" => "item_dc_vambrace",
-        "item_quickening_charm" => "item_dc_quickening_charm",
-        "item_keen_optic" => "item_dc_keen_optic",
-        "item_fairy_trinket" => "item_dc_fairy_trinket",
+    let base = id
+        .strip_suffix("_str")
+        .or_else(|| id.strip_suffix("_agi"))
+        .or_else(|| id.strip_suffix("_int"))
+        .filter(|b| {
+            matches!(
+                *b,
+                "item_vambrace"
+                    | "item_dc_vambrace"
+                    | "item_power_treads"
+                    | "item_apex"
+                    | "item_dc_apex"
+            )
+        })
+        .unwrap_or(id);
+    match base {
+        "item_apex" => "item_dc_apex",
+        "item_arcanists_armor" => "item_dc_arcanists_armor",
         "item_ballista" => "item_dc_ballista",
+        "item_boots_of_bearing" => "item_dc_boots_of_bearing",
+        "item_devils_will" => "item_dc_devils_will",
+        "item_elven_tunic" => "item_dc_elven_tunic",
+        "item_enchanted_quiver" => "item_dc_enchanted_quiver",
+        "item_fairy_trinket" => "item_dc_fairy_trinket",
+        "item_force_boots" => "item_dc_force_boots",
+        "item_giants_ring" => "item_dc_giants_ring",
+        "item_havoc_hammer" => "item_dc_havoc_hammer",
+        "item_keen_optic" => "item_dc_keen_optic",
+        "item_khanda" => "item_dc_khanda",
+        "item_minotaur_horn" => "item_dc_minotaur_horn",
+        "item_paladin_sword" => "item_dc_paladin_sword",
+        "item_penta_edged_sword" => "item_dc_penta_edged_sword",
+        "item_princes_knife" => "item_dc_princes_knife",
+        "item_quickening_charm" => "item_dc_quickening_charm",
+        "item_spell_prism" => "item_dc_spell_prism",
+        "item_telescope" => "item_dc_telescope",
+        "item_timeless_relic" => "item_dc_timeless_relic",
+        "item_tranquil_boots" => "item_dc_tranquil_boots",
+        "item_trickster_cloak" => "item_dc_trickster_cloak",
         "item_trident" => "item_dc_trident",
+        "item_vambrace" => "item_dc_vambrace",
+        "item_vermillion_robe" => "item_dc_vermillion_robe",
+        "item_vindicators_axe" => "item_dc_vindicators_axe",
         other => other,
     }
 }
@@ -3907,5 +3941,40 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn v077_all_27_dc_item_aliases_resolve_identically_in_i18n() {
+        let dc_keys: Vec<String> = catalog()
+            .items
+            .keys()
+            .filter(|k| k.starts_with("item_dc_"))
+            .cloned()
+            .collect();
+        assert_eq!(dc_keys.len(), 27, "expected 27 item_dc_* entries in i18n catalog");
+        for dc_key in &dc_keys {
+            let slug = dc_key.strip_prefix("item_dc_").unwrap();
+            let raw_alias = format!("item_{slug}");
+            assert_eq!(
+                canonical_item_key(&raw_alias),
+                dc_key.as_str(),
+                "canonical_item_key must map {raw_alias} -> {dc_key}"
+            );
+            for &lang in &Language::ALL {
+                let expected = item_name(lang, dc_key, "FALLBACK_ZH", "FALLBACK_EN");
+                let actual = item_name(lang, &raw_alias, "FALLBACK_ZH", "FALLBACK_EN");
+                assert_ne!(expected, "FALLBACK_ZH");
+                assert_ne!(expected, "FALLBACK_EN");
+                assert_eq!(
+                    actual, expected,
+                    "{raw_alias} must resolve identically to {dc_key} in {lang:?}"
+                );
+            }
+        }
+        assert_eq!(
+            canonical_item_key("item_vambrace_agi"),
+            "item_dc_vambrace"
+        );
+        assert_eq!(canonical_item_key("item_apex_int"), "item_dc_apex");
     }
 }

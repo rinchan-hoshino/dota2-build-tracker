@@ -182,6 +182,16 @@ fn branch_affinity_gold_bonus(
     }
 }
 
+/// Items whose active ability freely toggles STR/AGI/INT once crafted, so all attribute
+/// crafting branches yield the exact same terminal item and carry zero attribute-affinity bias.
+#[inline]
+fn is_free_attribute_toggle_item(item_id: &str) -> bool {
+    matches!(
+        item_id,
+        "item_power_treads" | "item_dc_vambrace" | "item_dc_apex"
+    )
+}
+
 fn shop_branch_match_score(
     avail: &HashSet<String>,
     inter_ids: &HashSet<String>,
@@ -347,9 +357,9 @@ fn resolve_craft_tree_inner(
             is_recipe_scroll: false,
             children,
         };
-        let affinity_bonus = if it.id == "item_power_treads" {
-            // Power Treads toggles STR/AGI/INT freely once crafted: Belt/Elvenskin/Robe are
-            // 100% interchangeable, so zero fixed primary-attribute bias!
+        let affinity_bonus = if is_free_attribute_toggle_item(&it.id) {
+            // Free-toggle items (Power Treads, Vambrace, Apex) switch STR/AGI/INT freely once
+            // crafted, so all attribute branches yield the exact same terminal item.
             0
         } else {
             branch_pref
@@ -550,7 +560,7 @@ fn build_node_inner(
                 children: Vec::new(),
             });
         }
-        let affinity_bonus = if item.id == "item_power_treads" {
+        let affinity_bonus = if is_free_attribute_toggle_item(&item.id) {
             0
         } else {
             branch_pref
@@ -954,7 +964,9 @@ mod tests {
         };
         let r2_bag = vec!["item_boots".to_string(), "item_blight_stone".to_string()];
 
-        // 1. Sniper Headshot + LTO Null Talisman -> MUST keep Wraith Band branch (never hijack to Null!)
+        // 1. Free-toggle neutrality (v0.7.7): `item_dc_vambrace` and `item_treads_of_ermacor`
+        //    freely toggle STR/AGI/INT once crafted, so all 3 branches yield the exact same
+        //    terminal item and break ties purely by owned parts + shop availability / cost!
         let shop_null = mk_set(&["item_null_talisman"]);
         for target in ["item_dc_vambrace", "item_treads_of_ermacor"] {
             let tree = resolve_craft_tree_for_shop_with_pref(
@@ -962,13 +974,13 @@ mod tests {
             )
             .unwrap();
             assert!(
-                tree.intermediate_ids.contains("item_wraith_band"),
-                "{target}: Sniper Headshot must lock Wraith Band despite LTO Null Talisman"
+                tree.intermediate_ids.contains("item_null_talisman"),
+                "{target}: free-toggle Vambrace must break ties via shop availability (Null Talisman)"
             );
             assert!(
-                !tree.intermediate_ids.contains("item_null_talisman")
-                    && !tree.missing_any_ids.contains("item_null_talisman"),
-                "{target}: Sniper Headshot must NOT pick Null Talisman branch"
+                !tree.intermediate_ids.contains("item_wraith_band")
+                    && !tree.missing_any_ids.contains("item_wraith_band"),
+                "{target}: free-toggle Vambrace must NOT stick to off-shelf Wraith Band"
             );
         }
 
@@ -1052,6 +1064,55 @@ mod tests {
         assert!(
             pt_wr.missing_any_ids.contains("item_robe"),
             "Universal hero should break Power Treads tie via shop availability"
+        );
+    }
+
+    #[test]
+    fn v077_free_toggle_vambrace_and_apex_break_ties_by_bag_and_shop_not_attribute_affinity() {
+        let db = db();
+        let mk_set = |ids: &[&str]| -> HashSet<String> {
+            ids.iter().map(|s| (*s).to_string()).collect()
+        };
+        let ursa_sg = BranchPreference {
+            hero_npc: "npc_dota_hero_ursa",
+            arch_id: "neutral:side_gunner",
+        };
+        // Ursa with Power Treads + Circlet in bag and Wraith Band on shop Column 0:
+        // Vambrace (sub-tree of Treads of Ermacor) must pick Wraith Band rather than Bracer!
+        let bag_ursa = vec![
+            "item_power_treads".to_string(),
+            "item_circlet".to_string(),
+        ];
+        let shop_wb = mk_set(&["item_wraith_band", "item_slippers"]);
+        for target in ["item_dc_vambrace", "item_treads_of_ermacor"] {
+            let tree = resolve_craft_tree_for_shop_with_pref(
+                &db, target, &bag_ursa, None, &shop_wb, ursa_sg,
+            )
+            .unwrap();
+            assert!(
+                tree.intermediate_ids.contains("item_wraith_band"),
+                "{target}: Ursa with Circlet + shop Wraith Band must select Wraith Band branch"
+            );
+            assert!(
+                tree.missing_any_ids.contains("item_slippers"),
+                "{target}: missing parts must include Slippers of Agility"
+            );
+        }
+
+        // Apex also freely toggles STR/AGI/INT: on any hero, shop Mystic Staff breaks ties!
+        let shop_staff = mk_set(&["item_mystic_staff"]);
+        let apex = resolve_craft_tree_for_shop_with_pref(
+            &db,
+            "item_dc_apex",
+            &[],
+            None,
+            &shop_staff,
+            ursa_sg,
+        )
+        .unwrap();
+        assert!(
+            apex.missing_any_ids.contains("item_mystic_staff"),
+            "Apex must break branch ties via shop Mystic Staff without attribute-affinity bias"
         );
     }
 }

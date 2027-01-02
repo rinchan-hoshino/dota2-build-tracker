@@ -1247,6 +1247,23 @@ impl MidwayDb {
             .and_then(|&i| self.raw.items.get(i))
     }
 
+    /// Canonicalize a raw Valve GSI item ID to its canonical `MidwayItem.id`.
+    /// Resolves non-`dc_` aliases (`item_<slug>` -> `item_dc_<slug>`) and strips
+    /// attribute-toggle suffixes (`_str` / `_agi` / `_int`) when the base item exists.
+    pub fn canonical_item_id<'a>(&'a self, raw: &'a str) -> &'a str {
+        if let Some(it) = self.item(raw) {
+            return it.id.as_str();
+        }
+        for suffix in ["_str", "_agi", "_int"] {
+            if let Some(stripped) = raw.strip_suffix(suffix) {
+                if let Some(it) = self.item(stripped) {
+                    return it.id.as_str();
+                }
+            }
+        }
+        raw
+    }
+
     pub fn item_by_icon(&self, icon_id: u16) -> Option<&MidwayItem> {
         self.item_by_icon
             .get(&icon_id)
@@ -2264,6 +2281,40 @@ impl MidwayDb {
     /// Archetype-conditioned Diff-5 LTO item/relic win-rate delta.
     pub fn arch_lto_delta(&self, hero_npc: &str, arch_id: &str, item_id: &str) -> Option<f32> {
         if arch_id.starts_with("neutral:") {
+            // Aghanim's Shard and Scepter modify the current hero's abilities, not the neutral
+            // souvenir, so never average across foreign heroes' global neutral `lto_stats`.
+            if matches!(
+                item_id,
+                "item_aghanims_shard" | "item_ultimate_scepter" | "item_ultimate_scepter_2"
+            ) {
+                if let Some(hero) = self.hero(hero_npc) {
+                    let mut w_sum = 0.0f32;
+                    let mut v_sum = 0.0f32;
+                    for a in &hero.build_archetypes {
+                        if let Some(&v) = a.lto_stats.get(item_id) {
+                            if v.is_finite() {
+                                let w = if a.clear_share > 0.0 {
+                                    a.clear_share
+                                } else {
+                                    a.sample_n.max(1) as f32
+                                };
+                                w_sum += w;
+                                v_sum += w * v;
+                            }
+                        }
+                    }
+                    if w_sum > 0.0 {
+                        return Some(v_sum / w_sum);
+                    }
+                    if let Some(primary) = hero.build_archetypes.first() {
+                        if let Some(&v) = primary.lto_stats.get(item_id) {
+                            if v.is_finite() {
+                                return Some(v);
+                            }
+                        }
+                    }
+                }
+            }
             return self
                 .neutral_archetype(arch_id)
                 .and_then(|n| n.lto_stats.get(item_id).copied());
@@ -3109,5 +3160,70 @@ mod tests {
             bash_total, 4,
             "Spirit Breaker Charge must secondary-max greater_bash, got {sb:?}"
         );
+    }
+
+    #[test]
+    fn v077_neutral_shard_scepter_lto_delegates_to_hero_and_canonical_item_id_resolves_all_27_dc() {
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json")).unwrap();
+
+        // 1. Neutral tab Shard/Scepter LTO delta delegates to hero's own archetypes instead of
+        //    foreign-hero global neutral `lto_stats`.
+        let neutral_global_shard = db
+            .neutral_archetype("neutral:side_gunner")
+            .and_then(|n| n.lto_stats.get("item_aghanims_shard").copied());
+        let ursa_neutral_shard =
+            db.arch_lto_delta("npc_dota_hero_ursa", "neutral:side_gunner", "item_aghanims_shard");
+        let ursa_hero = db.hero("npc_dota_hero_ursa").unwrap();
+        let (mut w_sum, mut v_sum) = (0.0f32, 0.0f32);
+        for a in &ursa_hero.build_archetypes {
+            if let Some(&v) = a.lto_stats.get("item_aghanims_shard") {
+                if v.is_finite() {
+                    let w = if a.clear_share > 0.0 {
+                        a.clear_share
+                    } else {
+                        a.sample_n.max(1) as f32
+                    };
+                    w_sum += w;
+                    v_sum += w * v;
+                }
+            }
+        }
+        assert!(w_sum > 0.0, "Ursa must have hero-archetype Shard lto_stats");
+        let expected_ursa_shard = v_sum / w_sum;
+        assert!(
+            (ursa_neutral_shard.unwrap() - expected_ursa_shard).abs() < 1e-4,
+            "Ursa neutral:side_gunner Shard delta ({ursa_neutral_shard:?}) must match Ursa hero-weighted delta ({expected_ursa_shard}), not global neutral ({neutral_global_shard:?})"
+        );
+        if let Some(g) = neutral_global_shard {
+            assert!(
+                (ursa_neutral_shard.unwrap() - g).abs() > 0.5,
+                "expected Ursa Shard delta to differ from cross-hero neutral average"
+            );
+        }
+
+        // 2. Canonical item ID resolves all 27 `item_dc_*` non-dc GSI aliases + toggle suffixes.
+        let dc_items: Vec<&str> = db
+            .raw
+            .items
+            .iter()
+            .map(|it| it.id.as_str())
+            .filter(|id| id.starts_with("item_dc_"))
+            .collect();
+        assert_eq!(dc_items.len(), 27, "expected 27 canonical item_dc_* items");
+        for &dc_id in &dc_items {
+            let slug = dc_id.strip_prefix("item_dc_").unwrap();
+            let raw_gsi = format!("item_{slug}");
+            assert_eq!(
+                db.canonical_item_id(&raw_gsi),
+                dc_id,
+                "raw GSI alias {raw_gsi} must canonicalize to {dc_id}"
+            );
+            assert_eq!(db.canonical_item_id(dc_id), dc_id);
+        }
+        assert_eq!(db.canonical_item_id("item_vambrace_str"), "item_dc_vambrace");
+        assert_eq!(db.canonical_item_id("item_vambrace_agi"), "item_dc_vambrace");
+        assert_eq!(db.canonical_item_id("item_dc_vambrace_int"), "item_dc_vambrace");
+        assert_eq!(db.canonical_item_id("item_power_treads_agi"), "item_power_treads");
+        assert_eq!(db.canonical_item_id("item_apex_int"), "item_dc_apex");
     }
 }

@@ -79,6 +79,7 @@ pub fn should_prompt_reroll_with_pins(
         pinned_cols,
         reroll,
         None,
+        None,
     )
 }
 
@@ -96,6 +97,7 @@ fn should_prompt_reroll_with_pins_and_min_keep(
     pinned_cols: usize,
     reroll: Option<(i32, i32)>,
     min_after_override: Option<i32>,
+    total_rem_kit_gold: Option<i32>,
 ) -> bool {
     if !is_clean_read || any_buy || no_starred_targets {
         return false;
@@ -138,7 +140,18 @@ fn should_prompt_reroll_with_pins_and_min_keep(
     };
     let c_eff = (cost as f64) * (k as f64) / denom;
     let share = if round <= 12 && !kit_all_completed {
-        tune::REROLL_SHARE
+        if let Some(rem_kit) = total_rem_kit_gold {
+            let post_gold = g_free - cost;
+            let kit_coverage = if rem_kit <= 0 {
+                2.0f32
+            } else {
+                (post_gold as f32) / (rem_kit as f32)
+            };
+            let cov_t = ((kit_coverage - 0.50) / 0.50).clamp(0.0, 1.0);
+            tune::REROLL_SHARE + (0.32 - tune::REROLL_SHARE) * (cov_t as f64)
+        } else {
+            tune::REROLL_SHARE
+        }
     } else {
         tune::REROLL_SHARE * 2.0
     };
@@ -2984,9 +2997,9 @@ pub fn plan_shop_overlay_with_modes(
     // shared bag parts (`Soul Booster`) before an off-shelf later item (`#5 Octarine Core`).
     // ------------------------------------------------------------------------
     let compute_shelf_later_and_keep =
-        |kept_pins_filter: Option<&HashSet<usize>>, cur_gold: i32| -> (Option<String>, i32) {
+        |kept_pins_filter: Option<&HashSet<usize>>, cur_gold: i32| -> (Option<String>, i32, i32) {
             if is_final_shop {
-                return (None, 0);
+                return (None, 0, 0);
             }
             let mut shelf_avail_local: HashSet<String> = HashSet::new();
             for (ci, col) in columns.iter().enumerate() {
@@ -3045,6 +3058,12 @@ pub fn plan_shop_overlay_with_modes(
                 }
             }
 
+            let total_rem_kit_gold: i32 = claimed_rem
+                .values()
+                .filter(|(completed, _)| !*completed)
+                .map(|(_, rem_raw)| ((*rem_raw).max(0) as f64 * eff_factor).round() as i32)
+                .sum();
+
             for id in &targets.goal_order {
                 let Some(&(completed, rem_raw)) = claimed_rem.get(id) else {
                     continue;
@@ -3082,14 +3101,15 @@ pub fn plan_shop_overlay_with_modes(
                 let need = (rem_raw.max(0) as f64 * eff_factor).round() as i32;
                 if need > 0 && cur_gold < need {
                     let keep = (need - next_income).clamp(0, cur_gold);
-                    return (Some(id.clone()), keep);
+                    return (Some(id.clone()), keep, total_rem_kit_gold);
                 }
                 // Target is on shelf and already affordable (`cur_gold >= need`) -> keep = 0
-                return (None, 0);
+                return (None, 0, total_rem_kit_gold);
             }
-            (None, 0)
+            (None, 0, total_rem_kit_gold)
         };
-    let (_pre_later_target, keep_gold) = compute_shelf_later_and_keep(None, sim_gold);
+    let (_pre_later_target, keep_gold, pre_total_rem_kit_gold) =
+        compute_shelf_later_and_keep(None, sim_gold);
     let mut spendable_extra = (sim_gold - keep_gold).max(0);
 
     // ------------------------------------------------------------------------
@@ -3619,6 +3639,7 @@ pub fn plan_shop_overlay_with_modes(
             keep_pinned_cols.len(),
             reroll_tuple_pre,
             Some(dynamic_reroll_keep),
+            Some(pre_total_rem_kit_gold),
         );
         if !has_buy_now && !would_reroll {
             if let Some(best_idle) = unpinned_leftover
@@ -3723,7 +3744,7 @@ pub fn plan_shop_overlay_with_modes(
     // Re-evaluate `keep_gold` against actually-kept/pinned columns after Step 3D so any
     // unpinned/unkept column never holds back surplus rerolls or emits false `攒钱合`.
     // ------------------------------------------------------------------------
-    let (mut later_target_id, mut final_keep_gold) =
+    let (mut later_target_id, mut final_keep_gold, final_total_rem_kit_gold) =
         compute_shelf_later_and_keep(Some(&keep_pinned_cols), sim_gold);
     if !is_final_shop && !kept_god_roll_part_pins.is_empty() {
         let mut best_part_save: Option<(&str, i32, f32)> = None;
@@ -3767,6 +3788,7 @@ pub fn plan_shop_overlay_with_modes(
             effective_pinned_cols,
             reroll_tuple,
             Some(dynamic_reroll_keep),
+            Some(final_total_rem_kit_gold),
         )
     };
     let reroll_rect = reroll.map(|(_, _, r)| r);
@@ -7346,11 +7368,15 @@ mod tests {
             })
         };
 
-        // 1. Sniper Headshot R2 + LTO Null Talisman 404g -> MUST NOT highlight Buy 1!
+        // 1. Sniper Headshot R2 + LTO Null Talisman 404g -> MUST highlight Buy 1 because
+        //    Vambrace / Treads of Ermacor freely toggles STR/AGI/INT once crafted (v0.7.7)!
         let sc_hs_null = run_lto("sniper_sniper_headshot_damage", "item_null_talisman");
         assert!(
-            !sc_hs_null.boxes.iter().any(|b| b.kind == HighlightKind::PrimaryBuy),
-            "Sniper Headshot R2 must NOT buy off-build LTO Null Talisman 404g: {:?}",
+            sc_hs_null
+                .boxes
+                .iter()
+                .any(|b| b.kind == HighlightKind::PrimaryBuy && b.tag == OverlayTag::Buy(1)),
+            "Sniper Headshot R2 MUST buy discounted LTO Null Talisman 404g for free-toggle Vambrace: {:?}",
             sc_hs_null.boxes
         );
 
@@ -9291,6 +9317,170 @@ mod tests {
         assert!(
             scene.show_reroll_hint,
             "Screenshot 7: 6/6 completed kit at R13 with 1804g & 275g reroll must light up Reroll to hunt augments & socket tools: {:?}",
+            scene.boxes
+        );
+    }
+
+    #[test]
+    fn v077_post_reroll_kit_coverage_scales_reroll_share_without_relaxing_early_game() {
+        // Early game (R3, 1200g, remaining kit 15000g -> kit_coverage < 0.10 -> share stays 0.16):
+        // 250g reroll > 1200 * 0.16 = 192g -> MUST stay false.
+        assert!(
+            !should_prompt_reroll_with_pins_and_min_keep(
+                true,
+                false,
+                false,
+                false,
+                false,
+                3,
+                1200,
+                0,
+                3,
+                0,
+                Some((250, 0)),
+                None,
+                Some(15_000),
+            ),
+            "Early game R3 with 15,000g remaining kit must preserve 0.16 reroll share"
+        );
+
+        // Late surplus (R12, 3224g, reroll 608g, remaining kit 1500g):
+        // post_gold = 2616g >= 1500g -> kit_coverage >= 1.0 -> effective_share = 0.32
+        // 608g <= 3224 * 0.32 = 1031.68g -> MUST unlock reroll!
+        assert!(
+            should_prompt_reroll_with_pins_and_min_keep(
+                true,
+                false,
+                false,
+                false,
+                false,
+                12,
+                3224,
+                0,
+                3,
+                0,
+                Some((608, 0)),
+                None,
+                Some(1500),
+            ),
+            "R12 with 3224g cash and only 1500g remaining kit must unlock 0.32 reroll share for 608g reroll"
+        );
+
+        // Same R12 3224g / 608g reroll when remaining kit is still huge (12,000g):
+        // post_gold = 2616g -> kit_coverage = 0.218 <= 0.50 -> share stays 0.16 (515.8g < 608g) -> false!
+        assert!(
+            !should_prompt_reroll_with_pins_and_min_keep(
+                true,
+                false,
+                false,
+                false,
+                false,
+                12,
+                3224,
+                0,
+                3,
+                0,
+                Some((608, 0)),
+                None,
+                Some(12_000),
+            ),
+            "R12 with 12,000g remaining kit must keep 0.16 cap and block 608g reroll"
+        );
+
+        // Full end-to-end plan_shop_overlay check for Ursa R12 3224g / 608g reroll on neutral:side_gunner
+        // with 5/6 kit owned + Power Treads + Circlet in bag (only Vambrace remaining).
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json")).unwrap();
+        let mut sess = crate::core::midway::MidwaySession::new_with_prefs(
+            &db,
+            crate::core::model::MidwayPrefs::default(),
+            false,
+        );
+        sess.select_hero(&db, "npc_dota_hero_ursa");
+        sess.souvenirs = vec!["item_dark_carnival_relic_side_gunner".to_string()];
+        sess.recompute(&db, 900);
+        sess.select_archetype_id(&db, "neutral:side_gunner");
+        sess.set_round_manual(&db, 12, 1000);
+        let kit_items: Vec<String> = sess
+            .board
+            .active_kit()
+            .expect("Ursa neutral:side_gunner must have an active kit")
+            .slots
+            .iter()
+            .map(|s| s.item_id.clone())
+            .collect();
+        let mut bag: Vec<String> = kit_items
+            .iter()
+            .filter(|id| id.as_str() != "item_treads_of_ermacor")
+            .cloned()
+            .collect();
+        bag.push("item_power_treads".to_string());
+        bag.push("item_circlet".to_string());
+        let targets =
+            derive_active_targets_for_shop(&sess.board, &db, &bag, &HashSet::new(), 12);
+        let reroll_rect = NormRect {
+            x: 0.45,
+            y: 0.85,
+            w: 0.10,
+            h: 0.05,
+        };
+        let scene = plan_shop_overlay(ShopPlanInput {
+            db: &db,
+            board: &sess.board,
+            targets: &targets,
+            bag: &bag,
+            item_slots: None,
+            starred_targets: &[],
+            pinned_extra_items: &[],
+            starred_augments: &[],
+            gold: 3224,
+            round: 12,
+            diff: 5,
+            shop_factor: 1.01,
+            lives: 3,
+            has_shard: false,
+            has_scepter: false,
+            souvenirs: &["side_gunner".to_string()],
+            used_sockets: &[],
+            owned_skill_stacks: &[],
+            owned_augs: &[],
+            columns: vec![
+                ShopPlanColumn {
+                    item_id: "item_aghanims_shard".into(),
+                    total_price: 1414,
+                    pinned: Some(false),
+                    header_rect: NormRect { x: 0.15, y: 0.12, w: 0.18, h: 0.10 },
+                    parts: vec![],
+                },
+                ShopPlanColumn {
+                    item_id: "item_dragon_lance".into(),
+                    total_price: 2126,
+                    pinned: Some(false),
+                    header_rect: NormRect { x: 0.35, y: 0.12, w: 0.18, h: 0.10 },
+                    parts: vec![],
+                },
+                ShopPlanColumn {
+                    item_id: "item_butterfly".into(),
+                    total_price: 5303,
+                    pinned: Some(false),
+                    header_rect: NormRect { x: 0.55, y: 0.12, w: 0.18, h: 0.10 },
+                    parts: vec![],
+                },
+            ],
+            crafts: vec![],
+            offers: vec![],
+            aug_pinned: Some(false),
+            first_aug_rect: None,
+            life_offer: None,
+            reroll: Some((608, 0, reroll_rect)),
+            unread: 0,
+            unread_elapsed_ms: 0,
+        });
+        assert!(
+            scene.show_reroll_hint,
+            "Ursa R12 3224g with only Treads of Ermacor remaining must light up 608g reroll on empty shelf; arch={}, kit={:?}, rem={:?}, boxes={:?}",
+            sess.board.archetype_id,
+            kit_items,
+            targets.remaining_gold,
             scene.boxes
         );
     }

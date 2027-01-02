@@ -1309,8 +1309,20 @@ impl MidwaySession {
             if let Some(g) = snap.gold {
                 self.gold = g;
             }
-            self.bag = snap.items.clone();
+            self.bag = snap
+                .items
+                .iter()
+                .map(|raw| db.canonical_item_id(raw).to_string())
+                .collect();
             self.item_slots = snap.mom_game.item_slots.clone();
+            for slot in &mut self.item_slots {
+                if let Some(raw) = slot.as_deref() {
+                    let canon = db.canonical_item_id(raw);
+                    if canon != raw {
+                        *slot = Some(canon.to_string());
+                    }
+                }
+            }
             let has_tome_now = has_tome_of_aghanim_in_bag(&self.bag, &self.item_slots);
             let has_scroll_now = has_scroll_of_aghanim_in_bag(&self.bag, &self.item_slots);
             if has_tome_now {
@@ -6655,5 +6667,63 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn v077_apply_gsi_canonicalizes_all_dc_aliases_and_toggle_suffixes_in_bag_and_slots() {
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json")).unwrap();
+        let mut sess = MidwaySession::new_with_prefs(&db, MidwayPrefs::default(), false);
+
+        let mut item_slots: [Option<String>; 9] = Default::default();
+        item_slots[0] = Some("item_vambrace_agi".to_string());
+        item_slots[1] = Some("item_apex".to_string());
+        item_slots[2] = Some("item_ballista".to_string());
+        item_slots[3] = Some("item_spell_prism".to_string());
+        item_slots[4] = Some("item_power_treads_str".to_string());
+
+        let snap = GsiSnapshot {
+            phase: GamePhase::InGame,
+            my_side: None,
+            my_hero_id: Some(70),
+            my_hero_npc: Some("npc_dota_hero_ursa".to_string()),
+            custom_game_name: Some("dark_carnival".to_string()),
+            match_id: Some("v077_canon_test".to_string()),
+            gold: Some(2500),
+            items: vec![
+                "item_vambrace_agi".to_string(),
+                "item_apex".to_string(),
+                "item_ballista".to_string(),
+                "item_spell_prism".to_string(),
+                "item_power_treads_str".to_string(),
+            ],
+            has_shard: false,
+            has_scepter: false,
+            is_spectator: false,
+            draft: None,
+            spectator_radiant_heroes: [None; 5],
+            spectator_dire_heroes: [None; 5],
+            mom_game: crate::core::midway::mom::game::Game {
+                item_slots,
+                ..Default::default()
+            },
+            raw_state: "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string(),
+        };
+
+        sess.apply_gsi(&db, &snap, 1000);
+        assert_eq!(
+            sess.bag,
+            vec![
+                "item_dc_vambrace",
+                "item_dc_apex",
+                "item_dc_ballista",
+                "item_dc_spell_prism",
+                "item_power_treads",
+            ]
+        );
+        assert_eq!(sess.item_slots[0].as_deref(), Some("item_dc_vambrace"));
+        assert_eq!(sess.item_slots[1].as_deref(), Some("item_dc_apex"));
+        assert_eq!(sess.item_slots[2].as_deref(), Some("item_dc_ballista"));
+        assert_eq!(sess.item_slots[3].as_deref(), Some("item_dc_spell_prism"));
+        assert_eq!(sess.item_slots[4].as_deref(), Some("item_power_treads"));
     }
 }
