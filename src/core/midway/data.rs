@@ -751,6 +751,16 @@ pub struct MidwayAffix {
 }
 
 impl MidwayAffix {
+    /// True when this affix augments an Aghanim's Shard-granted ability.
+    pub fn requires_shard(&self) -> bool {
+        self.pool == "Shard"
+    }
+
+    /// True when this affix augments an Aghanim's Scepter-granted ability.
+    pub fn requires_scepter(&self) -> bool {
+        self.pool == "Scepter"
+    }
+
     /// Lowest rarity tier index (`0=Common`, `1=Uncommon`, `2=Rare`, `3=Legendary`)
     /// with a non-zero value across `tier_vals`.
     pub fn starting_tier_idx(&self) -> Option<u8> {
@@ -1762,6 +1772,41 @@ impl MidwayDb {
             .map(|(s, _)| s.clamp(0.0, 100.0))
     }
 
+    fn is_foreign_hero_affix(&self, hero_npc: &str, short: &str) -> bool {
+        !hero_npc.is_empty()
+            && self
+                .affix(short)
+                .is_some_and(|af| !af.hero.is_empty() && af.hero != hero_npc)
+    }
+
+    fn map_aug_median_baseline(&self, m: &BTreeMap<String, f32>) -> f32 {
+        let mut vals: Vec<f32> = m.values().copied().filter(|v| v.is_finite()).collect();
+        if vals.len() < 5 {
+            vals = self
+                .raw
+                .affixes
+                .iter()
+                .filter(|a| {
+                    !matches!(a.pool.as_str(), "Eldritch" | "EventNPC")
+                        && a.global_delta.is_finite()
+                        && a.global_delta.abs() > 1e-4
+                })
+                .map(|a| a.global_delta)
+                .collect();
+        }
+        if vals.is_empty() {
+            return 0.0;
+        }
+        vals.sort_by(|a, b| a.total_cmp(b));
+        let mid = vals.len() / 2;
+        let median = if vals.len() % 2 == 1 {
+            vals[mid]
+        } else {
+            0.5 * (vals[mid - 1] + vals[mid])
+        };
+        median.clamp(0.0, 2.0)
+    }
+
     /// Archetype-conditioned equal-wealth (`diff x net_worth`) Mantel-Haenszel + Hierarchical EB
     /// causal augment win-rate lift in percentage points (`eb_lift_arch`, prior `eb_lift_hero`, `k = 25.0`).
     pub fn arch_aug_win_delta(
@@ -1773,6 +1818,9 @@ impl MidwayDb {
         let short = affix_short
             .trim()
             .trim_start_matches("item_dark_carnival_affix_");
+        if self.is_foreign_hero_affix(hero_npc, short) {
+            return None;
+        }
         if arch_id.starts_with("neutral:") {
             if let Some(ov) = self.neutral_hero_override(arch_id, hero_npc) {
                 if let Some(&v) = ov.aug_win_deltas.get(short) {
@@ -1825,35 +1873,12 @@ impl MidwayDb {
                 })
         };
 
-        let mut vals: Vec<f32> = if let Some(m) = map_opt {
-            m.values().copied().filter(|v| v.is_finite()).collect()
+        if let Some(m) = map_opt {
+            self.map_aug_median_baseline(m)
         } else {
-            Vec::new()
-        };
-        if vals.len() < 5 {
-            vals = self
-                .raw
-                .affixes
-                .iter()
-                .filter(|a| {
-                    !matches!(a.pool.as_str(), "Eldritch" | "EventNPC")
-                        && a.global_delta.is_finite()
-                        && a.global_delta.abs() > 1e-4
-                })
-                .map(|a| a.global_delta)
-                .collect();
+            let empty = BTreeMap::new();
+            self.map_aug_median_baseline(&empty)
         }
-        if vals.is_empty() {
-            return 0.0;
-        }
-        vals.sort_by(|a, b| a.total_cmp(b));
-        let mid = vals.len() / 2;
-        let median = if vals.len() % 2 == 1 {
-            vals[mid]
-        } else {
-            0.5 * (vals[mid - 1] + vals[mid])
-        };
-        median.clamp(0.0, 2.0)
     }
 
     /// Archetype-conditioned augment win-point utility (percentage points of equal-wealth WR lift).
@@ -1861,10 +1886,39 @@ impl MidwayDb {
     /// cleared-run share projection `U_aug = ((S_aug - 15.0) * 0.14).clamp(-3.0, 7.0)` for synthetic
     /// test fixtures or unobserved affixes.
     pub fn arch_aug_utility(&self, hero_npc: &str, arch_id: &str, affix_short: &str) -> f32 {
-        if let Some(delta_pp) = self.arch_aug_win_delta(hero_npc, arch_id, affix_short) {
+        let short = affix_short
+            .trim()
+            .trim_start_matches("item_dark_carnival_affix_");
+        if self.is_foreign_hero_affix(hero_npc, short) {
+            return 0.0;
+        }
+        if arch_id.starts_with("neutral:") {
+            if let Some(ov) = self.neutral_hero_override(arch_id, hero_npc) {
+                if let Some(&v) = ov.aug_win_deltas.get(short) {
+                    if v.is_finite() {
+                        return v;
+                    }
+                }
+            }
+            if let Some(n) = self.neutral_archetype(arch_id) {
+                if let Some(&v) = n.aug_win_deltas.get(short) {
+                    if v.is_finite() {
+                        let shrunk = v * 0.65;
+                        if let Some(wm) = crate::core::midway::win_model_aug_eb(hero_npc, short) {
+                            if wm <= 0.2 {
+                                return wm.min(shrunk);
+                            }
+                        }
+                        return shrunk;
+                    }
+                }
+            }
+            return Self::project_aug_utility(self.arch_aug_clear_share(hero_npc, arch_id, short));
+        }
+        if let Some(delta_pp) = self.arch_aug_win_delta(hero_npc, arch_id, short) {
             return delta_pp;
         }
-        Self::project_aug_utility(self.arch_aug_clear_share(hero_npc, arch_id, affix_short))
+        Self::project_aug_utility(self.arch_aug_clear_share(hero_npc, arch_id, short))
     }
 
     /// Baseline-centered excess augment win-rate lift (`raw_delta - arch_aug_baseline`) in
@@ -1872,10 +1926,42 @@ impl MidwayDb {
     /// `(diff x nw)` Mantel-Haenszel deltas so only genuinely above-baseline affixes carry
     /// positive excess EV.
     pub fn arch_aug_excess_utility(&self, hero_npc: &str, arch_id: &str, affix_short: &str) -> f32 {
-        if let Some(delta_pp) = self.arch_aug_win_delta(hero_npc, arch_id, affix_short) {
+        let short = affix_short
+            .trim()
+            .trim_start_matches("item_dark_carnival_affix_");
+        if self.is_foreign_hero_affix(hero_npc, short) {
+            return 0.0;
+        }
+        if arch_id.starts_with("neutral:") {
+            if let Some(ov) = self.neutral_hero_override(arch_id, hero_npc) {
+                if let Some(&v) = ov.aug_win_deltas.get(short) {
+                    if v.is_finite() {
+                        let baseline = self.map_aug_median_baseline(&ov.aug_win_deltas);
+                        return v - baseline;
+                    }
+                }
+            }
+            if let Some(n) = self.neutral_archetype(arch_id) {
+                if let Some(&v) = n.aug_win_deltas.get(short) {
+                    if v.is_finite() {
+                        let global_baseline = self.map_aug_median_baseline(&n.aug_win_deltas);
+                        let global_excess = v - global_baseline;
+                        let shrunk = global_excess * 0.65;
+                        if let Some(wm) = crate::core::midway::win_model_aug_eb(hero_npc, short) {
+                            if wm <= 0.2 {
+                                return wm.min(shrunk);
+                            }
+                        }
+                        return shrunk;
+                    }
+                }
+            }
+            return Self::project_aug_utility(self.arch_aug_clear_share(hero_npc, arch_id, short));
+        }
+        if let Some(delta_pp) = self.arch_aug_win_delta(hero_npc, arch_id, short) {
             return delta_pp - self.arch_aug_baseline(hero_npc, arch_id);
         }
-        Self::project_aug_utility(self.arch_aug_clear_share(hero_npc, arch_id, affix_short))
+        Self::project_aug_utility(self.arch_aug_clear_share(hero_npc, arch_id, short))
     }
 
     /// Clear-share-weighted expected excess WR lift (percentage points) of a future positive

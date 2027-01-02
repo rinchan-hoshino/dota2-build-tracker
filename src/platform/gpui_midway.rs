@@ -3808,7 +3808,7 @@ where
         .items_center()
         .gap(px(4.0));
 
-    for (i, cap) in session.visible_archetypes.iter().enumerate() {
+    for cap in &session.visible_archetypes {
         let active = cap.id == session.selected_archetype_id;
         let aid = cap.id.clone();
         let d_a = dispatch.clone();
@@ -3859,7 +3859,7 @@ where
 
         // Scalloped antique-brass theater plaque (active = warm lit brass + rivets; idle = quiet notched plum-bronze)
         row = row.child(theater_plaque_control(
-            SharedString::from(format!("mw-arch-{i}")),
+            SharedString::from(format!("mw-arch-{}", cap.id)),
             px(MIDWAY_ARCH_CAPSULE_H_DIP),
             active,
             active,

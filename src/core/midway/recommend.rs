@@ -1397,6 +1397,43 @@ pub fn build_midway_section_vms(
             .any(|it| it.is_legal_for_affix(short))
     };
 
+    let owns_shard = session.has_shard
+        || session.bag.iter().any(|b| b == "item_aghanims_shard");
+    let plans_shard = active_kit_ids.contains(&"item_aghanims_shard")
+        || custom_stars_owned
+            .iter()
+            .any(|id| id == "item_aghanims_shard");
+    let owns_scepter = session.has_scepter
+        || session
+            .bag
+            .iter()
+            .any(|b| b == "item_ultimate_scepter" || b == "item_ultimate_scepter_2");
+    let plans_scepter = active_kit_ids
+        .iter()
+        .any(|&id| id == "item_ultimate_scepter" || id == "item_ultimate_scepter_2")
+        || custom_stars_owned
+            .iter()
+            .any(|id| id == "item_ultimate_scepter" || id == "item_ultimate_scepter_2");
+    let upgrade_gate = |af: &MidwayAffix| -> (bool, f32) {
+        if af.requires_shard() {
+            if !owns_shard && !plans_shard {
+                return (false, 0.0);
+            }
+            if !owns_shard && plans_shard {
+                return (true, 0.65);
+            }
+        }
+        if af.requires_scepter() {
+            if !owns_scepter && !plans_scepter {
+                return (false, 0.0);
+            }
+            if !owns_scepter && plans_scepter {
+                return (true, 0.65);
+            }
+        }
+        (true, 1.0)
+    };
+
     let mut augments: Vec<RecommendedAugmentRow> = Vec::new();
     let mut seen_affix_shorts: HashSet<String> = HashSet::new();
 
@@ -1404,7 +1441,8 @@ pub fn build_midway_section_vms(
                           seen: &mut HashSet<String>,
                           af: &MidwayAffix,
                           share_opt: Option<f32>,
-                          is_recommended: bool| {
+                          is_recommended: bool,
+                          priority_mult: f32| {
         if matches!(af.pool.as_str(), "Eldritch" | "EventNPC") {
             return;
         }
@@ -1479,13 +1517,18 @@ pub fn build_midway_section_vms(
             })
             .map(|&(_, c)| c.round().max(0.0) as u32)
             .filter(|&c| c > 0);
-        let (eb_lift, aug_score) = compute_augment_causal_score(
+        let (eb_lift, raw_aug_score) = compute_augment_causal_score(
             db,
             &session.hero_npc,
             &session.selected_archetype_id,
             af,
             share_opt.unwrap_or(0.0),
         );
+        let aug_score = if raw_aug_score > 0.0 {
+            raw_aug_score * priority_mult
+        } else {
+            raw_aug_score
+        };
         let win_lift_pp = eb_lift.is_finite().then_some(eb_lift);
         let starred = is_augment_starred(db, &af.short, starred_augs);
 
@@ -1513,8 +1556,12 @@ pub fn build_midway_section_vms(
                                aug_score: f32,
                                item_legal: bool,
                                ability_ok: bool,
+                               upgrade_unlocked: bool,
                                is_bound_souv: bool|
      -> bool {
+        if !upgrade_unlocked {
+            return false;
+        }
         let wm_eb = win_model_aug_eb(&session.hero_npc, &af.short);
         if is_bound_souv {
             return eb_lift > 0.0 && wm_eb.is_none_or(|v| v >= 0.0);
@@ -1551,26 +1598,40 @@ pub fn build_midway_section_vms(
                 &eff_profile,
                 &af.short,
             );
-            let (eb_lift, aug_score) = compute_augment_causal_score(
+            let (eb_lift, raw_aug_score) = compute_augment_causal_score(
                 db,
                 &session.hero_npc,
                 &session.selected_archetype_id,
                 af,
                 share,
             );
+            let (upgrade_unlocked, priority_mult) = upgrade_gate(af);
+            let aug_score = if raw_aug_score > 0.0 {
+                raw_aug_score * priority_mult
+            } else {
+                raw_aug_score
+            };
             let item_legal = af.pool != "Item" || kit_has_legal_carrier(&af.short);
             let ability_ok =
                 af.pool != "Ability" || (affinity != SkillAffinity::OffBuildSkill && share >= 1.5);
             let is_bound_souv =
                 af.pool == "Souvenir" && bound_neutral_relic.as_deref() == Some(af.target.trim());
-            let is_rec =
-                eval_is_recommended(af, eb_lift, aug_score, item_legal, ability_ok, is_bound_souv);
+            let is_rec = eval_is_recommended(
+                af,
+                eb_lift,
+                aug_score,
+                item_legal,
+                ability_ok,
+                upgrade_unlocked,
+                is_bound_souv,
+            );
             push_affix_row(
                 &mut augments,
                 &mut seen_affix_shorts,
                 af,
                 Some(share),
                 is_rec,
+                priority_mult,
             );
         }
     }
@@ -1603,21 +1664,41 @@ pub fn build_midway_section_vms(
             &eff_profile,
             &af.short,
         );
-        let (eb_lift, aug_score) = compute_augment_causal_score(
+        let (eb_lift, raw_aug_score) = compute_augment_causal_score(
             db,
             &session.hero_npc,
             &session.selected_archetype_id,
             af,
             share_val,
         );
+        let (upgrade_unlocked, priority_mult) = upgrade_gate(af);
+        let aug_score = if raw_aug_score > 0.0 {
+            raw_aug_score * priority_mult
+        } else {
+            raw_aug_score
+        };
         let is_bound_souv =
             af.pool == "Souvenir" && bound_neutral_relic.as_deref() == Some(af.target.trim());
         let item_legal = af.pool != "Item" || kit_has_legal_carrier(&af.short);
         let ability_ok =
             af.pool != "Ability" || (affinity != SkillAffinity::OffBuildSkill && share_val >= 1.5);
-        let is_rec =
-            eval_is_recommended(af, eb_lift, aug_score, item_legal, ability_ok, is_bound_souv);
-        push_affix_row(&mut augments, &mut seen_affix_shorts, af, share_opt, is_rec);
+        let is_rec = eval_is_recommended(
+            af,
+            eb_lift,
+            aug_score,
+            item_legal,
+            ability_ok,
+            upgrade_unlocked,
+            is_bound_souv,
+        );
+        push_affix_row(
+            &mut augments,
+            &mut seen_affix_shorts,
+            af,
+            share_opt,
+            is_rec,
+            priority_mult,
+        );
     }
 
     // Player-starred augments ALWAYS float to the top; within each group sort by

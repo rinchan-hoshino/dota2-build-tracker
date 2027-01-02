@@ -134,11 +134,15 @@ pub struct MidwaySession {
     pub souvenirs: Vec<String>,
     /// Previous unobstructed shop frame's canonical souvenir list for 2-frame authoritative confirmation.
     last_visual_souvenirs: Option<Vec<String>>,
-    /// Round in which shop souvenir slots completed 2-frame authoritative visual reconciliation.
+    /// Previous unobstructed non-shop HUD frame's high-confidence souvenir list for 2-frame confirmation.
+    last_hud_visual_souvenirs: Option<Vec<String>>,
+    /// Round in which shop/HUD souvenir slots completed 2-frame authoritative visual reconciliation.
     souvenirs_visual_synced_round: Option<i32>,
-    /// Ghost souvenir IDs pruned by authoritative 2-frame shop visual reconciliation (blocked from GSI re-injection
+    /// Ghost souvenir IDs pruned by authoritative 2-frame visual reconciliation (blocked from GSI re-injection
     /// until observed in visual slots or match reset).
     visual_excluded_souvenirs: HashSet<String>,
+    /// Last observed non-empty GSI match ID (used to clear match-scoped souvenirs on back-to-back matches).
+    last_match_id: Option<String>,
     /// Unique team aura keys owned by teammates (confirmed by vision or toggled manually).
     pub teammate_auras: HashSet<String>,
     /// Aura keys explicitly unchecked by the player so the scanner never re-adds them during this match.
@@ -288,8 +292,10 @@ impl MidwaySession {
             teammates: Vec::new(),
             souvenirs: Vec::new(),
             last_visual_souvenirs: None,
+            last_hud_visual_souvenirs: None,
             souvenirs_visual_synced_round: None,
             visual_excluded_souvenirs: HashSet::new(),
+            last_match_id: None,
             teammate_auras: HashSet::new(),
             manually_excluded_auras: HashSet::new(),
             estimated_used_sockets: Vec::new(),
@@ -863,6 +869,18 @@ impl MidwaySession {
         }
     }
 
+    /// Clear match-scoped souvenir inventory, visual reconciliation caches, and auto-switch hints.
+    fn clear_souvenir_state(&mut self) {
+        self.souvenirs.clear();
+        self.last_visual_souvenirs = None;
+        self.last_hud_visual_souvenirs = None;
+        self.souvenirs_visual_synced_round = None;
+        self.visual_excluded_souvenirs.clear();
+        self.opening_auto_switched = false;
+        self.switch_hint = None;
+        self.dismissed_switch_hints.clear();
+    }
+
     pub fn select_hero(&mut self, db: &MidwayDb, hero_npc: &str) {
         if let Some(h) = db.hero(hero_npc) {
             if self.hero_npc != h.npc {
@@ -872,7 +890,7 @@ impl MidwaySession {
                 self.selected_archetype_id = init_arch_id;
                 self.archetype_manually_pinned = starred_locked;
                 self.manual_archetype_locked = starred_locked;
-                self.opening_auto_switched = false;
+                self.clear_souvenir_state();
                 self.round_confirmed = false;
                 self.rubick_stage1_seen = false;
                 self.held_visitor_items.clear();
@@ -886,8 +904,6 @@ impl MidwaySession {
                 self.rubick_dialog_seen_round = None;
                 self.rubick_tome_seen_in_bag = false;
                 self.rubick_scroll_seen_in_bag = false;
-                self.switch_hint = None;
-                self.dismissed_switch_hints.clear();
                 self.expanded_items.clear();
                 self.expanded_kit_idx = None;
                 self.recompute(db, 0);
@@ -932,8 +948,11 @@ impl MidwaySession {
 
     /// Apply OCR-detected round from the top-bar stage sign.
     /// Respects a manual user round override until a strictly newer (larger) round is detected.
+    /// When the round regresses back to R1 from a higher round (`prev_round > 1`), clears match-scoped
+    /// souvenirs so back-to-back games on the same hero never carry over previous-match souvenirs.
     pub fn apply_detected_round(&mut self, db: &MidwayDb, detected: i32, now_ms: u64) {
         self.round_confirmed = true;
+        let prev_round = self.round;
         let clamped = detected.clamp(1, 15);
         if clamped == self.round {
             return;
@@ -941,6 +960,16 @@ impl MidwaySession {
         if !self.round_manually_pinned || clamped > self.round {
             self.round = clamped;
             self.round_manually_pinned = false;
+            if clamped == 1 && prev_round > 1 {
+                self.clear_souvenir_state();
+                if self.selected_archetype_id.starts_with("neutral:") {
+                    let (init_arch_id, starred_locked) =
+                        resolve_initial_archetype_for_hero(db, &self.midway_prefs, &self.hero_npc);
+                    self.selected_archetype_id = init_arch_id;
+                    self.archetype_manually_pinned = starred_locked;
+                    self.manual_archetype_locked = starred_locked;
+                }
+            }
             self.recompute(db, now_ms);
         }
     }
@@ -1054,8 +1083,10 @@ impl MidwaySession {
         self.pending_socket_picker_aug = None;
         self.souvenirs.clear();
         self.last_visual_souvenirs = None;
+        self.last_hud_visual_souvenirs = None;
         self.souvenirs_visual_synced_round = None;
         self.visual_excluded_souvenirs.clear();
+        self.last_match_id = None;
         self.expanded_items.clear();
         self.forced_variants.clear();
         let (init_arch_id, starred_locked) =
@@ -1223,6 +1254,31 @@ impl MidwaySession {
         let prev_phase = self.phase;
         self.phase = snap.phase;
         self.gsi_ever_seen = true;
+        if let Some(ref mid) = snap.match_id {
+            if !mid.is_empty() {
+                if self
+                    .last_match_id
+                    .as_deref()
+                    .is_some_and(|prev| prev != mid.as_str())
+                {
+                    self.clear_souvenir_state();
+                    self.round = 1;
+                    self.round_confirmed = false;
+                    self.round_manually_pinned = false;
+                    if self.selected_archetype_id.starts_with("neutral:") {
+                        let (init_arch_id, starred_locked) = resolve_initial_archetype_for_hero(
+                            db,
+                            &self.midway_prefs,
+                            &self.hero_npc,
+                        );
+                        self.selected_archetype_id = init_arch_id;
+                        self.archetype_manually_pinned = starred_locked;
+                        self.manual_archetype_locked = starred_locked;
+                    }
+                }
+                self.last_match_id = Some(mid.clone());
+            }
+        }
         if let Some(ref hero_npc) = snap.my_hero_npc {
             if let Some(h) = db.hero(hero_npc) {
                 if self.hero_npc != h.npc {
@@ -1232,13 +1288,11 @@ impl MidwaySession {
                     self.selected_archetype_id = init_arch_id;
                     self.archetype_manually_pinned = starred_locked;
                     self.manual_archetype_locked = starred_locked;
-                    self.opening_auto_switched = false;
+                    self.clear_souvenir_state();
                     self.round_confirmed = false;
                     self.rubick_stage1_seen = false;
-                    self.switch_hint = None;
-                    self.dismissed_switch_hints.clear();
                     self.expanded_items.clear();
-                self.expanded_kit_idx = None;
+                    self.expanded_kit_idx = None;
                 }
             }
         }
@@ -1489,24 +1543,37 @@ impl MidwaySession {
                 self.rubick_dialog_seen_round = None;
                 self.rubick_tome_seen_in_bag = false;
                 self.rubick_scroll_seen_in_bag = false;
-                self.last_visual_souvenirs = None;
-                self.souvenirs_visual_synced_round = None;
-                self.visual_excluded_souvenirs.clear();
+                self.clear_souvenir_state();
+                if self.selected_archetype_id.starts_with("neutral:")
+                    || self.selected_archetype_id.ends_with("_aghanim")
+                {
+                    let (init_arch_id, starred_locked) =
+                        resolve_initial_archetype_for_hero(db, &self.midway_prefs, &self.hero_npc);
+                    self.selected_archetype_id = init_arch_id;
+                    self.archetype_manually_pinned = starred_locked;
+                    self.manual_archetype_locked = starred_locked;
+                }
             }
         }
         self.has_shard = snap.has_shard;
         self.has_scepter = snap.has_scepter;
 
-        // Merge any souvenirs reported in GSI permanent_buffs, respecting authoritative shop visual reconciliation.
-        for s in &snap.mom_game.souvs {
-            if self.visual_excluded_souvenirs.contains(s) {
-                continue;
-            }
-            if self.souvenirs_visual_synced_round == Some(self.round) {
-                continue;
-            }
-            if !self.souvenirs.contains(s) {
-                self.souvenirs.push(s.clone());
+        // Merge any souvenirs reported in GSI permanent_buffs only during active gameplay phases,
+        // respecting authoritative shop/HUD visual reconciliation.
+        if !matches!(
+            snap.phase,
+            GamePhase::Idle | GamePhase::HeroSelection | GamePhase::PostGame
+        ) {
+            for s in &snap.mom_game.souvs {
+                if self.visual_excluded_souvenirs.contains(s) {
+                    continue;
+                }
+                if self.souvenirs_visual_synced_round == Some(self.round) {
+                    continue;
+                }
+                if !self.souvenirs.contains(s) {
+                    self.souvenirs.push(s.clone());
+                }
             }
         }
 
@@ -1937,8 +2004,19 @@ impl MidwaySession {
             && analysis.shop.unread == 0
             && analysis.reward.is_none()
             && analysis.socket_picker_scan.is_none();
+        let in_non_match_phase = self.gsi_ever_seen
+            && matches!(
+                self.phase,
+                GamePhase::Idle | GamePhase::PostGame | GamePhase::HeroSelection
+            );
+        let hud_souv_observable = !analysis.shop.open
+            && analysis.shop.unread == 0
+            && analysis.reward.is_none()
+            && analysis.socket_picker_scan.is_none()
+            && !in_non_match_phase;
 
         if shop_souv_observable {
+            self.last_hud_visual_souvenirs = None;
             let mut cur_canon: Vec<String> = analysis.souvenirs.clone();
             cur_canon.sort();
             cur_canon.dedup();
@@ -1976,10 +2054,52 @@ impl MidwaySession {
             }
         } else {
             self.last_visual_souvenirs = None;
-            for s in &analysis.souvenirs_high_conf {
-                if !self.souvenirs.contains(s) {
-                    self.visual_excluded_souvenirs.remove(s);
-                    self.souvenirs.push(s.clone());
+            let filtered_high_conf: Vec<String> = analysis
+                .souvenirs_high_conf
+                .iter()
+                .filter(|s| !self.visual_excluded_souvenirs.contains(s.as_str()))
+                .cloned()
+                .collect();
+            if hud_souv_observable && !filtered_high_conf.is_empty() {
+                let mut cur_canon: Vec<String> = filtered_high_conf.clone();
+                cur_canon.sort();
+                cur_canon.dedup();
+                let two_frame_consistent = self
+                    .last_hud_visual_souvenirs
+                    .as_ref()
+                    .is_some_and(|prev| prev == &cur_canon);
+                self.last_hud_visual_souvenirs = Some(cur_canon.clone());
+
+                if two_frame_consistent {
+                    let cur_set: HashSet<&str> = cur_canon.iter().map(|s| s.as_str()).collect();
+                    for prev_id in &self.souvenirs {
+                        if !cur_set.contains(prev_id.as_str()) {
+                            self.visual_excluded_souvenirs.insert(prev_id.clone());
+                        }
+                    }
+                    let mut deduped = Vec::with_capacity(filtered_high_conf.len());
+                    for s in &filtered_high_conf {
+                        if !deduped.contains(s) {
+                            deduped.push(s.clone());
+                        }
+                    }
+                    self.souvenirs = deduped;
+                    self.souvenirs_visual_synced_round = Some(self.round);
+                } else {
+                    for s in &filtered_high_conf {
+                        if !self.souvenirs.contains(s) {
+                            self.souvenirs.push(s.clone());
+                        }
+                    }
+                }
+            } else {
+                self.last_hud_visual_souvenirs = None;
+                if !in_non_match_phase {
+                    for s in &filtered_high_conf {
+                        if !self.souvenirs.contains(s) {
+                            self.souvenirs.push(s.clone());
+                        }
+                    }
                 }
             }
         }
@@ -2096,15 +2216,31 @@ impl MidwaySession {
         }
         self.visible_archetypes = capsules;
 
-        // Ensure `selected_archetype_id` is valid for current hero/capsules
+        // Re-resolve `selected_archetype_id` by stable archetype ID whenever `visible_archetypes` mutates:
+        // - If the previously selected archetype is still present (even at a different index), preserve it.
+        // - If a previously selected neutral/Aghanim tab was removed (e.g. souvenir reconciled away),
+        //   cleanly reset to `resolve_initial_archetype_for_hero` instead of shifting onto an adjacent tab.
         if !self
             .visible_archetypes
             .iter()
             .any(|c| c.id == self.selected_archetype_id)
         {
-            if let Some(first) = self.visible_archetypes.first() {
-                self.selected_archetype_id = first.id.clone();
-                self.selected_archetype = first.role_archetype;
+            let was_neutral = self.selected_archetype_id.starts_with("neutral:");
+            let (init_arch_id, starred_locked) =
+                resolve_initial_archetype_for_hero(db, &self.midway_prefs, &self.hero_npc);
+            if let Some(cap) = self
+                .visible_archetypes
+                .iter()
+                .find(|c| c.id == init_arch_id)
+                .or_else(|| self.visible_archetypes.first())
+            {
+                self.selected_archetype_id = cap.id.clone();
+                self.selected_archetype = cap.role_archetype;
+            }
+            if was_neutral && !self.manual_archetype_locked {
+                self.opening_auto_switched = false;
+                self.archetype_manually_pinned = starred_locked;
+                self.manual_archetype_locked = starred_locked;
             }
         }
 
@@ -6220,5 +6356,304 @@ mod tests {
             turret_neutral > turret_hs * 2.0,
             "Switching to neutral:deploy_turrets must preserve full score ({turret_neutral:.2} vs decayed {turret_hs:.2})"
         );
+    }
+
+    #[test]
+    fn v076_screenshot11_match_boundary_clears_souvenirs_preserves_tab_and_filters_locked_upgrades() {
+        use crate::core::i18n::Language;
+        use crate::core::midway::mom_engine::CombatSignal;
+        use crate::core::midway::recommend::build_midway_section_vms;
+
+        let db = MidwayDb::from_json(include_bytes!("../../../assets/midway_data.json")).unwrap();
+        let mut s = MidwaySession::new_with_prefs(&db, MidwayPrefs::default(), false);
+
+        let mk_gsi = |phase: GamePhase, hero: Option<&str>, match_id: Option<&str>, souvs: Vec<&str>| {
+            let g = crate::core::midway::mom::game::Game {
+                souvs: souvs.into_iter().map(String::from).collect(),
+                ..Default::default()
+            };
+            crate::core::gsi::GsiSnapshot {
+                phase,
+                my_side: None,
+                my_hero_id: None,
+                my_hero_npc: hero.map(String::from),
+                custom_game_name: Some("dark_carnival".to_string()),
+                match_id: match_id.map(String::from),
+                gold: Some(600),
+                items: Vec::new(),
+                has_shard: false,
+                has_scepter: false,
+                is_spectator: false,
+                draft: None,
+                spectator_radiant_heroes: [None; 5],
+                spectator_dire_heroes: [None; 5],
+                mom_game: g,
+                raw_state: String::new(),
+            }
+        };
+
+        // 1. Game 1: Windranger ends match holding `tag_team` (Cobalt Snowball)
+        s.apply_gsi(
+            &db,
+            &mk_gsi(
+                GamePhase::InGame,
+                Some("npc_dota_hero_windrunner"),
+                Some("match_g1"),
+                vec!["item_dark_carnival_relic_tag_team"],
+            ),
+            1000,
+        );
+        assert!(
+            s.souvenirs
+                .iter()
+                .any(|id| id.contains("tag_team")),
+            "Game 1 Windranger should hold tag_team"
+        );
+
+        // Transition via PostGame -> HeroSelection -> Game 2 Ursa: ghost `tag_team` MUST be cleared!
+        s.apply_gsi(
+            &db,
+            &mk_gsi(
+                GamePhase::PostGame,
+                Some("npc_dota_hero_windrunner"),
+                Some("match_g1"),
+                vec!["item_dark_carnival_relic_tag_team"],
+            ),
+            1100,
+        );
+        assert!(
+            s.souvenirs.is_empty(),
+            "PostGame boundary must clear match-scoped souvenirs"
+        );
+
+        // Also verify direct hero change without PostGame clears souvenirs!
+        s.apply_gsi(
+            &db,
+            &mk_gsi(
+                GamePhase::InGame,
+                Some("npc_dota_hero_windrunner"),
+                Some("match_g1b"),
+                vec!["item_dark_carnival_relic_tag_team"],
+            ),
+            1200,
+        );
+        assert!(!s.souvenirs.is_empty());
+        s.apply_gsi(
+            &db,
+            &mk_gsi(
+                GamePhase::InGame,
+                Some("npc_dota_hero_ursa"),
+                Some("match_g2"),
+                vec![],
+            ),
+            1300,
+        );
+        assert!(
+            s.souvenirs.is_empty(),
+            "Switching hero via GSI must clear previous hero's souvenirs"
+        );
+
+        // 2. Game 2 Ursa picks `side_gunner` (share ~1.1% < 12.0%) at R1:
+        //    - Visible tabs are ONLY Ursa hero builds + `neutral:side_gunner` (NO `neutral:tag_team`)
+        //    - Active tab stays Ursa default hero build (`selected_archetype_id == visible_archetypes[0].id`, NOT hijacked!)
+        //    - Right-panel augments contain ZERO `relic_tag_team_*` and ZERO foreign-hero augments!
+        let ursa_default_arch = s.selected_archetype_id.clone();
+        s.apply_gsi(
+            &db,
+            &mk_gsi(
+                GamePhase::InGame,
+                Some("npc_dota_hero_ursa"),
+                Some("match_g2"),
+                vec!["item_dark_carnival_relic_side_gunner"],
+            ),
+            1400,
+        );
+        assert!(
+            !s.visible_archetypes.iter().any(|c| c.id == "neutral:tag_team"),
+            "Ghost tag_team must never leak into Ursa visible_archetypes"
+        );
+        assert!(
+            s.visible_archetypes.iter().any(|c| c.id == "neutral:side_gunner"),
+            "Owned side_gunner should appear in Ursa visible_archetypes"
+        );
+        assert_eq!(
+            s.selected_archetype_id, ursa_default_arch,
+            "Low-share side_gunner must never hijack Ursa's default archetype"
+        );
+        let vms = build_midway_section_vms(&db, &s, &s.board, Language::ZhCn);
+        assert!(
+            !vms.augments.iter().any(|a| a.affix_id.contains("tag_team")),
+            "Right-panel augments must contain zero ghost tag_team affixes"
+        );
+        for row in &vms.augments {
+            if let Some(af) = db.affix(&row.affix_id) {
+                assert!(
+                    af.hero.is_empty() || af.hero == "npc_dota_hero_ursa",
+                    "Right-panel augments must contain zero foreign-hero affixes (got {} for {})",
+                    af.short,
+                    af.hero
+                );
+            }
+        }
+
+        // 3. Stable archetype identity across dynamic neutral tab insertion & non-shop HUD reconciliation:
+        //    Select `neutral:tag_team`, then insert `side_gunner` BEFORE `tag_team` in `souvenirs`;
+        //    selection MUST remain `neutral:tag_team` (never shift onto `side_gunner`)!
+        s.souvenirs = vec!["item_dark_carnival_relic_tag_team".to_string()];
+        s.recompute(&db, 1500);
+        s.select_archetype_id(&db, "neutral:tag_team");
+        assert_eq!(s.selected_archetype_id, "neutral:tag_team");
+        s.souvenirs = vec![
+            "item_dark_carnival_relic_side_gunner".to_string(),
+            "item_dark_carnival_relic_tag_team".to_string(),
+        ];
+        s.recompute(&db, 1600);
+        assert_eq!(
+            s.selected_archetype_id, "neutral:tag_team",
+            "Inserting side_gunner before tag_team must preserve selected neutral:tag_team"
+        );
+
+        // Two consecutive clean non-shop HUD frames showing only `side_gunner` reconcile away ghost `tag_team`
+        // and cleanly reset `selected_archetype_id` back to Ursa's default hero archetype!
+        let mk_hud_frame = |souvs_hc: Vec<&str>| MomFrameAnalysis {
+            shop: crate::core::midway::mom::read::ShopRead {
+                open: false,
+                unread: 0,
+                ..Default::default()
+            },
+            raw_reward: None,
+            reward: None,
+            hero_pick_scan: None,
+            perk_modal_scan: None,
+            socket_picker_scan: None,
+            item_slots: Default::default(),
+            has_shard: false,
+            has_scepter: false,
+            has_live_frame: true,
+            souvenirs: souvs_hc.iter().map(|x| x.to_string()).collect(),
+            souvenirs_high_conf: souvs_hc.into_iter().map(String::from).collect(),
+            mates: vec![],
+            lives: Some(3),
+            teammate_inv: vec![],
+            bar_item_sockets: vec![],
+            bar_slot_dots: [(0, 0); 6],
+            round: Some((1, false)),
+            in_combat: false,
+            combat_signal: CombatSignal::ExplicitSafe,
+            hero_from_screen: Some("npc_dota_hero_ursa".to_string()),
+            screen_lines: vec![],
+            hud_plus_buttons: vec![],
+        };
+        s.apply_mom_analysis(
+            &db,
+            mk_hud_frame(vec!["item_dark_carnival_relic_side_gunner"]),
+            1700,
+        );
+        s.apply_mom_analysis(
+            &db,
+            mk_hud_frame(vec!["item_dark_carnival_relic_side_gunner"]),
+            1800,
+        );
+        assert_eq!(
+            s.souvenirs,
+            vec!["item_dark_carnival_relic_side_gunner".to_string()],
+            "2 consecutive clean non-shop HUD frames must reconcile away ghost tag_team"
+        );
+        assert_eq!(
+            s.selected_archetype_id, ursa_default_arch,
+            "Removing selected neutral tab must reset cleanly to hero's initial archetype"
+        );
+
+        // 4. Domain-aligned neutral fallback: foreign-hero affix returns 0.0 utility,
+        //    and weak hero-specific item_active_bonus on Ursa neutral:side_gunner is not inflated to +5.16%!
+        assert_eq!(
+            db.arch_aug_excess_utility(
+                "npc_dota_hero_ursa",
+                "neutral:side_gunner",
+                "windrunner_focusfire_dc_damage"
+            ),
+            0.0,
+            "Foreign-hero affix must never get positive neutral utility"
+        );
+        let ursa_active_excess = db.arch_aug_excess_utility(
+            "npc_dota_hero_ursa",
+            "neutral:side_gunner",
+            "item_active_bonus",
+        );
+        assert!(
+            ursa_active_excess < 2.0,
+            "Ursa neutral:side_gunner item_active_bonus must not be inflated by uncentered global fallback (got {ursa_active_excess:.2})"
+        );
+
+        // 5. Locked Shard / Scepter ability augments excluded from right-panel augment recommendations until owned or planned!
+        let mut sm = MidwaySession::new_with_prefs(&db, MidwayPrefs::default(), false);
+        sm.select_hero(&db, "npc_dota_hero_muerta");
+        sm.has_shard = false;
+        sm.has_scepter = false;
+        sm.bag.clear();
+        sm.recompute(&db, 2000);
+        let active_has_shard = sm
+            .board
+            .active_kit()
+            .is_some_and(|k| k.slots.iter().any(|sl| sl.item_id == "item_aghanims_shard"));
+        if !active_has_shard {
+            let m_vms = build_midway_section_vms(&db, &sm, &sm.board, Language::ZhCn);
+            for row in &m_vms.augments {
+                if let Some(af) = db.affix(&row.affix_id) {
+                    if af.requires_shard() {
+                        assert!(
+                            !row.is_recommended,
+                            "Locked Shard augment {} must NOT be recommended when Muerta lacks Shard",
+                            af.short
+                        );
+                    }
+                }
+            }
+            // Once Muerta owns Shard, Shard affixes become eligible again (not blocked by upgrade gate)
+            sm.has_shard = true;
+            sm.recompute(&db, 2100);
+            let m_vms_owned = build_midway_section_vms(&db, &sm, &sm.board, Language::ZhCn);
+            let any_shard_present = m_vms_owned
+                .augments
+                .iter()
+                .any(|r| db.affix(&r.affix_id).is_some_and(|a| a.requires_shard()));
+            assert!(any_shard_present, "Muerta Shard affixes should exist in augment pool");
+        }
+
+        // Also check Windranger Focus Fire without Shard/Scepter excludes locked Shard/Scepter augments
+        let mut sw = MidwaySession::new_with_prefs(&db, MidwayPrefs::default(), false);
+        sw.select_hero(&db, "npc_dota_hero_windrunner");
+        sw.has_shard = false;
+        sw.has_scepter = false;
+        sw.bag.clear();
+        sw.recompute(&db, 2200);
+        let wr_plans_shard = sw
+            .board
+            .active_kit()
+            .is_some_and(|k| k.slots.iter().any(|sl| sl.item_id == "item_aghanims_shard"));
+        let wr_plans_scepter = sw.board.active_kit().is_some_and(|k| {
+            k.slots
+                .iter()
+                .any(|sl| sl.item_id == "item_ultimate_scepter" || sl.item_id == "item_ultimate_scepter_2")
+        });
+        let wr_vms = build_midway_section_vms(&db, &sw, &sw.board, Language::ZhCn);
+        for row in &wr_vms.augments {
+            if let Some(af) = db.affix(&row.affix_id) {
+                if af.requires_shard() && !wr_plans_shard {
+                    assert!(
+                        !row.is_recommended,
+                        "Windranger locked Shard augment {} must NOT be recommended without Shard",
+                        af.short
+                    );
+                }
+                if af.requires_scepter() && !wr_plans_scepter {
+                    assert!(
+                        !row.is_recommended,
+                        "Windranger locked Scepter augment {} must NOT be recommended without Scepter",
+                        af.short
+                    );
+                }
+            }
+        }
     }
 }
