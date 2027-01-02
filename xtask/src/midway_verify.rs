@@ -1615,7 +1615,9 @@ fn render_midway_overlay_exact(
                     c.stroke_rect(pl, pt, pill_w, pill_h, 1, amber_frame);
                     c.draw_text_centered(&picker_lbl, pl, pt, pill_w, pill_h, 10.2, amber_frame);
                 }
-                SocketPickerKind::UpgradeSocket | SocketPickerKind::CleanseSocket => {
+                SocketPickerKind::UpgradeSocket
+                | SocketPickerKind::CleanseSocket
+                | SocketPickerKind::ReplaceSocket => {
                     let frame = if picker.kind == SocketPickerKind::UpgradeSocket {
                         bright_gold
                     } else {
@@ -8138,5 +8140,123 @@ mod tests {
             gv.total_gold,
             occ
         );
+    }
+
+    #[test]
+    fn v076_real4k_screenshot1_cursed_rim_and_oracle_replace() {
+        let Ok(path_str) = std::env::var("FULCRUM_TEST_SCREENSHOT_1") else {
+            return;
+        };
+        let img_path = std::path::Path::new(&path_str);
+        if !img_path.is_file() {
+            return;
+        }
+        let rgba = image::open(img_path)
+            .expect("open real 4K Oracle Apply screenshot")
+            .to_rgba8();
+        let shot = dbt::core::midway::mom_place::Shot::from_rgba_scaled(
+            rgba.width(),
+            rgba.height(),
+            rgba.as_raw(),
+            0,
+        );
+        let place = dbt::core::midway::mom_place::Place::of(
+            dbt::core::midway::mom_place::PixelRect::new(0, 0, shot.w, shot.h),
+        );
+        let db = dbt::core::midway::data::MidwayDb::from_json(include_bytes!(
+            "../../assets/midway_data.json"
+        ))
+        .expect("embedded midway_data.json");
+
+        let (summary, detailed) = dbt::core::midway::pregame::scan_socket_picker_detailed(
+            &shot,
+            &place,
+            &db,
+            "npc_dota_hero_oracle",
+            &[],
+        );
+
+        // slot 5 (Octarine Core): [k0: T4 cursed=true, k1: T1 cursed=false, k2: T1 cursed=false, k3: T2 cursed=false]
+        assert_eq!(detailed[5].len(), 4, "slot5 Octarine must scan 4 filled gears: {:?}", detailed[5]);
+        assert!(
+            detailed[5][0].tier == 4 && detailed[5][0].is_cursed && !detailed[5][0].is_pure_eldritch,
+            "slot5 k0 must be T4 cursed: {:?}",
+            detailed[5][0]
+        );
+        assert!(
+            detailed[5][1].tier == 1 && !detailed[5][1].is_cursed,
+            "slot5 k1 must be T1 clean: {:?}",
+            detailed[5][1]
+        );
+        assert!(
+            detailed[5][2].tier == 1 && !detailed[5][2].is_cursed,
+            "slot5 k2 must be T1 clean: {:?}",
+            detailed[5][2]
+        );
+        assert!(
+            detailed[5][3].tier == 2 && !detailed[5][3].is_cursed,
+            "slot5 k3 must be T2 clean: {:?}",
+            detailed[5][3]
+        );
+
+        // slot 2 (Spell Prism): [k0: T2 clean, k1: T1 clean, k2: T2 clean]
+        assert_eq!(detailed[2].len(), 3, "slot2 Spell Prism must scan 3 filled gears: {:?}", detailed[2]);
+        assert!(detailed[2][0].tier == 2 && !detailed[2][0].is_cursed, "slot2 k0: {:?}", detailed[2][0]);
+        assert!(detailed[2][1].tier == 1 && !detailed[2][1].is_cursed, "slot2 k1: {:?}", detailed[2][1]);
+        assert!(detailed[2][2].tier == 2 && !detailed[2][2].is_cursed, "slot2 k2: {:?}", detailed[2][2]);
+
+        // slot 0 (Guardian Greaves): first two sockets cursed=true
+        assert!(detailed[0].len() >= 2, "slot0 Guardian Greaves gears: {:?}", detailed[0]);
+        assert!(detailed[0][0].is_cursed && detailed[0][1].is_cursed, "slot0 k0/k1 must be cursed: {:?}", detailed[0]);
+
+        // End-to-end Oracle R14 Rare (+75%) item_stat_bonus recommendation -> ReplaceSocket slot 5 k=1
+        let hero = "npc_dota_hero_oracle";
+        let board = dbt::core::midway::recommend::build_recommendation_board_for_archetype(
+            &db,
+            hero,
+            dbt::core::midway::data::Archetype::Frontline,
+            "oracle_oracle_purifying_flames",
+            &[],
+            &std::collections::HashSet::new(),
+            &std::collections::HashSet::new(),
+            &std::collections::HashMap::new(),
+        );
+        let slots: [Option<String>; 9] = [
+            Some("item_guardian_greaves".into()),
+            Some("item_ristuls_devotion".into()),
+            Some("item_dc_spell_prism".into()),
+            Some("item_wind_waker".into()),
+            Some("item_ultimate_scepter".into()),
+            Some("item_octarine_core".into()),
+            None,
+            None,
+            None,
+        ];
+        let bag: Vec<String> = slots.iter().flatten().cloned().collect();
+        let rec = dbt::core::midway::pregame::resolve_socket_picker_overlay_full(
+            &place,
+            &db,
+            &board,
+            hero,
+            14,
+            &slots,
+            &bag,
+            false,
+            false,
+            &[],
+            &[],
+            Some(&summary),
+            Some(&detailed),
+            &[],
+            "item_dark_carnival_affix_item_stat_bonus",
+            3,
+            "物品属性加成",
+            &[],
+            &[],
+            0.0,
+        );
+        assert_eq!(rec.kind, dbt::core::midway::pregame::SocketPickerKind::ReplaceSocket);
+        assert_eq!(rec.target_slot, Some(5), "Must recommend slot 5 Octarine Core: {rec:?}");
+        assert_eq!(rec.target_socket_k, Some(1), "Must target slot 5 k=1 T1 clean socket: {rec:?}");
     }
 }

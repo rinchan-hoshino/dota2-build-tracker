@@ -2650,7 +2650,7 @@ mod tests {
                 card.bottom + 20.0,
             );
             for desired_w in [60.0_f32, 120.0, 260.0] {
-                let badge = shop_card_straddle_badge_rect(card, desired_w, w);
+                let badge = shop_card_straddle_badge_rect(card, desired_w, w, false);
                 assert_eq!(
                     badge.intersection_area(left_icon_zone),
                     0.0,
@@ -2660,6 +2660,12 @@ mod tests {
                 assert!(badge.width() <= card.width() * 0.70 + 0.01);
                 assert!(badge.right <= card.right - 1.9);
             }
+            // Discounted / LTO card shifts straddle badge left of top-right `-20%` ribbon (~28% width)
+            let ribbon_badge = shop_card_straddle_badge_rect(card, 56.0, w, true);
+            assert!(
+                ribbon_badge.right <= card.right - card.width() * 0.28 + 0.5,
+                "Ribbon-aware badge must stay left of top-right 28% discount ribbon at {w}x{h}: {ribbon_badge:?}"
+            );
 
             // Pin badge anchored flush right (+4.0 DIP) of column `📌` pin button
             let pin_btn = OverlayDipRect::new(w * 0.31, h * 0.14, w * 0.31 + 18.0, h * 0.14 + 18.0);

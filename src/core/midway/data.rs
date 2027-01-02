@@ -1280,6 +1280,64 @@ impl MidwayDb {
             .unwrap_or(Archetype::Physical)
     }
 
+    /// Effective role archetype for `item_stat_bonus` host valuation:
+    /// When a build archetype is tagged `Frontline` (e.g. `oracle_oracle_purifying_flames`),
+    /// if the hero's base role is `"heal"` or `"support"` and the archetype's primary kit contains
+    /// at least 2 magic cooldown/mana core items, value panel stats and cooldown reduction as `Magic`.
+    pub fn effective_stat_bonus_role(&self, hero_npc: &str, arch_id: &str) -> Archetype {
+        let role = self.archetype_role(hero_npc, arch_id);
+        if role != Archetype::Frontline {
+            return role;
+        }
+        let is_heal_or_support = self
+            .hero(hero_npc)
+            .is_some_and(|h| h.role == "heal" || h.role == "support");
+        if !is_heal_or_support {
+            return role;
+        }
+        const MAGIC_CASTER_CORE_ITEMS: &[&str] = &[
+            "item_octarine_core",
+            "item_dc_spell_prism",
+            "item_wind_waker",
+            "item_aether_lens",
+            "item_kaya",
+            "item_arcane_blink",
+            "item_refresher",
+            "item_kaya_and_sange",
+            "item_yasha_and_kaya",
+            "item_ethereal_blade",
+            "item_sheepstick",
+            "item_cyclone",
+            "item_spirit_vessel",
+            "item_shivas_guard",
+        ];
+        let magic_core_count = self
+            .build_archetype(hero_npc, arch_id)
+            .and_then(|a| a.kits.first())
+            .map(|kit| {
+                kit.items
+                    .iter()
+                    .filter(|id| MAGIC_CASTER_CORE_ITEMS.contains(&id.as_str()))
+                    .count()
+            })
+            .unwrap_or(0);
+        if magic_core_count >= 2 {
+            Archetype::Magic
+        } else {
+            role
+        }
+    }
+
+    /// Global item sample count across cleared/all runs (from `global_items` table).
+    pub fn global_item_count(&self, item_id: &str) -> u32 {
+        let canonical = self.item(item_id).map(|i| i.id.as_str()).unwrap_or(item_id);
+        self.raw
+            .global_items
+            .get(canonical)
+            .map(|&(_, n)| n.round().max(0.0) as u32)
+            .unwrap_or(0)
+    }
+
     /// Returns the hero-specific archetype ID whose `opening_souvenirs` contains `souv_short`.
     pub fn match_opening_souvenir_archetype(&self, hero_npc: &str, souv_short: &str) -> Option<&str> {
         let short = souv_short
@@ -2210,7 +2268,13 @@ impl MidwayDb {
             && !matches!(af.pool.as_str(), "Item" | "EventNPC" | "Souvenir")
         {
             let (aff, weight) = profile.classify_skill(af.target.trim());
-            let low_single = share_opt.is_some_and(|s| s < 5.0);
+            // Own-hero basic ability affixes with strictly positive excess WR lift (`win_delta > baseline`)
+            // must NEVER be demoted to `OffBuildSkill` solely due to `< 5%` pick share.
+            let is_own_basic_positive = af.pool == "Ability"
+                && !af.hero.is_empty()
+                && af.hero == hero_npc
+                && self.arch_aug_excess_utility(hero_npc, arch_id, &af.short) > 0.0;
+            let low_single = share_opt.is_some_and(|s| s < 5.0) && !is_own_basic_positive;
             return match aff {
                 SkillAffinity::CoreSkill => {
                     if low_single {

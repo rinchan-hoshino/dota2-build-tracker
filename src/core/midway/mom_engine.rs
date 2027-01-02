@@ -2977,6 +2977,7 @@ pub fn build_mom_overlay_scene_full_with_augs(
                         ShopPlanPart {
                             item_id: part.id.clone(),
                             price: part.price,
+                            was_price: part.was_price,
                             owned: part.owned,
                             cursed: part.is_cursed(),
                             eldritch_text,
@@ -3254,6 +3255,7 @@ mod tests {
                         ShopPart {
                             id: "item_mithril_hammer".to_string(),
                             price: 1600,
+                        was_price: 0,
                             owned: false,
                             y: 0.30,
                             end: 0.36,
@@ -3264,6 +3266,7 @@ mod tests {
                         ShopPart {
                             id: "item_mithril_hammer".to_string(),
                             price: 1600,
+                        was_price: 0,
                             owned: false,
                             y: 0.42,
                             end: 0.48,
@@ -3457,6 +3460,7 @@ mod tests {
                         ShopPart {
                             id: "item_ogre_axe".to_string(),
                             price: 1000,
+                        was_price: 0,
                             owned: false,
                             y: 0.278,
                             end: 0.34,
@@ -3467,6 +3471,7 @@ mod tests {
                         ShopPart {
                             id: "item_broadsword".to_string(),
                             price: 800,
+                        was_price: 0,
                             owned: false,
                             y: 0.433,
                             end: 0.49,
@@ -3477,6 +3482,7 @@ mod tests {
                         ShopPart {
                             id: "item_void_stone".to_string(),
                             price: 0,
+                        was_price: 0,
                             owned: true,
                             y: 0.503,
                             end: 0.56,
@@ -3921,6 +3927,7 @@ mod tests {
                     parts: vec![ShopPart {
                         id: "item_mithril_hammer".into(),
                         price: 1600,
+                        was_price: 0,
                         owned: false,
                         y: 0.28,
                         end: 0.34,
@@ -4103,6 +4110,7 @@ mod tests {
                             ShopPart {
                                 id: "item_buckler".into(),
                                 price: 425,
+                        was_price: 0,
                                 owned: false,
                                 y: 0.30,
                                 end: 0.36,
@@ -4113,6 +4121,7 @@ mod tests {
                             ShopPart {
                                 id: "item_ring_of_basilius".into(),
                                 price: 425,
+                        was_price: 0,
                                 owned: false,
                                 y: 0.38,
                                 end: 0.44,
@@ -4123,6 +4132,7 @@ mod tests {
                             ShopPart {
                                 id: "item_lifesteal".into(),
                                 price: 900,
+                        was_price: 0,
                                 owned: true,
                                 y: 0.46,
                                 end: 0.52,
@@ -4133,6 +4143,7 @@ mod tests {
                             ShopPart {
                                 id: "item_blades_of_attack".into(),
                                 price: 450,
+                        was_price: 0,
                                 owned: false,
                                 y: 0.54,
                                 end: 0.60,
@@ -4151,6 +4162,7 @@ mod tests {
                         parts: vec![ShopPart {
                             id: "item_pers".into(),
                             price: 1400,
+                        was_price: 0,
                             owned: true,
                             y: 0.30,
                             end: 0.36,
@@ -4259,6 +4271,7 @@ mod tests {
                     parts: vec![ShopPart {
                         id: "item_blades_of_attack".into(),
                         price: 450,
+                        was_price: 0,
                         owned: false,
                         y: 0.54,
                         end: 0.60,
@@ -4362,6 +4375,7 @@ mod tests {
                     parts: vec![ShopPart {
                         id: "item_staff_of_wizardry".into(),
                         price: 1000,
+                        was_price: 0,
                         owned: false,
                         y: 0.34,
                         end: 0.42,
@@ -4465,6 +4479,7 @@ mod tests {
                     parts: vec![ShopPart {
                         id: "item_tiara_of_selemene".into(),
                         price: 0,
+                        was_price: 0,
                         owned: true,
                         y: 0.30,
                         end: 0.42,
@@ -5773,6 +5788,7 @@ mod tests {
         let hybrid_part = ShopPart {
             id: "item_ogre_axe".into(),
             price: 1000,
+            was_price: 0,
             owned: false,
             y: 0.28,
             end: 0.38,
@@ -5815,6 +5831,7 @@ mod tests {
                         ShopPart {
                             id: "item_ogre_axe".into(),
                             price: 1000,
+                        was_price: 0,
                             owned: false,
                             y: 0.28,
                             end: 0.38,
@@ -5825,6 +5842,7 @@ mod tests {
                         ShopPart {
                             id: "item_broadsword".into(),
                             price: 1000,
+                        was_price: 0,
                             owned: false,
                             y: 0.44,
                             end: 0.50,
@@ -5953,6 +5971,7 @@ mod tests {
                             ShopPart {
                                 id: "item_circlet".into(),
                                 price: 155,
+                        was_price: 0,
                                 owned: false,
                                 y: 0.28,
                                 end: 0.34,
@@ -5963,6 +5982,7 @@ mod tests {
                             ShopPart {
                                 id: "item_gauntlets".into(),
                                 price: 140,
+                        was_price: 0,
                                 owned: false,
                                 y: 0.36,
                                 end: 0.42,
@@ -5982,6 +6002,7 @@ mod tests {
                         parts: vec![ShopPart {
                             id: "item_blades_of_attack".into(),
                             price: 450,
+                        was_price: 0,
                             owned: false,
                             y: 0.28,
                             end: 0.34,

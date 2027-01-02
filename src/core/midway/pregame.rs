@@ -1244,6 +1244,8 @@ pub enum SocketPickerKind {
     UpgradeSocket,
     /// Tight highlight frame on a single cursed socket gear inside `选择强化来净化`.
     CleanseSocket,
+    /// Tight highlight frame on a single clean socket gear to overwrite inside `选择槽孔应用这个强化至`.
+    ReplaceSocket,
     /// Close `[×]` guide frame; soft muted or amber pill left of `[×]`.
     Unusable,
 }
@@ -1254,6 +1256,8 @@ pub enum SocketHintTag {
     Socket {
         reason: crate::core::midway::augment::PlacementReason,
     },
+    /// Overwrite an existing clean low-tier socket on a full high-value host (`替换` / `REPLACE`).
+    ReplaceSocket,
     InheritTo {
         final_item_id: String,
     },
@@ -1622,7 +1626,7 @@ pub fn scan_socket_picker_detailed(
                     // Top-left Eldritch eye badge zone
                     if (-0.95..=-0.02).contains(&nx) && (-1.05..=-0.05).contains(&ny) {
                         tl_n += 1;
-                        if r > 145.0 && (r - g) > 70.0 && (r - b) > 60.0 {
+                        if r > 95.0 && (r - g) > 45.0 && (r - b) > 40.0 {
                             tl_red_n += 1;
                         }
                     }
@@ -1630,15 +1634,20 @@ pub fn scan_socket_picker_detailed(
                     // Unoccluded outer rarity gear rim (exclude top-left quadrant)
                     if (0.72..=1.10).contains(&dist) && !(nx < 0.0 && ny < 0.0) {
                         rim_n += 1;
-                        if g > 95.0 && (g - r) > 15.0 && (g - b) > 25.0 {
+                        if g > 95.0 && (g - r) >= 25.0 && (g - b) > 25.0 {
                             grn_n += 1;
                         } else if b > 110.0 && (b - r) > 25.0 && (b - g) > 15.0 {
                             blu_n += 1;
-                        } else if r > 165.0
+                        } else if (r > 165.0
                             && g > 50.0
                             && b < 80.0
                             && (r - b) > 95.0
-                            && (r - g) > 35.0
+                            && (r - g) > 35.0)
+                            || (r > 110.0
+                                && g > 75.0
+                                && b < 80.0
+                                && (r - g).abs() <= 25.0
+                                && (g - b) >= 35.0)
                         {
                             org_n += 1;
                         } else if r > 95.0
@@ -1682,7 +1691,7 @@ pub fn scan_socket_picker_detailed(
                 } else {
                     1
                 };
-                let is_cursed = tl_red_frac >= 0.10;
+                let is_cursed = tl_red_frac >= 0.08;
                 let icon_rad = (0.0116 * sh).max(8.0);
                 let matched_icon_id = crate::core::midway::mom_icons::match_socket_aug_icon(
                     shot,
@@ -1879,16 +1888,28 @@ impl OverlayDipRect {
 ///   (`top = card.top - 9.0, bottom = card.top + 9.0`).
 /// - Max width strictly `<= card.width() * 0.70`, guaranteeing `0.0 px²` overlap with the
 ///   left `30%` item icon zone (`x < card.left + card.width() * 0.30`).
+/// - When `has_top_right_ribbon == true` (LTO cards or discounted parts with native `-20%` ribbon
+///   occupying the top-right ~28% of the card), shift `right` leftward so the badge sits cleanly
+///   to the left of the discount ribbon without overlapping it.
 pub fn shop_card_straddle_badge_rect(
     card: OverlayDipRect,
     desired_w: f32,
     screen_w: f32,
+    has_top_right_ribbon: bool,
 ) -> OverlayDipRect {
     let badge_h = 18.0_f32;
     let card_w = card.width();
     let max_w = (card_w * 0.70).max(24.0);
-    let right = (card.right - 2.0).clamp(4.0 + 24.0, (screen_w - 4.0).max(28.0));
-    let min_left = card.left + card_w * 0.30;
+    let (right, min_left) = if has_top_right_ribbon {
+        let ribbon_pad = (card_w * 0.29).max(48.0);
+        let ml = card.left + 4.0;
+        let r = (card.right - ribbon_pad).clamp(ml + 24.0, (screen_w - 4.0).max(ml + 24.0));
+        (r, ml)
+    } else {
+        let r = (card.right - 2.0).clamp(4.0 + 24.0, (screen_w - 4.0).max(28.0));
+        let ml = card.left + card_w * 0.30;
+        (r, ml)
+    };
     let w = desired_w.min(max_w).min((right - min_left).max(0.0));
     let left = (right - w).max(min_left);
     let top = (card.top - badge_h * 0.5).max(4.0);
@@ -1911,7 +1932,7 @@ pub fn shop_pin_badge_rect(
         let top = (cy - badge_h * 0.5).max(4.0);
         OverlayDipRect::new(left, top, left + w, top + badge_h)
     } else {
-        shop_card_straddle_badge_rect(target, desired_w, screen_w)
+        shop_card_straddle_badge_rect(target, desired_w, screen_w, false)
     }
 }
 
@@ -2199,7 +2220,37 @@ pub fn resolve_socket_picker_overlay_full(
     // - `support_all`: ranks open-socket high-retention carriers by real socketed augment excess lift
     //   plus remaining-round expected fills of empty sockets.
     let eff_tier = affix_tier.clamp(1, 4);
-    if aff_short == "support_adjacent" {
+    if aff_short == "item_stat_bonus" {
+        if let Some((slot_idx, replace_k, item_id, _net_gold)) =
+            crate::core::midway::augment::evaluate_stat_bonus_best_slot(db, &aug_ctx, eff_tier)
+        {
+            return if let Some(best_k) = replace_k {
+                SocketPickerOverlay {
+                    affix_id: affix_id.to_string(),
+                    kind: SocketPickerKind::ReplaceSocket,
+                    target_slot: Some(slot_idx as u8),
+                    target_socket_k: Some(best_k),
+                    target_item_id: Some(item_id),
+                    rect: socket_picker_gear_rect_shifted(place, slot_idx, best_k as usize, x_shift),
+                    tag: SocketHintTag::ReplaceSocket,
+                    is_starred,
+                }
+            } else {
+                SocketPickerOverlay {
+                    affix_id: affix_id.to_string(),
+                    kind: SocketPickerKind::BestItem,
+                    target_slot: Some(slot_idx as u8),
+                    target_socket_k: None,
+                    target_item_id: Some(item_id),
+                    rect: socket_picker_cell_rect_shifted(place, slot_idx, x_shift),
+                    tag: SocketHintTag::Socket {
+                        reason: crate::core::midway::augment::PlacementReason::StatBonus,
+                    },
+                    is_starred,
+                }
+            };
+        }
+    } else if aff_short == "support_adjacent" {
         if let Some((Some(slot_idx), Some(best_k), item_id, _gain)) =
             crate::core::midway::augment::evaluate_support_adjacent_best_socket(
                 db, &aug_ctx, eff_tier,
@@ -2519,16 +2570,63 @@ pub fn resolve_socket_picker_overlay_full(
             tag: SocketHintTag::HoldFor { item_id },
             is_starred,
         },
-        AugmentPlacement::Unusable(reason) => SocketPickerOverlay {
-            affix_id: affix_id.to_string(),
-            kind: SocketPickerKind::Unusable,
-            target_slot: None,
-            target_socket_k: None,
-            target_item_id: None,
-            rect: socket_picker_close_btn_rect_shifted(place, x_shift),
-            tag: SocketHintTag::Unusable(reason),
-            is_starred,
-        },
+        AugmentPlacement::Unusable(reason) => {
+            // Endgame all-full replacement fallback for generic/hero/souvenir augments:
+            // when all 6 main-bar items have `empty == 0` and `incoming_tier > min_clean_tier`,
+            // recommend overwriting the lowest-tier clean socket instead of falsely reporting `NoEmptySocket`.
+            if reason == crate::core::midway::augment::UnusableReason::NoEmptySocket {
+                if let Some(dg) = detailed_gears {
+                    let best_rep = eff_slots
+                        .iter()
+                        .enumerate()
+                        .take(6)
+                        .filter_map(|(i, opt)| {
+                            let id = opt.as_deref()?;
+                            let it = db.item(id)?;
+                            let (best_k, min_tier) =
+                                crate::core::midway::augment::find_lowest_clean_socket(&dg[i])?;
+                            if eff_tier <= min_tier {
+                                return None;
+                            }
+                            let is_core = starred_ids.contains(id);
+                            Some((i, best_k, id.to_string(), is_core, min_tier, it.cost))
+                        })
+                        .max_by(|a, b| {
+                            a.3.cmp(&b.3)
+                                .then_with(|| b.4.cmp(&a.4))
+                                .then_with(|| a.5.cmp(&b.5))
+                                .then_with(|| b.0.cmp(&a.0))
+                        });
+                    if let Some((slot_idx, best_k, item_id, _, _, _)) = best_rep {
+                        return SocketPickerOverlay {
+                            affix_id: affix_id.to_string(),
+                            kind: SocketPickerKind::ReplaceSocket,
+                            target_slot: Some(slot_idx as u8),
+                            target_socket_k: Some(best_k),
+                            target_item_id: Some(item_id),
+                            rect: socket_picker_gear_rect_shifted(
+                                place,
+                                slot_idx,
+                                best_k as usize,
+                                x_shift,
+                            ),
+                            tag: SocketHintTag::ReplaceSocket,
+                            is_starred,
+                        };
+                    }
+                }
+            }
+            SocketPickerOverlay {
+                affix_id: affix_id.to_string(),
+                kind: SocketPickerKind::Unusable,
+                target_slot: None,
+                target_socket_k: None,
+                target_item_id: None,
+                rect: socket_picker_close_btn_rect_shifted(place, x_shift),
+                tag: SocketHintTag::Unusable(reason),
+                is_starred,
+            }
+        }
     }
 }
 
@@ -3723,19 +3821,18 @@ mod tests {
             .clone();
 
         let profile = db.classify_arch_skills(hero, arch);
-        let offbuild_af = db
+        let (offbuild_af, offbuild_is_shard, offbuild_is_scepter) = db
             .raw
             .affixes
             .iter()
             .find(|a| {
                 a.hero == hero
-                    && a.pool == "Ability"
+                    && matches!(a.pool.as_str(), "Ability" | "Shard" | "Scepter")
                     && db.classify_affix_affinity(hero, arch, &profile, &a.short).0
                         == SkillAffinity::OffBuildSkill
             })
-            .expect("offbuild affix")
-            .short
-            .clone();
+            .map(|a| (a.short.clone(), a.pool == "Shard", a.pool == "Scepter"))
+            .expect("offbuild affix");
         let core_af = db
             .raw
             .affixes
@@ -3762,8 +3859,8 @@ mod tests {
             5,
             &slots_with_trans,
             &[],
-            false,
-            false,
+            offbuild_is_shard,
+            offbuild_is_scepter,
             &[],
             &[],
             None,
@@ -3794,8 +3891,8 @@ mod tests {
             5,
             &slots_only_core,
             &[],
-            false,
-            false,
+            offbuild_is_shard,
+            offbuild_is_scepter,
             &[],
             &[],
             None,
@@ -3849,8 +3946,8 @@ mod tests {
             13,
             &slots_only_core,
             &[],
-            false,
-            false,
+            offbuild_is_shard,
+            offbuild_is_scepter,
             &[],
             &[],
             None,
@@ -4248,5 +4345,298 @@ mod tests {
             apply_err_px < 1.5,
             "Apply support_adjacent highlight cx must shift right by +0.0075 (+28.8px at 4K): base_cx={apply_base_cx}, shifted_cx={apply_shifted_cx}"
         );
+    }
+
+    #[test]
+    fn v076_socket_picker_cursed_t4_rim_and_oracle_full_socket_replace() {
+        let db = crate::core::midway::data::MidwayDb::from_json(include_bytes!(
+            "../../../assets/midway_data.json"
+        ))
+        .expect("embedded midway_data.json");
+
+        // 1. Synthetic 4K Shot verifying calibrated rim & cursed red-eye thresholds:
+        //    - slot 5 k=0: darkened T4 orange-gold rim RGB=(123,124,60) + top-left dark red eye RGB=(127,37,38)
+        //      -> must classify as tier=4, is_cursed=true, !is_pure_eldritch
+        //    - slot 5 k=1: clean T1 green rim RGB=(97,191,88) -> must classify as tier=1, is_cursed=false
+        let w = 3840usize;
+        let h = 2160usize;
+        let mut rgba = vec![12u8; w * h * 4];
+        for px in rgba.as_chunks_mut::<4>().0 {
+            px[0] = 12;
+            px[1] = 14;
+            px[2] = 18;
+            px[3] = 255;
+        }
+        let place = crate::core::midway::mom_place::Place::of(
+            crate::core::midway::mom_place::PixelRect::new(0, 0, w as i32, h as i32),
+        );
+        let draw_gear = |buf: &mut [u8],
+                         slot_idx: usize,
+                         k: usize,
+                         rim_rgb: (u8, u8, u8),
+                         cursed_eye: Option<(u8, u8, u8)>| {
+            let gr = socket_picker_gear_rect(&place, slot_idx, k);
+            let cx = (gr.x as f64 + gr.w as f64 * 0.5) * w as f64;
+            let cy = (gr.y as f64 + gr.h as f64 * 0.5) * h as f64;
+            let rx = gr.w as f64 * w as f64 * 0.5;
+            let ry = gr.h as f64 * h as f64 * 0.5;
+            let x0 = ((cx - rx * 1.15).floor() as i32).max(0) as usize;
+            let x1 = ((cx + rx * 1.15).ceil() as i32).min(w as i32 - 1) as usize;
+            let y0 = ((cy - ry * 1.15).floor() as i32).max(0) as usize;
+            let y1 = ((cy + ry * 1.15).ceil() as i32).min(h as i32 - 1) as usize;
+            for yy in y0..=y1 {
+                let ny = (yy as f64 - cy) / ry;
+                for xx in x0..=x1 {
+                    let nx = (xx as f64 - cx) / rx;
+                    let dist = (nx * nx + ny * ny).sqrt();
+                    let off = (yy * w + xx) * 4;
+                    if let Some((er, eg, eb)) = cursed_eye {
+                        if (-1.0..=-0.10).contains(&nx)
+                            && (-1.0..=-0.10).contains(&ny)
+                            && (0.35..=1.0).contains(&dist)
+                        {
+                            buf[off] = er;
+                            buf[off + 1] = eg;
+                            buf[off + 2] = eb;
+                            continue;
+                        }
+                    }
+                    if (0.58..=0.98).contains(&dist) {
+                        buf[off] = rim_rgb.0;
+                        buf[off + 1] = rim_rgb.1;
+                        buf[off + 2] = rim_rgb.2;
+                    } else if dist < 0.58 {
+                        // Neutral bright icon interior so slot is detected as Filled (not dark Empty)
+                        buf[off] = 110;
+                        buf[off + 1] = 115;
+                        buf[off + 2] = 125;
+                    }
+                }
+            }
+        };
+        draw_gear(&mut rgba, 5, 0, (123, 124, 60), Some((127, 37, 38)));
+        draw_gear(&mut rgba, 5, 1, (97, 191, 88), None);
+        let shot = crate::core::midway::mom_place::Shot::from_rgba_scaled(
+            w as u32,
+            h as u32,
+            &rgba,
+            0,
+        );
+        let (_sum, det) = scan_socket_picker_detailed(&shot, &place, &db, "npc_dota_hero_oracle", &[]);
+        assert_eq!(det[5].len(), 2, "slot 5 must scan 2 filled gears: {:?}", det[5]);
+        assert!(
+            det[5][0].tier == 4 && det[5][0].is_cursed && !det[5][0].is_pure_eldritch,
+            "darkened T4 cursed rim (123,124,60) + red eye (127,37,38) must be T4 cursed: {:?}",
+            det[5][0]
+        );
+        assert!(
+            det[5][1].tier == 1 && !det[5][1].is_cursed && !det[5][1].is_pure_eldritch,
+            "clean T1 green rim (97,191,88) must be T1 clean: {:?}",
+            det[5][1]
+        );
+
+        // 2. Oracle `oracle_oracle_purifying_flames` R14 Rare (+75%) `item_stat_bonus`:
+        //    slot0: Guardian Greaves (full, 2 cursed)
+        //    slot1: Ristul's Devotion (full, 1 pure eldritch) -> irreplaceable
+        //    slot2: Spell Prism (full, [T2 clean, T1 clean, T2 clean]) -> #2 (replace k=1)
+        //    slot3: Wind Waker (open empty=1) -> #3
+        //    slot4: Ultimate Scepter (open empty=1) -> #4
+        //    slot5: Octarine Core (full, [T4 cursed, T1 clean, T1 clean, T2 clean]) -> #1 (replace k=1)
+        let hero = "npc_dota_hero_oracle";
+        let board = crate::core::midway::recommend::build_recommendation_board_for_archetype(
+            &db,
+            hero,
+            crate::core::midway::data::Archetype::Frontline,
+            "oracle_oracle_purifying_flames",
+            &[],
+            &std::collections::HashSet::new(),
+            &std::collections::HashSet::new(),
+            &std::collections::HashMap::new(),
+        );
+        let slots: [Option<String>; 9] = [
+            Some("item_guardian_greaves".into()),
+            Some("item_ristuls_devotion".into()),
+            Some("item_dc_spell_prism".into()),
+            Some("item_wind_waker".into()),
+            Some("item_ultimate_scepter".into()),
+            Some("item_octarine_core".into()),
+            None,
+            None,
+            None,
+        ];
+        let bag: Vec<String> = slots.iter().flatten().cloned().collect();
+        let vis: [SocketSlotVisual; 9] = [
+            SocketSlotVisual { filled: 2, empty: 0 },
+            SocketSlotVisual { filled: 1, empty: 0 },
+            SocketSlotVisual { filled: 3, empty: 0 },
+            SocketSlotVisual { filled: 2, empty: 1 },
+            SocketSlotVisual { filled: 2, empty: 1 },
+            SocketSlotVisual { filled: 4, empty: 0 },
+            SocketSlotVisual::default(),
+            SocketSlotVisual::default(),
+            SocketSlotVisual::default(),
+        ];
+        let mk = |k: u8, tier: u8, pure: bool, cursed: bool| ScannedSocketGear {
+            socket_k: k,
+            tier,
+            is_pure_eldritch: pure,
+            is_cursed: cursed,
+            matched_icon_id: None,
+        };
+        let det_oracle: [Vec<ScannedSocketGear>; 9] = [
+            vec![mk(0, 1, false, true), mk(1, 2, false, true)],
+            vec![mk(0, 0, true, true)],
+            vec![mk(0, 2, false, false), mk(1, 1, false, false), mk(2, 2, false, false)],
+            vec![mk(0, 2, false, false), mk(1, 1, false, false)],
+            vec![mk(0, 2, false, false), mk(1, 1, false, false)],
+            vec![
+                mk(0, 4, false, true),
+                mk(1, 1, false, false),
+                mk(2, 1, false, false),
+                mk(3, 2, false, false),
+            ],
+            vec![],
+            vec![],
+            vec![],
+        ];
+        let rec1 = resolve_socket_picker_overlay_full(
+            &place,
+            &db,
+            &board,
+            hero,
+            14,
+            &slots,
+            &bag,
+            false,
+            false,
+            &[],
+            &[],
+            Some(&vis),
+            Some(&det_oracle),
+            &[],
+            "item_dark_carnival_affix_item_stat_bonus",
+            3, // Rare +75%
+            "物品属性加成",
+            &[],
+            &[],
+            0.0,
+        );
+        assert_eq!(rec1.kind, SocketPickerKind::ReplaceSocket);
+        assert_eq!(
+            rec1.target_slot,
+            Some(5),
+            "Oracle R14 Rare +75% item_stat_bonus must rank full-socket Octarine Core (slot 5) #1: {rec1:?}"
+        );
+        assert_eq!(rec1.target_socket_k, Some(1), "Must target lowest clean socket k=1 (T1): {rec1:?}");
+        assert_eq!(rec1.tag, SocketHintTag::ReplaceSocket);
+        assert_eq!(
+            crate::core::i18n::format_socket_hint(crate::core::i18n::Language::ZhCn, &rec1.tag),
+            "替换"
+        );
+        assert_eq!(
+            crate::core::i18n::format_socket_hint(crate::core::i18n::Language::EnUs, &rec1.tag),
+            "REPLACE"
+        );
+
+        // Remove Octarine Core -> Spell Prism (slot 2, replace k=1) must rank #2 ahead of open Wind Waker & Scepter
+        let mut slots_no5 = slots.clone();
+        slots_no5[5] = None;
+        let bag_no5: Vec<String> = slots_no5.iter().flatten().cloned().collect();
+        let rec2 = resolve_socket_picker_overlay_full(
+            &place,
+            &db,
+            &board,
+            hero,
+            14,
+            &slots_no5,
+            &bag_no5,
+            false,
+            false,
+            &[],
+            &[],
+            Some(&vis),
+            Some(&det_oracle),
+            &[],
+            "item_dark_carnival_affix_item_stat_bonus",
+            3,
+            "物品属性加成",
+            &[],
+            &[],
+            0.0,
+        );
+        assert_eq!(rec2.kind, SocketPickerKind::ReplaceSocket);
+        assert_eq!(
+            rec2.target_slot,
+            Some(2),
+            "Without Octarine Core, full-socket Spell Prism (slot 2) must rank #2 ahead of open Wind Waker & Scepter: {rec2:?}"
+        );
+        assert_eq!(rec2.target_socket_k, Some(1));
+
+        // Remove both Octarine & Spell Prism -> open Wind Waker (slot 3) must beat open Scepter (slot 4)
+        let mut slots_no52 = slots_no5.clone();
+        slots_no52[2] = None;
+        let bag_no52: Vec<String> = slots_no52.iter().flatten().cloned().collect();
+        let rec3 = resolve_socket_picker_overlay_full(
+            &place,
+            &db,
+            &board,
+            hero,
+            14,
+            &slots_no52,
+            &bag_no52,
+            false,
+            false,
+            &[],
+            &[],
+            Some(&vis),
+            Some(&det_oracle),
+            &[],
+            "item_dark_carnival_affix_item_stat_bonus",
+            3,
+            "物品属性加成",
+            &[],
+            &[],
+            0.0,
+        );
+        assert_eq!(rec3.kind, SocketPickerKind::BestItem);
+        assert_eq!(
+            rec3.target_slot,
+            Some(3),
+            "Wind Waker (slot 3) must outrank Scepter (slot 4) for Magic-classified Oracle: {rec3:?}"
+        );
+
+        // 3. Endgame all-6-full fallback for non-host-bound generic T3 augment:
+        //    replaces lowest clean T1 socket instead of emitting NoEmptySocket.
+        let mut vis_all_full = vis;
+        vis_all_full[3].empty = 0;
+        vis_all_full[4].empty = 0;
+        let rec_all_full = resolve_socket_picker_overlay_full(
+            &place,
+            &db,
+            &board,
+            hero,
+            14,
+            &slots,
+            &bag,
+            false,
+            false,
+            &[],
+            &[],
+            Some(&vis_all_full),
+            Some(&det_oracle),
+            &[],
+            "item_dark_carnival_affix_oracle_purifying_flames_dc_AbilityCooldown_AbilityManaCost",
+            3, // Rare > T1 clean socket
+            "涤罪之焰冷却",
+            &[],
+            &[],
+            0.0,
+        );
+        assert_eq!(
+            rec_all_full.kind,
+            SocketPickerKind::ReplaceSocket,
+            "When all 6 items are full and incoming tier (3) > min clean tier (1), must emit ReplaceSocket instead of NoEmptySocket: {rec_all_full:?}"
+        );
+        assert!(rec_all_full.target_socket_k.is_some());
     }
 }

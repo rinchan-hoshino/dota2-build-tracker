@@ -911,6 +911,7 @@ pub fn cmd_verify_clear_rank(repo_root: &Path, args: &[String]) -> Result<(), St
                 ShopPlanPart {
                     item_id: "item_ogre_axe".to_string(),
                     price: 1000,
+                    was_price: 0,
                     owned: false,
                     cursed: false,
                     eldritch_text: None,
@@ -921,6 +922,7 @@ pub fn cmd_verify_clear_rank(repo_root: &Path, args: &[String]) -> Result<(), St
                 ShopPlanPart {
                     item_id: "item_boots_of_elves".to_string(),
                     price: 450,
+                    was_price: 0,
                     owned: false,
                     cursed: false,
                     eldritch_text: None,

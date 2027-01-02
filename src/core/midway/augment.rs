@@ -802,7 +802,7 @@ pub fn evaluate_augment_gold_value(
     profile: &ArchSkillProfile,
     affix_id: &str,
     tier: u8,
-    has_penalty: bool,
+    _has_penalty: bool,
     actual_premium: i32,
 ) -> AugmentGoldValue {
     let affix = db.affix(affix_id);
@@ -813,8 +813,8 @@ pub fn evaluate_augment_gold_value(
     let (skill_affinity, core_rank_w) =
         db.classify_affix_affinity(ctx.hero_npc, ctx.archetype_id, profile, affix_id);
 
-    // Mild 1-socket opportunity cost when an Eldritch curse occupies an extra socket (never a blanket -400g kill).
-    let penalty_gold = if has_penalty { -75.0 } else { 0.0 };
+    // Eldritch curses occupy at most one socket with negligible stat penalty — never penalize or reject purchases for curses.
+    let penalty_gold = 0.0f32;
 
     // Apply empirical multi-copy stacking decay when the player already owns >= 1 copy of this exact affix.
     let owned_exact_copies: u32 = ctx
@@ -834,9 +834,30 @@ pub fn evaluate_augment_gold_value(
         1.0
     };
 
+    // Locked Shard/Scepter skill affixes when the player neither owns nor plans to build
+    // Shard/Scepter have 0.0 direct gold value while locked.
+    let pool = affix.map(|a| a.pool.as_str()).unwrap_or("");
+    let affix_hero = affix.map(|a| a.hero.as_str()).unwrap_or("");
+    let is_locked_shard = pool == "Shard"
+        && !ctx.has_shard
+        && !ctx.bag.iter().any(|b| b == "item_aghanims_shard")
+        && !ctx.starred_targets.iter().any(|t| t == "item_aghanims_shard");
+    let is_locked_scepter = pool == "Scepter"
+        && !ctx.has_scepter
+        && !ctx
+            .bag
+            .iter()
+            .any(|b| b == "item_ultimate_scepter" || b == "item_ultimate_scepter_2")
+        && !ctx
+            .starred_targets
+            .iter()
+            .any(|t| t == "item_ultimate_scepter" || t == "item_ultimate_scepter_2");
+
     // Baseline-centered excess WR lift + real `affixes.json` tier multiplier (or physical carrier
     // amplification for `support_all` / `support_adjacent`).
-    let (excess_delta, direct_gold) = if short == "support_all" {
+    let (excess_delta, direct_gold) = if is_locked_shard || is_locked_scepter {
+        (0.0, 0.0)
+    } else if short == "support_all" {
         let best_s = ctx
             .bag
             .iter()
@@ -908,12 +929,24 @@ pub fn evaluate_augment_gold_value(
     let is_core_part_boost = skill_affinity == SkillAffinity::CoreSkill
         && excess_delta > 0.0
         && total_gold > (actual_premium.max(0) as f32);
-    // Unified first-principles overpriced attached-part warning (no CoreSkill / delta>0 exemption!):
-    // whenever extra gold premium + permanent socket occupation cost exceeds the affix's positive EV
-    // by >= 500g (`SOCKET_EXTRACT_COST`) before R13, flag `OverpricedPartWarn` so the player avoids
-    // wasting gold & clogging a permanent socket with mediocre/negative affixes.
-    let is_overpriced_offbuild =
-        ctx.round < 13 && actual_premium > 0 && net_loss_gold >= SOCKET_EXTRACT_COST;
+    // Precision overpriced-trash-affix diagnostic (shop.rs uses the continuous wasted-surcharge vs
+    // search_cost + completion_delay tradeoff rather than hard-skipping on this flag).
+    let is_own_hero_basic_ability =
+        pool == "Ability" && !affix_hero.is_empty() && affix_hero == ctx.hero_npc;
+    let is_severe_offbuild =
+        !is_own_hero_basic_ability && excess_delta < -3.0 && net_loss_gold >= 600.0;
+    // Even for the hero's own abilities, a massive T3/T4 surcharge (`>= 750g`) on a strictly
+    // off-build or deeply negative-excess affix (`net_loss_gold >= 900g`) is genuinely wasted gold;
+    // T1 (+250g) and T2 (+500g) own-hero basic ability affixes are NEVER flagged.
+    let is_massive_surcharge_waste = actual_premium >= 750
+        && net_loss_gold >= 900.0
+        && (skill_affinity == SkillAffinity::OffBuildSkill || total_gold < -500.0);
+    let is_overpriced_offbuild = ctx.round < 13
+        && actual_premium >= 350
+        && (is_locked_shard
+            || is_locked_scepter
+            || is_severe_offbuild
+            || is_massive_surcharge_waste);
 
     AugmentGoldValue {
         skill_affinity,
@@ -1187,11 +1220,36 @@ pub struct AugmentCtx<'a> {
     pub slot_visuals: Option<&'a [crate::core::midway::pregame::SocketSlotVisual; 9]>,
 }
 
-/// Deterministic host stat/passive valuation for `item_stat_bonus` (`属性和被动加成 +50%`).
+/// Eviction cost (in gold) of overwriting an existing clean (non-cursed, non-pure-Eldritch) socket
+/// of `tier` (`1..=4`) inside `SocketPickerMode::Apply`.
+#[inline]
+pub fn clean_socket_eviction_cost_gold(tier: u8) -> f64 {
+    match tier {
+        1 => 500.0,
+        2 => 1050.0,
+        3 => 1900.0,
+        _ => 3500.0,
+    }
+}
+
+/// Find the lowest-tier clean (non-pure-Eldritch, non-cursed, `tier >= 1`) socket in a full item's
+/// detailed gear scan. Returns `Some((socket_k, min_tier))`, breaking ties by lowest `socket_k`.
+pub fn find_lowest_clean_socket(
+    gears: &[crate::core::midway::pregame::ScannedSocketGear],
+) -> Option<(u8, u8)> {
+    gears
+        .iter()
+        .filter(|g| !g.is_pure_eldritch && !g.is_cursed && g.tier >= 1)
+        .min_by_key(|g| (g.tier, g.socket_k))
+        .map(|g| (g.socket_k, g.tier))
+}
+
+/// Deterministic host stat/passive valuation for `item_stat_bonus` (`属性和被动加成`).
 /// Uses real baked official panel stats & passive values (`MidwayItem::stat_passive_gold_value_for_role`)
-/// from `mom_data/items.json` (stripping out non-scaling active premiums like Aghanim's Scepter upgrade,
-/// Refresher Orb reset, BKB Avatar, etc.) weighted by the hero archetype's role.
-fn stat_bonus_host_score(db: &MidwayDb, item_id: &str, role: Archetype) -> Option<f32> {
+/// from `mom_data/items.json` weighted by the effective role, with normalized conditional synergy rate
+/// `P(stat_bonus | item) = sample_n / max(global_item_n, 200)` so universally common items (e.g. Scepter)
+/// do not overpower high-stat caster items (e.g. Octarine Core, Spell Prism, Wind Waker).
+pub(crate) fn stat_bonus_host_score(db: &MidwayDb, item_id: &str, role: Archetype) -> Option<f32> {
     let it = db.item(item_id)?;
     if it.sockets <= 0 || !it.is_legal_for_affix("item_stat_bonus") {
         return None;
@@ -1206,13 +1264,106 @@ fn stat_bonus_host_score(db: &MidwayDb, item_id: &str, role: Archetype) -> Optio
     } else {
         real_stat_val
     };
+    let global_item_n = db.global_item_count(item_id).max(200) as f64;
     let emp_mult = db
         .augment_item_synergy("item_stat_bonus", item_id)
         .filter(|syn| syn.sample_n >= 5)
-        .map(|syn| 1.0 + (syn.pick_pct.min(25.0) * 0.04))
+        .map(|syn| {
+            let cond_rate = (syn.sample_n as f64 / global_item_n).clamp(0.0, 0.40);
+            (1.0 + cond_rate * 1.5) as f32
+        })
         .unwrap_or(1.0);
     let score = (base * emp_mult).max(1.0);
     Some(score)
+}
+
+/// Evaluate the best owned 3×3 Apply slot for `item_stat_bonus` under the net-gain replacement model:
+/// - Open socket (`empty > 0`): `eviction_cost = 0.0`, `replace_gear_k = None`.
+/// - Full item (`empty == 0`) with at least one clean socket in `detailed_gears`:
+///   takes the lowest-tier clean socket `(best_k, min_tier)` with `eviction_cost = clean_socket_eviction_cost_gold(min_tier)`.
+/// - Full item with no clean socket (all cursed / pure Eldritch) or unknown gears: skipped.
+///
+/// Returns `Some((slot_idx, replace_gear_k, item_id, net_gold))`.
+pub fn evaluate_stat_bonus_best_slot(
+    db: &MidwayDb,
+    ctx: &AugmentCtx<'_>,
+    affix_tier: u8,
+) -> Option<(usize, Option<u8>, String, f64)> {
+    let eff_slots = ctx.item_slots?;
+    let role = db.effective_stat_bonus_role(ctx.hero_npc, ctx.archetype_id);
+    let pct: f64 = match affix_tier {
+        1 => 25.0,
+        2 => 50.0,
+        3 => 75.0,
+        _ => 100.0,
+    };
+
+    let mut best_open: Option<(usize, String, f64, bool)> = None;
+    let mut best_replace: Option<(usize, u8, String, f64)> = None;
+
+    for (slot_idx, slot_opt) in eff_slots.iter().enumerate().take(6) {
+        let Some(item_id) = slot_opt.as_deref() else {
+            continue;
+        };
+        let Some(it) = db.item(item_id) else {
+            continue;
+        };
+        let Some(host_score) = stat_bonus_host_score(db, item_id, role) else {
+            continue;
+        };
+        let gross_gold = (host_score as f64) * (pct / 100.0);
+        let is_major = !(it.is_boots && it.cost < 2400) && it.cost >= 2200;
+
+        let empty = if let Some(vis) = ctx.slot_visuals {
+            vis[slot_idx].empty
+        } else {
+            let used: i32 = ctx
+                .used_sockets
+                .iter()
+                .filter(|(k, _)| k == item_id)
+                .map(|(_, c)| *c)
+                .sum();
+            (it.sockets - used).max(0) as u8
+        };
+
+        if empty > 0 {
+            if gross_gold > 0.0
+                && best_open.as_ref().is_none_or(|cur| {
+                    (is_major && !cur.3)
+                        || (is_major == cur.3 && gross_gold > cur.2)
+                })
+            {
+                best_open = Some((slot_idx, item_id.to_string(), gross_gold, is_major));
+            }
+        } else if is_major {
+            if let Some(dg) = ctx.detailed_gears {
+                if let Some((best_k, min_tier)) = find_lowest_clean_socket(&dg[slot_idx]) {
+                    let eviction = clean_socket_eviction_cost_gold(min_tier);
+                    let net_gold = gross_gold - eviction;
+                    if net_gold > 0.0
+                        && best_replace
+                            .as_ref()
+                            .is_none_or(|cur| net_gold > cur.3)
+                    {
+                        best_replace = Some((slot_idx, best_k, item_id.to_string(), net_gold));
+                    }
+                }
+            }
+        }
+    }
+
+    match (best_replace, best_open) {
+        (Some((r_slot, r_k, r_id, r_net)), Some((o_slot, o_id, o_net, o_major))) => {
+            if !o_major || r_net >= o_net + 250.0 {
+                Some((r_slot, Some(r_k), r_id, r_net))
+            } else {
+                Some((o_slot, None, o_id, o_net))
+            }
+        }
+        (Some((r_slot, r_k, r_id, r_net)), None) => Some((r_slot, Some(r_k), r_id, r_net)),
+        (None, Some((o_slot, o_id, o_net, _))) => Some((o_slot, None, o_id, o_net)),
+        (None, None) => None,
+    }
 }
 
 /// Rank legal carrier items for an already-owned `affix_short` using empirical cleared-run
@@ -1683,7 +1834,7 @@ pub fn evaluate_placement(db: &MidwayDb, ctx: &AugmentCtx<'_>, affix_id: &str) -
                         }
                     }
                 }
-                let role = db.archetype_role(ctx.hero_npc, ctx.archetype_id);
+                let role = db.effective_stat_bonus_role(ctx.hero_npc, ctx.archetype_id);
                 let mut scored: Vec<(&str, f32, bool)> = pool
                     .iter()
                     .filter_map(|&id| {

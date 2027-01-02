@@ -1996,6 +1996,19 @@ pub fn format_socket_hint(
             Language::PtBr => "INSERIR",
         }
         .to_string(),
+        SocketHintTag::ReplaceSocket => match lang {
+            Language::ZhCn => "替换",
+            Language::ZhTw => "替換",
+            Language::EnUs => "REPLACE",
+            Language::RuRu => "ЗАМЕНИТЬ",
+            Language::JaJp => "置換",
+            Language::KoKr => "교체",
+            Language::DeDe => "ERSETZEN",
+            Language::FrFr => "REMPLACER",
+            Language::EsEs => "REEMPLAZAR",
+            Language::PtBr => "SUBSTITUIR",
+        }
+        .to_string(),
         SocketHintTag::InheritTo { final_item_id } => {
             let item = item_name_by_id(lang, final_item_id);
             match lang {
@@ -3206,6 +3219,7 @@ mod tests {
         ];
         let sample_socket_tags = [
             SocketHintTag::Socket { reason: PlacementReason::PassiveCharge },
+            SocketHintTag::ReplaceSocket,
             SocketHintTag::InheritTo { final_item_id: "item_dc_ballista".to_string() },
             SocketHintTag::InheritAny,
             SocketHintTag::SocketAny,

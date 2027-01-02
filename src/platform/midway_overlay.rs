@@ -634,7 +634,9 @@ fn render_socket_picker_overlay(
             stroke_round_rect(dc, pill, 4.0, DARK_INK, 1.2);
             draw_text_simple(dc, gfx, &disp_picker_label, f_sub, pill, DARK_INK);
         }
-        SocketPickerKind::UpgradeSocket | SocketPickerKind::CleanseSocket => {
+        SocketPickerKind::UpgradeSocket
+        | SocketPickerKind::CleanseSocket
+        | SocketPickerKind::ReplaceSocket => {
             let is_upgrade = picker.kind == SocketPickerKind::UpgradeSocket;
             let frame_col = if is_upgrade {
                 PRIMARY_GOLD_FRAME
@@ -875,7 +877,7 @@ pub fn render_midway_overlay(
         let pill = from_dip_rect(if is_pin_kind {
             shop_pin_badge_rect(to_dip_rect(r), pin_btn, desired_w, w_dip)
         } else {
-            shop_card_straddle_badge_rect(to_dip_rect(r), desired_w, w_dip)
+            shop_card_straddle_badge_rect(to_dip_rect(r), desired_w, w_dip, b.has_top_right_ribbon)
         });
 
         match b.kind {

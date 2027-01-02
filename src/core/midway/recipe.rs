@@ -347,9 +347,15 @@ fn resolve_craft_tree_inner(
             is_recipe_scroll: false,
             children,
         };
-        let affinity_bonus = branch_pref
-            .map(|pref| branch_affinity_gold_bonus(db, pref, &it.recipes, &it.recipes[v_idx]))
-            .unwrap_or(0);
+        let affinity_bonus = if it.id == "item_power_treads" {
+            // Power Treads toggles STR/AGI/INT freely once crafted: Belt/Elvenskin/Robe are
+            // 100% interchangeable, so zero fixed primary-attribute bias!
+            0
+        } else {
+            branch_pref
+                .map(|pref| branch_affinity_gold_bonus(db, pref, &it.recipes, &it.recipes[v_idx]))
+                .unwrap_or(0)
+        };
         let eff_cost = rem_cost - affinity_bonus;
         let match_score = shop_available
             .map(|av| shop_branch_match_score(av, &inter_ids, &missing_any))
@@ -544,9 +550,13 @@ fn build_node_inner(
                 children: Vec::new(),
             });
         }
-        let affinity_bonus = branch_pref
-            .map(|pref| branch_affinity_gold_bonus(db, pref, &item.recipes, recipe))
-            .unwrap_or(0);
+        let affinity_bonus = if item.id == "item_power_treads" {
+            0
+        } else {
+            branch_pref
+                .map(|pref| branch_affinity_gold_bonus(db, pref, &item.recipes, recipe))
+                .unwrap_or(0)
+        };
         let eff_cost = sub_cost - affinity_bonus;
         let match_score = shop_available
             .map(|av| shop_branch_match_score(av, &sub_inter, &sub_any))
@@ -1008,7 +1018,8 @@ mod tests {
             );
         }
 
-        // 5. Primary-attribute fallback when no lto_stats (Power Treads: Agi hero prefers Boots of Elves over Robe)
+        // 5. Power Treads toggles STR/AGI/INT freely: zero fixed primary-attribute dead bias,
+        //    so any hero breaks Power Treads branch ties purely by shop availability / cost!
         let shop_robe = mk_set(&["item_robe"]);
         let pt_sniper = resolve_craft_tree_for_shop_with_pref(
             &db,
@@ -1020,9 +1031,8 @@ mod tests {
         )
         .unwrap();
         assert!(
-            pt_sniper.missing_any_ids.contains("item_boots_of_elves")
-                && !pt_sniper.missing_any_ids.contains("item_robe"),
-            "Agi hero Sniper should prefer Boots of Elves over shop Robe for Power Treads"
+            pt_sniper.missing_any_ids.contains("item_robe"),
+            "Power Treads must break ties via shop availability without fixed primary-attribute bias"
         );
 
         // Universal hero (Windrunner) is neutral (0 bonus) -> breaks tie via shop availability (Robe)

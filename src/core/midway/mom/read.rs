@@ -23,6 +23,9 @@ pub struct Aug { pub id: String, pub tier: usize, pub pen: Option<String> }
 pub struct Part {
     pub id: String,
     pub price: i32,
+    /// Original struck-through price when the shop part has a discount ribbon (`was_price > price`).
+    #[serde(default)]
+    pub was_price: i32,
     pub owned: bool,
     pub aug: Option<Aug>,
     /// Pure `ELDRITCH` (`邪异`) cursed-part penalty text when the part has a standalone red
@@ -381,7 +384,8 @@ pub fn read(d: &Data, sc: &Screen, hero: &str, have: &[String], last_factor: f64
                         _ => { o.push((e, if card.is_some() { 1 } else { 2 })); if aug.is_none() { for m in &tune::AUG_PREMIUM[1..] { o.push((ex(d.cost(p) + m), 3)); } } } }
                     if card.and_then(|k| k.price).is_none() { o.push((0, if mine.is_some() { 0 } else { 3 })); }
                 }
-                parts.push(Part { id: p.clone(), price: 0, owned, y: card.map(|k| k.l.y).unwrap_or(0.0), end: card.map(|k| k.end).unwrap_or(0.0), aug, eldritch: card.and_then(|k| k.eldritch.clone()), seen: card.is_some() }); opts.push(o);
+                let was_price = card.and_then(|k| k.price).map(|(_, w)| w).unwrap_or(0);
+                parts.push(Part { id: p.clone(), price: 0, was_price, owned, y: card.map(|k| k.l.y).unwrap_or(0.0), end: card.map(|k| k.end).unwrap_or(0.0), aug, eldritch: card.and_then(|k| k.eldritch.clone()), seen: card.is_some() }); opts.push(o);
             }
             let rc = d.items[id].recipe; let e = ex(rc);
             opts.push(if rc == 0 { vec![(0, 0)] } else { match bare { Some((p, _)) if (p - e).abs() <= 1 => vec![(p, 0)], Some((p, _)) if p < e * 12 / 10 && p > e / 3 => vec![(p, 1), (e, 1)], _ => vec![(e, 1)] } });
