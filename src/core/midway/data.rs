@@ -837,6 +837,320 @@ pub struct MidwayDb {
     pub souv_by_short: HashMap<String, usize>,
 }
 
+/// 20 zero-waveclear control / pure-utility / zero-damage skills that must NEVER be recommended
+/// at Lv1 (Wave 1-1) in Midway of Madness (bare slugs without `_dc` suffix).
+pub const LV1_FORBIDDEN_SKILLS: &[&str] = &[
+    "arc_warden_magnetic_field",
+    "axe_berserkers_call",
+    "crystal_maiden_brilliance_aura",
+    "dark_seer_vacuum",
+    "dark_seer_surge",
+    "dazzle_shallow_grave",
+    "hoodwink_scurry",
+    "keeper_of_the_light_blinding_light",
+    "keeper_of_the_light_chakra_magic",
+    "kunkka_x_marks_the_spot",
+    "largo_croak_of_genius",
+    "legion_commander_press_the_attack",
+    "lina_fiery_soul",
+    "mirana_arrow",
+    "oracle_fates_edict",
+    "shredder_reactive_armor",
+    "sniper_take_aim",
+    "spirit_breaker_bulldoze",
+    "spirit_breaker_charge_of_darkness",
+    "windrunner_shackleshot",
+];
+
+/// Pure passives / non-Lv1-priority skills that may be maxed first by Lv7 (`Lv2+`) but must NOT
+/// overwrite a valid active wave-clear Lv1 opener under Axiom 3.
+pub const LV1_NON_PRIORITY_PASSIVES: &[&str] = &[
+    "dawnbreaker_luminosity",
+    "legion_commander_moment_of_courage",
+    "lina_fiery_soul",
+    "marci_bodyguard",
+    "muerta_gunslinger",
+    "sniper_headshot",
+    "troll_warlord_fervor",
+];
+
+#[inline]
+pub fn bare_skill_slug(skill_id: &str) -> &str {
+    skill_id.strip_suffix("_dc").unwrap_or(skill_id)
+}
+
+#[inline]
+pub fn is_lv1_forbidden_skill(skill_id: &str) -> bool {
+    LV1_FORBIDDEN_SKILLS.contains(&bare_skill_slug(skill_id))
+}
+
+#[inline]
+pub fn is_lv1_non_priority_passive(skill_id: &str) -> bool {
+    LV1_NON_PRIORITY_PASSIVES.contains(&bare_skill_slug(skill_id))
+}
+
+/// Exact mapping from build archetype ID to its bound signature basic skill (Q/W/E bare slug).
+/// Uses exact `match` arms to avoid substring collisions (e.g. `troll_warlord_fervor_3` is
+/// Berserker's Rage, whereas `troll_warlord_fervor` is Fervor).
+pub fn explicit_arch_signature_basic_skill(arch_id: &str) -> Option<&'static str> {
+    match arch_id {
+        "arc_warden_arc_warden_magnetic" => Some("arc_warden_magnetic_field"),
+        "arc_warden_arc_warden_spark" => Some("arc_warden_spark_wraith"),
+        "axe_axe_counter_helix" => Some("axe_counter_helix"),
+        "axe_battle_hunger" => Some("axe_battle_hunger"),
+        "bex_bex_cosmic_horrors" => Some("bex_cosmic_horrors"),
+        "bex_bex_shriek_damage" => Some("bex_shriek"),
+        "bex_bex_tendril_damage" => Some("bex_cosmic_horrors"),
+        "crystal_maiden_crystal_maiden_frostbite" => Some("crystal_maiden_frostbite"),
+        "dark_seer_dark_seer_ion" => Some("dark_seer_ion_shell"),
+        "dark_seer_vacuum" => Some("dark_seer_vacuum"),
+        "dawnbreaker_phys_luminosity" => Some("dawnbreaker_luminosity"),
+        "dazzle_magic_poison" => Some("dazzle_shadow_wave"),
+        "gyrocopter_magic_missile" => Some("gyrocopter_homing_missile"),
+        "gyrocopter_phys_flak" => Some("gyrocopter_flak_cannon"),
+        "hoodwink_phys_acorn" => Some("hoodwink_acorn_shot"),
+        "keeper_of_the_light_keeper_of_the_2" => Some("keeper_of_the_light_illuminate"),
+        "keeper_of_the_light_keeper_of_the_3" => Some("keeper_of_the_light_chakra_magic"),
+        "kunkka_phys_tidebringer" => Some("kunkka_tidebringer"),
+        "legion_commander_legion_commander_moment" => Some("legion_commander_moment_of_courage"),
+        "lina_magic_fiery" | "lina_phys_fiery" => Some("lina_fiery_soul"),
+        "marci_bodyguard" => Some("marci_bodyguard"),
+        "mars_mars_gods_rebuke" => Some("mars_gods_rebuke"),
+        "mirana_magic_starfall" => Some("mirana_starfall"),
+        "mirana_phys_leap" => Some("mirana_leap"),
+        "muerta_muerta_gunslinger_double" => Some("muerta_gunslinger"),
+        "muerta_muerta_the_calling" => Some("muerta_the_calling"),
+        "oracle_oracle_purifying_flames" => Some("oracle_purifying_flames"),
+        "shredder_shredder_whirling_death" => Some("shredder_whirling_death"),
+        "snapfire_phys_shredder" => Some("snapfire_lil_shredder"),
+        "sniper_sniper_headshot_damage" => Some("sniper_headshot"),
+        "spirit_breaker_spirit_breaker_bulldoze" => Some("spirit_breaker_bulldoze"),
+        "spirit_breaker_spirit_breaker_charge" => Some("spirit_breaker_charge_of_darkness"),
+        "techies_techies_reactive_tazer" => Some("techies_reactive_tazer"),
+        "techies_techies_sticky_bomb" => Some("techies_sticky_bomb"),
+        "troll_warlord_troll_warlord_fervor" => Some("troll_warlord_fervor"),
+        "troll_warlord_troll_warlord_fervor_3" => Some("troll_warlord_berserkers_rage"),
+        "ursa_ursa_earthshock_AbilityDamage" => Some("ursa_earthshock"),
+        "ursa_ursa_fury_swipes" => Some("ursa_fury_swipes"),
+        "venomancer_snakekiss" => Some("venomancer_snakekiss"),
+        "venomancer_venomancer_plague_ward_3" => Some("venomancer_plague_ward"),
+        "venomancer_venomous_gale" => Some("venomancer_venomous_gale"),
+        "void_spirit_void_spirit_aether" => Some("void_spirit_aether_remnant"),
+        "void_spirit_void_spirit_resonant" => Some("void_spirit_resonant_pulse"),
+        "windrunner_windrunner_powershot_dc" => Some("windrunner_powershot"),
+        "windrunner_windrunner_tailwind_dc" => Some("windrunner_windrun"),
+        _ => None,
+    }
+}
+
+/// Validate that a 10-level skill order strictly obeys Dota 2 skill-learning rules:
+/// - Basic skills (Q/W/E): at `hero_level = idx + 1`, cumulative points `<= (hero_level + 1) / 2` and `<= 4`.
+/// - Ultimate (R): learned at most once in Lv1..=10, and only at `hero_level >= 6`.
+pub fn is_legal_10lvl_skill_order(hero_npc: &str, order: &[String]) -> bool {
+    if hero_npc == "npc_dota_hero_invoker" {
+        return true;
+    }
+    let Some(slots) = crate::core::midway::hero_qwer_slots(hero_npc) else {
+        return true;
+    };
+    if order.len() != 10 {
+        return false;
+    }
+    let mut ranks = [0usize; 4];
+    for (idx, raw) in order.iter().enumerate() {
+        let lvl = idx + 1;
+        let bare = bare_skill_slug(raw);
+        let Some(si) = slots
+            .iter()
+            .position(|&s| !s.is_empty() && (bare == s || raw == s))
+        else {
+            return false;
+        };
+        if si == 3 {
+            if lvl < 6 || ranks[3] >= 1 {
+                return false;
+            }
+        } else {
+            let next_rank = ranks[si] + 1;
+            if next_rank > 4 || next_rank > lvl.div_ceil(2) {
+                return false;
+            }
+        }
+        ranks[si] += 1;
+    }
+    true
+}
+
+/// Reconstruct a strictly legal 10-level Dota 2 skill order with `lv1_opener` at Lv1,
+/// `prio[0]` maxed at Lv7, `prio[1]` maxed by Lv9..=10, `prio[2]` at 1 point, and `ult` at Lv6.
+fn reconstruct_legal_10lvl_order(
+    lv1_opener: usize,
+    prio: [usize; 3],
+    has_ult: bool,
+    slot_names: &[String; 4],
+) -> Vec<String> {
+    let mut ranks = [0usize; 4];
+    let mut seq = Vec::with_capacity(10);
+    for lvl in 1usize..=10 {
+        let chosen = if lvl == 6 && has_ult && ranks[3] == 0 {
+            3
+        } else if lvl == 1 {
+            lv1_opener
+        } else {
+            prio.iter()
+                .copied()
+                .find(|&s| ranks[s] < 4 && ranks[s] < lvl.div_ceil(2))
+                .unwrap_or(prio[0])
+        };
+        ranks[chosen] += 1;
+        seq.push(slot_names[chosen].clone());
+    }
+    seq
+}
+
+/// Deterministic 3-axiom normalizer for Midway 10-level `skill_order` sequences (skips Invoker):
+/// 1. Axiom 1: Signature basic skill (Table C) is maxed first by Lv7 (with Spirit Breaker Charge
+///    locking Greater Bash as #2 secondary).
+/// 2. Axiom 2: Lv1 (`skill_order[0]`) is NEVER a Table A zero-waveclear/utility skill or Ultimate R.
+/// 3. Axiom 3: Regular archetypes whose signature basic skill is an active opener (not in Table A/B)
+///    start with that signature skill at Lv1.
+///
+/// Preserves the exact skill string IDs originally present in `skill_order`.
+pub fn normalize_midway_skill_order(
+    hero_npc: &str,
+    arch_id: Option<&str>,
+    skill_order: &mut Vec<String>,
+) {
+    if hero_npc == "npc_dota_hero_invoker" || skill_order.is_empty() {
+        return;
+    }
+    let Some(slots) = crate::core::midway::hero_qwer_slots(hero_npc) else {
+        return;
+    };
+    let has_ult = !slots[3].is_empty();
+    let slot_of = |raw: &str| -> Option<usize> {
+        let bare = bare_skill_slug(raw);
+        slots
+            .iter()
+            .position(|&s| !s.is_empty() && (bare == s || raw == s))
+    };
+
+    // Preserve exact string IDs originally used in this hero's `skill_order`.
+    let mut slot_names: [String; 4] = std::array::from_fn(|i| slots[i].to_string());
+    let mut seen_slot = [false; 4];
+    for raw in skill_order.iter() {
+        if let Some(si) = slot_of(raw) {
+            if !seen_slot[si] {
+                slot_names[si] = raw.clone();
+                seen_slot[si] = true;
+            }
+        }
+    }
+
+    // Derive current basic-skill priority `[prio0, prio1, prio2]` and Lv7 maxing index.
+    let mut counts = [0usize; 3];
+    let mut max_lvl = [usize::MAX; 3];
+    let mut first_pos = [usize::MAX; 3];
+    for (idx, raw) in skill_order.iter().enumerate() {
+        if let Some(si) = slot_of(raw) {
+            if si < 3 {
+                counts[si] += 1;
+                if first_pos[si] == usize::MAX {
+                    first_pos[si] = idx;
+                }
+                if counts[si] == 4 && max_lvl[si] == usize::MAX {
+                    max_lvl[si] = idx;
+                }
+            }
+        }
+    }
+    let mut prio = [0usize, 1, 2];
+    prio.sort_by(|&a, &b| {
+        counts[b]
+            .cmp(&counts[a])
+            .then_with(|| max_lvl[a].cmp(&max_lvl[b]))
+            .then_with(|| first_pos[a].cmp(&first_pos[b]))
+            .then_with(|| a.cmp(&b))
+    });
+
+    let mut lv1_slot = skill_order
+        .first()
+        .and_then(|s| slot_of(s))
+        .unwrap_or(prio[0]);
+    let mut changed = !is_legal_10lvl_skill_order(hero_npc, skill_order);
+
+    let sig_slot = arch_id
+        .and_then(explicit_arch_signature_basic_skill)
+        .and_then(slot_of)
+        .filter(|&s| s < 3);
+
+    // Axiom 1: Signature basic skill must be the Lv7 primary maxed skill.
+    if let Some(sig) = sig_slot {
+        if arch_id == Some("spirit_breaker_spirit_breaker_charge") {
+            if let Some(bash) = slot_of("spirit_breaker_greater_bash") {
+                let third = (0..3).find(|&s| s != sig && s != bash).unwrap_or(1);
+                if prio[0] != sig || prio[1] != bash || max_lvl[sig] > 6 {
+                    prio = [sig, bash, third];
+                    changed = true;
+                }
+            }
+        } else if prio[0] != sig || max_lvl[sig] > 6 {
+            let mut rest = prio.into_iter().filter(|&s| s != sig);
+            let p1 = rest.next().unwrap_or(0);
+            let p2 = rest.next().unwrap_or(1);
+            prio = [sig, p1, p2];
+            changed = true;
+        }
+    }
+
+    // Axiom 2: Lv1 opener must never be a Table A forbidden skill or Ultimate R.
+    if lv1_slot >= 3 || is_lv1_forbidden_skill(slots[lv1_slot]) {
+        let is_good_active =
+            |s: usize| !is_lv1_forbidden_skill(slots[s]) && !is_lv1_non_priority_passive(slots[s]);
+        let chosen = if is_good_active(prio[0]) {
+            prio[0]
+        } else if is_good_active(prio[1]) {
+            prio[1]
+        } else {
+            let mom_pick = crate::core::midway::mom_engine::embedded_mom_data_zh()
+                .skills
+                .get(hero_npc)
+                .and_then(|v| v.get("o"))
+                .and_then(|v| v.as_array())
+                .and_then(|arr| {
+                    arr.iter().filter_map(|x| x.as_str()).find_map(|raw| {
+                        let s = slot_of(raw)?;
+                        (s < 3 && is_good_active(s)).then_some(s)
+                    })
+                });
+            mom_pick
+                .or_else(|| {
+                    prio.iter()
+                        .copied()
+                        .find(|&s| !is_lv1_forbidden_skill(slots[s]))
+                })
+                .unwrap_or(0)
+        };
+        lv1_slot = chosen;
+        changed = true;
+    }
+
+    // Axiom 3: Active signature basic skill (not in Table A/B) aligns to Lv1.
+    if let Some(sig) = sig_slot {
+        if !is_lv1_forbidden_skill(slots[sig])
+            && !is_lv1_non_priority_passive(slots[sig])
+            && lv1_slot != sig
+        {
+            lv1_slot = sig;
+            changed = true;
+        }
+    }
+
+    if changed {
+        *skill_order = reconstruct_legal_10lvl_order(lv1_slot, prio, has_ult, &slot_names);
+    }
+}
+
 impl MidwayDb {
     pub fn from_json(bytes: &[u8]) -> Result<Self, String> {
         let raw: MidwayData =
@@ -844,7 +1158,21 @@ impl MidwayDb {
         Ok(Self::from_data(raw))
     }
 
-    pub fn from_data(raw: MidwayData) -> Self {
+    pub fn from_data(mut raw: MidwayData) -> Self {
+        for hero in &mut raw.heroes {
+            for arch in &mut hero.build_archetypes {
+                normalize_midway_skill_order(&hero.npc, Some(&arch.id), &mut arch.skill_order);
+            }
+            if let Some(ag) = &mut hero.aghanim_archetype {
+                normalize_midway_skill_order(&hero.npc, None, &mut ag.skill_order);
+            }
+        }
+        for neutral in &mut raw.neutral_archetypes {
+            for (hero_npc, ov) in &mut neutral.by_hero {
+                normalize_midway_skill_order(hero_npc, None, &mut ov.skill_order);
+            }
+        }
+
         let mut hero_by_npc = HashMap::with_capacity(raw.heroes.len());
         let mut hero_by_short = HashMap::with_capacity(raw.heroes.len());
         for (i, h) in raw.heroes.iter().enumerate() {
@@ -2430,6 +2758,251 @@ mod tests {
         assert_eq!(
             db.item("item_boots_of_bearing").map(|i| i.id.as_str()),
             Some("item_dc_boots_of_bearing")
+        );
+    }
+
+    #[test]
+    fn screenshot8_windrunner_lv1_gsi_skill_recommendation_regression() {
+        use crate::core::midway::mom::game::{Game, Skill};
+        use crate::core::midway::mom_engine::{
+            embedded_mom_data_zh, recommend_skill_up_gsi_for_arch,
+        };
+
+        const DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
+        let db = MidwayDb::from_json(DATA_BYTES).expect("baked midway_data.json must parse");
+        let mom = embedded_mom_data_zh();
+
+        let wr_game = Game {
+            hero: "npc_dota_hero_windrunner".into(),
+            level: 1,
+            ability_points: Some(1),
+            skills: vec![
+                Skill {
+                    name: "windrunner_shackleshot_dc".into(),
+                    level: 0,
+                    ult: false,
+                    passive: false,
+                    active: true,
+                },
+                Skill {
+                    name: "windrunner_powershot_dc".into(),
+                    level: 0,
+                    ult: false,
+                    passive: false,
+                    active: true,
+                },
+                Skill {
+                    name: "windrunner_windrun_dc".into(),
+                    level: 0,
+                    ult: false,
+                    passive: false,
+                    active: true,
+                },
+                Skill {
+                    name: "windrunner_focusfire_dc".into(),
+                    level: 0,
+                    ult: true,
+                    passive: false,
+                    active: true,
+                },
+            ],
+            ..Default::default()
+        };
+
+        // Screenshot 8: Powershot archetype at Lv1 MUST recommend W (`windrunner_powershot`),
+        // NEVER Q (`windrunner_shackleshot`).
+        let ps_hint = recommend_skill_up_gsi_for_arch(
+            mom,
+            &wr_game,
+            &[],
+            db.arch_skill_order(
+                "npc_dota_hero_windrunner",
+                "windrunner_windrunner_powershot_dc",
+            ),
+        )
+        .expect("windrunner powershot lv1 hint");
+        assert_eq!(
+            bare_skill_slug(&ps_hint.ability_id),
+            "windrunner_powershot",
+            "Powershot archetype Lv1 must recommend W (windrunner_powershot), got {}",
+            ps_hint.ability_id
+        );
+        assert_ne!(
+            bare_skill_slug(&ps_hint.ability_id),
+            "windrunner_shackleshot"
+        );
+
+        // Focus Fire & Tailwind archetypes at Lv1 must recommend E (`windrunner_windrun`).
+        for arch_id in [
+            "windrunner_windrunner_focusfire_dc",
+            "windrunner_windrunner_tailwind_dc",
+        ] {
+            let hint = recommend_skill_up_gsi_for_arch(
+                mom,
+                &wr_game,
+                &[],
+                db.arch_skill_order("npc_dota_hero_windrunner", arch_id),
+            )
+            .unwrap_or_else(|| panic!("windrunner {arch_id} lv1 hint"));
+            assert_eq!(
+                bare_skill_slug(&hint.ability_id),
+                "windrunner_windrun",
+                "{arch_id} Lv1 must recommend E (windrunner_windrun), got {}",
+                hint.ability_id
+            );
+        }
+    }
+
+    #[test]
+    fn all_31_heroes_260_skill_orders_satisfy_lv1_and_legality_invariants() {
+        const DATA_BYTES: &[u8] = include_bytes!("../../../assets/midway_data.json");
+        let db = MidwayDb::from_json(DATA_BYTES).expect("baked midway_data.json must parse");
+
+        let mut total_all = 0usize;
+        let mut total_checked = 0usize;
+
+        let check_seq = |label: &str, hero_npc: &str, order: &[String]| {
+            let slots = crate::core::midway::hero_qwer_slots(hero_npc)
+                .unwrap_or_else(|| panic!("missing hero_qwer_slots for {hero_npc}"));
+            assert_eq!(
+                order.len(),
+                10,
+                "{label}: skill_order must have 10 entries, got {}",
+                order.len()
+            );
+            let lv1_bare = bare_skill_slug(&order[0]);
+            assert!(
+                !is_lv1_forbidden_skill(lv1_bare),
+                "{label}: Lv1 skill {lv1_bare} is in LV1_FORBIDDEN_SKILLS"
+            );
+            assert_ne!(
+                lv1_bare, "lina_fiery_soul",
+                "{label}: Lv1 must never be lina_fiery_soul"
+            );
+            assert_ne!(
+                lv1_bare, slots[3],
+                "{label}: Lv1 must never be ultimate R ({})",
+                slots[3]
+            );
+            assert!(
+                is_legal_10lvl_skill_order(hero_npc, order),
+                "{label}: skill_order violates Dota 2 learning rules: {order:?}"
+            );
+        };
+
+        for hero in &db.raw.heroes {
+            for arch in &hero.build_archetypes {
+                total_all += 1;
+                if let Some(sig) = explicit_arch_signature_basic_skill(&arch.id) {
+                    let slots = crate::core::midway::hero_qwer_slots(&hero.npc).unwrap();
+                    assert!(
+                        slots[0..3].contains(&sig),
+                        "Table C mismatch: {} -> {sig} not in {:?}[0..3]",
+                        arch.id,
+                        slots
+                    );
+                }
+                if hero.npc == "npc_dota_hero_invoker" {
+                    continue;
+                }
+                total_checked += 1;
+                check_seq(&format!("build:{}/{}", hero.npc, arch.id), &hero.npc, &arch.skill_order);
+            }
+            if let Some(ag) = &hero.aghanim_archetype {
+                total_all += 1;
+                if hero.npc != "npc_dota_hero_invoker" {
+                    total_checked += 1;
+                    check_seq(&format!("agh:{}/{}", hero.npc, ag.id), &hero.npc, &ag.skill_order);
+                }
+            }
+        }
+        for neutral in &db.raw.neutral_archetypes {
+            for (hero_npc, ov) in &neutral.by_hero {
+                total_all += 1;
+                if hero_npc == "npc_dota_hero_invoker" {
+                    continue;
+                }
+                total_checked += 1;
+                check_seq(&format!("neutral:{}/{hero_npc}", neutral.id), hero_npc, &ov.skill_order);
+            }
+        }
+
+        assert_eq!(total_all, 260, "expected 74 build + 31 aghanim + 155 neutral = 260 sequences");
+        assert!(total_checked >= 250, "expected >= 250 non-invoker sequences, got {total_checked}");
+
+        let count_by_lv7 = |order: &[String], bare_target: &str| -> usize {
+            order[..7]
+                .iter()
+                .filter(|s| bare_skill_slug(s) == bare_target)
+                .count()
+        };
+
+        // Mars God's Rebuke: maxes mars_gods_rebuke by Lv7 and opens W at Lv1
+        let mars = db
+            .arch_skill_order("npc_dota_hero_mars", "mars_mars_gods_rebuke")
+            .unwrap();
+        assert_eq!(bare_skill_slug(&mars[0]), "mars_gods_rebuke");
+        assert_eq!(count_by_lv7(mars, "mars_gods_rebuke"), 4);
+
+        // Oracle Purifying Flames: maxes oracle_purifying_flames by Lv7 and opens E at Lv1
+        let oracle = db
+            .arch_skill_order("npc_dota_hero_oracle", "oracle_oracle_purifying_flames")
+            .unwrap();
+        assert_eq!(bare_skill_slug(&oracle[0]), "oracle_purifying_flames");
+        assert_eq!(count_by_lv7(oracle, "oracle_purifying_flames"), 4);
+
+        // Hoodwink Phys Acorn: opens Q (hoodwink_acorn_shot) at Lv1 and maxes it by Lv7
+        let hw = db
+            .arch_skill_order("npc_dota_hero_hoodwink", "hoodwink_phys_acorn")
+            .unwrap();
+        assert_eq!(bare_skill_slug(&hw[0]), "hoodwink_acorn_shot");
+        assert_eq!(count_by_lv7(hw, "hoodwink_acorn_shot"), 4);
+
+        // Gyrocopter Phys Flak: opens E (gyrocopter_flak_cannon) at Lv1 and maxes it by Lv7
+        let gyro = db
+            .arch_skill_order("npc_dota_hero_gyrocopter", "gyrocopter_phys_flak")
+            .unwrap();
+        assert_eq!(bare_skill_slug(&gyro[0]), "gyrocopter_flak_cannon");
+        assert_eq!(count_by_lv7(gyro, "gyrocopter_flak_cannon"), 4);
+
+        // Muerta Gunslinger: maxes muerta_gunslinger by Lv7 and retains muerta_the_calling at Lv1
+        let muerta = db
+            .arch_skill_order("npc_dota_hero_muerta", "muerta_muerta_gunslinger_double")
+            .unwrap();
+        assert_eq!(bare_skill_slug(&muerta[0]), "muerta_the_calling");
+        assert_eq!(count_by_lv7(muerta, "muerta_gunslinger"), 4);
+
+        // Lina Phys/Magic Fiery Soul: maxes lina_fiery_soul by Lv7 and retains active waveclear Lv1
+        for arch_id in ["lina_phys_fiery", "lina_magic_fiery"] {
+            let lina = db.arch_skill_order("npc_dota_hero_lina", arch_id).unwrap();
+            assert_ne!(bare_skill_slug(&lina[0]), "lina_fiery_soul");
+            assert!(
+                matches!(
+                    bare_skill_slug(&lina[0]),
+                    "lina_dragon_slave" | "lina_light_strike_array"
+                ),
+                "Lina {arch_id} must open with active waveclear, got {}",
+                lina[0]
+            );
+            assert_eq!(count_by_lv7(lina, "lina_fiery_soul"), 4);
+        }
+
+        // Spirit Breaker Charge: opens Greater Bash at Lv1, maxes Charge by Lv7, secondary Greater Bash
+        let sb = db
+            .arch_skill_order(
+                "npc_dota_hero_spirit_breaker",
+                "spirit_breaker_spirit_breaker_charge",
+            )
+            .unwrap();
+        assert_eq!(bare_skill_slug(&sb[0]), "spirit_breaker_greater_bash");
+        assert_eq!(count_by_lv7(sb, "spirit_breaker_charge_of_darkness"), 4);
+        let bash_total = sb
+            .iter()
+            .filter(|s| bare_skill_slug(s) == "spirit_breaker_greater_bash")
+            .count();
+        assert_eq!(
+            bash_total, 4,
+            "Spirit Breaker Charge must secondary-max greater_bash, got {sb:?}"
         );
     }
 }

@@ -21,9 +21,10 @@ use std::thread;
 use std::time::Duration;
 
 use dbt::core::midway::data::{
-    hero_primary_attr, AffixStackStat, ArchItemStat, ArchItemTiming,
-    ArchKit, ArchTransitionItem, Archetype, AugmentItemSynergy, HeroBuildArchetype,
-    HeroNeutralOverride, ItemCategory, MidwayData, MidwayHero, MidwayItem, CORE_STEPPING_STONES,
+    hero_primary_attr, is_lv1_forbidden_skill, normalize_midway_skill_order, AffixStackStat,
+    ArchItemStat, ArchItemTiming, ArchKit, ArchTransitionItem, Archetype, AugmentItemSynergy,
+    HeroBuildArchetype, HeroNeutralOverride, ItemCategory, MidwayData, MidwayHero, MidwayItem,
+    CORE_STEPPING_STONES,
 };
 use dbt::core::midway::hero_qwer_slots;
 use flate2::read::GzDecoder;
@@ -377,7 +378,8 @@ fn reduce_skill_skeleton(hero_npc: &str, so_clean: &[String]) -> Option<([u8; 3]
     Some((basics, [open3[0], open3[1], open3[2]]))
 }
 
-/// Reconstruct a legal 10-level Dota 2 skill sequence obeying `(open3, prio)` with Lv6 ultimate.
+/// Reconstruct a legal 10-level Dota 2 skill sequence obeying `(open3, prio)` with Lv6 ultimate,
+/// guarding Lv1 against `LV1_FORBIDDEN_SKILLS` noise and enforcing Dota 2 learning-level rules.
 fn reconstruct_skill_order(hero_npc: &str, prio: [u8; 3], open3: [u8; 3]) -> Option<Vec<String>> {
     let slots = hero_qwer_slots(hero_npc)?;
     let has_ult = !slots[3].is_empty();
@@ -388,12 +390,21 @@ fn reconstruct_skill_order(hero_npc: &str, prio: [u8; 3], open3: [u8; 3]) -> Opt
             3
         } else if lvl <= 3 {
             let desired = open3[(lvl - 1) as usize];
-            if ranks[desired as usize] < 4 && lvl > 2 * ranks[desired as usize] {
+            let lv1_blocked = lvl == 1 && is_lv1_forbidden_skill(slots[desired as usize]);
+            if !lv1_blocked && ranks[desired as usize] < 4 && lvl > 2 * ranks[desired as usize] {
                 desired
             } else {
                 prio.iter()
                     .copied()
-                    .find(|&s| ranks[s as usize] < 4 && lvl > 2 * ranks[s as usize])
+                    .find(|&s| {
+                        let blocked = lvl == 1 && is_lv1_forbidden_skill(slots[s as usize]);
+                        !blocked && ranks[s as usize] < 4 && lvl > 2 * ranks[s as usize]
+                    })
+                    .or_else(|| {
+                        prio.iter()
+                            .copied()
+                            .find(|&s| ranks[s as usize] < 4 && lvl > 2 * ranks[s as usize])
+                    })
                     .unwrap_or(desired)
             }
         } else {
@@ -409,6 +420,7 @@ fn reconstruct_skill_order(hero_npc: &str, prio: [u8; 3], open3: [u8; 3]) -> Opt
         }
     }
     if seq.len() >= 3 {
+        normalize_midway_skill_order(hero_npc, None, &mut seq);
         Some(seq)
     } else {
         None
@@ -2320,6 +2332,14 @@ fn populate_arch_cleared_tables(
                 1u64
             };
             open_cands.retain(|x| x.2 >= min_open_n);
+            if let Some(slots) = hero_qwer_slots(hero_npc) {
+                if open_cands
+                    .iter()
+                    .any(|x| !is_lv1_forbidden_skill(slots[x.0[0] as usize]))
+                {
+                    open_cands.retain(|x| !is_lv1_forbidden_skill(slots[x.0[0] as usize]));
+                }
+            }
             open_cands.sort_by(|a, b| {
                 b.1.total_cmp(&a.1)
                     .then_with(|| b.2.cmp(&a.2))
@@ -2344,6 +2364,7 @@ fn populate_arch_cleared_tables(
                 *sk_out = best_seq.clone();
             }
         }
+        normalize_midway_skill_order(hero_npc, None, sk_out);
     }
 
     if let Some((open_list, open_share, open_n)) = opening_souvenirs {

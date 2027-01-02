@@ -2519,17 +2519,18 @@ mod tests {
         }
 
         // (4) Skill order regression: Muerta maxes the_calling, Techies maxes reactive_tazer,
-        //     Ursa maxes fury_swipes, Crystal Maiden maxes frostbite
-        let check_primary = |hero: &str, expected_key: &str| {
-            let a = db.default_build_archetype(hero).expect("default arch");
-            let prio = crate::core::midway::default_arch_skill_prio_keys(&db, hero, &a.id);
+        //     Ursa default (earthshock) maxes Q and fury_swipes arch maxes E, CM maxes frostbite
+        let check_primary = |hero: &str, arch_id: Option<&str>, expected_key: &str| {
+            let id = arch_id.unwrap_or_else(|| &db.default_build_archetype(hero).expect("default arch").id);
+            let prio = crate::core::midway::default_arch_skill_prio_keys(&db, hero, id);
             let primary = prio.iter().find(|k| k.as_str() != "R").map(|s| s.as_str()).unwrap_or("");
-            assert_eq!(primary, expected_key, "{hero} primary skill mismatch: {prio:?}");
+            assert_eq!(primary, expected_key, "{hero}/{id} primary skill mismatch: {prio:?}");
         };
-        check_primary("npc_dota_hero_muerta", "W"); // the_calling
-        check_primary("npc_dota_hero_techies", "W"); // reactive_tazer
-        check_primary("npc_dota_hero_ursa", "E"); // fury_swipes
-        check_primary("npc_dota_hero_crystal_maiden", "W"); // frostbite
+        check_primary("npc_dota_hero_muerta", None, "W"); // the_calling
+        check_primary("npc_dota_hero_techies", None, "W"); // reactive_tazer
+        check_primary("npc_dota_hero_ursa", None, "Q"); // ursa_earthshock (default arch)
+        check_primary("npc_dota_hero_ursa", Some("ursa_ursa_fury_swipes"), "E"); // fury_swipes
+        check_primary("npc_dota_hero_crystal_maiden", None, "W"); // frostbite
 
         // (5) In-game souvenir scoring regression remains intact (even after panel Souvenirs section removal)
         let blade_lift = crate::core::midway::compute_souvenir_causal_score(
