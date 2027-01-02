@@ -1,3 +1,4 @@
+// Portions derived from Midway of Madness Plus — Copyright (c) 2026 Umid Sodikov (MIT License)
 //! Everything known before a game starts: items, augments, souvenirs (files refreshed from the wiki) and the learned tables shipped inside.
 use super::{text::norm, tongue::{self, Tongue}};
 use serde_json::Value;

@@ -770,6 +770,10 @@ impl UserPrefs {
         self.language.resolve()
     }
 
+    pub const fn resolved_language_with(&self, system_lang: Language) -> Language {
+        self.language.resolve_with(system_lang)
+    }
+
     /// Losslessly merge legacy `midway_stars` into `midway_prefs.buckets[k].items` and clear `midway_stars`.
     pub fn migrate_legacy_midway_stars(&mut self) {
         if self.midway_stars.is_empty() {

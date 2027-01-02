@@ -1,3 +1,4 @@
+// Portions derived from Midway of Madness Plus — Copyright (c) 2026 Umid Sodikov (MIT License)
 //! What Dota itself reports (Game State Integration).
 use super::data::HERO;
 use serde::{Deserialize, Serialize};

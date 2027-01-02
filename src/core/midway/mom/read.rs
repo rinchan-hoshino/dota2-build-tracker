@@ -1,3 +1,4 @@
+// Portions derived from Midway of Madness Plus — Copyright (c) 2026 Umid Sodikov (MIT License)
 //! One screen of text -> what the shop offers. Works in the coordinates of a 16:9 screen; positions are fractions of its size.
 //!
 //! Every price in a shop is list price x one factor (1.00 to about 1.10, less with a discount), an augment adds a fixed amount by rarity,

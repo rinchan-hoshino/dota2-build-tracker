@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="62%">
+      <stop offset="0%" stop-color="#FBBF24" stop-opacity="0.24"/>
+      <stop offset="55%" stop-color="#1A1322" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#0D0A10" stop-opacity="1"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FBBF24" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#4A3A28" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#FBBF24" stop-opacity="0.45"/>
+    </linearGradient>
+    <linearGradient id="ia_bg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#78350F"/>
+      <stop offset="100%" stop-color="#291507"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" fill="#0D0A10"/>
+  <rect x="2" y="2" width="60" height="60" rx="6" fill="url(#bg)" stroke="url(#rim)" stroke-width="1.5"/>
+  <!-- Outer diamond active-key bezel -->
+  <polygon points="32,7 57,32 32,57 7,32" fill="url(#ia_bg)" stroke="#FBBF24" stroke-width="3" stroke-linejoin="round"/>
+  <polygon points="32,13 51,32 32,51 13,32" fill="none" stroke="#FEF08A" stroke-width="1.2" opacity="0.7"/>
+  <!-- Bold lightning trigger bolt -->
+  <polygon points="35,16 21,34 31,34 27,48 43,29 33,29" fill="#FEF08A" stroke="#F59E0B" stroke-width="1.4" stroke-linejoin="round"/>
+</svg>

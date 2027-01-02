@@ -21,14 +21,15 @@ pub const MIDWAY_MODELS_URL: &str = env!("DBT_MODELS_URL");
 
 /// Expected lowercase hex SHA-256 of deterministic `midway-models-v1.zip` produced by `xtask build-models-pack`.
 pub const MIDWAY_MODELS_SHA256: &str =
-    "460525a1771c162ff71dff4cf3f967e611eb38bdfd9456b5d41b9670eb41800b";
+    "9bc12827d35af62dbc728ac338d25577e4b9c4bfe268bba150683dbfdbc6d73e";
 
 /// Allowed files inside `midway-models-v1.zip` (strict allowlist prevents path traversal / junk files).
-pub const ALLOWED_MODEL_FILES: [&str; 4] = [
+pub const ALLOWED_MODEL_FILES: [&str; 5] = [
     DET_MODEL_FILE,
     REC_MODEL_FILE,
     LETTERS_FILE,
     "NOTICE.md",
+    "LICENSE-APACHE",
 ];
 
 /// Sanity bounds for `midway-models-v1.zip` download size (5 MB ..= 80 MB).
@@ -140,6 +141,7 @@ mod tests {
                 (REC_MODEL_FILE, b"rec-dummy".as_slice()),
                 (LETTERS_FILE, b"a\nb\n".as_slice()),
                 ("NOTICE.md", b"Apache 2.0".as_slice()),
+                ("LICENSE-APACHE", b"Apache License 2.0".as_slice()),
             ] {
                 zw.start_file(name, opts).unwrap();
                 zw.write_all(content).unwrap();

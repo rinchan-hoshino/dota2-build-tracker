@@ -167,10 +167,7 @@ impl LanguagePref {
     }
 
     pub fn resolve(self) -> Language {
-        match self {
-            LanguagePref::Auto => detect_system_language(),
-            LanguagePref::Fixed(lang) => lang,
-        }
+        self.resolve_with(detect_posix_language())
     }
 
     pub const fn resolve_with(self, system_lang: Language) -> Language {
@@ -287,26 +284,18 @@ pub fn language_from_bcp47(tag: &str) -> Language {
     }
 }
 
-/// Detect the host OS UI language once at runtime, falling back to `Language::EnUs` if unsupported.
-pub fn detect_system_language() -> Language {
-    #[cfg(windows)]
-    {
-        let langid = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
-        language_from_win32_langid(langid)
-    }
-    #[cfg(not(windows))]
-    {
-        for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-            if let Ok(val) = std::env::var(key) {
-                let t = val.trim();
-                if !t.is_empty() && !t.eq_ignore_ascii_case("c") && !t.eq_ignore_ascii_case("posix")
-                {
-                    return language_from_bcp47(t);
-                }
+/// Pure-Rust POSIX environment locale detector (used on non-Windows hosts or headless core tests).
+/// On Windows, `platform::detect_system_language()` reads `GetUserDefaultUILanguage()` and passes it to `core`.
+pub fn detect_posix_language() -> Language {
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(val) = std::env::var(key) {
+            let t = val.trim();
+            if !t.is_empty() && !t.eq_ignore_ascii_case("c") && !t.eq_ignore_ascii_case("posix") {
+                return language_from_bcp47(t);
             }
         }
-        Language::EnUs
     }
+    Language::EnUs
 }
 
 /// Official Dota 2 English position labels (kept for backward compatibility).
@@ -555,7 +544,11 @@ pub enum UiKey {
     MidwayClearCustom,
     MidwaySkillBaked10Prefix,
     AboutAcknowledgmentsTitle,
+    AboutOpenSourceHeading,
+    AboutPublicDataHeading,
+    AboutValveDisclaimer,
     AboutFeedbackLabel,
+    VisitorHeldPrefix,
 }
 
 impl UiKey {
@@ -746,7 +739,11 @@ impl UiKey {
         UiKey::MidwayClearCustom,
         UiKey::MidwaySkillBaked10Prefix,
         UiKey::AboutAcknowledgmentsTitle,
+        UiKey::AboutOpenSourceHeading,
+        UiKey::AboutPublicDataHeading,
+        UiKey::AboutValveDisclaimer,
         UiKey::AboutFeedbackLabel,
+        UiKey::VisitorHeldPrefix,
     ];
 }
 
@@ -1511,12 +1508,36 @@ pub fn tr(lang: Language, key: UiKey) -> &'static str {
             "1–10레벨: ", "Stufe 1–10: ", "Niveaux 1–10 : ", "Niveles 1–10: ", "Níveis 1–10: ",
         ],
         UiKey::AboutAcknowledgmentsTitle => [
-            "致谢与数据来源", "致謝與資料來源", "Acknowledgments & Data", "Благодарности и данные", "謝辞・データ提供",
-            "감사의 말 및 데이터 출처", "Danksagung & Datenquellen", "Remerciements et données", "Agradecimientos y datos", "Agradecimentos e dados",
+            "开源许可与数据参考", "開源許可與資料參考", "Open Source & References", "Открытый код и данные", "オープンソース・参照元",
+            "오픈소스 및 데이터 출처", "Open Source & Referenzen", "Open source et références", "Código abierto y referencias", "Código aberto e referências",
+        ],
+        UiKey::AboutOpenSourceHeading => [
+            "捆绑 / 链接的开源软件与模型", "捆綁 / 連結的開源軟體與模型", "Bundled Open-Source Software & Models", "Открытое ПО и модели", "同梱オープンソース・モデル",
+            "포함된 오픈소스 및 모델", "Open-Source-Software & Modelle", "Logiciels open source et modèles", "Software libre y modelos", "Software livre e modelos",
+        ],
+        UiKey::AboutPublicDataHeading => [
+            "公开社区统计与 Wiki 参考", "公開社群統計與 Wiki 參考", "Public Community Stats & Wiki", "Публичная статистика и Wiki", "公開統計・コミュニティ Wiki",
+            "공개 통계 및 위키 참고", "Öffentliche Statistiken & Wiki", "Statistiques publiques et Wiki", "Estadísticas públicas y Wiki", "Estatísticas públicas e Wiki",
+        ],
+        UiKey::AboutValveDisclaimer => [
+            "DBT 为独立免费开源社区工具，与 Valve Corporation 无关且未获其背书。Dota 2 及英雄/物品名称与图标归 Valve Corporation 所有。",
+            "DBT 為獨立免費開源社群工具，與 Valve Corporation 無關且未獲其背書。Dota 2 及英雄/物品名稱與圖示歸 Valve Corporation 所有。",
+            "DBT is an independent, free, open-source community tool not affiliated with or endorsed by Valve Corporation. Dota 2 names and icons belong to Valve Corporation.",
+            "DBT — независимый бесплатный инструмент сообщества, не связанный с Valve Corporation. Dota 2 и все игровые названия и иконки принадлежат Valve Corporation.",
+            "DBT は独立した無料のオープンソースツールであり、Valve Corporation とは無関係です。Dota 2 およびゲーム内の名称・アイコンは Valve Corporation に帰属します。",
+            "DBT는 Valve Corporation과 무관한 독립 무료 오픈소스 커뮤니티 도구입니다. Dota 2 및 게임 내 이름과 아이콘은 Valve Corporation의 자산입니다.",
+            "DBT ist ein unabhängiges, kostenloses Open-Source-Community-Tool ohne Verbindung zu Valve Corporation. Dota 2 sowie Spielnamen und Symbole gehören Valve Corporation.",
+            "DBT est un outil communautaire open source gratuit, non affilié à Valve Corporation. Dota 2 ainsi que les noms et icônes du jeu appartiennent à Valve Corporation.",
+            "DBT es una herramienta comunitaria gratuita de código abierto sin afiliación con Valve Corporation. Dota 2 y sus nombres e iconos pertenecen a Valve Corporation.",
+            "DBT é uma ferramenta comunitária gratuita de código aberto sem afiliação com a Valve Corporation. Dota 2 e seus nomes e ícones pertencem à Valve Corporation.",
         ],
         UiKey::AboutFeedbackLabel => [
             "问题反馈", "問題回饋", "Feedback & Issues", "Обратная связь", "フィードバック",
             "피드백 및 제보", "Feedback & Probleme", "Retours et bugs", "Comentarios y errores", "Feedback e problemas",
+        ],
+        UiKey::VisitorHeldPrefix => [
+            "访客寄存", "訪客寄存", "Held by Visitor", "На хранении", "訪問者預かり",
+            "방문자 보관", "Beim Besucher", "En garde", "En custodia", "Em custódia",
         ],
     };
     lang.pick10(row)
@@ -2940,17 +2961,17 @@ pub fn archetype_guide(
 
 pub fn perk_tree_48_title(lang: Language) -> &'static str {
     match lang {
-        Language::ZhCn => "难 6 升级树蓝图 (48点)",
-        Language::ZhTw => "難 6 升級樹藍圖 (48點)",
-        _ => "PerkTree48 · D6 Blueprint",
+        Language::ZhCn => "难 6 升级树 (48点)",
+        Language::ZhTw => "難 6 升級樹 (48點)",
+        _ => "Difficulty 6 Upgrade Tree (48 pts)",
     }
 }
 
 pub fn perk_tree_48_subtitle(lang: Language) -> &'static str {
     match lang {
-        Language::ZhCn => "8 行全局最优分配 · 金框为 4/8 列里程碑",
-        Language::ZhTw => "8 行全局最優分配 · 金框為 4/8 列里程碑",
-        _ => "8-Row Global DP Allocation · Gold = Col 4/8 Milestones",
+        Language::ZhCn => "8 行加点方案 · 金框为 4/8 列节点",
+        Language::ZhTw => "8 行加點方案 · 金框為 4/8 列節點",
+        _ => "8-Row Upgrade Plan · Gold = Col 4/8 Milestones",
     }
 }
 
@@ -3016,9 +3037,9 @@ pub fn perk_tree_milestone_hint(lang: Language, row: usize, is_col8: bool) -> &'
 
 pub fn dynamic_flex_title(lang: Language) -> &'static str {
     match lang {
-        Language::ZhCn => "动态 5–6 号弹性生存槽",
-        Language::ZhTw => "動態 5–6 號彈性生存槽",
-        _ => "Dynamic Flex Slots 5–6",
+        Language::ZhCn => "5–6 号灵活生存槽",
+        Language::ZhTw => "5–6 號靈活生存槽",
+        _ => "Flex Slots 5–6",
     }
 }
 
@@ -3057,9 +3078,9 @@ pub fn endgame_life_priority_label(
 ) -> (String, bool) {
     if lives <= 1 || life_risk_pp >= 14.0 {
         let s = match lang {
-            Language::ZhCn => format!("买命最高优先 (余{lives}命 · 风险+{life_risk_pp:.0}%)"),
-            Language::ZhTw => format!("買命最高優先 (餘{lives}命 · 風險+{life_risk_pp:.0}%)"),
-            _ => format!("Buy-Life Urgent ({lives}L · +{life_risk_pp:.0}% risk)"),
+            Language::ZhCn => format!("优先买命 (余{lives}命 · 血线吃紧)"),
+            Language::ZhTw => format!("優先買命 (餘{lives}命 · 血線吃緊)"),
+            _ => format!("Buy Life First ({lives} left · low lives)"),
         };
         (s, true)
     } else if lives == 2 && is_pre_boss {

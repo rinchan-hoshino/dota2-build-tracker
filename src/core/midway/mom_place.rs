@@ -1,3 +1,4 @@
+// Portions derived from Midway of Madness Plus — Copyright (c) 2026 Umid Sodikov (MIT License)
 //! Screen placement, 16:9 / 16:10 / ultrawide coordinate mapping, and fast SHOP sign detection.
 //! Ported directly from `midway-of-madness-cn` (`shot.rs` + `sign.rs` + `place.rs`), 100% cross-platform.
 #![allow(dead_code)]

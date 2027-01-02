@@ -84,7 +84,11 @@ pub fn cmd_build_models_pack(repo_root: &Path, args: &[String]) -> Result<(), St
     {
         let mut zw = zip::ZipWriter::new(&mut zip_buf);
         for name in &sorted_files {
-            let p = src_dir.join(name);
+            let p = match *name {
+                "NOTICE.md" => repo_root.join("assets").join("models_NOTICE.md"),
+                "LICENSE-APACHE" => repo_root.join("LICENSE-APACHE"),
+                _ => src_dir.join(name),
+            };
             let data = fs::read(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
             zw.start_file(*name, opts)
                 .map_err(|e| format!("zip start {name}: {e}"))?;

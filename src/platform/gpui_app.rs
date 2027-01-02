@@ -553,7 +553,9 @@ impl DbtView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let lang = rt.prefs.resolved_language();
+        let lang = rt
+            .prefs
+            .resolved_language_with(crate::platform::detect_system_language());
         let shell = WindowShellState {
             visible: true,
             collapsed: rt.prefs.collapsed,
@@ -733,7 +735,8 @@ impl DbtView {
     }
 
     fn lang(&self) -> Language {
-        self.prefs.resolved_language()
+        self.prefs
+            .resolved_language_with(crate::platform::detect_system_language())
     }
 
     fn now_ms(&self) -> u64 {

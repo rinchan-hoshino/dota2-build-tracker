@@ -1,3 +1,4 @@
+// Portions derived from Midway of Madness Plus — Copyright (c) 2026 Umid Sodikov (MIT License)
 //! Offline icon & souvenir fingerprint matching ported from `midway-of-madness-cn`
 //! (`iconmatch.rs` + `achread.rs::row`).
 //!

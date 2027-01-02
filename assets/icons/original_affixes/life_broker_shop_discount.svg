@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="62%">
+      <stop offset="0%" stop-color="#F43F5E" stop-opacity="0.24"/>
+      <stop offset="55%" stop-color="#1A1322" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#0D0A10" stop-opacity="1"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F43F5E" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#4A3A28" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#F43F5E" stop-opacity="0.45"/>
+    </linearGradient>
+    <linearGradient id="lb_tag" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#9F1239"/>
+      <stop offset="55%" stop-color="#581C37"/>
+      <stop offset="100%" stop-color="#2E1025"/>
+    </linearGradient>
+    <linearGradient id="lb_gold" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FEF08A"/>
+      <stop offset="50%" stop-color="#FBBF24"/>
+      <stop offset="100%" stop-color="#B45309"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" fill="#0D0A10"/>
+  <rect x="2" y="2" width="60" height="60" rx="6" fill="url(#bg)" stroke="url(#rim)" stroke-width="1.5"/>
+  <!-- Angled crimson-plum price tag -->
+  <path d="M12 12 L31 12 L53 34 L34 53 L12 31 Z" fill="url(#lb_tag)" stroke="#F43F5E" stroke-width="2.2" stroke-linejoin="round"/>
+  <!-- Inner tag bevel line -->
+  <path d="M16 16 L29.5 16 L47.5 34 L34 47.5 L16 29.5 Z" fill="none" stroke="#FB7185" stroke-width="1" opacity="0.55"/>
+  <!-- Tag eyelet & golden cord -->
+  <circle cx="21" cy="21" r="3.4" fill="#0D0A10" stroke="#FBBF24" stroke-width="2"/>
+  <path d="M19 19 C14 14, 12 10, 17 8" fill="none" stroke="#FBBF24" stroke-width="2" stroke-linecap="round"/>
+  <!-- Golden pact coin seal -->
+  <circle cx="38" cy="38" r="12.5" fill="url(#lb_gold)" stroke="#FEF9C3" stroke-width="1.6"/>
+  <circle cx="38" cy="38" r="9" fill="#451A03" stroke="#FBBF24" stroke-width="1.2"/>
+  <!-- Crisp discount percent / pact sigil inside coin -->
+  <path d="M33 43 L43 33" stroke="#FEF08A" stroke-width="2.4" stroke-linecap="round"/>
+  <circle cx="34" cy="34.5" r="2.1" fill="#F43F5E" stroke="#FEF08A" stroke-width="1"/>
+  <circle cx="42" cy="41.5" r="2.1" fill="#F43F5E" stroke="#FEF08A" stroke-width="1"/>
+</svg>

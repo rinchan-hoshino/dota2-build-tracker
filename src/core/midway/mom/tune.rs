@@ -1,3 +1,4 @@
+// Portions derived from Midway of Madness Plus — Copyright (c) 2026 Umid Sodikov (MIT License)
 //! Every number that was chosen by hand, with its reason. Learned numbers live in core/data.
 //! "Points" are win points in percent: +1 means one more win in 100 runs, at equal wealth.
 

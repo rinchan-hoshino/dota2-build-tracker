@@ -58,6 +58,19 @@ pub fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// Detect the host OS UI language in the platform layer and map it into `core::i18n::Language`.
+pub fn detect_system_language() -> crate::core::i18n::Language {
+    #[cfg(windows)]
+    {
+        let langid = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
+        crate::core::i18n::language_from_win32_langid(langid)
+    }
+    #[cfg(not(windows))]
+    {
+        crate::core::i18n::detect_posix_language()
+    }
+}
+
 /// Open an HTTPS URL in the user's default browser via `ShellExecuteW`.
 #[cfg(windows)]
 pub fn open_url_in_browser(url: &str) {

@@ -1258,17 +1258,29 @@ impl MidwaySession {
         });
     }
 
-    /// Pure player-facing notice for visitor item custody (strictly `访客寄存 · {item_zh}`, zero round tags).
-    pub fn held_visitor_notice_zh(&self) -> Option<String> {
+    /// Localized player-facing notice for visitor item custody (zero round tags).
+    pub fn held_visitor_notice(&self, lang: crate::core::i18n::Language) -> Option<String> {
         if self.held_visitor_items.is_empty() {
             return None;
         }
-        let names: Vec<&str> = self
+        let prefix = crate::core::i18n::tr(lang, crate::core::i18n::UiKey::VisitorHeldPrefix);
+        let sep = match lang {
+            crate::core::i18n::Language::ZhCn
+            | crate::core::i18n::Language::ZhTw
+            | crate::core::i18n::Language::JaJp => "、",
+            _ => ", ",
+        };
+        let names: Vec<String> = self
             .held_visitor_items
             .iter()
-            .map(|h| h.item_zh.as_str())
+            .map(|h| crate::core::i18n::item_name(lang, &h.item_id, &h.item_zh, &h.item_id))
             .collect();
-        Some(format!("访客寄存 · {}", names.join("、")))
+        Some(format!("{prefix} · {}", names.join(sep)))
+    }
+
+    /// Pure player-facing Chinese notice for visitor item custody (strictly `访客寄存 · {item_zh}`, zero round tags).
+    pub fn held_visitor_notice_zh(&self) -> Option<String> {
+        self.held_visitor_notice(crate::core::i18n::Language::ZhCn)
     }
 
     /// Combined bag for shop recommendation / craft-tree ownership checks:

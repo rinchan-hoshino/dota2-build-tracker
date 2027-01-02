@@ -79,24 +79,24 @@ pub fn render_dynamic_flex_slots_panel(
                     .py(px(1.0))
                     .rounded(px(2.0))
                     .bg(if low_life {
-                        rgba_scaled(0x6B2020CC, t.alphas.card_alpha)
+                        rgba_scaled(0x523414CC, t.alphas.card_alpha)
                     } else {
-                        rgba_scaled(0x4E3818C4, t.alphas.card_alpha)
+                        rgba_scaled(0x182A36C4, t.alphas.card_alpha)
                     })
                     .border_1()
                     .border_color(if low_life {
-                        hex_alpha(0xE05A5A, t.alphas.border_alpha)
+                        hex_alpha(0xF2C45A, t.alphas.border_alpha)
                     } else {
-                        hex_alpha(0xD8AE58, t.alphas.border_alpha)
+                        hex_alpha(0x63CEE8, t.alphas.border_alpha)
                     })
                     .font_family(FONT_UI)
                     .text_size(px(9.5))
                     .line_height(px(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if low_life {
-                        hex_alpha(0xFFD6D6, 1.0)
+                        hex_alpha(0xFCE083, 1.0)
                     } else {
-                        t.accent_gold_coin
+                        hex_alpha(0xA6E4F2, 1.0)
                     })
                     .whitespace_nowrap()
                     .child(SharedString::from(trigger_badge)),
@@ -345,7 +345,7 @@ pub fn render_endgame_six_slotted_panel(
                         .text_color(if idx == 0 {
                             t.accent_gold_coin
                         } else {
-                            t.text_emerald_soft
+                            hex_alpha(0x8CD5E8, 1.0)
                         })
                         .whitespace_nowrap()
                         .child(SharedString::from(role_tag)),
@@ -360,9 +360,9 @@ pub fn render_endgame_six_slotted_panel(
             .w_full()
             .px(px(8.0))
             .py(px(4.5))
-            .bg(rgba_scaled(0x14171FD8, t.alphas.card_alpha))
+            .bg(rgba_scaled(0x141720D8, t.alphas.card_alpha))
             .border_t_1()
-            .border_color(hex_alpha(0x5A7860, t.alphas.border_alpha))
+            .border_color(hex_alpha(0x527888, t.alphas.border_alpha))
             .flex()
             .flex_col()
             .gap(px(3.5))
@@ -379,7 +379,7 @@ pub fn render_endgame_six_slotted_panel(
                             .text_size(px(10.5))
                             .line_height(px(14.0))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(t.text_emerald_bright)
+                            .text_color(t.accent_gold_coin)
                             .child(SharedString::from(title_str)),
                     ),
             )
@@ -390,24 +390,24 @@ pub fn render_endgame_six_slotted_panel(
                     .py(px(3.0))
                     .rounded(px(2.0))
                     .bg(if life_urgent {
-                        rgba_scaled(0x5C1D1DC8, t.alphas.card_alpha)
+                        rgba_scaled(0x523414C8, t.alphas.card_alpha)
                     } else {
-                        rgba_scaled(0x193224B8, t.alphas.card_alpha)
+                        rgba_scaled(0x152730B8, t.alphas.card_alpha)
                     })
                     .border_1()
                     .border_color(if life_urgent {
-                        hex_alpha(0xE05A5A, t.alphas.border_alpha)
+                        hex_alpha(0xF2C45A, t.alphas.border_alpha)
                     } else {
-                        hex_alpha(0x3CA362, t.alphas.border_alpha)
+                        hex_alpha(0x528E9E, t.alphas.border_alpha)
                     })
                     .font_family(FONT_UI)
                     .text_size(px(10.0))
                     .line_height(px(13.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if life_urgent {
-                        hex_alpha(0xFFD6D6, 1.0)
+                        hex_alpha(0xFCE083, 1.0)
                     } else {
-                        t.text_emerald_bright
+                        hex_alpha(0xA6E4F2, 1.0)
                     })
                     .child(SharedString::from(life_prio_label)),
             )

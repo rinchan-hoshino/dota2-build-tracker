@@ -1726,7 +1726,16 @@ where
         )
         .child(update_btn);
 
-    // Quadrant 3 (Bottom-Left): Upstream Acknowledgments & Data Sources
+    // Quadrant 3 (Bottom-Left): Bundled Open-Source Software vs Public Community References
+    let sub_heading = |label: &'static str| {
+        div()
+            .text_size(px(9.0))
+            .line_height(px(12.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(pt.text_sand)
+            .child(SharedString::from(label))
+    };
+
     let q3_credits = div()
         .flex_1()
         .min_w(px(0.0))
@@ -1740,28 +1749,30 @@ where
         .flex_col()
         .gap(px(4.0))
         .child(quadrant_header(tr(lang, UiKey::AboutAcknowledgmentsTitle)))
+        .child(sub_heading(tr(lang, UiKey::AboutOpenSourceHeading)))
         .child(credit_link(
             "about-credit-mom-plus",
             "Midway of Madness Plus",
             "Umid Sodikov · MIT",
             UPSTREAM_MOM_PLUS_URL,
         ))
+        .child(sub_heading(tr(lang, UiKey::AboutPublicDataHeading)))
         .child(credit_link(
             "about-credit-dc-brain",
             "DC Build Brain",
-            "madonchik123",
+            "Public Stats",
             UPSTREAM_DC_BUILD_BRAIN_URL,
         ))
         .child(credit_link(
             "about-credit-mom-wiki",
             "Midway of Madness Wiki",
-            "",
+            "wiki.gg",
             UPSTREAM_MOM_WIKI_URL,
         ))
         .child(credit_link(
             "about-credit-opendota",
             "OpenDota",
-            "",
+            "Public API",
             UPSTREAM_OPENDOTA_URL,
         ));
 
@@ -1904,6 +1915,18 @@ where
                                 .gap(px(8.0))
                                 .child(q3_credits)
                                 .child(q4_links),
+                        )
+                        // Unofficial Fan Tool & Valve Corporation Disclaimer
+                        .child(
+                            div()
+                                .w_full()
+                                .pt(px(4.0))
+                                .border_t_1()
+                                .border_color(well_border)
+                                .text_size(px(9.0))
+                                .line_height(px(12.5))
+                                .text_color(pt.text_sand)
+                                .child(SharedString::from(tr(lang, UiKey::AboutValveDisclaimer))),
                         ),
                 )
                 .child(outer_shell_molding_overlay(pt))

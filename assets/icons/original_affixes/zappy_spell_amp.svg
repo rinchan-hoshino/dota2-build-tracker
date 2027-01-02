@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="62%">
+      <stop offset="0%" stop-color="#E879F9" stop-opacity="0.24"/>
+      <stop offset="55%" stop-color="#1A1322" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#0D0A10" stop-opacity="1"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#E879F9" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#4A3A28" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#E879F9" stop-opacity="0.45"/>
+    </linearGradient>
+    <linearGradient id="zs_star" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F5D0FE"/>
+      <stop offset="50%" stop-color="#E879F9"/>
+      <stop offset="100%" stop-color="#A21CAF"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" fill="#0D0A10"/>
+  <rect x="2" y="2" width="60" height="60" rx="6" fill="url(#bg)" stroke="url(#rim)" stroke-width="1.5"/>
+  <!-- Staff shaft -->
+  <path d="M32 31 L32 56" stroke="#22D3EE" stroke-width="4" stroke-linecap="round"/>
+  <path d="M26 55 L38 55" stroke="#E879F9" stroke-width="2.8" stroke-linecap="round"/>
+  <!-- 4-point arcane starburst head -->
+  <path d="M32 7 L37 22 L52 27 L37 32 L32 45 L27 32 L12 27 L27 22 Z" fill="url(#zs_star)" stroke="#FAE8FF" stroke-width="1.4" stroke-linejoin="round"/>
+  <circle cx="32" cy="27" r="4" fill="#22D3EE" stroke="#FFFFFF" stroke-width="1.2"/>
+  <!-- Upward amplification V-chevrons flanking shaft -->
+  <path d="M16 46 L23 39 L30 46" fill="none" stroke="#22D3EE" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M34 46 L41 39 L48 46" fill="none" stroke="#22D3EE" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

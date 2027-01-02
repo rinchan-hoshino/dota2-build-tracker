@@ -1,5 +1,6 @@
+// Portions derived from Midway of Madness Plus — Copyright (c) 2026 Umid Sodikov (MIT License)
 #![allow(dead_code, clippy::all)]
-//! Text recognition without Windows: two small networks of PaddleOCR (Apache 2.0, see res/linux/NOTICE.md), run by the `rten` library on the processor.
+//! Text recognition without Windows: two small networks of PaddleOCR (Apache 2.0, see THIRD_PARTY_NOTICES.md and models/NOTICE.md), run by the `rten` library on the processor.
 //! The first network marks where text stands, the second reads each piece. Pieces that look the same as a moment ago are not read again.
 use crate::core::midway::mom_place::Shot;
 use rten::{Model, ModelOptions, NodeId, RunOptions, ThreadPool};

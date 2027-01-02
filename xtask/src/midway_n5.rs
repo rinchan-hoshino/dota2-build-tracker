@@ -3550,9 +3550,10 @@ fn apply_eco_pipeline_3step(
                 }
             }
             if agha.guide_zh.trim().is_empty() {
-                agha.guide_zh =
-                    "阿哈利姆隐藏路线，首关遇拉比克买书留包不吃，前中期稳血发育围绕核心技能循环清波，终局交书直面巅峰法师。"
-                        .to_string();
+                agha.guide_zh = format!(
+                    "{}走隐藏路线，拉比克书留包不吃。前中期围绕核心装稳血清波，终局交书直面巅峰法师。",
+                    hero.zh
+                );
             }
         }
     }

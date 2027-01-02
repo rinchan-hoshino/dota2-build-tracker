@@ -1,3 +1,4 @@
+// Portions derived from Midway of Madness Plus — Copyright (c) 2026 Umid Sodikov (MIT License)
 //! Minimal run context shared by `mom::advise` (reward & visitor advisors) and `mom_engine`.
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};

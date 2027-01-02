@@ -1328,7 +1328,7 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     zip.write_all(&exe_bytes).map_err(|e| e.to_string())?;
 
-    for fname in ["README.md", "THIRD_PARTY_NOTICES.md", "LICENSE"] {
+    for fname in ["README.md", "THIRD_PARTY_NOTICES.md", "LICENSE", "LICENSE-APACHE"] {
         let fpath = root.join(fname);
         if !fpath.is_file() {
             return Err(format!("Required release notice file missing: {}", fpath.display()));
@@ -1339,7 +1339,7 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         zip.write_all(&bytes).map_err(|e| e.to_string())?;
     }
 
-    // Bundle offline PP-OCRv6 models (`models/` 4 files) into the portable zip
+    // Bundle offline PP-OCRv6 models (`models/` 5 files: 3 model weights + NOTICE.md + LICENSE-APACHE)
     let models_dir = std::env::var("DBT_MODELS_DIR")
         .or_else(|_| std::env::var("FULCRUM_MODELS_DIR"))
         .ok()
@@ -1347,7 +1347,11 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         .filter(|d| d.is_dir())
         .unwrap_or_else(|| root.join("models"));
     for mfile in dbt::core::midway::models_sync::ALLOWED_MODEL_FILES {
-        let mpath = models_dir.join(mfile);
+        let mpath = match mfile {
+            "NOTICE.md" => root.join("assets").join("models_NOTICE.md"),
+            "LICENSE-APACHE" => root.join("LICENSE-APACHE"),
+            _ => models_dir.join(mfile),
+        };
         if !mpath.is_file() {
             return Err(format!(
                 "Required PP-OCRv6 model file missing: {} (set DBT_MODELS_DIR if needed)",

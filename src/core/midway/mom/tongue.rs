@@ -1,3 +1,4 @@
+// Portions derived from Midway of Madness Plus — Copyright (c) 2026 Umid Sodikov (MIT License)
 //! Dota in another language. Every line read from the screen is put into Dota's English words first, so that everything after this file
 //! reads one language only. The words come from Dota's own files (data/words.json, made by tools/update-words.mjs) and the daily data files.
 use super::{read::Line, text::{lev, norm, price_like}};

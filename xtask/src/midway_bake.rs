@@ -1348,7 +1348,60 @@ fn fetch_or_cache_square_icon(
     None
 }
 
-/// Bake real official ability, souvenir, and item-affix icons from `icons_manifest.json`
+/// Resolve one of the 25 original DBT affix keys (`aug_icon_index` 167..191) to its
+/// local deterministic vector SVG under `assets/icons/original_affixes/`.
+fn original_affix_svg_path(repo_root: &Path, key: &str) -> Option<PathBuf> {
+    let stem = key
+        .strip_prefix("item_dark_carnival_affix_event_npc_")
+        .or_else(|| key.strip_prefix("item_dark_carnival_affix_"))?;
+    let p = repo_root
+        .join("assets/icons/original_affixes")
+        .join(format!("{stem}.svg"));
+    p.is_file().then_some(p)
+}
+
+/// Rasterize a local deterministic SVG to 64x64 JPEG (quality 90) over `#0D0A10`.
+fn render_local_svg_to_jpg64(svg_path: &Path) -> Result<Vec<u8>, String> {
+    let raw = fs::read(svg_path)
+        .map_err(|e| format!("read {}: {e}", svg_path.display()))?;
+    let opt = resvg::usvg::Options::default();
+    let tree = resvg::usvg::Tree::from_data(&raw, &opt)
+        .map_err(|e| format!("parse SVG {}: {e}", svg_path.display()))?;
+    let sz = tree.size();
+    if sz.width() <= 0.0 || sz.height() <= 0.0 {
+        return Err(format!("invalid SVG dimensions in {}", svg_path.display()));
+    }
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(64, 64)
+        .ok_or_else(|| "alloc 64x64 pixmap".to_string())?;
+    let scale = (64.0 / sz.width()).min(64.0 / sz.height());
+    let tx = (64.0 - sz.width() * scale) * 0.5;
+    let ty = (64.0 - sz.height() * scale) * 0.5;
+    let xf = resvg::tiny_skia::Transform::from_scale(scale, scale).post_translate(tx, ty);
+    resvg::render(&tree, xf, &mut pixmap.as_mut());
+
+    let mut rgb = image::RgbImage::new(64, 64);
+    for (i, chunk) in pixmap.data().as_chunks::<4>().0.iter().enumerate() {
+        let a = chunk[3] as f32 / 255.0;
+        let (r, g, b) = if chunk[3] == 0 {
+            (13u8, 10u8, 16u8)
+        } else {
+            // tiny_skia outputs premultiplied RGBA; composite directly over #0D0A10
+            (
+                (chunk[0] as f32 + 13.0 * (1.0 - a)).round().min(255.0) as u8,
+                (chunk[1] as f32 + 10.0 * (1.0 - a)).round().min(255.0) as u8,
+                (chunk[2] as f32 + 16.0 * (1.0 - a)).round().min(255.0) as u8,
+            )
+        };
+        rgb.put_pixel((i % 64) as u32, (i / 64) as u32, image::Rgb([r, g, b]));
+    }
+    let mut out = Cursor::new(Vec::new());
+    let mut enc = JpegEncoder::new_with_quality(&mut out, 90);
+    enc.encode_image(&DynamicImage::ImageRgb8(rgb))
+        .map_err(|e| format!("encode jpg for {}: {e}", svg_path.display()))?;
+    Ok(out.into_inner())
+}
+
+/// Bake real official ability, souvenir, and original DBT affix icons
 /// into `assets/midway_aug_icons.bin` (`FPA1`) and patch `aug_icon_index` into `assets/midway_data.json`.
 pub fn cmd_bake_aug_icons(repo_root: &Path, args: &[String]) -> Result<(), String> {
     let mut src_root = std::env::var("DBT_MOM_SRC")
@@ -1356,6 +1409,7 @@ pub fn cmd_bake_aug_icons(repo_root: &Path, args: &[String]) -> Result<(), Strin
         .map(PathBuf::from)
         .unwrap_or_else(|_| repo_root.join("xtask/data/mom-upstream"));
     let mut skip_download = false;
+    let mut patch_original_affixes = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -1369,9 +1423,54 @@ pub fn cmd_bake_aug_icons(repo_root: &Path, args: &[String]) -> Result<(), Strin
             "--offline" => {
                 skip_download = true;
             }
+            "--patch-original-affixes" => {
+                patch_original_affixes = true;
+            }
             _ => {}
         }
         i += 1;
+    }
+
+    if patch_original_affixes {
+        let assets_dir = repo_root.join("assets");
+        let data_path = assets_dir.join("midway_data.json");
+        let raw_data = fs::read(&data_path)
+            .map_err(|e| format!("read {}: {e}", data_path.display()))?;
+        let midway_data: MidwayData = serde_json::from_slice(&raw_data)
+            .map_err(|e| format!("parse {}: {e}", data_path.display()))?;
+
+        let atlas_path = assets_dir.join("midway_aug_icons.bin");
+        let existing_bytes = fs::read(&atlas_path)
+            .map_err(|e| format!("read {}: {e}", atlas_path.display()))?;
+        let existing_atlas = PortraitAtlas::parse(&existing_bytes)
+            .map_err(|e| format!("parse {}: {e}", atlas_path.display()))?;
+        let mut entries_map: BTreeMap<u16, Vec<u8>> = existing_atlas
+            .entries()
+            .map(|(id, b)| (id, b.to_vec()))
+            .collect();
+
+        let mut patched = 0usize;
+        for (key, &icon_id) in &midway_data.aug_icon_index {
+            if let Some(svg_path) = original_affix_svg_path(repo_root, key) {
+                let jpg = render_local_svg_to_jpg64(&svg_path)?;
+                entries_map.insert(icon_id, jpg);
+                patched += 1;
+            }
+        }
+        if patched != 25 {
+            return Err(format!("Expected to patch 25 original affix icons, got {patched}"));
+        }
+        let atlas_entries: Vec<(u16, Vec<u8>)> = entries_map.into_iter().collect();
+        let new_atlas = encode_atlas(&atlas_entries)?;
+        fs::write(&atlas_path, &new_atlas)
+            .map_err(|e| format!("write {}: {e}", atlas_path.display()))?;
+        println!(
+            "Patched {patched} original affix SVGs (id=167..191) into {} ({} total entries, {:.1} KB)",
+            atlas_path.display(),
+            atlas_entries.len(),
+            new_atlas.len() as f64 / 1024.0
+        );
+        return Ok(());
     }
 
     let manifest_path = src_root.join("data/icons_manifest.json");
@@ -1427,7 +1526,9 @@ pub fn cmd_bake_aug_icons(repo_root: &Path, args: &[String]) -> Result<(), Strin
                         break;
                     }
                     let (idx, ref key, ref rel) = jobs[i];
-                    let res = if skip_download {
+                    let res = if let Some(svg_path) = original_affix_svg_path(repo_root, key) {
+                        render_local_svg_to_jpg64(&svg_path).ok()
+                    } else if skip_download {
                         let safe_name = key.replace(['/', '\\', ':'], "_");
                         let cf = cache_dir.join(format!("{safe_name}.jpg"));
                         fs::read(&cf).ok().filter(|b| b.len() > 150)

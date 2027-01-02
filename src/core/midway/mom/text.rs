@@ -1,3 +1,4 @@
+// Portions derived from Midway of Madness Plus — Copyright (c) 2026 Umid Sodikov (MIT License)
 //! Reading helpers: names and numbers as Windows' text reader returns them, with its usual mistakes.
 
 /// lower case letters and digits only

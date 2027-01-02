@@ -1,3 +1,4 @@
+// Portions derived from Midway of Madness Plus — Copyright (c) 2026 Umid Sodikov (MIT License)
 //! The smaller decisions: which hero, which skill, which reward, how the team stands.
 use super::{build::Ctx, data::*, game::*, read::*, text::*, tune};
 use serde::Serialize;
@@ -38,7 +39,7 @@ pub fn odds(d: &Data, diff: i32) -> (&'static str, Vec<(&'static str, String)>) 
 }
 pub const ODDS_TITLE: &str = "No guide wins every run.";
 pub const ODDS: &str = "On {name}, {runs}% of public runs are won. Among players who reached the final boss there, {all}% won. Of those whose items, souvenirs and augments our model rates best, {top}% won, so about {lost} in 100 still lost. How you play, your team and luck count too.";
-pub const ODDS_PLAIN: &str = "Midway of Madness Plus follows what won most often in public runs, but even the best-rated choices often lose. How you play, your team and luck count too.";
+pub const ODDS_PLAIN: &str = "Win estimates follow what won most often in public runs, but even the best-rated choices often lose. How you play, your team and luck count too.";
 pub const BARS: [&str; 4] = ["Wave clear", "Boss damage", "Control", "Sustain"];
 /// how much of each strength the team has (0 to 1) and which is lowest
 pub fn team(d: &Data, heroes: &[String]) -> ([f64; 4], usize) {
@@ -156,7 +157,7 @@ pub fn reward(d: &Data, sc: &Screen, c: &Ctx) -> Option<Reward> {
                 || l.raw.contains("随机获得一个纪念品");
             if is_random_souv {
                 if !o.iter().any(|x| x.id == "random_souvenir") {
-                    o.push(mk("random_souvenir", "随机纪念品".into(), 0.0, "random souvenir".into(), l));
+                    o.push(mk("random_souvenir", d.tr("Random souvenir"), 0.0, d.tr("Random souvenir"), l));
                 }
                 continue;
             }
@@ -196,13 +197,13 @@ pub fn reward(d: &Data, sc: &Screen, c: &Ctx) -> Option<Reward> {
     // 6b: Pogo's augment tools (zero-cost free 3-pick; Upgrader & Cleanser are storable consumables!)
     let tool = |n: &str| ls.iter().find(|l| close(&l.0, n).is_some()).map(|l| l.1);
     let t = [
-        ("random_affix", "随机强化", tool("randomaugment")),
-        ("buy", "强化升级工具", tool("augmentupgrader")),
-        ("buy_cleanse_tool", "强化净化工具", tool("augmentcleanser")),
+        ("random_affix", "Random augment", tool("randomaugment")),
+        ("buy", "Augment Upgrader", tool("augmentupgrader")),
+        ("buy_cleanse_tool", "Augment Cleanser", tool("augmentcleanser")),
     ];
     if t.iter().filter(|x| x.2.is_some()).count() >= 2 {
         let mut o = Vec::new();
-        for (k, name, l) in t {
+        for (k, name_key, l) in t {
             let Some(l) = l else { continue };
             let v = measured(d, "ScrollDealer", k, &c.hero).map(|m| m.0).unwrap_or(0.0);
             let why = if k == "buy" {
@@ -214,7 +215,7 @@ pub fn reward(d: &Data, sc: &Screen, c: &Ctx) -> Option<Reward> {
             } else {
                 ""
             };
-            o.push(mk(k, name.to_string(), v, d.tr(why), l));
+            o.push(mk(k, d.tr(name_key), v, d.tr(why), l));
         }
         return done("Pogo", o);
     }
@@ -241,11 +242,11 @@ pub fn reward(d: &Data, sc: &Screen, c: &Ctx) -> Option<Reward> {
                     measured(d, "LifeBroker", "trade_gold", &c.hero).map(|m| m.0).unwrap_or(-0.5)
                 };
                 // Never call `d.tr("Gold")` which hits Valve's broken `"金色"` in words.json!
-                o.push(mk("trade_gold", "换取金币".into(), sc_val, d.tr("costs 1 max life"), l));
+                o.push(mk("trade_gold", d.tr("Trade Gold"), sc_val, d.tr("costs 1 max life"), l));
             } else if n.contains("hexedbargain") && title(&l.s) {
                 let m = measured(d, "LifeBroker", "trade_shop_discount", &c.hero).unwrap_or((0.0, 0.0));
                 let sc_val = if low_life_block || c.round >= 12 { -5.0 } else { m.0 };
-                o.push(mk("hexed", "诅咒特价强化".into(), sc_val, d.tr("cheaper shops, costs 1 max life"), l));
+                o.push(mk("hexed", d.tr("Hexed Bargain"), sc_val, d.tr("cheaper shops, costs 1 max life"), l));
             } else if n.contains("itemcharge") && title(&l.s) {
                 who = "Doozy";
                 let p = price(l);
@@ -256,7 +257,7 @@ pub fn reward(d: &Data, sc: &Screen, c: &Ctx) -> Option<Reward> {
                     -5.0
                 };
                 let why = if ok { String::new() } else { d.tr("you can't pay it") };
-                o.push(mk("charge", "+1 物品充能强化".into(), sc_val, why, l));
+                o.push(mk("charge", d.tr("Item charge"), sc_val, why, l));
             } else if n.contains("augmentamplifier") && title(&l.s) && !o.iter().any(|x| x.id == "amplifier") {
                 who = "Doozy";
                 let p = price(l);
@@ -273,7 +274,7 @@ pub fn reward(d: &Data, sc: &Screen, c: &Ctx) -> Option<Reward> {
                 } else {
                     d.say("makes your {n} augments stronger", &[("n", &c.augs.len().to_string())])
                 };
-                o.push(mk("amplifier", "强化增幅".into(), sc_val, why, l));
+                o.push(mk("amplifier", d.tr("Augment Amplifier"), sc_val, why, l));
             } else if is_asmodeal_ctx && (l.y - leave.1.y).abs() < 0.025 {
                 if let Some(id) = find(n, d.names.iter().map(|(a, b)| (a.as_str(), b.as_str()))) {
                     if !o.iter().any(|x| x.id == id) {

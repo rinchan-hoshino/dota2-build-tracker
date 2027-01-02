@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="62%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.24"/>
+      <stop offset="55%" stop-color="#1A1322" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#0D0A10" stop-opacity="1"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#4A3A28" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.45"/>
+    </linearGradient>
+
+  </defs>
+  <rect width="64" height="64" fill="#0D0A10"/>
+  <rect x="2" y="2" width="60" height="60" rx="6" fill="url(#bg)" stroke="url(#rim)" stroke-width="1.5"/>
+  <!-- Rising forged base chevron -->
+  <path d="M12 52 L32 43 L52 52" fill="none" stroke="#E2E8F0" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M19 56 L32 50 L45 56" fill="none" stroke="#94A3B8" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- STR Red top crystal -->
+  <polygon points="32,8 42,20 32,32 22,20" fill="#EF4444" stroke="#FCA5A5" stroke-width="1.8" stroke-linejoin="round"/>
+  <!-- AGI Green bottom-left crystal -->
+  <polygon points="21,23 31,34 21,45 11,34" fill="#22C55E" stroke="#86EFAC" stroke-width="1.8" stroke-linejoin="round"/>
+  <!-- INT Blue bottom-right crystal -->
+  <polygon points="43,23 53,34 43,45 33,34" fill="#38BDF8" stroke="#BAE6FD" stroke-width="1.8" stroke-linejoin="round"/>
+  <!-- Interlocking bright core spark -->
+  <circle cx="32" cy="30" r="4" fill="#FFFFFF" stroke="#0D0A10" stroke-width="1.4"/>
+</svg>
