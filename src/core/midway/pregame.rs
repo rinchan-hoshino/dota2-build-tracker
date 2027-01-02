@@ -1355,7 +1355,9 @@ fn classify_socket_picker_cell_slots(shot: &Shot, rect: PixelRect) -> [RawSocket
     }
     let cw = rw as f64;
     let ch = rh as f64;
-    let rx = (0.030f64 * cw).max(1.0);
+    const REL_RX: f64 = 0.030;
+    const MAX_REL_RIGHT: f64 = 0.945;
+    let rx = (REL_RX * cw).max(1.0);
     let ry = (0.22f64 * ch).max(1.0);
     let cy = rect.top as f64 + 0.50 * ch;
     // Measure this cell's own blank right-edge interior luminance (`x_rel ≈ 0.94`) so empty
@@ -1370,8 +1372,12 @@ fn classify_socket_picker_cell_slots(shot: &Shot, rect: PixelRect) -> [RawSocket
     let empty_lum_thresh = (cell_bg_lum - 3.5).clamp(13.0, 24.0);
 
     for (k, slot_state) in states.iter_mut().enumerate() {
-        let cx = rect.left as f64
-            + (SOCKET_PICKER_GEAR_REL_X0 + k as f64 * SOCKET_PICKER_GEAR_REL_STEP_X) * cw;
+        let rel_cx = SOCKET_PICKER_GEAR_REL_X0 + k as f64 * SOCKET_PICKER_GEAR_REL_STEP_X;
+        // Stop before the sampling disc touches the cell's dark right border (`x_rel > 0.945`).
+        if rel_cx + REL_RX > MAX_REL_RIGHT {
+            break;
+        }
+        let cx = rect.left as f64 + rel_cx * cw;
         let x0 = ((cx - rx).floor() as i32).clamp(0, shot.w - 1);
         let x1 = ((cx + rx).ceil() as i32).clamp(0, shot.w - 1);
         let y0 = ((cy - ry).floor() as i32).clamp(0, shot.h - 1);
@@ -1420,6 +1426,10 @@ fn classify_socket_picker_cell_slots(shot: &Shot, rect: PixelRect) -> [RawSocket
             *slot_state = RawSocketSlotState::Filled;
         } else if black_frac >= 0.40 && filled_frac < 0.15 {
             *slot_state = RawSocketSlotState::Empty;
+        } else {
+            // Sockets are packed contiguously from k = 0 left-to-right (extracted sockets remain
+            // `Empty`, never `None`), so the first absent slot terminates the row.
+            break;
         }
     }
     states
@@ -2730,6 +2740,28 @@ pub fn resolve_socket_picker_tool_overlay(
             }
         }
         SocketPickerMode::Upgrade | SocketPickerMode::Apply => {
+            // In `Upgrade` mode the socket is already occupied and the upgrade tool is already
+            // held, so upgrading T -> T+1 consumes neither gold nor an empty socket. Do not
+            // subtract `arch_aug_baseline` (the empty-socket opportunity cost); use raw archetype
+            // win-rate delta so any genuinely positive upgrade remains eligible.
+            let affix_lift = |af: &crate::core::midway::data::MidwayAffix| -> f32 {
+                if mode == SocketPickerMode::Upgrade {
+                    if let Some(raw_delta) =
+                        db.arch_aug_win_delta(hero_npc, &board.archetype_id, &af.short)
+                    {
+                        return raw_delta;
+                    }
+                }
+                crate::core::midway::compute_augment_causal_score(
+                    db,
+                    hero_npc,
+                    &board.archetype_id,
+                    af,
+                    0.0,
+                )
+                .0
+            };
+
             // Track which `owned_augs` entries have already been matched to avoid double-binding.
             let mut used_tracked: Vec<bool> = vec![false; owned_augs.len()];
             let mut best: Option<(f32, usize, u8, u8, String, String, bool)> = None;
@@ -2792,16 +2824,7 @@ pub fn resolve_socket_picker_tool_overlay(
                             }
                             let eb_lift = db
                                 .affix(&exact_id)
-                                .map(|af| {
-                                    crate::core::midway::compute_augment_causal_score(
-                                        db,
-                                        hero_npc,
-                                        &board.archetype_id,
-                                        af,
-                                        0.0,
-                                    )
-                                    .0
-                                })
+                                .map(&affix_lift)
                                 .unwrap_or(0.0);
                             let starred = crate::core::midway::augment::is_augment_starred(
                                 db,
@@ -2841,14 +2864,7 @@ pub fn resolve_socket_picker_tool_overlay(
                                 if d_rel <= 0.0 {
                                     continue;
                                 }
-                                let eb = crate::core::midway::compute_augment_causal_score(
-                                    db,
-                                    hero_npc,
-                                    &board.archetype_id,
-                                    af,
-                                    0.0,
-                                )
-                                .0;
+                                let eb = affix_lift(af);
                                 let share = db
                                     .arch_aug_clear_share(hero_npc, &board.archetype_id, &af.short)
                                     .unwrap_or(1.0)
