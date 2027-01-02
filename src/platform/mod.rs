@@ -10,7 +10,9 @@ pub mod gpui_assets;
 pub mod gpui_bevel;
 pub mod gpui_chrome;
 pub mod gpui_draft;
+pub mod gpui_flex_endgame;
 pub mod gpui_midway;
+pub mod gpui_perk_blueprint;
 pub mod gpui_theme;
 #[cfg(windows)]
 pub mod gsi_server;

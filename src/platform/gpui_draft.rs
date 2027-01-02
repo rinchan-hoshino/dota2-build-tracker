@@ -14,6 +14,7 @@
 //! - Pick / Ban recommendation tabs + Top-5 `42.0 DIP` tactical cards (`52x29 DIP` `16:9` portraits,
 //!   color-coded counter/synergy chips, `tnum` delta/WR, standalone `24x24` comfort star button).
 //! - Unified high-occlusion (`theme.for_popover()`, `>= 0.96`) `420.0 DIP` IME hero search modal.
+//!
 //! Zero bare CJK strings (all localized via `crate::core::i18n`); zero Emoji; zero legacy styles.
 
 use std::collections::HashSet;
@@ -390,6 +391,7 @@ where
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_ban_chip<F>(
     side: Side,
     idx: usize,

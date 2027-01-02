@@ -959,6 +959,7 @@ pub fn scalloped_theater_plaque_bg(
 }
 
 /// Interactive scalloped antique-brass theater plaque control (Midway archetype plaques & section bars).
+#[allow(clippy::too_many_arguments)]
 pub fn theater_plaque_control<F>(
     id: impl Into<SharedString>,
     height: Pixels,

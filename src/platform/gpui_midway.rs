@@ -129,7 +129,7 @@ fn format_gold_commas(gold: i32) -> String {
     }
     let len = digits.len();
     for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (len - i) % 3 == 0 {
+        if i > 0 && (len - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);
@@ -345,7 +345,7 @@ where
 
 /// Shared `28.0 DIP` scalloped antique-brass backstage theater section plaque (`STYLEFRAME_V2_SPEC`).
 #[allow(clippy::too_many_arguments)]
-fn render_midway_section_bar<F>(
+pub(crate) fn render_midway_section_bar<F>(
     id: &'static str,
     title: &str,
     _badge: Option<(String, bool)>,
@@ -718,9 +718,11 @@ where
 
     let recipe_header = div()
         .w_full()
-        .h(px(26.0))
+        .min_h(px(26.0))
         .px(px(8.0))
+        .py(px(2.0))
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(px(6.0))
@@ -1317,11 +1319,12 @@ where
             });
     }
     slot_el
-        // Exact 9.5 DIP crisp localized item name — full multi-line wrap with zero ellipsis truncation
+        // Exact 9.5 DIP crisp localized item name — uniform 2-line height reserve & overflow guard
         .child(
             div()
                 .w_full()
-                .min_h(px(23.0))
+                .h(px(23.0))
+                .overflow_hidden()
                 .pt(px(0.5))
                 .px(px(1.0))
                 .flex()
@@ -1330,10 +1333,12 @@ where
                 .child(
                     div()
                         .w_full()
+                        .max_h(px(22.0))
+                        .overflow_hidden()
                         .text_center()
                         .font_family(FONT_UI)
                         .text_size(px(MIDWAY_KIT_NAME_FONT_PX))
-                        .line_height(px(10.5))
+                        .line_height(px(11.0))
                         .font_weight(if is_focused || is_primary_gold {
                             FontWeight::SEMIBOLD
                         } else {
@@ -1727,12 +1732,13 @@ where
         .w_full()
         .min_h(px(32.0))
         .px(px(8.0))
-        .py(px(4.0))
+        .py(px(4.5))
         .flex()
-        .items_center()
+        .items_start()
         .gap(px(6.0))
         .child(
             div()
+                .pt(px(4.0))
                 .font_family(FONT_UI)
                 .text_size(px(11.0))
                 .line_height(px(15.0))
@@ -2168,6 +2174,17 @@ where
                     dispatch.clone(),
                 ));
             }
+        }
+
+        if let Some(dyn_panel) =
+            crate::platform::gpui_flex_endgame::render_dynamic_flex_slots_panel(props, t)
+        {
+            shelf_well = shelf_well.child(dyn_panel);
+        }
+        if let Some(endgame_panel) =
+            crate::platform::gpui_flex_endgame::render_endgame_six_slotted_panel(props, t)
+        {
+            shelf_well = shelf_well.child(endgame_panel);
         }
 
         if total_kits > 1 {
@@ -4066,11 +4083,13 @@ where
                             .when(!rec.reason(lang).is_empty(), |el| {
                                 el.child(
                                     div()
+                                        .w_full()
+                                        .max_h(px(28.0))
+                                        .overflow_hidden()
                                         .font_family(FONT_UI)
-                                        .text_size(px(11.0))
-                                        .line_height(px(14.0))
+                                        .text_size(px(10.5))
+                                        .line_height(px(13.5))
                                         .text_color(t.text_sand)
-                                        .truncate()
                                         .child(SharedString::from(rec.reason(lang))),
                                 )
                             }),
@@ -4104,9 +4123,10 @@ where
             )
             .into_any_element();
 
+        let card_h = if rec.reason(lang).is_empty() { 46.0 } else { 54.0 };
         col = col.child(panorama_bevel_control(
             SharedString::from(format!("mw-pick-rec-{i}")),
-            BevelSpec::new(px(46.0), tone).active(i == 0),
+            BevelSpec::new(px(card_h), tone).active(i == 0),
             t,
             face,
             None,
@@ -4371,7 +4391,8 @@ where
         scroll_stage = scroll_stage
             .child(div().w_full().flex_shrink_0().child(render_section_kits(props, theme, dispatch.clone())))
             .child(div().w_full().flex_shrink_0().child(render_section_augments(props, &vms, theme, dispatch.clone())))
-            .child(div().w_full().flex_shrink_0().child(render_section_skill_route(props, &vms, theme, dispatch.clone())));
+            .child(div().w_full().flex_shrink_0().child(render_section_skill_route(props, &vms, theme, dispatch.clone())))
+            .child(div().w_full().flex_shrink_0().child(crate::platform::gpui_perk_blueprint::render_section_perk_tree_48(props, theme, dispatch.clone())));
     }
 
     let scroll_host = div()

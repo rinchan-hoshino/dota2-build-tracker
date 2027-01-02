@@ -147,10 +147,11 @@ where
     let d_col = dispatch.clone();
     let d_close = dispatch.clone();
 
+    type ClickHandler = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>;
     let mode_button = |id: &'static str,
                        label: &'static str,
                        active: bool,
-                       on_click: Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>| {
+                       on_click: ClickHandler| {
         let face = div()
             .size_full()
             .flex()

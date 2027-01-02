@@ -64,6 +64,10 @@ enum PreviewScenario {
     HdrLegionCustomStarred,
     HdrPtCollapsed,
     RankedBpParity,
+    V079EnFocusFlexEndgame,
+    V079ZhFocusFlexEndgame,
+    V079EnPerkTree48,
+    V079ZhPerkTree48,
 }
 
 impl PreviewScenario {
@@ -92,6 +96,10 @@ impl PreviewScenario {
             "hdr-legion-custom-starred" => Self::HdrLegionCustomStarred,
             "hdr-pt-collapsed" => Self::HdrPtCollapsed,
             "ranked-bp" => Self::RankedBpParity,
+            "v079-en-focus-flex-endgame" => Self::V079EnFocusFlexEndgame,
+            "v079-zh-focus-flex-endgame" => Self::V079ZhFocusFlexEndgame,
+            "v079-en-perk-tree-48" => Self::V079EnPerkTree48,
+            "v079-zh-perk-tree-48" => Self::V079ZhPerkTree48,
             other => {
                 eprintln!("Unknown scenario: {other}");
                 std::process::exit(2);
@@ -127,7 +135,9 @@ impl PreviewView {
         let (lang, mode) = match scenario {
             PreviewScenario::V070EnCustomLocale
             | PreviewScenario::V070UpdateAvailableEn
-            | PreviewScenario::V071AboutUpdateEn => (Language::EnUs, AppMode::Midway),
+            | PreviewScenario::V071AboutUpdateEn
+            | PreviewScenario::V079EnFocusFlexEndgame
+            | PreviewScenario::V079EnPerkTree48 => (Language::EnUs, AppMode::Midway),
             PreviewScenario::HdrPtCollapsed => (Language::PtBr, AppMode::Midway),
             PreviewScenario::RankedBpParity => (Language::ZhCn, AppMode::DraftBp),
             _ => (Language::ZhCn, AppMode::Midway),
@@ -359,12 +369,58 @@ impl PreviewView {
                 transient.skill_route_open = false;
             }
             PreviewScenario::RankedBpParity => {}
+            PreviewScenario::V079EnFocusFlexEndgame | PreviewScenario::V079ZhFocusFlexEndgame => {
+                session.select_hero(&midway_db, "npc_dota_hero_lina");
+                session.lives = Some(1);
+                session.round = 12;
+                session.gold = 3450;
+                session.live_match_active = true;
+                if let Some(kit0) = session.board.active_kit().cloned() {
+                    session.bag = kit0
+                        .slots
+                        .iter()
+                        .take(4)
+                        .map(|s| s.item_id.clone())
+                        .collect();
+                }
+                session.recompute(&midway_db, 0);
+                // Ensure dynamic survival flex slots are populated for visual verification
+                if !session.board.dynamic_slots.triggered_survival_flex {
+                    session.board.dynamic_slots.triggered_survival_flex = true;
+                    session.board.dynamic_slots.survival_flex_slots = vec![
+                        "item_black_king_bar".into(),
+                        "item_wind_waker".into(),
+                    ];
+                }
+                session.expanded_kit_idx = Some(0);
+                transient.kits_open = true;
+                transient.augments_open = false;
+                transient.skill_route_open = false;
+                transient.perk_tree_open = false;
+                transient.focused_slot_idx = if matches!(scenario, PreviewScenario::V079EnFocusFlexEndgame) {
+                    2
+                } else {
+                    3
+                };
+            }
+            PreviewScenario::V079EnPerkTree48 | PreviewScenario::V079ZhPerkTree48 => {
+                session.select_hero(&midway_db, "npc_dota_hero_lina");
+                session.lives = Some(2);
+                session.round = 8;
+                session.recompute(&midway_db, 0);
+                transient.kits_open = false;
+                transient.augments_open = false;
+                transient.skill_route_open = false;
+                transient.perk_tree_open = true;
+            }
         }
 
         // Populate a realistic Ranked All Pick draft for Mode 1 parity check.
-        let mut draft = DraftState::default();
-        draft.mode = DraftMode::AllPick;
-        draft.sync_source = SyncSource::GsiPlayer;
+        let mut draft = DraftState {
+            mode: DraftMode::AllPick,
+            sync_source: SyncSource::GsiPlayer,
+            ..Default::default()
+        };
         draft.radiant_picks[0] = hero_db.hero_id_by_npc("npc_dota_hero_juggernaut");
         draft.radiant_picks[1] = hero_db.hero_id_by_npc("npc_dota_hero_invoker");
         draft.radiant_picks[2] = hero_db.hero_id_by_npc("npc_dota_hero_tidehunter");
@@ -564,11 +620,11 @@ fn main() {
                 Ok(w) => w,
                 Err(e) => {
                     eprintln!("open_window failed: {e:?}");
-                    let _ = cx.update(|cx| cx.quit());
+                    cx.update(|cx| cx.quit());
                     return;
                 }
             };
-            let _ = cx.update(|cx| cx.activate(true));
+            cx.update(|cx| cx.activate(true));
 
             // Wait for GPUI Metal frames and 150ms drawer AnimationExt to settle cleanly.
             cx.background_executor()
@@ -596,7 +652,7 @@ fn main() {
             }
 
             let _ = _win;
-            let _ = cx.update(|cx| cx.quit());
+            cx.update(|cx| cx.quit());
         })
         .detach();
     });

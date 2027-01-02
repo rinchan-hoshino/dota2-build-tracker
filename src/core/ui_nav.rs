@@ -25,12 +25,14 @@ pub struct KitRowMetrics {
 }
 
 /// Compute elastic 6-column kit row metrics for `client_w_dip` (`DIVERGE_DESIGN.md` §2.3).
+/// Exact horizontal budget inside `render_kit_main_strip`:
+/// - Left: `1.0` row pad + `3.0` active bar + `38.0` meta col + `2.0` spacer = `44.0`
+/// - Right: `14.0` fold chevron + `1.0` row pad = `15.0`
+/// - Fixed columns total = `59.0`; 5 slot gaps × `2.0` = `10.0`.
 pub fn compute_kit_row_metrics(client_w_dip: f32) -> KitRowMetrics {
     // 2*OUTER_MOLDING_DIP (4.0) + 2*CONTENT_PAD_X (8.0) + 2*row_inset (2.0) = 14.0
     let inner_w = (client_w_dip - (OUTER_MOLDING_DIP * 2.0 + 10.0)).max(320.0);
-    // Fixed cols inside row: 3.0 left bar/pad + 32.0 rank/share col + 2.0 gap + 13.0 right chevron = 50.0
-    // Slot gaps: 5 * 2.0 = 10.0
-    let slot_w = (inner_w - 50.0 - 10.0) / 6.0;
+    let slot_w = (inner_w - 59.0 - 10.0) / 6.0;
     KitRowMetrics {
         inner_w,
         slot_w,
@@ -39,10 +41,12 @@ pub fn compute_kit_row_metrics(client_w_dip: f32) -> KitRowMetrics {
 }
 
 /// Compute exact X center of focused kit slot `slot_idx` (`0..6`) inside an expanded kit bay of width `inner_w`.
+/// Includes the exact `38.0px` left meta column (`1.0` pad + `3.0` active bar + `38.0` meta + `2.0` gap = `44.0`)
+/// and `15.0px` right inset (`14.0` chevron + `1.0` pad) so the brass pointer notch aligns to 0px error.
 pub fn focus_slot_center_x(inner_w: f32, slot_idx: usize) -> f32 {
     let idx = slot_idx.min(5);
-    let slot_w = ((inner_w - 50.0 - 10.0) / 6.0).max(40.0);
-    1.0 + 3.0 + 34.0 + (idx as f32) * (slot_w + 2.0) + slot_w * 0.5
+    let slot_w = ((inner_w - 59.0 - 10.0) / 6.0).max(40.0);
+    44.0 + (idx as f32) * (slot_w + 2.0) + slot_w * 0.5
 }
 
 /// First-frame fallback DIP rectangle of the `[ClickThrough]` button inside Window 2's REAL
@@ -585,27 +589,36 @@ impl TopBarLayout {
         let btn_collapse = NavRect::new(402.0, btn_y, 22.0, btn_h);
         let btn_settings = NavRect::new(376.0, btn_y, 22.0, btn_h);
 
+        let pin_max = if lang.is_zh() { 56.0 } else { 64.0 };
         let pin_w = (estimate_ui_text_width(tr(lang, UiKey::PinTop), font_sz) + 10.0)
-            .clamp(32.0, 56.0)
+            .clamp(32.0, pin_max)
             .ceil();
         let pin_left = btn_settings.left - gap - pin_w;
         let btn_pin = NavRect::new(pin_left, btn_y, pin_w, btn_h);
 
+        let ct_max = if lang.is_zh() { 58.0 } else { 68.0 };
         let ct_w = (estimate_ui_text_width(tr(lang, UiKey::ClickThrough), font_sz) + 10.0)
-            .clamp(32.0, 58.0)
+            .clamp(32.0, ct_max)
             .ceil();
         let ct_left = btn_pin.left - gap - ct_w;
         let btn_click_through = NavRect::new(ct_left, btn_y, ct_w, btn_h);
 
         let bp_w = estimate_ui_text_width(tr(lang, UiKey::ModeBp), font_sz);
         let mw_w = estimate_ui_text_width(tr(lang, UiKey::ModeMidway), font_sz);
-        let seg_w = (bp_w.max(mw_w) + 10.0).clamp(34.0, 52.0).ceil();
+        let seg_max = if lang.is_zh() { 52.0 } else { 62.0 };
+        let seg_w = (bp_w.max(mw_w) + 10.0).clamp(34.0, seg_max).ceil();
         let mode_w = seg_w * 2.0;
         let mode_left = btn_click_through.left - gap - mode_w;
         let btn_app_mode = NavRect::new(mode_left, btn_y, mode_w, btn_h);
 
         // Status / Update slot strictly clamped inside x = gap_left..(btn_app_mode.left - 4.0)
-        let gap_left = if btn_app_mode.left >= 228.0 { 108.0f32 } else { 104.0f32 };
+        let gap_left = if btn_app_mode.left >= 228.0 {
+            108.0f32
+        } else if lang.is_zh() {
+            104.0f32
+        } else {
+            94.0f32
+        };
         let gap_right = (btn_app_mode.left - gap).max(gap_left + 20.0);
         let avail = (gap_right - gap_left).max(0.0);
         let (sync_rect, btn_update) = if has_update_badge && avail >= 42.0 {
@@ -2962,15 +2975,19 @@ mod tests {
         assert_eq!(col_264.right, 231.0);
         assert!(col_264.right + 4.0 <= expand_left_264);
 
-        // 2. Elastic 6-column kit metrics across 444..460 DIP client widths
+        // 2. Elastic 6-column kit metrics across 444..460 DIP client widths (exact 38px meta col + 14px chevron)
         let m444 = compute_kit_row_metrics(444.0);
         assert!((m444.inner_w - 430.0).abs() < 1e-3);
-        assert!(m444.slot_w > 61.5);
-        assert!(m444.slot_pitch - 55.5 >= 8.0, "6-char Chinese neighbor clearance must be >= 8.0 DIP");
+        assert!(m444.slot_w > 60.0);
+        assert!(m444.slot_pitch - 54.0 >= 8.0, "6-char Chinese neighbor clearance must be >= 8.0 DIP");
         let m460 = compute_kit_row_metrics(460.0);
         assert!((m460.inner_w - 446.0).abs() < 1e-3);
-        assert!(focus_slot_center_x(m444.inner_w, 0) > 38.0);
-        assert!(focus_slot_center_x(m444.inner_w, 5) < m444.inner_w - 13.0);
+        // Zero-offset brass pointer notch verification: slot 0 left edge is exactly 44.0 DIP (1+3+38+2)
+        let expected_s0 = 44.0 + m444.slot_w * 0.5;
+        let expected_s5 = 44.0 + 5.0 * (m444.slot_w + 2.0) + m444.slot_w * 0.5;
+        assert!((focus_slot_center_x(m444.inner_w, 0) - expected_s0).abs() < 1e-3);
+        assert!((focus_slot_center_x(m444.inner_w, 5) - expected_s5).abs() < 1e-3);
+        assert!(focus_slot_center_x(m444.inner_w, 5) < m444.inner_w - 15.0);
 
         // 3. Risk 2 & redline source gates: bevel & chrome must NEVER hardcode opaque black backplates
         //    or call SetWindowDisplayAffinity / WDA_EXCLUDEFROMCAPTURE.

@@ -1079,6 +1079,7 @@ pub enum MidwaySectionId {
     Kits,       // 1. Equipment (Kit | Custom, default open)
     Augments,   // 2. Augments (Kit | Custom, default open)
     SkillRoute, // 3. Skill Route (Kit | Custom, default collapsed)
+    PerkTree48, // 4. Difficulty 6 48-Pt Upgrade Tree Blueprint (default collapsed)
     OtherPool,  // Legacy alias kept only for category panel navigation if needed
 }
 
@@ -1099,6 +1100,7 @@ pub struct MidwayViewTransientState {
     pub augments_open: bool,
     pub show_all_augments: bool,
     pub skill_route_open: bool,
+    pub perk_tree_open: bool,
     pub other_pool_open: bool,
     pub focused_slot_idx: usize,
     pub preview_flex_item_id: Option<String>,
@@ -1118,6 +1120,7 @@ impl Default for MidwayViewTransientState {
             augments_open: true,
             show_all_augments: false,
             skill_route_open: false,
+            perk_tree_open: false,
             other_pool_open: false,
             focused_slot_idx: 0,
             preview_flex_item_id: None,
@@ -1151,6 +1154,7 @@ impl MidwayViewTransientState {
             MidwaySectionId::Kits => self.kits_open,
             MidwaySectionId::Augments => self.augments_open,
             MidwaySectionId::SkillRoute => self.skill_route_open,
+            MidwaySectionId::PerkTree48 => self.perk_tree_open,
             MidwaySectionId::OtherPool => self.other_pool_open,
         }
     }
@@ -1168,6 +1172,10 @@ impl MidwayViewTransientState {
             MidwaySectionId::SkillRoute => {
                 self.skill_route_open = !self.skill_route_open;
                 self.skill_route_open
+            }
+            MidwaySectionId::PerkTree48 => {
+                self.perk_tree_open = !self.perk_tree_open;
+                self.perk_tree_open
             }
             MidwaySectionId::OtherPool => {
                 self.other_pool_open = !self.other_pool_open;

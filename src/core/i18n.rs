@@ -2866,6 +2866,173 @@ pub fn archetype_guide(
     fallback_zh.to_string()
 }
 
+pub fn perk_tree_48_title(lang: Language) -> &'static str {
+    match lang {
+        Language::ZhCn => "难 6 升级树蓝图 (48点)",
+        Language::ZhTw => "難 6 升級樹藍圖 (48點)",
+        _ => "PerkTree48 · D6 Blueprint",
+    }
+}
+
+pub fn perk_tree_48_subtitle(lang: Language) -> &'static str {
+    match lang {
+        Language::ZhCn => "8 行全局最优分配 · 金框为 4/8 列里程碑",
+        Language::ZhTw => "8 行全局最優分配 · 金框為 4/8 列里程碑",
+        _ => "8-Row Global DP Allocation · Gold = Col 4/8 Milestones",
+    }
+}
+
+pub fn perk_tree_row_name(lang: Language, row: usize) -> &'static str {
+    const ZH_CN: [&str; 8] = ["强化", "相关资源", "进攻", "技能", "生存", "商店", "折扣", "运气"];
+    const ZH_TW: [&str; 8] = ["強化", "相關資源", "進攻", "技能", "生存", "商店", "折扣", "運氣"];
+    const EN: [&str; 8] = [
+        "Power",
+        "Resources",
+        "Attack",
+        "Spells",
+        "Survival",
+        "Shop",
+        "Discounts",
+        "Fortune",
+    ];
+    let idx = row.min(7);
+    match lang {
+        Language::ZhCn => ZH_CN[idx],
+        Language::ZhTw => ZH_TW[idx],
+        _ => EN[idx],
+    }
+}
+
+pub fn perk_tree_milestone_hint(lang: Language, row: usize, is_col8: bool) -> &'static str {
+    const ZH_CN: [(&str, &str); 8] = [
+        ("初始强化", "稀有升级"),
+        ("+1初始命", "+1命上限"),
+        ("攻距提升", "8%物吸"),
+        ("冷却缩减", "8%法吸"),
+        ("双抗移速", "闪避抗秒"),
+        ("免费刷新", "+1商店槽"),
+        ("商店折扣", "买命折扣"),
+        ("2x传说率", "额外组件"),
+    ];
+    const ZH_TW: [(&str, &str); 8] = [
+        ("初始強化", "稀有升級"),
+        ("+1初始命", "+1命上限"),
+        ("攻距提升", "8%物吸"),
+        ("冷卻縮減", "8%法吸"),
+        ("雙抗移速", "閃避抗秒"),
+        ("免費刷新", "+1商店槽"),
+        ("商店折扣", "買命折扣"),
+        ("2x傳說率", "額外組件"),
+    ];
+    const EN: [(&str, &str); 8] = [
+        ("Start Aug", "Rarity+"),
+        ("+1 Life", "+1 MaxLife"),
+        ("Atk Range", "8% PhysLS"),
+        ("CDR / AoE", "8% SpellLS"),
+        ("Armor/MR", "Evasion"),
+        ("Free Roll", "+1 Slot"),
+        ("Shop Disc", "Life Disc"),
+        ("2x Leg%", "Extra Comp"),
+    ];
+    let pair = match lang {
+        Language::ZhCn => ZH_CN[row.min(7)],
+        Language::ZhTw => ZH_TW[row.min(7)],
+        _ => EN[row.min(7)],
+    };
+    if is_col8 { pair.1 } else { pair.0 }
+}
+
+pub fn dynamic_flex_title(lang: Language) -> &'static str {
+    match lang {
+        Language::ZhCn => "动态 5–6 号弹性生存槽",
+        Language::ZhTw => "動態 5–6 號彈性生存槽",
+        _ => "Dynamic Flex Slots 5–6",
+    }
+}
+
+pub fn dynamic_flex_trigger_badge(lang: Language, low_life: bool) -> &'static str {
+    match (lang, low_life) {
+        (Language::ZhCn, true) => "低命防秒触发",
+        (Language::ZhTw, true) => "低命防秒觸發",
+        (_, true) => "Low-Life Anti-Burst",
+        (Language::ZhCn, false) => "脆皮生存核心",
+        (Language::ZhTw, false) => "脆皮生存核心",
+        (_, false) => "Glass-Cannon Sustain",
+    }
+}
+
+pub fn dynamic_flex_early_tempo_prefix(lang: Language) -> &'static str {
+    match lang {
+        Language::ZhCn => "R1–5 过渡:",
+        Language::ZhTw => "R1–5 過渡:",
+        _ => "R1–5 Tempo:",
+    }
+}
+
+pub fn endgame_six_slotted_title(lang: Language, owned_slots: usize) -> String {
+    match lang {
+        Language::ZhCn => format!("终局六神装 · 镶嵌与升级 ({owned_slots}/6)"),
+        Language::ZhTw => format!("終局六神裝 · 鑲嵌與升級 ({owned_slots}/6)"),
+        _ => format!("Endgame 6-Slotted · Socket & Upgrade ({owned_slots}/6)"),
+    }
+}
+
+pub fn endgame_life_priority_label(
+    lang: Language,
+    lives: i32,
+    life_risk_pp: f32,
+    is_pre_boss: bool,
+) -> (String, bool) {
+    if lives <= 1 || life_risk_pp >= 14.0 {
+        let s = match lang {
+            Language::ZhCn => format!("买命最高优先 (余{lives}命 · 风险+{life_risk_pp:.0}%)"),
+            Language::ZhTw => format!("買命最高優先 (餘{lives}命 · 風險+{life_risk_pp:.0}%)"),
+            _ => format!("Buy-Life Urgent ({lives}L · +{life_risk_pp:.0}% risk)"),
+        };
+        (s, true)
+    } else if lives == 2 && is_pre_boss {
+        let s = match lang {
+            Language::ZhCn => "Boss 前补 1 命 · 余钱升镶嵌".to_string(),
+            Language::ZhTw => "Boss 前補 1 命 · 餘錢升鑲嵌".to_string(),
+            _ => "Pre-Boss +1 Life · Then Socket/Upgrade".to_string(),
+        };
+        (s, false)
+    } else {
+        let s = match lang {
+            Language::ZhCn => format!("血线安全 ({lives}命) · 全力镶嵌/升级器"),
+            Language::ZhTw => format!("血線安全 ({lives}命) · 全力鑲嵌/升級器"),
+            _ => format!("Lives Safe ({lives}L) · Max Sockets & Upgrader"),
+        };
+        (s, false)
+    }
+}
+
+pub fn endgame_socket_focus_dir(lang: Language, arch_idx: usize) -> &'static str {
+    match (arch_idx.min(3), lang) {
+        (0, Language::ZhCn) => "优先升级 3×3 攻速/暴击/物理吸血孔",
+        (0, Language::ZhTw) => "優先升級 3×3 攻速/暴擊/物理吸血孔",
+        (0, _) => "Focus 3×3 Upgrader: Crit / AS / Phys Lifesteal",
+        (1, Language::ZhCn) => "优先升级 3×3 冷却/法强/技能吸血孔",
+        (1, Language::ZhTw) => "優先升級 3×3 冷卻/法強/技能吸血孔",
+        (1, _) => "Focus 3×3 Upgrader: CDR / Spell Amp / Spell LS",
+        (2, Language::ZhCn) => "优先升级 3×3 护甲/生命/减伤孔位",
+        (2, Language::ZhTw) => "優先升級 3×3 護甲/生命/減傷孔位",
+        (2, _) => "Focus 3×3 Upgrader: Armor / HP / Mitigation",
+        (_, Language::ZhCn) => "优先升级 3×3 团队光环/冷却/救生孔",
+        (_, Language::ZhTw) => "優先升級 3×3 團隊光環/冷卻/救生孔",
+        (_, _) => "Focus 3×3 Upgrader: Aura / CDR / Save Sockets",
+    }
+}
+
+pub fn endgame_carrier_role_tag(lang: Language, is_main: bool) -> &'static str {
+    match (lang, is_main) {
+        (Language::ZhCn | Language::ZhTw, true) => "主孔",
+        (_, true) => "Main",
+        (Language::ZhCn | Language::ZhTw, false) => "副孔",
+        (_, false) => "Sub",
+    }
+}
+
 pub fn contains_cjk(s: &str) -> bool {
     s.chars().any(|c| {
         ('\u{4E00}'..='\u{9FFF}').contains(&c)
